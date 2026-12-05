@@ -1,0 +1,4 @@
+# Services are added as the parts are built.
+# This file is the one definition of the stack.
+name: feedback-analyser
+services: {}
