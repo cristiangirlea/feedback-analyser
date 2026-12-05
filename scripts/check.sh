@@ -41,6 +41,11 @@ if ! printf '%s\n' "$test_output" | grep -Eq '^Ran [1-9][0-9]* tests?'; then
   exit 1
 fi
 
+echo "== dataset pins"
+# Offline: checks the manifest, any files already in the cache, and the table in docs/data.md.
+"$PY" scripts/fetch_data.py verify
+"$PY" scripts/fetch_data.py table --check docs/data.md
+
 echo "== compose file"
 if docker compose version >/dev/null 2>&1; then
   docker compose -f compose.yaml config -q
