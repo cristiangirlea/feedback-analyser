@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+"""Repository checks that need no toolchain: files, layout, agent guides, settings, CI, wording."""
+import json
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+REQUIRED_FILES = [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    ".gitignore",
+    ".gitattributes",
+    "compose.yaml",
+    "docs/design.md",
+    "scripts/check.sh",
+    "scripts/check_repo.py",
+    "scripts/tests/test_check_repo.py",
+    ".github/workflows/ci.yml",
+    ".claude/settings.json",
+    ".claude/skills/check/SKILL.md",
+    ".claude/rules/app.md",
+    ".claude/rules/web.md",
+    ".claude/rules/analyst.md",
+    ".claude/rules/packages.md",
+    ".claude/rules/eval.md",
+]
+
+REQUIRED_DIRS = [
+    "app",
+    "web",
+    "analyst",
+    "packages/retrieval",
+    "packages/themes",
+    "packages/evaluation",
+    "eval",
+    "deploy",
+    "docs",
+    "scripts",
+]
+
+ATTRIBUTION = {"commit": "", "pr": "", "sessionUrl": False}
+MAX_WORDING_HITS = 20
+
+# The lookbehind keeps Compose mounts (./x:/data, vol:/data) and URL schemes out.
+DRIVE_PATH = re.compile(r"(?<![A-Za-z0-9_./-])[A-Za-z]:[\\/](?![\\/])[^\s\\/]")
+HOME_PATH = re.compile(r"/(?:Users|home)/[A-Za-z0-9_.-]+")
+EM_DASH = chr(0x2014)
+SHELL_TOOLS = ("Bash", "PowerShell")
+RULE_ENTRY = re.compile(r"^(Bash|PowerShell)\((.*)\)$", re.DOTALL)
+JOB_HEADER = re.compile(r"""^  (?:"([^"]*)"|'([^']*)'|([^\s:#"'][^:]*?))\s*:""")
+JOB_IF = re.compile(r"^    if:(.*)$")
+TRAILING_COMMENT = re.compile(r"\s+#.*$")
+PRIVATE_GUARD = "${{ !github.event.repository.private }}"
+RULE_GLOBS = {
+    "app.md": "app/**",
+    "web.md": "web/**",
+    "analyst.md": "analyst/**",
+    "packages.md": "packages/**",
+    "eval.md": "eval/**",
+}
+PATHS_ITEM = re.compile(r"^\s+-\s*(.*?)\s*$")
+
+
+def read_text(path):
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
+
+
+def required_files_failures():
+    failures = []
+    for name in REQUIRED_FILES:
+        if not os.path.isfile(name):
+            failures.append(f"missing {name}")
+        elif os.path.getsize(name) == 0:
+            failures.append(f"empty {name}")
+    return failures
+
+
+def layout_failures():
+    return [f"missing directory {name}" for name in REQUIRED_DIRS if not os.path.isdir(name)]
+
+
+def agents_md_failures():
+    failures = []
+    try:
+        lines = read_text("AGENTS.md").splitlines()
+        if len(lines) > 100:
+            failures.append(f"AGENTS.md has {len(lines)} lines, at most 100 allowed")
+    except OSError as err:
+        failures.append(f"cannot read AGENTS.md: {err}")
+    try:
+        first = read_text("CLAUDE.md").splitlines()[:1]
+        if first != ["@AGENTS.md"]:
+            failures.append("first line of CLAUDE.md is not exactly @AGENTS.md")
+    except OSError as err:
+        failures.append(f"cannot read CLAUDE.md: {err}")
+    return failures
+
+
+def unquote(value):
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
+
+
+def rule_paths_failures(name, text):
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return [f"{name}: no front matter block"]
+    end = next((i for i, line in enumerate(lines[1:], 1) if line.strip() == "---"), None)
+    if end is None:
+        return [f"{name}: front matter block is not closed"]
+    front = lines[1:end]
+    start = next((i for i, line in enumerate(front) if TRAILING_COMMENT.sub("", line).rstrip() == "paths:"), None)
+    if start is None:
+        return [f"{name}: front matter has no paths: list"]
+    globs = []
+    for line in front[start + 1:]:
+        if not line.strip() or line.strip().startswith("#"):
+            continue
+        match = PATHS_ITEM.match(line)
+        if not match:
+            break  # the next key ends the list
+        value = TRAILING_COMMENT.sub("", " " + match.group(1)).strip()
+        globs.append(unquote(value))
+    if "" in globs:
+        return [f"{name}: paths: list has an empty glob"]
+    if not globs:
+        return [f"{name}: paths: list is empty"]
+    wanted = RULE_GLOBS.get(name)
+    if wanted is not None and globs != [wanted]:
+        return [f"{name}: paths: must be exactly [{wanted}], found {globs}"]
+    return []
+
+
+def rules_paths_failures():
+    failures = []
+    folder = os.path.join(".claude", "rules")
+    if not os.path.isdir(folder):
+        return [f"missing directory {folder}"]
+    for name in sorted(os.listdir(folder)):
+        if name.endswith(".md"):
+            failures.extend(rule_paths_failures(name, read_text(os.path.join(folder, name))))
+    return failures
+
+
+def changelog_failures():
+    try:
+        lines = read_text("CHANGELOG.md").splitlines()
+    except OSError as err:
+        return [f"cannot read CHANGELOG.md: {err}"]
+    if "## [Unreleased]" not in lines:
+        return ["CHANGELOG.md has no line '## [Unreleased]'"]
+    return []
+
+
+def settings_failures(data):
+    failures = []
+    if not isinstance(data, dict):
+        return ["settings are not a JSON object"]
+    if data.get("attribution") != ATTRIBUTION:
+        failures.append(f"attribution must equal {json.dumps(ATTRIBUTION)}")
+    permissions = data.get("permissions")
+    if not isinstance(permissions, dict):
+        return failures + ["permissions is missing or not an object"]
+    for key in ("allow", "ask", "deny"):
+        entries = permissions.get(key)
+        if not isinstance(entries, list) or not all(isinstance(e, str) for e in entries):
+            failures.append(f"permissions.{key} must be a list of strings")
+            continue
+        present = set(entries)
+        for entry in entries:
+            if entry in SHELL_TOOLS:
+                failures.append(f"permissions.{key}: bare {entry} rule matches every command")
+                continue
+            match = RULE_ENTRY.match(entry)
+            if not match:
+                continue
+            # Nothing left after removing wildcards and colons means any command matches.
+            if key == "allow" and not re.sub(r"[*:\s]", "", match.group(2)):
+                failures.append(f"permissions.allow: {entry} allows every command")
+            twin_tool = "PowerShell" if match.group(1) == "Bash" else "Bash"
+            twin = f"{twin_tool}({match.group(2)})"
+            if twin not in present:
+                failures.append(f"permissions.{key}: {entry} has no twin {twin}")
+    return failures
+
+
+def settings_file_failures():
+    path = os.path.join(".claude", "settings.json")
+    try:
+        data = json.loads(read_text(path))
+    except (OSError, ValueError) as err:
+        return [f"cannot parse {path}: {err}"]
+    return settings_failures(data)
+
+
+def ci_guard_failures(text):
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.rstrip() == "jobs:"), None)
+    if start is None:
+        return ["no top-level jobs: line"]
+    jobs = []  # (job id, lines of its block)
+    for line in lines[start + 1:]:
+        if line and not line.startswith((" ", "#")):
+            break
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if line.startswith("  ") and not line.startswith("   "):
+            match = JOB_HEADER.match(line)
+            job_id = next((g for g in match.groups() if g is not None), "") if match else stripped
+            jobs.append((job_id.strip(), []))
+        elif jobs:
+            jobs[-1][1].append(line)
+    if not jobs:
+        return ["no jobs found under jobs:"]
+    failures = []
+    for job_id, block in jobs:
+        # The guard must be the first key, so no earlier multi-line value can hide it.
+        first = next((l for l in block if l.strip() and not l.strip().startswith("#")), "")
+        match = JOB_IF.match(first)
+        if not match or if_value(match.group(1)) != PRIVATE_GUARD:
+            failures.append(f"job {job_id} needs if: {PRIVATE_GUARD} as its first key")
+    return failures
+
+
+def if_value(raw):
+    value = TRAILING_COMMENT.sub("", raw.strip()).strip()
+    return unquote(value)
+
+
+def ci_failures():
+    path = os.path.join(".github", "workflows", "ci.yml")
+    try:
+        return ci_guard_failures(read_text(path))
+    except OSError as err:
+        return [f"cannot read {path}: {err}"]
+
+
+def wording_hits(path_name, text):
+    hits = []
+    for number, line in enumerate(text.splitlines(), 1):
+        reasons = []
+        if DRIVE_PATH.search(line):
+            reasons.append("Windows drive path")
+        if HOME_PATH.search(line):
+            reasons.append("home folder path")
+        if "Co-Authored-By:" in line or "Generated with [" in line:
+            reasons.append("attribution line")
+        if EM_DASH in line:
+            reasons.append("em dash")
+        for reason in reasons:
+            hits.append(f"{path_name}:{number}: {reason}")
+    return hits
+
+
+def project_files():
+    try:
+        out = subprocess.run(
+            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            capture_output=True,
+            check=True,
+        ).stdout.decode("utf-8", errors="replace")
+        return sorted(set(name for name in out.split("\0") if name))
+    except (OSError, subprocess.CalledProcessError):
+        found = []
+        for folder, dirs, files in os.walk("."):
+            dirs[:] = [d for d in dirs if d != ".git"]
+            for name in files:
+                found.append(os.path.relpath(os.path.join(folder, name), ".").replace(os.sep, "/"))
+        return sorted(found)
+
+
+def public_wording_failures():
+    hits = []
+    for name in project_files():
+        if name == "scripts/check_repo.py" or name.startswith(".hrn-in/"):
+            continue
+        if not os.path.isfile(name):
+            continue
+        try:
+            with open(name, "rb") as handle:
+                text = handle.read().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        hits.extend(wording_hits(name, text))
+    if len(hits) > MAX_WORDING_HITS:
+        extra = len(hits) - MAX_WORDING_HITS
+        hits = hits[:MAX_WORDING_HITS] + [f"... and {extra} more"]
+    return hits
+
+
+def plan_inputs_decision(code, out, error=None, detail=""):
+    if isinstance(error, FileNotFoundError):
+        return []  # no git here, so nothing can be tracked
+    if error is not None:
+        return [f"cannot run git: {error}"]
+    if code != 0:
+        return [f"git ls-files exited {code}: {detail.strip()}"]
+    return [f"tracked local input file {name}" for name in out.split("\0") if name]
+
+
+def plan_inputs_failures():
+    try:
+        done = subprocess.run(["git", "ls-files", "-z", "--cached", "--", ".hrn-in"], capture_output=True)
+    except OSError as err:
+        return plan_inputs_decision(None, "", err)
+    return plan_inputs_decision(
+        done.returncode,
+        done.stdout.decode("utf-8", errors="replace"),
+        detail=done.stderr.decode("utf-8", errors="replace"),
+    )
+
+
+CHECKS = [
+    ("required-files", required_files_failures),
+    ("layout", layout_failures),
+    ("agents-md", agents_md_failures),
+    ("rules-paths", rules_paths_failures),
+    ("changelog", changelog_failures),
+    ("settings", settings_file_failures),
+    ("ci-private-guard", ci_failures),
+    ("public-wording", public_wording_failures),
+    ("no-plan-inputs", plan_inputs_failures),
+]
+
+
+def main():
+    os.chdir(ROOT)
+    failed = False
+    for name, check in CHECKS:
+        try:
+            failures = check()
+        except Exception as err:  # a crashing check must still count as a failure
+            failures = [f"check crashed: {err!r}"]
+        if failures:
+            failed = True
+            print(f"FAIL {name}: {failures[0]}")
+            for extra in failures[1:]:
+                print(f"     {extra}")
+        else:
+            print(f"ok   {name}")
+    if failed:
+        return 1
+    print("repository checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

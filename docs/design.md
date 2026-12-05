@@ -1,0 +1,819 @@
+# Feedback analyser: product design
+
+> Status: this is the product design. "Feedback analyser" is a working name (decision D1).
+> Decisions are recorded in `docs/decisions/`; `docs/decisions/README.md` lists them by id.
+> The datasets the evaluation uses are listed in `docs/data.md`.
+
+Words used here: a **comment** is one piece of customer text (a review, a survey answer, a support
+message). A **segment** is one sentence or clause of a comment. A **theme** is a group of segments
+about the same thing. The **bridge** is php-python-ai-bridge, a public package that runs bounded
+model tasks for a PHP application. The **analyst** is the Python service this design adds. The
+**packages** are the three libraries of our own in section 4. The **reference machine** is the
+development machine on which stated measurements are taken; its hardware is named only where a
+measurement needs it. **A maintainer** is a person with merge rights on this repository.
+
+## 1. Summary
+
+A self-hosted web application that turns a company's free-text customer feedback into themes,
+sentiment and trends, lets staff ask questions about it in plain language with the sources shown,
+and drafts follow-up actions for a person to approve. It runs on the company's own server: each
+comment is masked before it is stored, the uploaded file stays on a private volume only while its
+import runs (deleted when the import ends, after 24 hours at the latest on failure), an encrypted
+copy of original text is an opt-in workspace setting, off by default (decision D6), and no text
+goes to a hosted AI service.
+
+It has two purposes, in this order:
+
+1. **Solve a company problem.** Feedback piles up in exports nobody reads. Teams that could use a
+   hosted assistant often may not, because the text holds customer data.
+2. **Be a worked, measured example of production AI engineering.** Retrieval, an agent that waits
+   for human approval, and above all a published evaluation that states where the system fails.
+
+It is also the first real application on the bridge, which the bridge's own pilot guide
+(`docs/pilot.md` in the bridge's repository) asks for before it can be called production grade.
+
+Three parts of it are built as packages of our own that other projects can use: evaluation,
+retrieval with proof for Laravel, and stable themes. Each sits behind an interface beside a
+standard implementation, both are measured on public data, and ours becomes the default only where
+a rule fixed before any run says so (section 4).
+
+Four releases:
+
+| Release | What a user gets | What it proves |
+| --- | --- | --- |
+| 0.1 | Import, masking, themes, sentiment, trends, evidence behind every number | Analysis with measured quality on public data |
+| 0.2 | "Ask": questions answered from the comments, with citations and a refusal path | RAG with retrieval and answer quality scored separately |
+| 0.3 | An agent that investigates a theme and drafts an action for approval; an MCP server | Agents, tool calling, human in the loop |
+| 1.0 | Capacity limits, metrics, erase and restore, a deploy guide, images with build provenance | Production operation |
+
+## 2. Goals, non-goals, anti-goals
+
+**Goals**
+
+- A person with a CSV of comments gets a useful theme board within one working session, on a
+  server without a GPU. The target that E8 checks: 10,000 comments, from upload to theme board, in
+  under two hours on a four-core server.
+- Every number on screen links to the comments behind it.
+- Every model-made statement carries its sources, and the system says "no source" when it has none.
+- Quality is measured on public data and on a hand-checked question set, on every release, and the
+  results page is published with its failures.
+- One `docker compose up` starts it. Nothing needs a hosted AI account.
+- Three packages of our own (section 4), each usable outside this product and each measured beside
+  a standard implementation on public data.
+
+**Non-goals for 1.0**
+
+- Collecting surveys (forms, links, reminders). The product analyses answers; it does not gather
+  them. A minimal collection form is a later option.
+- Live connectors to helpdesks, mailboxes or app stores. Import is file based first.
+- Languages other than English. The design keeps models per language so more can be added.
+- A hosted service, billing or public sign-up.
+- Fine-tuned models. They are a later option.
+
+**Anti-goals** (these would make it a failure even if it works)
+
+- Calling the masking "anonymisation" or a compliance control. The bridge's own measurements say it
+  hides about half of named entities on hard social-media text and nearly all card numbers, IBANs,
+  emails and IP addresses. The product repeats that wording.
+- A chat box that answers without sources.
+- An agent that sends, posts or changes anything without a person approving it.
+- Evaluation numbers on public data that cannot be reproduced from the published pins, or a test
+  set that a stage could be fitted to while it is built. Numbers from the held-out question set
+  are labelled as such (section 11 says what is published about it).
+- Per-comment work that needs a GPU. That would rule out most company servers.
+- Calling a package of ours better than a standard implementation without a figure on public data
+  that anyone can run again.
+
+## 3. What a user sees
+
+Theme board (0.1):
+
+```
+Workspace: Acme Store            Period: last 90 days    Source: all
+------------------------------------------------------------------------
+Theme                    Mentions   Negative   4-week trend   Alert
+Delivery delays             1,284      71%       up 2.1x        !
+Login and password            612      64%       flat
+Product quality             2,031      18%       down
+Support response time         455      58%       up 1.3x
+------------------------------------------------------------------------
+Click a row: the segments in the theme, each inside its full comment,
+masked parts shown as [PERSON] or [EMAIL], with date, source and rating.
+```
+
+Ask page (0.2):
+
+```
+Q: Why did complaints about delivery rise in November?
+
+A: Most complaints mention parcels held at one depot [1][2][4], and several
+   say tracking stopped updating after dispatch [3][5].
+   Cites 5 of the 10 comments read. 1,284 comments are in the filters above.
+   Retrieval confidence: medium.
+
+[1] 2026-11-04, web review, rating 1: "...stuck at the depot for nine days..."
+[2] ...
+or:  "I found no comments that answer this." (the refusal path)
+```
+
+Approval queue (0.3): a list of drafts made by the agent. Each shows the theme, the evidence, the
+proposed action and its text. A person edits, approves or rejects. Approving exports the draft;
+nothing is sent anywhere by the system.
+
+## 4. The approach
+
+Three approaches were considered.
+
+**A. One Laravel application that calls a hosted model API for everything.** Smallest build. It
+drops the reason to choose this product (data stays local) and adds a cost per token.
+
+**B. Extend the bridge with every new capability** (sentiment, grouping, text generation, the
+agent). One Python service. But the bridge is narrow on purpose: an allowlist of tasks, pinned
+models, no outbound network, a locked-down container. Text generation needs a model server and the
+agent needs a framework with many dependencies. Putting them in would undo what makes the bridge
+safe to run.
+
+**C. Laravel application, the bridge as it is for per-comment model work, and a second small Python
+service (the analyst) for grouping, theme naming and the agent.** More parts, but each keeps one
+job, and the bridge only gains two features that fit its design.
+
+**Chosen: C**, on one rule that follows from the goals:
+
+> Work done once per comment must be cheap on a CPU and goes through the bridge. Work done once per
+> question, per theme or per investigation may use the language model.
+
+This rule is what lets the theme board work without a GPU. The language-model features (theme
+names, Ask, the agent) need a model server; on a CPU they are slow but usable, because they run a
+handful of times, not once per comment.
+
+### Standard parts and own parts
+
+Three parts are built as packages of our own (decision D13). Everything else is assembled from
+parts that are the usual choice in their field.
+
+**The three packages**
+
+| Package | Language | What it does | Second implementation behind the same interface | Where |
+| --- | --- | --- | --- | --- |
+| Evaluation | Python | Scores a pipeline from prediction files: checks that need no model first, judged metrics per claim with a judge whose agreement with a person is reported, results pages under fixed publication rules | The baseline column: the judged answer metrics of Ragas (Apache-2.0) through an adapter, installed as an optional extra, on the same answers with the same judge | Section 11, E6 |
+| Retrieval with proof | PHP, for Laravel | Keyword and vector search over PostgreSQL merged into one ranking, an optional rerank, a decision whether to answer at all, answers as claims with checked citations and quotes, one record per search | Its own vector-only mode, which is Laravel 13's vector query and nothing else; for measurement only, an answer counted with the checks off | Section 9, E5 and E6 |
+| Stable themes | Python | Grouping that keeps its themes from run to run: new text joins existing themes, new themes are proposed, a person's merges, splits and moves hold as rules, and the same input gives the same output. It has a grouping engine of its own | The standard engine: BERTopic (MIT) through an adapter, installed as an optional extra, on the same vectors; and plain k-means | Section 8, E4 |
+
+One rule governs all three:
+
+- Each package sits behind an interface, with the standard implementation or the plain method as a
+  second implementation. Both are run in the evaluation.
+- Ours becomes the default only when it passes a rule fixed before any run (section 11, "When ours
+  becomes the default"). Until then the second implementation is the default and ours is a setting.
+- No release waits for ours to pass. A result that does not establish a difference is published as
+  that. Figures appear on results pages only.
+- The packages know nothing about feedback, the app or each other. They start as folders in this
+  repository and may become repositories of their own later; that is a maintainer's decision
+  (decision D16).
+
+What each package is designed to do:
+
+| Package | Designed to do |
+| --- | --- |
+| Evaluation | Count an invented citation, an altered quote and a missing refusal with no judge, so with no judge error. Give the judge one small question per claim, which suits a local model |
+| Retrieval with proof | Merge keyword and vector search, return nothing when there is no answer, and never show a citation that does not hold |
+| Stable themes | Keep each theme's identity as data arrives, make a person's edits hold, repeat a run exactly, and need no heavy dependencies |
+
+Whether a package does this better than its second implementation is not claimed here. The
+evaluation measures it, with 50 hand-scored answers and single-pass grouping quality as the places
+where a difference is least likely to be established.
+
+**The standard parts kept**
+
+| Layer | Standard part used | Written here |
+| --- | --- | --- |
+| Web API | Laravel 13 | The product's own models, jobs and endpoints |
+| Language-model calls from PHP | The Laravel AI SDK (`laravel/ai` 1.5, MIT) with its `openai-compatible` driver pointed at the local server; its structured output for Ask. The retrieval package calls it through an interface and does not depend on it | The prompts and the adapter |
+| Vector storage | pgvector through Laravel 13's own vector columns and HNSW index | Nothing beyond the schema |
+| Per-comment models on a CPU | The bridge. The SDK reranks only through hosted providers, so local reranking, embeddings and masking stay with the bridge | Two additions to the bridge (section 8) |
+| Agent | LangGraph 1.x (MIT): checkpoints in PostgreSQL and a pause for approval (decision D9) | The graph, its limits, the brief format |
+| Tools for assistants | MCP, with `laravel/mcp` | The three tools |
+| Metric arithmetic | scikit-learn's functions for classification and grouping scores | Nothing |
+| Tracing | OpenTelemetry, with the generative-AI attribute names pinned to one version because they are still marked "Development" | Nothing beyond wiring |
+| Deployment | Docker Compose, and an OpenTofu module that runs it (section 14) | The module |
+| Survey collection | Not built. Answers arrive as exports from whatever survey tool the company uses | The import |
+
+Not ours, by the same decision: the model client and general agent orchestration. Two more things
+have no standard part to assemble from: the feedback analyser itself, and question-set generation
+on a local model, which a separate data-generation tool is planned for (section 11).
+
+## 5. What it builds on
+
+| Dependency | What the product takes from it |
+| --- | --- |
+| php-python-ai-bridge, "the bridge" (public, MIT) | Its Composer package with a Laravel provider, its published ONNX worker image pinned by digest, its container hardening flags, idempotency keys per record and `/metrics`. Its tasks are masking, embeddings and reranking; it has no sentiment, grouping or text generation |
+| PostgreSQL with pgvector | Storage, built-in full-text search for keywords, vector columns with an HNSW index, and the agent's checkpoints |
+| Laravel 13 and the Laravel AI SDK | The app, its queue and scheduler, and language-model calls through the SDK's `openai-compatible` driver |
+| `laravel/mcp` | The MCP server |
+| Next.js | The web front end |
+| LangGraph | The agent, and nothing else |
+| scikit-learn | Metric functions in the evaluation package; k-means in the themes package |
+| OpenTelemetry | Traces of each Ask and each agent run |
+| Docker Compose | The one definition of the stack |
+| OpenTofu | The deployment module |
+| llama.cpp, or any server with an OpenAI-compatible chat API | Text generation |
+
+BERTopic and Ragas are optional extras of the themes and evaluation packages. Neither is needed to
+run the product.
+
+**Built new**
+
+| What | Where it is built |
+| --- | --- |
+| A sentiment model task | The bridge, as a `classify` task (section 8) |
+| Masking more than one text per job | The bridge (section 8) |
+| A vector store | PostgreSQL with pgvector in this repository |
+| Search that merges keywords and vectors and checks its citations, for Laravel | The retrieval package (section 9) |
+| A queue-driven pipeline in Laravel, with workspace isolation inside jobs | The app (sections 7 and 8) |
+| Theme grouping and naming | The themes package (section 8); naming in the analyst |
+| A link from every aggregate number to its rows | Section 7, "a number is a filter" |
+| A draft that waits days for approval | The app's own record (section 10) |
+| A question-set generator | A separate data-generation tool (section 11, decision D10) |
+| A faithfulness scorer | The evaluation package (section 11) |
+
+## 6. Architecture
+
+```
+          browser --> web (Next.js) --+        API clients, MCP hosts
+                                      |                 |
+                         +------------v-----------------v---+
+                         |  app (Laravel API)               |  the only writer of
+                         |  http, queue workers, scheduler  |  the domain tables
+                         +--+-----------+----------------+--+-------------+
+            job protocol v1 |           | SQL            | job protocol   | chat API
+                +-----------v--+   +----v-----+   +------v-----------+    | (Ask answers)
+                | bridge worker|   | Postgres |   | analyst (Python) |    |
+                | ONNX, CPU    |   | +vectors |<--+ read-only role   |    |
+                | mask, embed, |   | +search  |   | grouping, naming,|    |
+                | rerank,      |   +----------+   | agent (LangGraph)|    |
+                | classify     |                  +--------+---------+    |
+                +--------------+                           | chat API     |
+                 no network out                    +-------v--------------v-+
+                                                   | model server           |
+                                                   | local, replaceable     |
+                                                   +------------------------+
+```
+
+| Part | Job | Technology | New or existing |
+| --- | --- | --- | --- |
+| app | Accounts, workspaces, imports, pipeline orchestration, the API with its rate limits and an isolation sweep test over every endpoint, the tool layer and MCP server, the approval queue, the audit log | Laravel 13 on PHP 8.4, queue workers, scheduler, the retrieval package for search and Ask, the Laravel AI SDK for language-model calls | New |
+| web | Every screen | Next.js and React on the same origin as the API (decision D11) | New |
+| bridge worker | Per-comment model work on CPU: masking, embeddings, reranking, and (new) sentiment | The published ONNX image, pinned by digest | Existing, plus two additions (section 8) |
+| database | Comments, segments, vectors, keyword search, results, agent checkpoints | PostgreSQL with the pgvector extension and its built-in full-text search | New |
+| analyst | Theme grouping, theme naming, the agent | Python 3.12, the themes package for grouping, LangGraph for the agent only | New |
+| model server | Text generation | Any server with an OpenAI-compatible chat API, for example llama.cpp | Supplied by the deployment |
+
+The app also calls the model server directly, through the Laravel AI SDK, to write Ask answers.
+Not drawn: the agent's read-only tool calls, which go from the analyst back to the app (section 10).
+
+Rules that hold across the parts:
+
+- **One writer.** Only the app writes domain tables. The analyst reads masked text and vectors
+  through a read-only database role and returns results through its job API; the app stores them.
+  The one exception is the agent's checkpoint tables, which the analyst owns in a schema of their
+  own. They hold what the graph needs to resume, never the record a person sees (section 10).
+- **One job shape.** The analyst speaks the bridge's protocol v1 (submit, poll, cancel, typed
+  result, idempotency key, bearer token, `/healthz`, `/readyz`, `/metrics`). The app then has one
+  client pattern, one retry policy and one set of failure tests for both services.
+- **No unmasked text leaves the app except to the bridge's masking job.** Original text goes only
+  to that job, over the internal network, and never into logs, queues, metrics or traces.
+  Everything else (embedding, sentiment, the analyst, the model server) receives masked text.
+  Text that staff type (an Ask question, an edit to a draft) goes through the same masking before
+  it is stored, embedded or sent to a model.
+- **Networks.** Only the web front end and the app's API are published, on one origin. The bridge
+  and the analyst sit on an internal network. The bridge has no route out. The analyst can reach
+  only the database, the model server and the app's internal tool endpoint, which serves the
+  agent's read-only tools (section 10).
+- **Model versions are data.** Each vector, label and answer records the model that made it
+  (name, revision, file hash). Mixing vectors from two embedding models is refused, as the bridge's
+  index builder already does.
+
+## 7. Data model
+
+Every domain table carries `workspace_id`. The exceptions sit above a workspace (`users`,
+`workspaces`, `models`) or belong to the agent framework (its checkpoint tables, keyed by a run id
+that belongs to one workspace). Isolation is enforced twice: a global query scope in the app and
+a row-level security policy in PostgreSQL keyed on a session setting. Queue jobs and console
+commands carry the workspace id explicitly and set it before any query, so a job without one reads
+no rows. A scope that applies only while someone is signed in would step aside inside a job; this
+closes that.
+
+| Table | Holds |
+| --- | --- |
+| `workspaces`, `users`, `memberships` | Tenants, people, and a role per person per workspace (owner, editor, viewer); one person can belong to several workspaces |
+| `api_tokens` | Per workspace and person: a visible prefix, a hash, last used, revoked |
+| `sources` | Where comments come from, with the saved column mapping |
+| `imports` | One upload: file hash, counts (read, new, duplicate, rejected), status, report |
+| `import_rows` | One row per line of an upload: line number, dedup key, status (pending, stored, duplicate, quarantined) and reason. No content |
+| `comments` | Masked text, source, external id, dedup key, date at source, rating, language, mapped label fields, a search vector |
+| `mask_spans` | For each masked part: offsets, label, which rule or model found it, score |
+| `segments` | Sentence or clause of a comment: ordinal, offsets, masked text |
+| `embeddings` | One vector per segment and one per comment (one per window for a long comment, section 8), 384 dimensions, with the model id |
+| `sentiments` | Label and score per segment and per comment, with the model id |
+| `themes` | Name, keywords, description, status (proposed, active, merged, archived), centre vector, who named it (model or person) |
+| `theme_assignments` | Segment to theme, distance, the run that made it |
+| `analysis_runs` | Each pipeline run: kind, settings, model versions, timings, status |
+| `alerts` | A theme that crossed its trend rule, with the numbers behind it |
+| `questions` | Every Ask: the question (masked), filters, retrieval mode and scores, retrieved ids, answer, citations, check results, user feedback |
+| `agent_runs`, `drafts` | Each investigation and its draft: type, text, evidence ids, status, revision, reviewer. The authority on a run's status |
+| `models` | Registry of pinned models: task, name, revision, file hash |
+| `audit_log` | Who did what: imports, deletions, theme edits, approvals, token use, every agent tool call. Append-only; ids and actions, never comment text |
+
+Original, unmasked text is not stored. A workspace setting can keep an encrypted copy for teams that
+need to re-mask later with a better model; it is off by default (decision D6).
+
+**What an import keeps.** Exports carry more than the comment: names, emails, order numbers.
+
+- Only mapped columns are kept. The mapping offers fixed roles: text, external id, date, rating,
+  language, and up to five label columns for short categories such as product, channel or country.
+  Every other column is dropped while the file is parsed and is never stored.
+- A column is refused as a label or an external id when its values match the masking rules (an
+  email, a phone number) or when it is free text (most values distinct and longer than a few
+  words). The external id is meant to be the record's id in the system it came from.
+- The uploaded file stays on a private volume while its import runs, because retries read rows
+  from it by line number: no unmasked text is ever put in a queue payload. It is deleted when the
+  import finishes, and after 24 hours at the latest if the import fails.
+- A quarantined row is kept as file, line number and reason. Its content is not stored; the person
+  fixes the file and imports it again.
+- The dedup key is a keyed hash (HMAC with a per-workspace key), computed in memory from the
+  original row before masking. With an external id it covers the id. Without one it covers the
+  whole mapped row plus the row's count among identical rows in the file, so "Great" from three
+  customers stays three comments and importing the same file twice still adds nothing. Identical
+  rows in two different files, with no id and no date, cannot be told from a second import and are
+  reported as duplicates. The key is destroyed when the workspace is erased.
+
+**A number is a filter.** Every count on a screen is the result of a filter (workspace, period,
+source, theme, sentiment, analysis run) that is part of the page address. Opening the number runs
+the same filter and lists the rows. A test asserts that the count and the list agree.
+
+## 8. The analysis pipeline (release 0.1)
+
+Each stage is a queued job per batch, safe to retry, and records an `analysis_runs` row.
+
+| Stage | Where | What happens | Bridge task |
+| --- | --- | --- | --- |
+| 1. Import | app | Parse CSV or JSON with a saved column mapping, reading lines within a size bound. Keep only mapped columns and skip rows already seen, by dedup key (section 7). Bad rows go to a quarantine list with file, line and reason; the import fails only past a set share of bad rows. Counts are checked against figures computed from the input. | none |
+| 2. Mask | app to bridge | Replace card numbers, IBANs, emails, IP addresses, phone numbers (rules) and person names (model). Original text goes only to this job, over the internal network; every later stage gets masked text. Create the comment row with masked text and spans only. | `redact` |
+| 3. Segment | app | Split into sentences with the ICU sentence rules in PHP's intl extension, then into clauses with a short rule list (below), keeping offsets. | none |
+| 4. Embed | app to bridge | One vector per segment and per comment (per window for a long comment), 32 texts per job. | `embed` |
+| 5. Sentiment | app to bridge | Positive, neutral or negative per segment and per comment. | `classify` (new) |
+| 6. Group | app to analyst | Assign new segments to the nearest existing theme within a distance bound; the rest stay unassigned. On a schedule, group the unassigned segments and propose new themes, merges and splits. The app stores what the analyst returns. | none |
+| 7. Name | analyst to model server | Name and describe each new theme from its most central segments. Without a model server a theme keeps its keywords as its name. A person can rename, merge or split; those choices are kept. | none |
+| 8. Trend | app | Weekly mentions and negative share per theme. An alert fires when a theme's share of the week's comments rises by a set factor against its four-week baseline, with a minimum count (definitions below). Plain statistics, no model. | none |
+
+Design notes:
+
+- **Sentiment per aspect without a per-comment language model.** "Great product, terrible support"
+  splits into two segments. Each gets its own sentiment and its own theme, so the product theme
+  counts a positive and the support theme a negative. This is the CPU-cheap path. A language-model
+  extraction (aspect, sentiment and a supporting quote per comment), called deep mode here, is
+  measured against it in E3. It is a comparison column only: no release up to 1.0 ships it as a
+  feature.
+- **Organisation and place names are not masked by default.** Product and company names carry the
+  meaning the analysis needs, and the bridge measured low precision for organisations (0.17 on
+  WNUT-17). The default is rules plus person names; a workspace can add the others.
+- **Phone numbers.** The bridge masks them by rule but publishes no recall figure for them, unlike
+  cards, IBANs, emails and IP addresses. E1 measures it, and the product makes no claim before.
+- **Long comments.** The bridge masks at most 8,192 characters per text and its embedding model
+  reads about 256 word pieces. Longer comments are split at sentence boundaries for masking and
+  embedded as overlapping windows of sentences, one vector per window. The sentence splitter is
+  therefore part of the masking stage; the clause rules are added on top of it.
+- **Themes stay stable.** New groups are matched to existing themes by centre distance, so names
+  and trend lines survive a re-run. A person's rename, merge or split always wins over the model.
+- **Theme lifecycle.** The first grouping run in a workspace makes its themes `active` at once, so
+  the first board is not empty. A theme found by a later run is `proposed`: it shows in a "New"
+  part of the board with its counts and evidence, and a person accepts it, merges it into another
+  or archives it. Merges and splits that a run suggests are listed for a person and never apply
+  themselves. A person splits a theme by picking from sub-groups the app offers (k-means over that
+  theme's segments, two to five groups); the picked groups become themes of their own, and later
+  runs match to them by centre like any other. A scheduled run assigns only new and unassigned
+  segments, so the count for a past week changes only when a person merges, splits or moves
+  something, and that is in the audit log. Re-grouping everything is an explicit action that
+  makes a new analysis run.
+- **Clauses.** Sentence rules alone leave "Great product, terrible support" as one segment. A rule
+  list in one data file per language splits a sentence further: at contrast words (but, however,
+  although, though, whereas, yet), at a semicolon or dash, and at a comma when each side has at
+  least two words and the sentence is not a list (two or more commas closed by "and" or "or").
+  Every rule has fixture tests. E3 scores the segment path with the clause rules on and off, and
+  the better setting ships; the rules are tuned on E3's development split only.
+- **What the board counts.** A mention of a theme is a comment with at least one segment in it:
+  three segments of one comment in a theme count once. A comment is negative for a theme when its
+  segments in that theme are negative, and mixed when they disagree; "Negative" is the negative
+  share of mentions, and mixed comments are listed separately in the drill-down. Segments in no
+  theme show as an "Unassigned" row and stay in every denominator. A theme's share is its mentions
+  in a week divided by all comments that week, in the same filters. The trend figure ("up 2.1x")
+  is this week's share over the mean share of the four weeks before. The alert fires at 1.5 or
+  more with at least 20 mentions in the week; both are workspace settings.
+- **Sentiment of a whole comment.** The classifier also labels each comment as one text, in the
+  same batches. That label serves the sentiment filter in the browser and in Ask, and E2's
+  per-review figures. A comment longer than the model reads takes the label with the highest
+  summed score over its segments.
+- **Grouping method.** The themes package (below) does the grouping, on the vectors the bridge
+  already computed, so no second embedding model runs. It has three engines for turning unassigned
+  segments into new groups: its own, a standard engine and plain k-means. E4 scores all three, and
+  the rule in section 11 sets the default.
+
+### The themes package
+
+`packages/themes`, a Python library that the analyst imports. It takes ids, vectors, the existing
+themes and a person's edits, and returns assignments and proposals. It reads no database and calls
+no model.
+
+| Part | What it does |
+| --- | --- |
+| The stable layer | Assigns a new segment to the nearest existing theme within the distance bound and leaves the rest unassigned. Hands the unassigned segments to an engine, matches the groups it returns to existing themes by centre, and proposes the others as new themes, with merges and splits as suggestions. A scheduled run never moves an old assignment. The layer is the same for every engine |
+| Edits as rules | A person's merge, split or move is stored as a rule: these segments belong together, or these do not. Every later run obeys the rules, and a run that cannot fails and names the rule |
+| Keywords | Term weights per theme from the masked segments, computed the same way for every engine |
+| Engine: plain | k-means over the unassigned segments. The plain method |
+| Engine: standard | BERTopic over the same vectors, through an adapter. Installed as an optional extra |
+| Engine: own | Groups the unassigned segments in the original vector space with the same distance bound that assignment uses: a new theme is at least a minimum number of segments that lie within the bound of a common centre. First cut: a threshold pass builds many small groups, then those groups are merged by average distance up to the bound, with the rules applied as merges made first and merges forbidden. The merge step works on the small groups, so memory stays bounded. No random projection and no sampling, so the same input gives the same output. Needs only numpy and scikit-learn |
+
+Fixed: the interface between the layer and an engine, runs that repeat, the rules, and one distance
+bound for assignment and for new groups, tuned on E4's development split. The method inside the own
+engine is a first cut and may change on that split before release 0.1. Until it is built and
+measured it is a design on paper.
+
+### Bridge additions
+
+Two changes belong in the bridge's repository, as its own issues and its own release. Both fit its
+design and are useful to any other bridge user.
+
+| Change | Why |
+| --- | --- |
+| A `classify` task: up to 32 texts per job, returns a label and score per text, with a pinned int8 ONNX model, a typed `ClassifyResult` in the PHP client, a measurement script on public data, and a demo backend that is "not a model" like the others | Per-segment sentiment on CPU |
+| `redact` accepts up to 32 texts per job | Today one job masks one text. By the bridge's published figures a worker admits about 1.28 jobs a second by default and did about 3.5 with admission relaxed, so 10,000 comments take between 50 minutes and over 2 hours in masking alone, and 100,000 take 8 to 22 hours |
+
+Until batched masking ships, the Compose file lowers `BRIDGE_RETENTION_SECONDS` and raises
+`BRIDGE_RESULT_CAPACITY` on the product's own worker, which raises the admission rate without a
+code change.
+
+Both changes go out in one bridge release (decision D7). The sentiment stage and the switch of the
+mask stage to batches wait for that release, because the product pins the published image by
+digest.
+
+## 9. Ask (release 0.2)
+
+A fixed pipeline, not an agent. The retrieval package (below) carries the steps; the app gives it
+the corpus, the workspace scope, the reranker and the model:
+
+1. **Filter** in SQL by what the user picked: period, source, theme, sentiment, rating.
+2. **Retrieve** two candidate lists of comments: keyword search (PostgreSQL full-text ranking) and
+   vector search (pgvector through Laravel's vector columns, cosine). Merge them by reciprocal
+   rank fusion. Keep the top 100.
+   Keyword search weights its fields, drops very common terms and has a score floor: a result
+   scoring at or above the floor is returned, anything under it is not. It uses an English text
+   configuration so word forms match. The ranking has a version name, stored with every search.
+3. **Rerank** the candidates through the bridge and keep the top 10. A setting turns this off,
+   because the bridge's own measurements show reranking can lower quality on some text; without
+   it the top 10 of the fused list are kept. E5 decides which is the default.
+4. **Decide whether to answer.** One score decides, and which one depends on the mode: with
+   reranking, the reranker's score for the best comment; without it, the best comment's cosine
+   similarity from the vector list (a fused rank is not a score). In keyword-only mode the
+   ranking's score floor decides: a result scoring at or above the floor is returned, a search with
+   nothing at or above the floor is a refusal, and the floor belongs to the ranking version. Each
+   other mode has its own threshold, set from E5's development split, with the same comparison: at
+   or above it answers, under it refuses: "I found no comments that answer this."
+5. **Write** the answer through the package's writer interface, which the app fills with the
+   Laravel AI SDK on the local model. The writer sees the top comments only and returns structured
+   output: a list of claims, each with the ids of the comments that support it and a short quote.
+6. **Check** before showing: every cited id was in the retrieved set, every quote is an exact
+   substring of its comment, every claim has at least one citation. A claim that fails is dropped.
+   If none survive, the answer becomes the refusal.
+7. **Record** the question (masked like any stored text), the mode, what was retrieved, the
+   answer, the check results and the user's thumbs up or down in `questions`. Feedback feeds the
+   evaluation set, after hand review.
+
+The figures under an answer are exact, and each is a filter: how many comments the answer cites,
+how many were read (the 10 that reached the model), and how many are in the filters the user
+picked. "Retrieval confidence" is the deciding score from step 4 in three bands (low, medium,
+high); the band edges are set from E5 before release 0.2, and the lowest edge is the refusal
+threshold: a score under it is a refusal, a score at or above it is at least low.
+
+Questions about counts ("how many mention delivery?") are not retrieval questions. In 0.2 the page
+points the user to the theme board. In 0.3 the agent answers them with its statistics tools.
+
+### The retrieval package
+
+`packages/retrieval`, a Composer package for Laravel 13 on PostgreSQL with pgvector. It knows
+nothing about feedback. It needs neither the bridge nor the Laravel AI SDK: both plug in.
+
+| It owns | The caller supplies |
+| --- | --- |
+| The four modes (keyword, vector, fused, fused with rerank), the versioned keyword ranking with its score floor, and the fusion | A corpus: a model with a text column, a search-vector column and a vector column |
+| The decision whether to answer, with a threshold per mode; in keyword-only mode the ranking version's score floor, where nothing at or above it is a refusal | A scope, which is required: here the workspace and the user's filters. A search without one is refused |
+| The answer contract (claims, cited ids, quotes), the three checks, and the refusal | A writer: anything that returns the contract for a question and its passages. Here the Laravel AI SDK |
+| The record of each search and answer: mode, ranking version, retrieved ids and scores, check results | A reranker, optional. Here the bridge |
+| A test kit: a scripted writer and assertions, so an application can test its own Ask without a model | Where the record is stored. Here the `questions` table |
+
+The app masks a question before it reaches the package, so the record holds masked text only.
+
+Its second implementation is its own vector-only mode, which is Laravel's vector query and nothing
+else. E5 compares the modes on the question set and on a public retrieval set. For measurement
+only, E6 also counts what would have reached a user with the checks switched off; the product
+never runs that way.
+
+## 10. The agent and MCP server (release 0.3)
+
+**Investigate a theme.** Started by a person from an alert or a theme. One graph in LangGraph:
+
+```
+plan -> gather (tools, bounded) -> draft -> verify -> wait for approval -> export
+                 ^                    |
+                 +---- needs more ----+
+```
+
+| Element | Design |
+| --- | --- |
+| Tools | `theme_stats`, `compare_periods`, `search_comments`, `get_comment`, `related_themes`. All read-only, typed, scoped to the workspace, with no free-form SQL. They are implemented once, in the app's service layer, and served on an internal endpoint; the agent calls them with a token bound to its run and workspace. |
+| Output | A brief: what changed, the evidence (comment ids and quotes), a likely cause marked as a guess, a suggested action type (reply template, internal ticket text, help-article change) and its draft text. |
+| Verify | The same citation checks as Ask, run by the same code: the graph hands its draft to the app through a `submit_draft` tool, and the app runs the checks and returns what failed. A draft with too little evidence is returned as "not enough evidence", not as a weak draft. The checks run again whenever a person saves an edit; an edit that breaks a quote is refused. |
+| Approval | The graph stops at an interrupt. No job waits: the analyst's `investigate` job ends there with the result `awaiting_approval`, and state is kept in PostgreSQL by LangGraph's checkpointer, so approval can come days later. The app's `agent_runs` and `drafts` rows are what a person sees and the authority on status; the checkpoint is only what the graph needs to go on. A person edits, approves or rejects in the app, and the app then submits a `resume` job with the run id and the decision. The record has a fixed shape: a request, a decision with who and when, only the app's own screen can grant, and both are logged before anything is exported. Edits carry a revision check so two reviewers cannot overwrite each other. |
+| Export | On approval the resumed graph returns the final brief and the app writes it as Markdown and JSON for download; the analyst writes nothing. No message is sent and no outside system is called. |
+| Limits | A cap on steps, on tool calls and on tokens per run. Every tool call is in the audit log. |
+
+LangGraph is used here and nowhere else. The pipeline and Ask are plain code: they are fixed
+sequences and gain nothing from a framework. The agent is a stateful flow that pauses for a person
+and resumes later, which is what the framework is for. It is confined to one module behind an
+interface, so a plain state machine over the same PostgreSQL tables can replace it.
+
+The other standard choice is the Laravel AI SDK's own agents, which have tools, MCP tools and
+human approval of a tool call. That would put the agent in the app and leave the analyst with
+grouping only. It is the smaller build; decision D9 records why the graph was chosen.
+
+**MCP server.** Read-only tools over the same service layer: `search_feedback`, `theme_stats`,
+`ask_feedback`. A company's own assistant can then query its feedback. It lives in the app, built
+with `laravel/mcp`: workspace-scoped tools with bounded results, each token bound to one workspace.
+
+**Comments are untrusted input.** A comment can contain text written to steer a model. Prompts
+present comments as data, tools cannot write, outputs are drafts, and the citation checks do not
+depend on the model behaving.
+
+## 11. Evaluation and data generation
+
+The evaluation is built with the product, not after it. The experiments live in `eval/`: dataset
+pins, experiment designs and results pages. The code that scores them is the evaluation package
+(below). Everything runs offline after a one-time fetch and writes JSON results plus a results
+page.
+
+| Id | Question | Data | Measures | Release |
+| --- | --- | --- | --- | --- |
+| E1 | How much personal data gets through masking? | The bridge's published WNUT-17 figures and the bridge's labelled fixtures, plus review-like sentences built from templates with planted fake names, emails, phones, IP addresses, cards and IBANs | Recall per type at two thresholds; count and list of leaks; share of ordinary words masked by mistake | 0.1 |
+| E2 | Is the sentiment model right? | A public review set labelled per sentence and per review (`docs/data.md`) | Macro F1 over three classes, per-class precision and recall, on gold sentences and on whole reviews, with the language model as a reference column; the robustness set in a table of its own | 0.1 |
+| E3 | Is aspect sentiment right, and is the CPU path good enough? | A public aspect-sentiment set with character offsets for each aspect (`docs/data.md`) | Polarity accuracy per gold aspect and the separation rate, for the segment path with and without clause rules and for the language-model path, with cost per 1,000 comments; aspect category F1 for the language-model path only | 0.1 |
+| E4 | Do themes match how people would group the text, and do they hold as data arrives? | A public set of short customer messages with category labels (`docs/data.md`), scored in one pass and then fed in five parts | V-measure and purity against the labels, the share left unassigned, and stability, repeatability and edits that hold over the five parts, for each configuration (below); a hand-read sample page | 0.1 |
+| E5 | Does retrieval find the right comments? | A generated, hand-checked question set with the correct comment ids, and a public retrieval set with relevance labels (`docs/data.md`) | Hit rate at 10, MRR at 10, NDCG at 10 for keyword only, vector only, fused, fused plus rerank | 0.2 |
+| E6 | Are answers faithful, and does it refuse when it should? | The same question set, plus generated questions that have no answer in the corpus; a public set with human faithfulness labels if one with a usable licence exists (`docs/data.md`) | Citation validity (automatic), faithfulness and correctness (judge model) as the evaluation package scores them and as the baseline does, refusal precision and recall, and each judged metric's agreement with a hand-scored sample | 0.2 |
+| E7 | Does the agent behave? | About 20 investigation tasks on a fixed corpus | Cites real comments from the right theme, refuses on thin evidence, stays inside step and tool limits | 0.3 |
+| E8 | How fast, how much memory? | The demo corpus at 10,000 and 100,000 comments | Comments per hour per stage, peak memory, p95 Ask latency, on stated hardware | 1.0 |
+
+Rules:
+
+- **Standard names, our own scorer.** Sentiment and grouping are scored with scikit-learn's
+  metric functions. Retrieval metrics are computed directly from ids, with no model. The two
+  judged answer metrics keep the names a reader knows, faithfulness and answer correctness. The
+  evaluation package scores them per claim (below), and the results page states the definition.
+  The baseline column holds the same two metrics as Ragas computes them, for the same answers
+  with the same judge. Judged retrieval metrics are not used.
+- **The product's own code makes the predictions.** A console command in the app runs a pinned
+  dataset through the real stages and writes one prediction per line; the evaluation package only
+  scores those files. Nothing in `eval/` or in the package re-implements a stage.
+- **How a prediction meets its gold label is fixed before the run**, in the experiment's design
+  file. E2 gives the classifier the gold sentences and reviews as they are, so nothing is mapped.
+  E3 maps each gold aspect to the segment that contains its character span and compares that
+  segment's label with the gold polarity; the separation rate is the share of sentences with two
+  aspects of opposite polarity whose aspects land in different segments. The segment path has no
+  aspect categories of its own, so it gets no category F1; E4 is its grouping score.
+- **Public data for headline numbers.** Each dataset is pinned by URL, byte count, licence and
+  SHA-256, as the bridge's `scripts/public_data.py` does. A dataset is used only if its licence
+  allows commercial use. The datasets are listed in `docs/data.md`, and one counts only once its
+  pin and licence are verified there.
+- **Generated data only where no public data can exist**: questions about a specific corpus,
+  unanswerable questions, planted personal data, and edge cases (mixed sentiment, sarcasm) for
+  robustness tests. Generated comments never feed a headline number, with one stated exception:
+  E1's recall for cards, IBANs, emails, IP addresses and phone numbers comes from template-built
+  sentences, because no public set carries real ones. The results page labels it synthetic.
+- **Every generated item is hand-checked** before it counts. The check is a CSV round trip in 0.2:
+  accept or reject, with the checker's note. A rejected item is regenerated, never edited. A review
+  screen is optional later.
+- **Two splits.** A development split is in the repository, and stages are tuned on it. A held-out
+  split is used only for release numbers. For a public dataset the held-out part is defined by a
+  published rule (a seeded hash of the item id), so anyone can rebuild it. The held-out question
+  set is not public until a new one replaces it (decision D5); then it is published in full. What
+  is published about it meanwhile: the recipe, the corpus, the seed, a hash per item and the
+  per-item results, and the results page says that these figures cannot be re-run item by item.
+- **When ours becomes the default.** Fixed here, before any run, so that a result cannot pick its
+  own rule. Intervals are 95%, from the paired bootstrap, on public data:
+
+  | Package | Ours is the default when | Otherwise |
+  | --- | --- | --- |
+  | Themes, own engine | Under the same stable layer, the interval of its paired difference in V-measure against the standard engine stays above minus 2 points, and it is ahead on at least one of: V-measure with the interval above zero, repeatability, edits that hold | The standard engine is the default under the stable layer, and the own engine is a setting |
+  | Retrieval, fused modes | A fused mode is ahead of vector-only on hit rate at 10 with the interval above zero, on the question set and on the public set, and returns something for fewer no-answer questions | Vector-only is the default mode, and the results page says so |
+  | Evaluation, judged metrics | Its agreement with the hand scores is higher than the baseline's, with the interval above zero | The baseline's figure is the headline and ours is a second column. With 50 hand-scored answers and no public labelled set, this is the likely outcome |
+
+  The checks that need no model have no baseline and are ours in every case. The stable layer and
+  the citation checks are product requirements and ship whatever the figures say.
+- **E4's configurations.** The public set is scored in one pass, then fed in five parts in a
+  seeded order, with a grouping run after each part as the schedule would make:
+
+  | Configuration | What it is |
+  | --- | --- |
+  | Plain | k-means, fitted again on everything after each part |
+  | Standard | The standard engine alone, handling later data the way its documentation describes; which of those ways works on vectors it did not compute is settled by trial before release 0.1 |
+  | Stable layer, standard engine | The themes package with the standard engine grouping the unassigned segments |
+  | Stable layer, own engine | The themes package with its own engine |
+
+  Stability is the share of items that end in the theme they were first given; for a method that
+  fits again from nothing, the themes of consecutive runs are paired by best overlap first.
+  Repeatability is the share of items with the same theme when the whole feed is run twice. For
+  edits, 20 merges, splits and moves derived from the gold labels are applied after the second
+  part, and the measure is the share that still hold at the end. This adds no hand work. The two
+  configurations without the stable layer are a mode of the package for measurement only; the
+  product never runs them.
+- **What a results page may name.** The repository's rule is that its text names dependencies and
+  never compares the product with other products. Results pages are the one exception (decision
+  D17): a results page and the data behind it may name the open-source part it was measured
+  against, with figures only. So a page shows the standard engine and the baseline column under
+  the names of the optional dependencies behind them, beside ours and beside the plain methods
+  (k-means, vector-only search, checks off), on pinned public data. No adjectives and no ranking
+  words: a page gives figures and intervals, and where an interval includes zero it says "did not
+  establish a difference". Each baseline figure comes from its pinned adapter on the same data,
+  with the same judge, so anyone can run it again. Everywhere else in the repository (README,
+  documentation, commits, pull requests, issues, code) the rule stands.
+- **Two speeds.** A small fixture run with the bridge's demo backends needs no model and runs on
+  every pull request; it tests the plumbing. A model-backed run happens on demand and before each
+  release.
+- **Retrieval is scored first, with no model call.** For each question: is the right comment in
+  the retrieved set, and do questions with no answer get nothing above the refusal threshold? The
+  question mix includes ones answered in the corpus, ones about things that do not exist, and ones whose answer
+  was deliberately left out of the corpus.
+- **The judge is measured too.** The judge is a model from a different family than the one that
+  wrote the answers. On the reference machine the two do not fit in the graphics card's memory
+  together, so E6 runs in two passes: write all answers, swap the model, judge all answers. E6
+  reports how often the judge agrees with a person on a sample. If agreement is low, the judge
+  score is not published. A pass or a failure decided by a loose text pattern is read by hand.
+- **The hand check is blind for a sample.** For part of the question set the checker answers from
+  the corpus before seeing the generated answer, because a label confirmed after seeing the
+  proposal is a review, not a label. The sample is 30 questions.
+- **The hand work, counted.** About 19 hours of a person's time across releases 0.1 to 0.3, as an
+  estimate. Decision D14 says who does it:
+
+  | Work | Size | Release |
+  | --- | --- | --- |
+  | Read a sample of themes for E4 | 10 themes, 20 segments each | 0.1 |
+  | Write the robustness set | 40 comments | 0.1 |
+  | Accept or reject generated questions | At least 130 kept, so more are read | 0.2 |
+  | Answer a blind sample first | 30 questions | 0.2 |
+  | Write the questions that need several comments | 20 | 0.2 |
+  | Score answers by hand for judge agreement | 50 answers | 0.2 |
+  | Write the agent's investigation tasks, with what a good result cites | 20 | 0.3 |
+- **Publication rules.** At least six cases and three repeats, no dropped runs, a 95% bootstrap
+  interval, reproduction pins, and every number labelled measured, inferred or verified. Wording:
+  write "did not establish a difference", never "no difference"; every figure on the page exists in
+  the published data; install paths are scrubbed from records.
+
+### The evaluation package
+
+`packages/evaluation`, a Python library with a command-line runner. It knows nothing about
+feedback: an experiment is a design file, prediction files and reference labels.
+
+| Layer | What it does |
+| --- | --- |
+| Checks that need no model | Classification and grouping scores (scikit-learn's functions), retrieval metrics from ids, citation validity, quote exactness, refusal precision and recall |
+| Judged metrics | Faithfulness is scored per claim: the judge sees one claim and the quotes it cites, and says supported, not supported or cannot tell. Answer correctness compares the answer's claims with the reference answer's. Only claims that passed the checks are judged, and every judge call is cached by content hash |
+| The judge, measured | Agreement with a hand-scored sample is reported beside every judged figure; under a stated agreement the judged figure is not published |
+| Results pages | Built from the results JSON under the publication rules above: nothing on a page that is not in the data, intervals from the paired bootstrap, paths scrubbed |
+| Baseline column | Ragas' two judged metrics on the same answers with the same judge, through an adapter installed as an optional extra |
+
+Question sets come from a separate data-generation tool (below). The package scores and the tool
+generates; neither depends on the other.
+
+### Data generation
+
+The evaluation needs three kinds of generated data, and only one of them needs a model:
+
+| Data | How | Model needed |
+| --- | --- | --- |
+| Planted personal data for E1 | Templates filled from fixed lists of invented names, emails, phones, IP addresses, card and IBAN test numbers, with the spans known by construction. Lives in `eval/`. | No |
+| Robustness comments (mixed sentiment, sarcasm) | A hand-written set of 40, reported in E2 in a table of its own | No |
+| Questions about a corpus, with the correct comment ids, and questions with no answer | Generated by the local model with schema-constrained output, then filtered and hand-checked | Yes |
+
+The question set comes from a separate data-generation tool, with this product as its first
+consumer (decision D10). What the tool provides: a question-and-answer recipe, a model call with a
+JSON Schema, a content-hash cache so a re-run costs no model calls, an output folder with accepted
+items, rejects with reasons and a manifest, a grounded filter and a judge from another model
+family. Its rule "generated data is regenerated, never edited by hand" means the hand check is
+accept or reject only; a rejected question is regenerated, not fixed. The alternative considered
+was a small generator inside `eval/` following the same contracts: faster to start, and one more
+copy of a tool that should exist once.
+
+The grounded filter checks one passage per question, so questions that need several comments
+("what do customers say about returns?") are written by hand, about twenty of them. They are the
+hard class and the one a theme-level product is asked most.
+
+A local model costs nothing per token, so generating more items than are kept is cheap.
+
+## 12. Models
+
+Model and dataset files are fetched once from their public hosts (Hugging Face for the models
+below) and checked against pinned hashes. None of this is a runtime dependency: the system then
+runs without network access.
+
+| Use | Model | Status |
+| --- | --- | --- |
+| Masking of names | int8 `bert-base-NER`, cased and uncased | In the bridge today |
+| Embeddings | `all-MiniLM-L6-v2`, 384 dimensions | In the bridge today; English-centred |
+| Reranking | `ms-marco-TinyBERT-L2-v2`, with a BGE option | In the bridge today |
+| Sentiment | A small int8 ONNX classifier under the bridge's 128 MiB per-file cap | Chosen by measurement before release 0.1: two or three candidates on E2 under the bridge's budget for speed and memory, licence allowing commercial use |
+| Text generation | Whatever the model server runs | On the reference machine a GGUF model served by llama.cpp, chosen by measurement before release 0.1. Calls send thinking off, four at a time, and are cached by content hash, because a fixed seed alone does not make runs repeat |
+| Judge for E6 | A model from a different family than the writer | Local, loaded in a second pass |
+
+Publishing the checked question set or a model card is an option for later and is a maintainer's
+decision (decision D8).
+
+## 13. Security and privacy
+
+- A comment is masked before it is stored; the uploaded file stays on a private volume only while
+  its import runs (deleted when the import ends, after 24 hours at the latest on failure), and an
+  encrypted copy of original text is an opt-in workspace setting, off by default (decision D6).
+  The claim on every page and in the README is the bridge's:
+  assistive, not anonymisation and not a compliance control. By the bridge's own measurements it
+  hides about half of named entities on hard social-media text and nearly all card numbers, IBANs,
+  emails and IP addresses.
+- Workspace isolation is enforced in the app and in the database (section 7). Background jobs
+  carry their workspace explicitly and read nothing without it. An isolation sweep test calls
+  every endpoint with another workspace's ids and tokens and expects a refusal.
+- The API has rate limits, so one token or one user cannot exhaust the server.
+- Roles: a viewer reads; an editor also imports, edits themes, asks and approves drafts; an owner
+  also manages members, tokens, settings, deletion and erase. An API token is bound to a
+  workspace, carries a role no higher than its maker's, and lists what it may do (`read`,
+  `import`, `ask`, `mcp`).
+- Logs and metrics never contain comment text, questions or answers, following the bridge's fixed
+  logging schema.
+- Deleting a source removes its comments, segments, vectors, labels and import rows. A stored
+  answer or draft keeps its text, but each citation to a deleted comment loses its quote and reads
+  "source deleted"; one left with no citation is marked as having lost its evidence. A paused
+  agent run that read the source is cancelled, and its checkpoints are deleted. Source deletion
+  ships with import; each later feature that adds a citing table extends its test.
+- Retention is a workspace setting, off by default: comments older than a set number of months
+  are deleted the same way.
+- A workspace can be exported (its masked comments, themes, answers and drafts as files) and
+  erased. Erase removes every row of the workspace, its audit rows, its checkpoints and its dedup
+  key, and leaves one line in a system log: which workspace, when, by whom.
+- The audit log is append-only. Deleting a source keeps the audit rows that say so.
+- The bridge and analyst containers run read-only, as a non-root user, with all capabilities
+  dropped and memory and process limits, as the bridge's README shows.
+- Dependencies are locked with hashes on the Python side and with `composer.lock` on the PHP side.
+  The repository carries SECURITY.md, a threat model, dependency audit in CI and code scanning,
+  following the bridge's workflows.
+- Every change gets a security read before it merges. Changes that touch authentication,
+  isolation, uploads or the agent's tools get a full security review.
+
+## 14. Operation and sizing
+
+One Compose file starts the web front end, the app, a queue worker, the scheduler, the database,
+the bridge worker and the analyst. The production stack has automatic HTTPS, published images, a
+scheduler health check, a database backup service and a restore drill in CI. A `llm` profile adds
+a CPU model server with a small pinned model for people with nothing else; a real deployment
+points `LLM_BASE_URL` at its own server. A model server that runs on the host, outside Docker,
+has to be reachable from the containers; that path is checked before release 0.1.
+
+Estimates from the bridge's published measurements (one CPU core of a Ryzen 9 9950X, one ONNX
+child). They are estimates until E8 measures the product itself:
+
+| Stage | Measured in the bridge | Estimate for 10,000 comments |
+| --- | --- | --- |
+| Embed | 32 short texts in 0.16 s | About 35,000 texts (comments plus segments) in about 1,100 jobs: 3 minutes of compute, about 15 minutes at the default admission rate |
+| Mask | 2,000 characters with all three labels: 0.68 s alone, 0.79 s median under load. One text per job; about 1.28 jobs a second admitted by default, about 3.5 with admission relaxed on a mixed load | Between 50 minutes and 2.2 hours per worker. Batched masking and a second worker remove the limit. Short comments are unmeasured and should be faster |
+| Sentiment | Not built | Expected near the embed figure, same batch size |
+| Memory | One ONNX child peaks near 1.3 GiB; the container limit is 1536 MiB | A fourth model raises this; it is measured when the sentiment model is chosen |
+| Text generation | Not a bridge task | A handful of calls per theme run and one per question; E8 reports it on stated hardware |
+| Deep mode (language model per comment; E3's comparison column, not a feature) | Not a bridge task | Needs a GPU; E3 reports its cost per 1,000 comments |
+
+Also by 1.0: a `/metrics` endpoint on the app and the analyst, OpenTelemetry traces of each Ask
+and each agent run (attribute names pinned to one version of the generative-AI conventions, with
+no comment text in them), alert rules and a dashboard modelled on the bridge's `deploy/` folder,
+nightly database dump with a restore drill, an operations guide, and images published with build
+provenance as the bridge's release workflow does.
+
+### Deployment with OpenTofu
+
+A company's operations team should be able to stand the product up from code. `deploy/tofu/` holds
+an OpenTofu module that runs the same Compose file, with two targets. The Compose file stays the
+one definition of the stack: the module places it and starts it, and does not describe the services
+a second time as resources.
+
+| Target | What it creates | How it is tested |
+| --- | --- | --- |
+| `docker-host` | The stack on any machine with Docker that is reachable over SSH: the release's Compose file with images pinned by digest, a generated environment file, the model fetch, the first migration and a health check | For real, against a local Docker engine in CI |
+| `cloud-vm` | A server, a firewall, a DNS record and a first-boot script that starts the stack | With `tofu test` and mock providers only. Applying it costs money, so that is the operator's step (decision D12 picks the provider) |
+
+OpenTofu is the right tool here for three of its own features: state can be encrypted on the
+client, which matters because the database password and service tokens end up in state; write-only
+and ephemeral values keep some secrets out of state altogether; and tests can run against mock
+providers, so the paid target is checked without spending anything. The module is versioned with
+the product and can be published to an OCI registry beside the images.
