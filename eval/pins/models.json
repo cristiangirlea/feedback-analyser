@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "models": [
+    {
+      "id": "twitter-roberta-base-sentiment-latest",
+      "name": "cardiffnlp/twitter-roberta-base-sentiment-latest (int8 ONNX)",
+      "use": [
+        "classify"
+      ],
+      "homepage": "https://huggingface.co/cardiffnlp/twitter-roberta-base-sentiment-latest",
+      "model_id": "cardiffnlp/twitter-roberta-base-sentiment-latest",
+      "revision": "3216a57f2a0d9c45a2e6c20157c20c49fb4bf9c7",
+      "conversion_repository": "Xenova/twitter-roberta-base-sentiment-latest",
+      "conversion_revision": "f3ec4d0925f90c3ca7ee7814f52d6ee7cf180445",
+      "licence": "CC-BY-4.0",
+      "licence_source": "https://huggingface.co/cardiffnlp/twitter-roberta-base-sentiment-latest",
+      "licence_note": "The licence is the original model card's. The conversion's own card states no licence, and the training data (the TweetEval sentiment subset) is CC BY 3.0 plus the platform's terms.",
+      "status": "open",
+      "files": [
+        {
+          "path": "twitter-roberta-base-sentiment-latest/model_quantized.onnx",
+          "url": "https://huggingface.co/Xenova/twitter-roberta-base-sentiment-latest/resolve/f3ec4d0925f90c3ca7ee7814f52d6ee7cf180445/onnx/model_quantized.onnx",
+          "bytes": 125905426,
+          "sha256": "046f7e4cc46b399558fa9b2de966f6b0d42c69e4b01f582bfb4099b01a0bb5d7"
+        }
+      ]
+    }
+  ]
+}

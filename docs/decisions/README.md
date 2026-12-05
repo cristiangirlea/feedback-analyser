@@ -24,8 +24,8 @@ This folder holds short notes recording the product decisions made for the feedb
 
 ## Technical decisions
 
-These notes record the findings of a spike that checked four joins the design depends on, on
-2026-12-05.
+T1 to T5 record the findings of a spike that checked four joins the design depends on, on
+2026-12-05. T6 records a measurement of its own.
 
 | Id | Decision | Status |
 | --- | --- | --- |
@@ -34,3 +34,4 @@ These notes record the findings of a spike that checked four joins the design de
 | T3 | [The standard grouping engine on our own vectors](T3-standard-grouping-engine-on-our-vectors.md) | Decided by measurement, 2026-12-05 |
 | T4 | [Agent checkpoints in PostgreSQL](T4-agent-checkpoints-in-postgresql.md) | Decided by measurement, 2026-12-05 |
 | T5 | [The generation model](T5-generation-model.md) | Open, 2026-12-05 |
+| T6 | [The sentiment model](T6-sentiment-model.md) | Decided by measurement, 2026-12-05 |
