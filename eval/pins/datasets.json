@@ -1,0 +1,178 @@
+{
+  "version": 1,
+  "datasets": [
+    {
+      "id": "uci-sentiment-sentences",
+      "name": "UCI Sentiment Labelled Sentences",
+      "use": [
+        "E2-sentence"
+      ],
+      "homepage": "https://archive.ics.uci.edu/dataset/331/sentiment+labelled+sentences",
+      "licence": "CC-BY-4.0",
+      "licence_source": "https://archive.ics.uci.edu/dataset/331/sentiment+labelled+sentences",
+      "licence_note": "The UCI Machine Learning Repository page for the dataset states Creative Commons Attribution 4.0 International (CC BY 4.0).",
+      "status": "open",
+      "files": [
+        {
+          "path": "uci-sentiment-sentences/sentiment_labelled_sentences.zip",
+          "url": "https://archive.ics.uci.edu/static/public/331/sentiment+labelled+sentences.zip",
+          "bytes": 84188,
+          "sha256": "afc26626d710899948693e1a61405dce197f57ffa719fa1130d346b4cc095343"
+        }
+      ]
+    },
+    {
+      "id": "amazon-polarity",
+      "name": "amazon_polarity (test split)",
+      "use": [
+        "E2-review"
+      ],
+      "homepage": "https://huggingface.co/datasets/fancyzhx/amazon_polarity",
+      "licence": "Apache-2.0",
+      "licence_source": "https://huggingface.co/datasets/fancyzhx/amazon_polarity",
+      "licence_note": "The Apache-2.0 statement is the dataset author's, on their own Hugging Face card; the review text was written by the retailer's customers, no statement from the retailer was found, and the rights in the review text are not verified.",
+      "status": "open",
+      "files": [
+        {
+          "path": "amazon-polarity/test-00000-of-00001.parquet",
+          "url": "https://huggingface.co/datasets/fancyzhx/amazon_polarity/resolve/9d9c45c18f8c3cf1b23a3c27917b60cbf28f3289/amazon_polarity/test-00000-of-00001.parquet",
+          "bytes": 117422360,
+          "sha256": "65613cc6ec1ab30e19c4dcb8d8fa5612159d77bfa493704b4a9a9c167424992e"
+        }
+      ]
+    },
+    {
+      "id": "mams-atsa",
+      "name": "MAMS (ATSA)",
+      "use": [
+        "E3"
+      ],
+      "homepage": "https://github.com/siat-nlp/MAMS-for-ABSA",
+      "licence": "Apache-2.0",
+      "licence_source": "https://github.com/siat-nlp/MAMS-for-ABSA/blob/cddcdb0f423b3fdb2c76b70744737abed3a00d17/LICENSE",
+      "licence_note": "The authors' repository carries an Apache-2.0 LICENSE file and says it holds the data and code; there is no separate grant for the data, and the origin of the sentences is not verified.",
+      "status": "pinned",
+      "files": [
+        {
+          "path": "mams-atsa/train.xml",
+          "url": "https://raw.githubusercontent.com/siat-nlp/MAMS-for-ABSA/cddcdb0f423b3fdb2c76b70744737abed3a00d17/data/MAMS-ATSA/raw/train.xml",
+          "bytes": 1641623,
+          "sha256": "26ba39142b28169ebc80408294f4e27493bd1e127c6aa2e85ab4bc750bf8017a"
+        },
+        {
+          "path": "mams-atsa/val.xml",
+          "url": "https://raw.githubusercontent.com/siat-nlp/MAMS-for-ABSA/cddcdb0f423b3fdb2c76b70744737abed3a00d17/data/MAMS-ATSA/raw/val.xml",
+          "bytes": 195718,
+          "sha256": "5b7d225e2f9482a3814f15aed04ff8323105171a47d22d9899d871c4e0ba86ca"
+        },
+        {
+          "path": "mams-atsa/test.xml",
+          "url": "https://raw.githubusercontent.com/siat-nlp/MAMS-for-ABSA/cddcdb0f423b3fdb2c76b70744737abed3a00d17/data/MAMS-ATSA/raw/test.xml",
+          "bytes": 196660,
+          "sha256": "f1a5f53b785335e9c57a1f82b1415026f821040b9e9662a2e467d47a54f20aa9"
+        }
+      ]
+    },
+    {
+      "id": "banking77",
+      "name": "Banking77",
+      "use": [
+        "E4"
+      ],
+      "homepage": "https://github.com/PolyAI-LDN/task-specific-datasets",
+      "licence": "CC-BY-4.0",
+      "licence_source": "https://github.com/PolyAI-LDN/task-specific-datasets/blob/57ec275d8078af65b7731c2a98be812d844a6d6b/LICENSE",
+      "licence_note": "The authors' repository carries a CC BY 4.0 LICENSE file, and its README says the datasets are licensed under that file.",
+      "status": "pinned",
+      "files": [
+        {
+          "path": "banking77/train.csv",
+          "url": "https://raw.githubusercontent.com/PolyAI-LDN/task-specific-datasets/57ec275d8078af65b7731c2a98be812d844a6d6b/banking_data/train.csv",
+          "bytes": 839073,
+          "sha256": "b06e26ac675513959a63135f11b94ea7786ed02da65db93a5650d8838cbc664b"
+        },
+        {
+          "path": "banking77/test.csv",
+          "url": "https://raw.githubusercontent.com/PolyAI-LDN/task-specific-datasets/57ec275d8078af65b7731c2a98be812d844a6d6b/banking_data/test.csv",
+          "bytes": 239961,
+          "sha256": "d12d6e3bc4c3103966ae786dc435913c0c563dfa328f5a3646d0e62cfeeb474d"
+        },
+        {
+          "path": "banking77/categories.json",
+          "url": "https://raw.githubusercontent.com/PolyAI-LDN/task-specific-datasets/57ec275d8078af65b7731c2a98be812d844a6d6b/banking_data/categories.json",
+          "bytes": 2036,
+          "sha256": "53261da888122daf2d120d925458631d9619e15d82e56052e7a42e535ce32b63"
+        }
+      ]
+    },
+    {
+      "id": "scifact",
+      "name": "SciFact",
+      "use": [
+        "E5"
+      ],
+      "homepage": "https://github.com/allenai/scifact",
+      "licence": [
+        "CC-BY-4.0",
+        "ODC-By-1.0"
+      ],
+      "licence_source": "https://github.com/allenai/scifact/blob/68b98a56d93e0f9da0d2aab4e6c3294699a0f72e/LICENSE.md",
+      "licence_note": "The authors' LICENSE.md releases the claims under CC BY 4.0 and the abstracts under ODC-By 1.0.",
+      "status": "pinned",
+      "files": [
+        {
+          "path": "scifact/data.tar.gz",
+          "url": "https://scifact.s3-us-west-2.amazonaws.com/release/latest/data.tar.gz",
+          "bytes": 3115079,
+          "sha256": "11c621288d41ac144d29b13b0f8503b3820b7d6e8b1f6ff24dff335c196d76be"
+        }
+      ]
+    },
+    {
+      "id": "ragtruth",
+      "name": "RAGTruth",
+      "use": [
+        "E6"
+      ],
+      "homepage": "https://github.com/ParticleMedia/RAGTruth",
+      "licence": "MIT",
+      "licence_source": "https://github.com/ParticleMedia/RAGTruth/blob/c103204b9ce28d6bbad859304bf30de72b8ed8fe/LICENSE",
+      "licence_note": "The authors' repository carries an MIT LICENSE file, copyright 2023 Particle Media.",
+      "status": "pinned",
+      "files": [
+        {
+          "path": "ragtruth/response.jsonl",
+          "url": "https://raw.githubusercontent.com/ParticleMedia/RAGTruth/c103204b9ce28d6bbad859304bf30de72b8ed8fe/dataset/response.jsonl",
+          "bytes": 21458735,
+          "sha256": "e4c2e4ac24fff676d8984cc61c35d791612fadc58015335d97dd632375e18073"
+        },
+        {
+          "path": "ragtruth/source_info.jsonl",
+          "url": "https://raw.githubusercontent.com/ParticleMedia/RAGTruth/c103204b9ce28d6bbad859304bf30de72b8ed8fe/dataset/source_info.jsonl",
+          "bytes": 15117971,
+          "sha256": "0dffc26ea9f3c1c3d7c7e8336b56ef1646e3cec876edffcca3c9c624d12d578b"
+        }
+      ]
+    },
+    {
+      "id": "bitext-customer-support",
+      "name": "Bitext customer support",
+      "use": [
+        "demo"
+      ],
+      "homepage": "https://huggingface.co/datasets/bitext/Bitext-customer-support-llm-chatbot-training-dataset",
+      "licence": "CDLA-Sharing-1.0",
+      "licence_source": "https://huggingface.co/datasets/bitext/Bitext-customer-support-llm-chatbot-training-dataset",
+      "licence_note": "The publisher's own Hugging Face card declares cdla-sharing-1.0 in its metadata; the card body has no licence text.",
+      "status": "pinned",
+      "files": [
+        {
+          "path": "bitext-customer-support/Bitext_Sample_Customer_Support_Training_Dataset_27K_responses-v11.csv",
+          "url": "https://huggingface.co/datasets/bitext/Bitext-customer-support-llm-chatbot-training-dataset/resolve/430d1a89bd93bd1fa23c16f29dd53e73f0087443/Bitext_Sample_Customer_Support_Training_Dataset_27K_responses-v11.csv",
+          "bytes": 19202474,
+          "sha256": "6f81102b0100b97b8468eb04368033a23206bf1fde9d53500d5806ec1001a434"
+        }
+      ]
+    }
+  ]
+}
