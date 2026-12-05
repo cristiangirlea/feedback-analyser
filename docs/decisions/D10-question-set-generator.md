@@ -9,4 +9,4 @@ The question-set generator is built in a separate data-generation repository, ke
 
 ## Why
 
-The generator belongs beside the recipe and the held-out set it produces, and this project becomes its first real user.
+The generator belongs beside its recipes, and this project becomes its first real user.
