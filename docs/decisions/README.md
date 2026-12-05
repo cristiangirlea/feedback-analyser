@@ -21,3 +21,16 @@ This folder holds short notes recording the product decisions made for the feedb
 | D15 | [When no public set fits an experiment](D15-no-public-set.md) | Proposal taken as written on approval, 2026-12-05 |
 | D16 | [When the packages become repositories of their own](D16-publishing-the-packages.md) | Proposal taken as written on approval, 2026-12-05 |
 | D17 | [Naming the standard part on a results page](D17-naming-in-results.md) | Decided, 2026-12-05 |
+
+## Technical decisions
+
+These notes record the findings of a spike that checked four joins the design depends on, on
+2026-12-05.
+
+| Id | Decision | Status |
+| --- | --- | --- |
+| T1 | [Reaching the model server from a container](T1-model-server-from-a-container.md) | Decided by measurement, 2026-12-05 |
+| T2 | [Structured output through the Laravel AI SDK](T2-structured-output-through-the-ai-sdk.md) | Decided by measurement, 2026-12-05 |
+| T3 | [The standard grouping engine on our own vectors](T3-standard-grouping-engine-on-our-vectors.md) | Decided by measurement, 2026-12-05 |
+| T4 | [Agent checkpoints in PostgreSQL](T4-agent-checkpoints-in-postgresql.md) | Decided by measurement, 2026-12-05 |
+| T5 | [The generation model](T5-generation-model.md) | Open, 2026-12-05 |
