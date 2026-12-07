@@ -1,6 +1,7 @@
 <?php
 
 use App\Enums\Role;
+use Illuminate\Support\Facades\Storage;
 
 /**
  * Two workspaces, each with one planted, recognisable value per field a response could carry.
@@ -13,6 +14,9 @@ function plantWorkspace(string $tag): object
     renameWorkspace($owner->workspace, "Workspace {$tag} Holdings");
     $member = actor(Role::Editor, $owner->workspace, ['name' => "Member Of {$tag}", 'email' => "member.{$tag}@example.test"], "member-token-{$tag}");
     $invitation = inviteTo($owner->workspace, "invited.{$tag}@example.test");
+    // A source with one import that has a good row and a bad one, so every import route has something to show.
+    $source = sourceIn($owner->workspace, "Source Of {$tag}");
+    $import = importFile($owner, $source, "comment_{$tag}\nfine\n\"\"\n", ['text' => "comment_{$tag}"]);
 
     return (object) [
         'owner' => $owner,
@@ -22,12 +26,15 @@ function plantWorkspace(string $tag): object
             "Workspace {$tag} Holdings", "Owner Of {$tag}", "owner.{$tag}@example.test", "Member Of {$tag}", "member.{$tag}@example.test",
             "owner-token-{$tag}", "member-token-{$tag}", $owner->prefix, $member->prefix,
             "invited.{$tag}@example.test", $invitation['invitation']->prefix,
+            "Source Of {$tag}", "comment_{$tag}",
         ],
         'ids' => [
             '{workspace}' => $owner->workspace->id,
             '{user}' => $member->user->id,
             '{token}' => $member->tokenId,
             '{invitation}' => $invitation['invitation']->id,
+            '{source}' => $source->id,
+            '{import}' => $import,
         ],
     ];
 }
@@ -46,6 +53,10 @@ function sweepSnapshot(int $workspaceId): array
         'members' => $rows('memberships', ['user_id', 'role']),
         'tokens' => $rows('api_tokens', ['id', 'name', 'revoked_at']),
         'invitations' => $rows('invitations', ['id', 'email', 'accepted_at', 'revoked_at']),
+        'sources' => $rows('sources', ['id', 'name', 'column_mapping']),
+        'imports' => $rows('imports', ['id', 'source_id', 'status', 'rows_read', 'stored_name']),
+        'import rows' => $rows('import_rows', ['id', 'import_id', 'line_number', 'status']),
+        'audit entries' => $rows('audit_log', ['id', 'action', 'subject_id']),
     ];
 }
 
@@ -62,6 +73,9 @@ it('refuses every route to a request without a token and to another workspace', 
     $theirs = $victim->ids;
     $mixed = ['{workspace}' => $intruder->workspace->id] + $theirs;
     $theirSecret = $victim->invitation['plainText'];
+
+    $file = fn () => uploadOf("comment\nsmuggled\n");
+    $mapping = ['column_mapping' => ['text' => 'comment_Zeta']];
 
     // Per route: attempts as [ids for the address, body, statuses allowed].
     // A route with no id acts in the caller's own workspace, so it succeeds; the data check still applies.
@@ -83,6 +97,17 @@ it('refuses every route to a request without a token and to another workspace', 
         'GET api/v1/workspaces/{workspace}/tokens' => [[$theirs, [], [404]]],
         'POST api/v1/workspaces/{workspace}/tokens' => [[$theirs, ['name' => 'planted'], [404]]],
         'DELETE api/v1/workspaces/{workspace}/tokens/{token}' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'GET api/v1/workspaces/{workspace}/sources' => [[$theirs, [], [404]]],
+        'POST api/v1/workspaces/{workspace}/sources' => [[$theirs, ['name' => 'Planted'], [404]]],
+        'GET api/v1/workspaces/{workspace}/sources/{source}' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'PATCH api/v1/workspaces/{workspace}/sources/{source}' => [[$theirs, ['name' => 'Taken Over'], [404]], [$mixed, ['name' => 'Taken Over'], [404]]],
+        'DELETE api/v1/workspaces/{workspace}/sources/{source}' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'GET api/v1/workspaces/{workspace}/sources/{source}/imports' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'POST api/v1/workspaces/{workspace}/sources/{source}/imports' => [[$theirs, ['file' => $file()], [404]], [$mixed, ['file' => $file()], [404]]],
+        'GET api/v1/workspaces/{workspace}/imports/{import}' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'GET api/v1/workspaces/{workspace}/imports/{import}/preview' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'POST api/v1/workspaces/{workspace}/imports/{import}/start' => [[$theirs, $mapping, [404]], [$mixed, $mapping, [404]]],
+        'GET api/v1/workspaces/{workspace}/imports/{import}/rows' => [[$theirs, [], [404]], [$mixed, [], [404]]],
     ];
 
     // The public routes are swept too: reachable without a token, and still showing nothing.
@@ -136,7 +161,9 @@ it('refuses every route to a request without a token and to another workspace', 
     }
 
     expect($calls)->toBeGreaterThanOrEqual(2 * count($attempts) + count($public))
-        ->and(sweepSnapshot($victim->owner->workspace->id))->toBe($before);
+        ->and(sweepSnapshot($victim->owner->workspace->id))->toBe($before)
+        // Nothing the intruder sent was kept on the disk either: the victim's one upload is all there is.
+        ->and(Storage::disk('uploads')->allFiles())->toHaveCount(1);
 });
 
 /**
@@ -158,6 +185,13 @@ it('returns only the caller\'s workspace from every list and show route', functi
         'GET api/v1/workspaces/{workspace}/members' => ['Owner Of Alpha', 'owner.Alpha@example.test', 'Member Of Alpha', 'member.Alpha@example.test'],
         'GET api/v1/workspaces/{workspace}/invitations' => ['invited.Alpha@example.test'],
         'GET api/v1/workspaces/{workspace}/tokens' => ['owner-token-Alpha', 'member-token-Alpha', $a->owner->prefix, $a->member->prefix],
+        'GET api/v1/workspaces/{workspace}/sources' => ['Source Of Alpha'],
+        'GET api/v1/workspaces/{workspace}/sources/{source}' => ['Source Of Alpha', 'comment_Alpha'],
+        // An import carries no name of its own; its figures show that the list was read.
+        'GET api/v1/workspaces/{workspace}/sources/{source}/imports' => ['"rows":{"read":2,"new":1,"duplicate":0,"rejected":1}'],
+        'GET api/v1/workspaces/{workspace}/imports/{import}' => ['"rows":{"read":2,"new":1,"duplicate":0,"rejected":1}'],
+        'GET api/v1/workspaces/{workspace}/imports/{import}/preview' => ['comment_Alpha'],
+        'GET api/v1/workspaces/{workspace}/imports/{import}/rows' => ['missing_text'],
     ];
 
     expect(array_keys($shows))->toEqualCanonicalizing($reads);

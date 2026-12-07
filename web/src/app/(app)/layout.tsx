@@ -56,6 +56,9 @@ export default async function AppLayout({ children }: { children: React.ReactNod
               Workspace <span data-testid="workspace-name" className="font-medium">{workspace.name}</span>, role{' '}
               <span data-testid="workspace-role" className="font-medium">{workspace.role}</span>
             </p>
+            <Link href="/sources" prefetch={false} className="underline focus-visible:outline focus-visible:outline-2">
+              Sources
+            </Link>
             <Link href="/workspaces" prefetch={false} className="underline focus-visible:outline focus-visible:outline-2">
               Switch workspace
             </Link>

@@ -5,6 +5,7 @@ use App\Models\User;
 use Database\Factories\UserFactory;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 
 /**
  * Every protected write of one workspace, by name, for an owner, a member to act on, a token
@@ -12,7 +13,7 @@ use Illuminate\Support\Facades\DB;
  *
  * @return array<string, array{string, string, array<string, mixed>}>
  */
-function protectedWrites(object $owner, object $target, int $invitationId, string $secretForOwner): array
+function protectedWrites(object $owner, object $target, int $invitationId, string $secretForOwner, int $sourceId, int $importId): array
 {
     $base = "api/v1/workspaces/{$owner->workspace->id}";
 
@@ -27,6 +28,11 @@ function protectedWrites(object $owner, object $target, int $invitationId, strin
         'revoke an invitation' => ['DELETE', "{$base}/invitations/{$invitationId}", []],
         'create a token' => ['POST', "{$base}/tokens", ['name' => 'replacement']],
         'revoke a token' => ['DELETE', "{$base}/tokens/{$target->tokenId}", []],
+        'create a source' => ['POST', "{$base}/sources", ['name' => 'Survey']],
+        'rename a source' => ['PATCH', "{$base}/sources/{$sourceId}", ['name' => 'Renamed source']],
+        'delete a source' => ['DELETE', "{$base}/sources/{$sourceId}", []],
+        'upload a file' => ['POST', "{$base}/sources/{$sourceId}/imports", ['file' => uploadOf("comment\nA new file\n")]],
+        'start an import' => ['POST', "{$base}/imports/{$importId}/start", ['column_mapping' => ['text' => 'comment']]],
     ];
 }
 
@@ -38,7 +44,10 @@ function writeFixture(): array
     $elsewhere = actor();
     $forOwner = inviteTo($elsewhere->workspace, 'owner@example.test');
 
-    return [$owner, protectedWrites($owner, $target, $pending['invitation']->id, $forOwner['plainText'])];
+    $source = sourceIn($owner->workspace);
+    $import = upload($owner, $source, "comment\nAlready here\n")->assertCreated()->json('data.id');
+
+    return [$owner, protectedWrites($owner, $target, $pending['invitation']->id, $forOwner['plainText'], $source->id, $import)];
 }
 
 /**
@@ -55,6 +64,11 @@ function rowCounts(): array
         'invitations' => everywhere('invitations')->count(),
         'names' => everywhere('workspaces')->where('name', 'Renamed')->count(),
         'editors' => everywhere('memberships')->where('role', 'editor')->count(),
+        'sources' => everywhere('sources')->pluck('name', 'id')->all(),
+        'imports' => everywhere('imports')->pluck('status', 'id')->all(),
+        'import rows' => everywhere('import_rows')->count(),
+        'audit entries' => everywhere('audit_log')->count(),
+        'uploads' => count(Storage::disk('uploads')->allFiles()),
     ];
 }
 
@@ -81,6 +95,7 @@ it('writes nothing when the bearer token was revoked after the request was authe
 })->with([
     'sign out', 'create a workspace', 'accept an invitation', 'rename', 'invite', 'change a role',
     'remove a member', 'revoke an invitation', 'create a token', 'revoke a token',
+    'create a source', 'rename a source', 'delete a source', 'upload a file', 'start an import',
 ])->with(['revoked', 'expired']);
 
 it('has a case above for every route that writes with a token', function () {
@@ -98,6 +113,8 @@ it('has a case above for every route that writes with a token', function () {
 
 it('takes its locks in one order: memberships in a single query by id, then tokens, then invitations', function (string $write) {
     [$owner, $writes] = writeFixture();
+    // The locks of the request are the ones under test: a job it queues runs in a worker, not here.
+    config(['queue.default' => 'database']);
     [$method, $uri, $body] = $writes[$write];
 
     $locks = [];
@@ -125,6 +142,7 @@ it('takes its locks in one order: memberships in a single query by id, then toke
 })->with([
     'sign out', 'create a workspace', 'accept an invitation', 'rename', 'invite', 'change a role',
     'remove a member', 'revoke an invitation', 'create a token', 'revoke a token',
+    'create a source', 'rename a source', 'delete a source', 'upload a file', 'start an import',
 ]);
 
 it('keeps the same lock order when signing in, which only issues a token', function () {

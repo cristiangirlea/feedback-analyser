@@ -42,6 +42,8 @@ export async function proxy(request: NextRequest) {
   return secure(NextResponse.next({ request: { headers: requestHeaders } }), policy);
 }
 
+// Every request but an upload: the proxy would hold a request's body to read it, and a file is
+// handed to the API as a stream. The production entry sets the fixed headers on that answer too.
 export const config = {
-  matcher: '/:path*',
+  matcher: '/((?!actions/upload/).*)',
 };

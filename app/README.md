@@ -3,8 +3,9 @@
 The Laravel API of the feedback analyser. What exists: accounts, workspaces with memberships, a
 role per person per workspace, invitations, API tokens bound to one workspace, rate limits, the
 tables of the design's data model, row-level security in the database as the second layer of
-workspace isolation, and a queue worker that runs every job in its own workspace. The pipeline's
-jobs, the endpoints for the new tables, the tool layer and the MCP server come later.
+workspace isolation, a queue worker that runs every job in its own workspace, and the first stage
+of the pipeline: sources, uploads of CSV and JSON files, and the import job (see "Imports"). The
+other stages, their endpoints, the tool layer and the MCP server come later.
 
 Laravel 13 on PHP 8.4, PostgreSQL with the pgvector extension (also in tests; the check runs
 PostgreSQL 16). JSON only; there are no pages.
@@ -41,6 +42,17 @@ Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <
 | `GET /workspaces/{workspace}/tokens` | viewer | Own tokens; an owner sees all |
 | `POST /workspaces/{workspace}/tokens` | owner | Creates a token; the only answer that shows it |
 | `DELETE /workspaces/{workspace}/tokens/{token}` | viewer | Revokes an own token, sign-in tokens included; an owner may revoke any |
+| `GET /workspaces/{workspace}/sources` | viewer | Lists the sources |
+| `POST /workspaces/{workspace}/sources` | editor | Creates a source: `name`, and optionally `column_mapping` |
+| `GET /workspaces/{workspace}/sources/{source}` | viewer | Shows a source with its saved mapping |
+| `PATCH /workspaces/{workspace}/sources/{source}` | editor | A new `name`, a new `column_mapping`, or both |
+| `DELETE /workspaces/{workspace}/sources/{source}` | owner | Deletes the source with its imports, their rows, its comments and the uploads still kept |
+| `GET /workspaces/{workspace}/sources/{source}/imports` | viewer | Lists the imports of a source |
+| `POST /workspaces/{workspace}/sources/{source}/imports` | editor | Takes one file as multipart field `file`, and `has_header` (`0` when the first row of a CSV file is not column names). 201 with the import; 200 with the earlier import when this source had the same file before; 422 with a `reason` code for a file that cannot be read |
+| `GET /workspaces/{workspace}/imports/{import}` | viewer | The report: when the file was uploaded, its format and size, status, a failure code if it failed, and the counts read, new, duplicate and rejected |
+| `GET /workspaces/{workspace}/imports/{import}/preview` | editor | The columns, and for the first records the kind of each cell and a rough length of a text cell. Never a value, and never an exact length |
+| `POST /workspaces/{workspace}/imports/{import}/start` | editor | Starts the import with `column_mapping`, or with the one saved on the source; 202. The mapping is saved on the source |
+| `GET /workspaces/{workspace}/imports/{import}/rows` | viewer | The rows behind a count as line, status and reason code: `show` is `rejected` (the default), `read`, `new` or `duplicate`, and `reason` narrows it. `meta.total` comes from the same filter and the same statement as the list |
 
 - A workspace always keeps one owner: removing or demoting the last one answers 409.
 - Lists are paged: `per_page` (default 50, at most 200) and `cursor`; the answer carries
@@ -314,8 +326,8 @@ policy. Timestamps without a time zone hold UTC.
 | --- | --- | --- |
 | `users`, `workspaces`, `memberships`, `api_tokens`, `invitations` | As before | The last four now have the policy |
 | `sources` | Name, column mapping (JSON) | |
-| `imports` | Source, file hash, rows read, new, duplicate and rejected, status, report (JSON) | Removed with its source |
-| `import_rows` | Import, line number, dedup key, status (pending, stored, duplicate, quarantined), reason | No content, by constraint and not only by length: the dedup key is 64 hex characters, and the reason is one of `malformed_row`, `invalid_encoding`, `missing_text`, `text_too_long`, `invalid_date`, `invalid_rating` |
+| `imports` | Source, file hash, rows read, new, duplicate and rejected, status, report (JSON), its random name on the upload disk (null once the upload is deleted), format, size, whether its first row holds column names, the mapping it started with, when it was started, where the next run goes on, when it ended | Removed with its source. The file hash is a keyed fingerprint (see "Imports"). One import per source and fingerprint, unless the earlier one failed. The name a client gave the file has no column |
+| `import_rows` | Import, line number, dedup key, status (pending, stored, duplicate, quarantined), reason | No content, by constraint and not only by length: the dedup key is 64 hex characters, and the reason is one of `malformed_row`, `invalid_encoding`, `missing_text`, `text_too_long`, `invalid_date`, `invalid_rating`, `line_too_long`, `duplicate_column` |
 | `comments` | Source, masked text, external id, dedup key, date at source, rating, language, labels (JSON), search vector | The dedup key is unique in a workspace. The search vector is a `tsvector` with a GIN index |
 | `mask_spans` | Comment, offsets, label, the rule or the model that found it (one of the two), score | |
 | `segments` | Comment, ordinal, offsets, masked text | |
@@ -338,19 +350,23 @@ down to nothing and up again in a schema of its own, and compares columns, index
 policies, functions, grants and what the schema itself grants. The pgvector extension belongs to the database and is neither
 created nor dropped by a migration.
 
-No model, controller, route or pipeline job exists for the new tables yet.
+Models, routes and a job exist for `sources`, `imports` and `import_rows`, a model for `audit_log`,
+and a minimal one for `comments`. The other tables have none yet.
 
 ### Left out, and why
 
 Each of these is decided by the work that first uses it.
 
-- **Workspace settings and secrets**: the dedup key of a workspace, the trend rule's factor and
-  minimum, retention, the opt-in encrypted copy of original text and its column (decision D6).
-- **Value lists** of `imports.status`, `analysis_runs.kind` and `status`, `agent_runs.status`,
+- **Workspace settings and secrets**: the trend rule's factor and minimum, retention, the opt-in
+  encrypted copy of original text and its column (decision D6). The dedup key of a workspace is
+  derived from one installation setting for now (see "Imports"); a stored key per workspace, which
+  erasing the workspace destroys, comes with workspace settings.
+- **Value lists** of `analysis_runs.kind` and `status`, `agent_runs.status`,
   `drafts.type` and `status`, and `questions.retrieval_mode`: the design names the columns, not
   all their values. They are bounded strings without a check constraint for now.
-- **The shape inside the JSON columns** (`column_mapping`, `report`, `labels`, `settings`,
-  `model_versions`, `figures`, `filters`, `scores`, `citations`, `check_results`).
+- **The shape inside the JSON columns** (`labels`, `settings`, `model_versions`, `figures`,
+  `filters`, `scores`, `citations`, `check_results`). `column_mapping` and `report` are described
+  under "Imports".
 - **How the search vector is filled.** The ranking belongs to the retrieval package and has
   versions, so the column is plain and not generated.
 - **A vector index** on `embeddings` and `themes`: its kind and parameters wait for measurement.
@@ -364,8 +380,206 @@ Each of these is decided by the work that first uses it.
 - **The agent framework's checkpoint tables**: the analyst owns them in a schema of its own.
 - **Retrying a failed job from its record**: the record keeps no payload, so the code that owns
   the work dispatches it again.
-- **The shape of `dedup_key`** is set to 64 hex characters, for an HMAC-SHA-256, and the list of
-  `import_rows.reason` codes is a first one; the import work may change either with a migration.
+- **The masking stage.** Reading a row back from its upload is provided (see "Imports"); the
+  stage that calls it is not.
+
+## Imports
+
+A source holds a saved column mapping: which column (a CSV header, or a JSON key path such as
+`review.text`) is the comment `text`, and optionally the `external_id`, the `date`, the `rating`,
+the `language` and up to five `labels` (a list of columns). Every other column is dropped while
+the file is read. A column is refused as the external id or a label when its first values look
+like an email address, a phone number or free text: those two are stored unmasked.
+
+**Column names are structure: they are kept and shown.** A name is stored in the mapping of a
+source and of an import, returned by the preview and listed on the mapping page. So text must not
+become a name by accident:
+
+- An upload says whether the first row of a CSV file holds the column names (`has_header`, yes
+  unless it says no). When it does not, the columns are called `column_1`, `column_2` and so on,
+  the first row is a row like any other, and nothing from the file is stored or shown as a name.
+  **A file whose first row is a comment must be uploaded as "no column names".**
+- A name is at most 64 characters of valid text without control characters. A first row with a
+  longer cell, and a JSON property whose key path is longer, refuse the file with the reason code
+  `column_name_invalid`; the name is not repeated in the answer. A first row whose cells are all
+  short is taken for names: the application cannot tell a short comment from a heading.
+- A mapping sent by a client is held to the same test before it reaches the database, and an
+  error about it names one of the fixed fields (`column_mapping`, `column_mapping.text`, ...
+  `column_mapping.labels`), never a key or a value that was sent.
+
+**The upload.** One CSV file (comma, semicolon, tab or bar) or one JSON file (an array of objects,
+or one object per line).
+
+- What a file is, is read from its first bytes. The name and the content type a client sends are
+  not trusted; an archive or a compressed file is refused and never opened.
+- **The name a client gave the file is not read, stored, logged or shown.** A report tells a
+  file by when it was uploaded, its format and its size.
+- The file is copied as a stream to the disk `uploads` (`UPLOAD_ROOT`, by default
+  `storage/app/uploads`: outside the web root, private, served by no route), under
+  `<workspace id>/<40 random hex characters>`.
+- The import keeps a fingerprint of the file, in the column `file_hash`:
+  `HMAC-SHA-256(workspace key, "file:<source id>:<names or row>:" + SHA-256 of the file)`, with
+  the workspace key of the dedup keys below. The third part says whether the first row was said
+  to hold column names (always `names` for JSON, which has no such row): the same bytes read the
+  other way are another file. The same file in two sources, or two workspaces, gives
+  fingerprints that share nothing.
+- The same file sent to the same source again, with the same word about its first row, is
+  answered with the earlier import and adds nothing, unless that import failed. Sent with the
+  other word, it is a new import. If the earlier one was never started it was a mistake being
+  corrected: it is deleted in the same transaction, with its file, so nothing of the column
+  names its preview showed is kept (`import.replaced` in the audit log). One that was started
+  stays beside the new one.
+- A file is looked at before it is kept: its columns and its first `IMPORT_PREVIEW_ROWS`
+  records. A refusal is a 422 with `errors.file` and a `reason` code: `not_text`, `no_columns`,
+  `too_many_columns`, `column_name_invalid`, `delimiter_unclear`, `invalid_json`.
+- The delimiter of a CSV file is taken from its first ten records, not from the first alone,
+  whose comment may hold a comma. A candidate must split the first record into more than one
+  cell; the one that splits the most of those records into that same number wins, and between
+  two that do equally well, the one that gives more cells. Two that cannot be told apart refuse
+  the file (`delimiter_unclear`). A file of one column is read with a comma.
+- The web process and the queue worker must see the same upload disk: mount one volume into both.
+
+**What the application's limits do not reach.** A proxy in front may write a request body to
+disk before it hands it on, and PHP writes an upload to its temporary folder before the
+application runs: both happen before the token is checked and before the upload limit counts.
+The deployment bounds them: the proxy's body limit, and PHP's `upload_max_filesize` (21M) and
+`post_max_size` (22M) in `docker/php.ini`, which sit just above the default of
+`IMPORT_MAX_FILE_BYTES` and must be raised with it. The application applies its own limit to the
+upload, and again every time it opens the private file. Those temporary copies are the proxy's
+and PHP's to remove; the clean-up below does not see them.
+
+**The preview** (`GET .../imports/{import}/preview`) gives the columns, and for the first records
+the kind of each cell (`empty`, `text`, `number`, `boolean`, `date`). A text cell also has a rough
+length (`up_to_10`, `up_to_100`, `up_to_1000`, `longer`); a kind with few possible values has
+none, since an exact length could give the value away. It reads at most `IMPORT_PREVIEW_ROWS`
+records, usable or not, and says how many (`records_read`).
+
+**The job** (`App\Jobs\ImportFileJob`, a workspace job; its payload is the workspace id and the
+import id) reads the file as a stream and writes one `import_rows` row per row of the file:
+
+- A line is read within `IMPORT_MAX_LINE_BYTES`; a longer one is read past and is a bad row
+  (`line_too_long`). Text must be strict UTF-8 without NUL bytes (`invalid_encoding`). A quoted
+  CSV field may hold delimiters, doubled quotes and newlines; a leading byte-order mark is
+  ignored; a cell is plain text whatever it starts with, so nothing is ever evaluated.
+- A CSV record whose quoted field crosses a line that is too long, or grows past the limit, is
+  one bad row. The quotes of a line that is read past are still counted, so the reader knows
+  where the record ends and none of its pieces is taken for a row.
+- A JSON object is bounded in depth (`IMPORT_JSON_MAX_DEPTH`) and in keys, counted at every level
+  (`IMPORT_MAX_KEYS`). Two properties that come to one column name (`"a.b"` beside `"a": {"b"}`)
+  make the row a bad row (`duplicate_column`).
+- A JSON array is read element by element and never decoded whole, and it is read strictly. An
+  element ends where its value ends, and only a comma or the closing bracket may follow it: a
+  comma missing between two elements, an element left out, a comma before the closing bracket,
+  anything after it, or an end before it fails the import with `invalid_json`. Two elements are
+  never read as one. An empty array is an import with no rows, like a CSV file
+  that has only its header.
+- The line number is the line a CSV record starts on (the header, when there is one, is line
+  1), the line of a JSON object, or the place of an element in a JSON array, from 1.
+- A row is `pending` (new, waiting for masking), `duplicate` or `quarantined` with a reason code.
+- Rows are written in batches of `IMPORT_BATCH_ROWS`, one transaction each, together with the
+  import's counts, which are counted from the rows, and the place in the file to go on from.
+- **Resuming.** With each batch the import stores the byte offset after its last record
+  (`resume_offset`, with the lines or records read by then in `resume_line`). A later run seeks
+  there and reads on: nothing before it is read again, so the time a run needs does not grow
+  with what earlier runs did. A run reads that place and the highest line written together, in
+  the transaction that claims the import, under its lock. Each batch first takes the locks and
+  checks that both are still what this run started the batch from; if not, another attempt has
+  moved the import on, and this one ends quietly, without writing and without a failed attempt. So a crashed run is taken up where it stopped, and a second worker
+  on the same import stops at its first batch. The unique key on import and line stands behind that.
+- One run works for `IMPORT_JOB_SECONDS` and then queues the next; the worker ends a run after
+  `IMPORT_JOB_TIMEOUT`. The job is tried three times; then the import is `failed` with
+  `job_failed`.
+- **The imports of one source are read one at a time, in the order they were started**
+  (`queued_at`, then id). A job whose import is not the next of its source leaves it queued and
+  ends, whichever job reaches a worker first. When an import leaves the queue, well or badly,
+  it wakes the one that was started next, in the same transaction: a job is queued for it, and
+  its hours begin.
+- **A row is a duplicate only of a row that can still become a comment**: its key is on a stored
+  comment, or on a pending or stored row of an import that did not fail. Because imports of a
+  source take turns, no import that could still fail holds such a row, so a row is never called
+  a copy of one that is then lost. The rows of a failed import count for nothing.
+- **The failure threshold is a share of the whole file.** At the end of the file the import
+  fails with `too_many_bad_rows` when more than `IMPORT_FAILURE_SHARE` of its rows are bad.
+  Before the end it stops only once the bad rows alone are more than that share of
+  `IMPORT_MAX_ROWS`: no number of good rows a file may still hold could then bring the share
+  back down. The comparison is made in whole numbers, the share taken to a millionth, so a file
+  exactly at the threshold passes. More rows than `IMPORT_MAX_ROWS` fail it too
+  (`too_many_rows`).
+- Status: `uploaded`, `queued`, `running`, `parsed` (every row written, some pending),
+  `finished`, `failed`. `report` is `{"reason": <code>}` for a failed import.
+
+**Locks.** The worker, the clean-up and the deletion of a source take their locks in the order
+the requests do: the workspace row, then the source, then the import (`ImportLifecycle::lock`).
+A worker that locked the source first would hold a row a deletion needs while its own insert
+waits for the workspace row the deletion holds. `tests/Concurrency/ImportLockOrderTest.php`
+holds the workspace row on a second connection and shows the worker waiting with nothing in hand.
+
+**The dedup key** is `HMAC-SHA-256(key, message)` in hex. The key is the workspace key,
+`HMAC-SHA-256(IMPORT_DEDUP_KEY, "workspace:<workspace id>")`. The message is the JSON of a list:
+
+- with an external id: `["v1", workspace id, source id, "id", external id]`;
+- without one:
+  `["v1", workspace id, source id, "row", text, date, rating, language, labels, place]`, where
+  the date is UTC as `2026-03-01T00:00:00Z` or null, the labels are an object of label column to
+  value, sorted by column (an empty list when there is none), and the place says how many rows
+  exactly like this one the file has had so far, counting this one. It is part of the key of
+  every row without an external id, dated or not: three identical answers get three keys, and
+  the same rows in a later file get the same three.
+
+Values are trimmed. A label or external id that looks personal, or is free text, is dropped
+before the key is made. A run that goes on in the middle of a file finds the place of a row by
+asking the rows already written which of its possible keys exist, doubling and then halving, a
+few questions for a whole batch. Changing `IMPORT_DEDUP_KEY` makes every row and every file look
+new.
+
+**No comment text is stored by this stage**: not in a table, a queue payload, a log, an exception,
+the audit log, a cache or the failure record. The text is in the uploaded file only, and rows stay
+`pending` for the masking stage. That stage calls two things:
+
+- `App\Imports\ImportFile::rows($import, [line numbers])` gives the mapped fields of those lines
+  (`App\Imports\MappedRow`: text, external id, date, rating, language, labels), read from the
+  upload after its size and fingerprint were checked, in one pass over the file; ask for a
+  batch. It throws `UploadUnavailable` when the upload is gone or changed. A `MappedRow` cannot
+  be serialised.
+- `App\Imports\ImportLifecycle::finishWhenMasked($importId)`, after it has set rows to `stored`
+  or `quarantined`: once no row is pending the import is `finished` and its upload deleted.
+
+**How long an upload is kept.**
+
+- **Until the masking stage exists, a parsed import keeps its upload.** Its pending rows are read
+  from the file by line number, and nothing in this change takes them out of `pending`. That is
+  the design: the upload goes when the import is finished. An import with no new row is finished,
+  and its upload deleted, as soon as it is read.
+- The upload of a failed import is deleted within `IMPORT_FAILED_UPLOAD_HOURS` of the failure.
+- An import that has stayed `uploaded` or `running` with no step forward for that many hours
+  fails (`not_started` for one that never got its columns, `stalled` otherwise) and its upload
+  is deleted at once. **Waiting is not stalling**: a queued import counts only once it is the
+  next of its source, and its hours are counted from the moment it became that. So a stalled
+  import is dealt with before the ones that wait for it, whatever the order the sweep meets
+  them in, and the one it wakes starts its hours afresh.
+- A file on the disk that no import names is deleted once it is an hour old.
+
+`php artisan imports:clean-uploads` does this. Each file is dealt with on its own: one that is
+gone by the time it is read is passed over, and one that cannot be dealt with is reported and
+counted while the walk goes on, in that workspace and the others; the command then ends with a
+failure status and the next run tries again. It is on the schedule every 10 minutes, and an
+upload is due 10 minutes before its hours are over, so the sweep that deletes it is never later
+than the hours say: run `php artisan schedule:run` every minute, or `php artisan schedule:work`,
+in one container that has the upload volume. Without the scheduler nothing is swept.
+
+**Deleting a source** is for an owner. It goes through `App\Imports\SourceDeletion`, which names
+every table that points at a source. `tests/Feature/SourceTest.php` reads the catalogue, so a
+table added later with such a reference fails until it is named there, and what hangs from those
+tables must go with them by a cascading foreign key.
+
+**The audit log** gets `source.created`, `source.updated`, `source.deleted`, `import.created`,
+`import.replaced`, `import.started`, `import.parsed`, `import.finished` and `import.failed`, with the id of the
+source or import and of the person, if one acted.
+
+**Known limits.** A stray quote in an unquoted CSV cell joins the row to the ones after it until
+a second quote, as one bad row. A JSON object that repeats a key keeps the last value, as the
+decoder does. The log of the database server is outside what the application's tests read; what
+they show is that a refused name or mapping never reaches the database in a statement.
 
 ## Queue and console
 
@@ -424,8 +638,8 @@ The worker is the production image with another command:
 docker run --env-file <settings> --stop-timeout 90 <image> php artisan queue:work --tries=3
 ```
 
-- It needs the same settings as the web process (`APP_KEY`, `DB_*`, `LOG_*`, `QUEUE_*`) and never
-  `MIGRATE_ON_START` or `DB_MIGRATION_*`.
+- It needs the same settings as the web process (`APP_KEY`, `DB_*`, `LOG_*`, `QUEUE_*`,
+  `IMPORT_*`), the same upload volume, and never `MIGRATE_ON_START` or `DB_MIGRATION_*`.
 - **Stop grace period.** A worker that is told to stop finishes its job first, and a job may run
   for 60 seconds (the worker's `--timeout`). Docker waits 10 seconds by default before it kills
   the container, which would cut a job off; `--stop-timeout 90` (`stop_grace_period` in Compose)
@@ -468,6 +682,20 @@ Everything comes from the environment. No value below is a real one.
 | `TOKEN_SIGN_IN_TTL_MINUTES` | `43200` | Life of a token from sign-in or register (30 days) |
 | `INVITATION_TTL_MINUTES` | `10080` | Life of an invitation (7 days) |
 | `LIST_DEFAULT_PAGE_SIZE`, `LIST_MAX_PAGE_SIZE` | `50`, `200` | Rows per page of a list |
+| `IMPORT_DEDUP_KEY` | none | Required for uploads: at least 32 bytes of random text, kept secret and never changed. The dedup keys of rows and the fingerprints of files are made with it. Without it an upload answers 503 |
+| `UPLOAD_ROOT` | `storage/app/uploads` | The folder of the private upload disk; one volume for the web process and the worker |
+| `IMPORT_MAX_FILE_BYTES` | `20971520` | Largest file of one upload (20 MiB). PHP's ceilings in `docker/php.ini` sit just above it and are raised with it |
+| `IMPORT_MAX_ROWS` | `100000` | Most rows of one file |
+| `IMPORT_MAX_LINE_BYTES` | `1048576` | Longest line, CSV record or JSON object |
+| `IMPORT_MAX_TEXT_CHARS` | `20000` | Longest comment text, in characters |
+| `IMPORT_MAX_KEYS` | `200` | Most columns of a CSV file, or keys of one JSON object |
+| `IMPORT_JSON_MAX_DEPTH` | `8` | Deepest nesting of one JSON object |
+| `IMPORT_BATCH_ROWS` | `500` | Rows written in one transaction |
+| `IMPORT_FAILURE_SHARE` | `0.5` | The share of bad rows above which an import fails |
+| `IMPORT_JOB_SECONDS`, `IMPORT_JOB_TIMEOUT` | `40`, `55` | How long one run of the import job works before it queues the next, and when the worker ends it. Keep the second below `QUEUE_RETRY_AFTER` |
+| `IMPORT_PREVIEW_ROWS` | `20` | Records the preview reads, and an upload is looked at before it is kept |
+| `IMPORT_FAILED_UPLOAD_HOURS` | `24` | The upload of a failed import is deleted within this many hours of the failure; an import never started, or with no step forward for as long, fails and loses its upload |
+| `LIMIT_UPLOADS_PER_USER` | `10` | File uploads per minute for one person, on top of the API's limits |
 | `MIGRATE_ON_START` | `0` | `1` on one container or a one-off run: it runs the migrations at start, as the owning role |
 
 A request over a limit answers 429 with `Retry-After`. Passwords are 12 characters or more and at

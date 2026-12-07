@@ -20,4 +20,9 @@ return [
         'per_user' => (int) env('LIMIT_API_PER_USER', 300),
     ],
 
+    'uploads' => [
+        // File uploads per minute for one person; each one is read and hashed whole.
+        'per_user' => (int) env('LIMIT_UPLOADS_PER_USER', 10),
+    ],
+
 ];

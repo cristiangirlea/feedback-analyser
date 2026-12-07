@@ -308,7 +308,7 @@ closes that.
 | `workspaces`, `users`, `memberships` | Tenants, people, and a role per person per workspace (owner, editor, viewer); one person can belong to several workspaces |
 | `api_tokens` | Per workspace and person: a visible prefix, a hash, last used, revoked |
 | `sources` | Where comments come from, with the saved column mapping |
-| `imports` | One upload: file hash, counts (read, new, duplicate, rejected), status, report |
+| `imports` | One upload: a keyed fingerprint of the file that covers the workspace and the source, counts (read, new, duplicate, rejected), status, report |
 | `import_rows` | One row per line of an upload: line number, dedup key, status (pending, stored, duplicate, quarantined) and reason. No content |
 | `comments` | Masked text, source, external id, dedup key, date at source, rating, language, mapped label fields, a search vector |
 | `mask_spans` | For each masked part: offsets, label, which rule or model found it, score |
@@ -332,14 +332,22 @@ need to re-mask later with a better model; it is off by default (decision D6).
 - Only mapped columns are kept. The mapping offers fixed roles: text, external id, date, rating,
   language, and up to five label columns for short categories such as product, channel or country.
   Every other column is dropped while the file is parsed and is never stored.
+- Column names are structure: the names of the mapped columns are kept with the mapping, and the
+  names of all columns are shown when a mapping is chosen. So an upload says whether its first
+  row holds the column names. When it does not, the columns are named by position and nothing of
+  the first row is kept or shown as a name; a file whose first row is a comment must be uploaded
+  that way. A name longer than 64 characters, or with a control character, refuses the file, as
+  does such a property name in JSON.
+- The name the file had on the uploader's machine is not kept, logged or shown. An import is told
+  by its upload time, its format and its size.
 - A column is refused as a label or an external id when its values match the masking rules (an
   email, a phone number) or when it is free text (most values distinct and longer than a few
   words). The external id is meant to be the record's id in the system it came from.
 - The uploaded file stays on a private volume while its import runs, because retries read rows
   from it by line number: no unmasked text is ever put in a queue payload. It is deleted when the
   import finishes, and after 24 hours at the latest if the import fails.
-- A quarantined row is kept as file, line number and reason. Its content is not stored; the person
-  fixes the file and imports it again.
+- A quarantined row is kept as its import, line number and reason. Its content is not stored; the
+  person fixes the file and imports it again.
 - The dedup key is a keyed hash (HMAC with a per-workspace key), computed in memory from the
   original row before masking. With an external id it covers the id. Without one it covers the
   whole mapped row plus the row's count among identical rows in the file, so "Great" from three
@@ -357,7 +365,7 @@ Each stage is a queued job per batch, safe to retry, and records an `analysis_ru
 
 | Stage | Where | What happens | Bridge task |
 | --- | --- | --- | --- |
-| 1. Import | app | Parse CSV or JSON with a saved column mapping, reading lines within a size bound. Keep only mapped columns and skip rows already seen, by dedup key (section 7). Bad rows go to a quarantine list with file, line and reason; the import fails only past a set share of bad rows. Counts are checked against figures computed from the input. | none |
+| 1. Import | app | Parse CSV or JSON with a saved column mapping, reading lines within a size bound. Keep only mapped columns and skip rows already seen, by dedup key (section 7). Bad rows go to a quarantine list with import, line and reason; the import fails only past a set share of bad rows of the whole file. The imports of one source are read one at a time, in the order they were started. Counts are checked against figures computed from the input. | none |
 | 2. Mask | app to bridge | Replace card numbers, IBANs, emails, IP addresses, phone numbers (rules) and person names (model). Original text goes only to this job, over the internal network; every later stage gets masked text. Create the comment row with masked text and spans only. | `redact` |
 | 3. Segment | app | Split into sentences with the ICU sentence rules in PHP's intl extension, then into clauses with a short rule list (below), keeping offsets. | none |
 | 4. Embed | app to bridge | One vector per segment and per comment (per window for a long comment), 32 texts per job. | `embed` |

@@ -28,6 +28,17 @@ function roleMatrix(): array
         'create a token' => ['POST api/v1/workspaces/{workspace}/tokens', ['name' => 'mine'], [201, 403, 403]],
         'revoke own token' => ['DELETE api/v1/workspaces/{workspace}/tokens/{token}', [], [204, 204, 204], 'own'],
         'revoke another person\'s token' => ['DELETE api/v1/workspaces/{workspace}/tokens/{token}', [], [204, 403, 403]],
+        'list sources' => ['GET api/v1/workspaces/{workspace}/sources', [], [200, 200, 200]],
+        'create a source' => ['POST api/v1/workspaces/{workspace}/sources', ['name' => 'Survey'], [201, 201, 403]],
+        'show a source' => ['GET api/v1/workspaces/{workspace}/sources/{source}', [], [200, 200, 200]],
+        'rename a source' => ['PATCH api/v1/workspaces/{workspace}/sources/{source}', ['name' => 'Renamed'], [200, 200, 403]],
+        'delete a source' => ['DELETE api/v1/workspaces/{workspace}/sources/{source}', [], [204, 403, 403]],
+        'list imports' => ['GET api/v1/workspaces/{workspace}/sources/{source}/imports', [], [200, 200, 200]],
+        'upload a file' => ['POST api/v1/workspaces/{workspace}/sources/{source}/imports', ['file' => '{file}'], [201, 201, 403]],
+        'show an import' => ['GET api/v1/workspaces/{workspace}/imports/{import}', [], [200, 200, 200]],
+        'preview an upload' => ['GET api/v1/workspaces/{workspace}/imports/{import}/preview', [], [200, 200, 403]],
+        'start an import' => ['POST api/v1/workspaces/{workspace}/imports/{import}/start', ['column_mapping' => ['text' => 'comment']], [202, 202, 403]],
+        'list bad rows' => ['GET api/v1/workspaces/{workspace}/imports/{import}/rows', [], [200, 200, 200]],
     ];
 }
 
@@ -45,6 +56,8 @@ it('gives each role exactly what it may do', function (Role $role, string $route
     $actor = actor($role, $workspace);
     $target = actor(Role::Viewer, $workspace);
     $pending = inviteTo($workspace, 'pending@example.test');
+    $source = sourceIn($workspace);
+    $import = upload($founder, $source, "comment\nAlready here\n")->assertCreated()->json('data.id');
 
     // An invitation from another workspace, addressed to the actor.
     $elsewhere = actor(Role::Owner);
@@ -56,8 +69,14 @@ it('gives each role exactly what it may do', function (Role $role, string $route
         '{user}' => (string) $target->user->id,
         '{token}' => (string) ($ownToken ? $actor->tokenId : $target->tokenId),
         '{invitation}' => (string) $pending['invitation']->id,
+        '{source}' => (string) $source->id,
+        '{import}' => (string) $import,
     ]);
-    $body = array_map(fn ($value) => $value === '{secret}' ? $forActor['plainText'] : $value, $body);
+    $body = array_map(fn ($value) => match ($value) {
+        '{secret}' => $forActor['plainText'],
+        '{file}' => uploadOf("comment\nA new file\n"),
+        default => $value,
+    }, $body);
 
     call($actor->token, $method, $uri, $body)->assertStatus($expected);
 })->with($cases);

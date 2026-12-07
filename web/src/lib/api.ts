@@ -9,7 +9,42 @@ export type ApiResult =
   | { kind: 'unreachable' };
 
 const TIMEOUT_MS = 10_000;
+// A file takes longer than a form: it is read and hashed whole before the API answers.
+const UPLOAD_TIMEOUT_MS = 120_000;
 const LONGEST_WAIT_SECONDS = 3600;
+
+function headersFor(options: { token?: string; address?: string }): Record<string, string> {
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (options.token) headers.Authorization = `Bearer ${options.token}`;
+  // The browser's address, so the API can count its limits per person and not per front end.
+  if (options.address) headers['X-Forwarded-For'] = options.address;
+  return headers;
+}
+
+async function interpret(response: Response, withToken: boolean): Promise<ApiResult> {
+  if (response.status === 429) {
+    const wait = Number.parseInt(response.headers.get('retry-after') ?? '', 10);
+    return { kind: 'rate_limited', retryAfter: Number.isFinite(wait) && wait > 0 ? Math.min(wait, LONGEST_WAIT_SECONDS) : 60 };
+  }
+  if (response.status >= 500 || (response.status >= 300 && response.status < 400)) {
+    return { kind: 'unreachable' };
+  }
+
+  // The status decides before any body is read: a 401 for a token is a refused token, whatever came with it.
+  if (response.status === 401 && withToken) return { kind: 'unauthorised' };
+
+  let body: unknown = {};
+  try {
+    body = response.status === 204 ? {} : await response.json();
+  } catch {
+    body = null;
+  }
+  const fields = typeof body === 'object' && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
+
+  // A success must be readable; a refusal is told by its status, and its body may be empty.
+  if (response.ok) return fields ? { kind: 'ok', status: response.status, body: fields } : { kind: 'unreachable' };
+  return { kind: 'rejected', status: response.status, body: fields ?? {} };
+}
 
 // One call to the API from the server; the bearer token is added here and nowhere else.
 export async function callApi(
@@ -17,11 +52,8 @@ export async function callApi(
   path: string,
   options: { token?: string; json?: unknown; address?: string } = {},
 ): Promise<ApiResult> {
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (options.token) headers.Authorization = `Bearer ${options.token}`;
+  const headers = headersFor(options);
   if (options.json !== undefined) headers['Content-Type'] = 'application/json';
-  // The browser's address, so the API can count its limits per person and not per front end.
-  if (options.address) headers['X-Forwarded-For'] = options.address;
 
   let response: Response;
   try {
@@ -37,26 +69,32 @@ export async function callApi(
     return { kind: 'unreachable' };
   }
 
-  if (response.status === 429) {
-    const wait = Number.parseInt(response.headers.get('retry-after') ?? '', 10);
-    return { kind: 'rate_limited', retryAfter: Number.isFinite(wait) && wait > 0 ? Math.min(wait, LONGEST_WAIT_SECONDS) : 60 };
-  }
-  if (response.status >= 500 || (response.status >= 300 && response.status < 400)) {
+  return interpret(response, Boolean(options.token));
+}
+
+/**
+ * Hands a multipart body on to the API as a stream: it is never held whole in this server's
+ * memory, and never parsed here. The content type carries the boundary, so it goes on as it came.
+ */
+export async function forwardUpload(
+  path: string,
+  options: { token: string; address?: string; contentType: string; body: ReadableStream<Uint8Array> },
+): Promise<ApiResult> {
+  let response: Response;
+  try {
+    response = await fetch(`${apiBase()}/api/v1${path}`, {
+      method: 'POST',
+      headers: { ...headersFor(options), 'Content-Type': options.contentType },
+      body: options.body,
+      // A streamed request body needs this in Node's fetch.
+      duplex: 'half',
+      cache: 'no-store',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+    } as RequestInit & { duplex: 'half' });
+  } catch {
     return { kind: 'unreachable' };
   }
 
-  // The status decides before any body is read: a 401 for a token is a refused token, whatever came with it.
-  if (response.status === 401 && options.token) return { kind: 'unauthorised' };
-
-  let body: unknown = {};
-  try {
-    body = response.status === 204 ? {} : await response.json();
-  } catch {
-    body = null;
-  }
-  const fields = typeof body === 'object' && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
-
-  // A success must be readable; a refusal is told by its status, and its body may be empty.
-  if (response.ok) return fields ? { kind: 'ok', status: response.status, body: fields } : { kind: 'unreachable' };
-  return { kind: 'rejected', status: response.status, body: fields ?? {} };
+  return interpret(response, true);
 }

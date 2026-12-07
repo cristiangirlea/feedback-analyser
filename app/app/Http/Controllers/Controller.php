@@ -123,10 +123,17 @@ abstract class Controller
      *
      * @param  Builder<TModel>  $query
      * @param  Closure(TModel): array<string, mixed>  $present
+     * @param  Builder<TModel>|null  $counted  the same filter once more, when the answer is to say how many rows it has in all
      */
-    protected function page(Request $request, Builder $query, string $key, Closure $present): JsonResponse
+    protected function page(Request $request, Builder $query, string $key, Closure $present, ?Builder $counted = null): JsonResponse
     {
         [$size, $after] = $this->pageRequest($request, $key);
+
+        // The total rides on the statement that reads the page, so both are of one moment: a
+        // count asked for on its own could be of a list that has changed since.
+        if ($counted !== null) {
+            $query->select($query->qualifyColumn('*'))->selectSub($counted->selectRaw('count(*)'), 'list_total');
+        }
 
         // A plain keyset query: nothing but the validated cursor decides where the page starts.
         $rows = $query
@@ -140,10 +147,17 @@ abstract class Controller
         $next = $rows->count() > $size && $last !== null
             ? (new Cursor([$key => $last->getAttribute($key), '_pointsToNextItems' => true]))->encode()
             : null;
+        $meta = [];
+
+        if ($counted !== null) {
+            // A page without a row carries no total: the list is empty, or the cursor is past its end.
+            $first = $rows->first();
+            $meta['total'] = $first === null ? ($after === null ? 0 : (clone $counted)->count()) : (int) $first->getAttribute('list_total');
+        }
 
         return response()->json([
             'data' => $items->map($present)->values()->all(),
-            'meta' => ['per_page' => $size, 'next_cursor' => $next],
+            'meta' => $meta + ['per_page' => $size, 'next_cursor' => $next],
         ]);
     }
 

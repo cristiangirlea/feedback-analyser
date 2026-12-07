@@ -1,5 +1,6 @@
 <?php
 
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 
 /*
@@ -118,4 +119,38 @@ it('refuses to give the owning role the application\'s place', function () {
 
     expect(fn () => $this->artisan('migrate', ['--database' => 'round_trip'])->run())
         ->toThrow(RuntimeException::class, 'The application needs a role of its own');
+});
+
+it('rolls the upload migration back while rows carry its newer reason codes, which then read as the general one', function () {
+    $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
+    $database = DB::connection('round_trip');
+
+    // The owning role is bound by the forced policy too, so the rows are written inside a workspace.
+    $database->select("select set_config('app.workspace_id', '7', false)");
+    $database->insert("insert into workspaces (id, name, created_at, updated_at) values (7, 'W', now(), now())");
+    $database->insert("insert into sources (workspace_id, name) values (7, 'S')");
+    $database->insert('insert into imports (workspace_id, source_id, file_hash, status) values (7, (select id from sources), ?, ?)', [str_repeat('a', 64), 'failed']);
+
+    foreach (['line_too_long', 'duplicate_column', 'missing_text'] as $line => $reason) {
+        $database->insert("insert into import_rows (workspace_id, import_id, line_number, status, reason) values (7, (select id from imports), ?, 'quarantined', ?)", [$line + 1, $reason]);
+    }
+
+    $database->select("select set_config('app.workspace_id', '', false)");
+    $reasons = function () use ($database): array {
+        $database->select("select set_config('app.workspace_id', '7', false)");
+
+        return array_column($database->select('select reason from import_rows order by line_number'), 'reason');
+    };
+
+    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--step' => 1])->assertSuccessful();
+
+    // The rows are kept: a reason the older list does not have becomes the general one.
+    expect($reasons())->toBe(['malformed_row', 'malformed_row', 'missing_text'])
+        // The older list is back, and the policy is forced again after the one statement it was lifted for.
+        ->and(fn () => $database->insert("insert into import_rows (workspace_id, import_id, line_number, status, reason) values (7, (select id from imports), 9, 'quarantined', 'line_too_long')"))
+        ->toThrow(QueryException::class, 'import_rows_reason_check')
+        ->and($database->scalar("select relforcerowsecurity from pg_class where oid = 'import_rows'::regclass"))->toBeTrue();
+
+    $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
+    expect($reasons())->toBe(['malformed_row', 'malformed_row', 'missing_text']);
 });
