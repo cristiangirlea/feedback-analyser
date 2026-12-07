@@ -27,6 +27,18 @@ final class WorkspacePolicy
         return $this->isCurrent($workspace) && $user->hasRole(Role::Owner);
     }
 
+    // Sources and their imports: an editor's work, which a viewer only reads.
+    public function manageSources(User $user, Workspace $workspace): bool
+    {
+        return $this->isCurrent($workspace) && $user->hasRole(Role::Editor);
+    }
+
+    // Deleting a source removes its comments too, which is for an owner.
+    public function deleteSources(User $user, Workspace $workspace): bool
+    {
+        return $this->isCurrent($workspace) && $user->hasRole(Role::Owner);
+    }
+
     private function isCurrent(Workspace $workspace): bool
     {
         return $workspace->id === $this->context->id();

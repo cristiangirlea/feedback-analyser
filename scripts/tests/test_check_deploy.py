@@ -78,7 +78,12 @@ def good_config():
         "services": {
             "proxy": service(ports=[{"target": 80, "published": "80"}], networks={"public": None, "front": None}),
             "web": service(networks={"front": None}),
-            "app": service(environment={"TRUSTED_PROXIES": "10.0.0.0/24"}, networks={"data": None}),
+            "app": service(
+                command=["sh", "-c", "sh docker/settings-guard.sh || exit 1\nexec php-fpm"],
+                environment={"TRUSTED_PROXIES": "10.0.0.0/24", "UPLOAD_ROOT": "/srv/uploads"},
+                networks={"data": None},
+                volumes=[{"type": "volume", "source": "uploads", "target": "/srv/uploads"}],
+            ),
             "migrate": one_off(),
         },
     }
@@ -151,13 +156,59 @@ class FindingsTest(unittest.TestCase):
         self.assertEqual(rules.findings(config, True), ["web: capabilities are not all dropped"])
 
     def test_a_secret_may_be_held_only_where_it_is_used(self):
-        for secret, holder in (("DB_MIGRATION_PASSWORD", "migrate"), ("BRIDGE_TOKEN", "app"), ("ANALYST_TOKEN", "app")):
+        for secret, holder in (("DB_MIGRATION_PASSWORD", "migrate"), ("BRIDGE_TOKEN", "app"), ("ANALYST_TOKEN", "app"), ("IMPORT_DEDUP_KEY", "app")):
             config = good_config()
             config["services"][holder].setdefault("environment", {})[secret] = "value"
             self.assertEqual(rules.findings(config, False), [], secret)
             config["services"]["web"]["environment"] = {secret: "value"}
             self.assertEqual(len(rules.findings(config, False)), 1, secret)
             self.assertIn(f"web: holds {secret}", rules.findings(config, False)[0])
+
+    def test_the_dedup_key_is_not_held_by_the_scheduler_or_migrate(self):
+        for holder in ("scheduler", "migrate"):
+            config = good_config()
+            config["services"].setdefault(holder, one_off())["environment"] = {"IMPORT_DEDUP_KEY": "value"}
+            self.assertTrue(any(f"{holder}: holds IMPORT_DEDUP_KEY" in line for line in rules.findings(config, False)), holder)
+
+    def test_the_uploads_volume_is_mounted_at_the_upload_root_by_its_users_only(self):
+        mount = {"type": "volume", "source": "uploads", "target": "/srv/uploads"}
+        config = good_config()
+        config["services"]["migrate"]["volumes"] = [mount]
+        self.assertEqual(rules.findings(config, False), ["migrate: mounts the uploads volume, which only app, scheduler, worker may"])
+        config = good_config()
+        config["services"]["app"]["volumes"] = []
+        self.assertEqual(rules.findings(config, False), ["app: does not mount the uploads volume at UPLOAD_ROOT (/srv/uploads)"])
+        config = good_config()
+        config["services"]["app"]["environment"]["UPLOAD_ROOT"] = "/srv/app/storage/app/uploads"
+        self.assertEqual(rules.findings(config, False), ["app: does not mount the uploads volume at UPLOAD_ROOT (/srv/uploads)"])
+        config = good_config()
+        config["services"]["scheduler"] = service(environment={"UPLOAD_ROOT": "/srv/uploads"})
+        self.assertEqual(rules.findings(config, False), ["scheduler: does not mount the uploads volume at UPLOAD_ROOT (/srv/uploads)"])
+        config["services"]["scheduler"]["volumes"] = [mount]
+        self.assertEqual(rules.findings(config, False), [])
+
+    def test_an_uploads_mount_that_is_read_only_or_elsewhere_is_a_finding(self):
+        mount = {"type": "volume", "source": "uploads", "target": "/srv/uploads"}
+        config = good_config()
+        config["services"]["app"]["volumes"] = [dict(mount, read_only=True)]
+        self.assertEqual(rules.findings(config, False), ["app: mounts the uploads volume read-only, so uploads cannot be stored or removed"])
+        config = good_config()
+        config["services"]["app"]["volumes"] = [mount, dict(mount, target="/srv/app/storage/app/uploads")]
+        self.assertEqual(rules.findings(config, False), ["app: mounts the uploads volume somewhere other than /srv/uploads"])
+
+    def test_the_app_and_the_worker_start_through_the_settings_guard(self):
+        for name, command in (("app", ["php", "artisan", "serve"]), ("app", None), ("worker", "php artisan queue:work")):
+            config = good_config()
+            config["services"][name] = config["services"].get(name) or service()
+            if command is None:
+                config["services"][name].pop("command", None)
+            else:
+                config["services"][name]["command"] = command
+            self.assertIn(f"{name}: does not start through docker/settings-guard.sh", rules.findings(config, False), command)
+
+    def test_both_compose_files_start_the_app_and_the_worker_through_the_guard(self):
+        for text in (read("compose.yaml"), read("compose.dev.yaml")):
+            self.assertEqual(text.count("sh docker/settings-guard.sh"), 2)
 
     def test_the_bridge_and_the_analyst_may_not_share_a_network(self):
         config = good_config()
@@ -196,7 +247,7 @@ class VariablesTest(unittest.TestCase):
 
     def test_the_template_names_a_placeholder_for_every_secret_the_stack_needs(self):
         keys = {line.split("=")[0]: line.split("=", 1)[1] for line in read(".env.example").splitlines() if re.match(r"^[A-Z_]+=", line)}
-        for secret in ("POSTGRES_PASSWORD", "DB_PASSWORD", "DB_MIGRATION_PASSWORD", "APP_KEY", "BRIDGE_TOKEN", "ANALYST_TOKEN"):
+        for secret in ("POSTGRES_PASSWORD", "DB_PASSWORD", "DB_MIGRATION_PASSWORD", "APP_KEY", "BRIDGE_TOKEN", "ANALYST_TOKEN", "IMPORT_DEDUP_KEY"):
             self.assertTrue(keys[secret].startswith("change-me"), secret)
 
     def test_nothing_falls_back_to_a_template_that_does_not_exist(self):
@@ -224,6 +275,73 @@ class DocumentedStepsTest(unittest.TestCase):
 
     def test_the_backup_image_carries_the_import_command(self):
         self.assertIn("import.sh", read("deploy", "backup", "Dockerfile"))
+
+
+class UploadLimitsTest(unittest.TestCase):
+    """Each of the four limits is pinned: moving one alone fails here, so they are raised together."""
+
+    def one(self, pattern, text):
+        found = re.findall(pattern, text)
+        self.assertEqual(len(found), 1, pattern)
+        return found[0]
+
+    def test_the_four_limits_are_the_documented_values(self):
+        compose = read("compose.yaml")
+        caddy = read("deploy", "proxy", "Caddyfile")
+        php = read("app", "docker", "php.ini")
+        # The file: the API's limit and the web handler's, 20 MiB.
+        self.assertEqual(self.one(r'IMPORT_MAX_FILE_BYTES: "(\d+)"', compose), "20971520")
+        self.assertEqual(self.one(r'UPLOAD_MAX_BYTES: "(\d+)"', compose), "20971520")
+        # The proxy: 21 MiB on the upload routes, 1 MiB elsewhere.
+        self.assertEqual(re.findall(r"max_size (\S+)", caddy), ["21MiB", "1MiB"])
+        # PHP: 21M a file and 22M a request, above the proxy.
+        self.assertEqual(self.one(r"(?m)^upload_max_filesize = (\S+)", php), "21M")
+        self.assertEqual(self.one(r"(?m)^post_max_size = (\S+)", php), "22M")
+        self.assertEqual(self.one(r"(?m)^export const DEFAULT_UPLOAD_MAX_BYTES = (.+);", read("web", "src", "lib", "upload.ts")), "20 * 1024 * 1024")
+
+    def test_both_listeners_bound_bodies_and_neither_buffers_them(self):
+        caddy = read("deploy", "proxy", "Caddyfile")
+        self.assertEqual(caddy.count("import body_limits"), 2)
+        # Bodies pass as they arrive: the web handler sends its upload with the length it checked.
+        self.assertNotIn("request_buffers", caddy)
+        self.assertIn("'Content-Length': String(options.length)", read("web", "src", "lib", "api.ts"))
+
+    def test_php_writes_uploads_in_progress_to_the_volume(self):
+        self.assertIn("upload_tmp_dir = ${PHP_UPLOAD_TMP_DIR}", read("app", "docker", "php.ini"))
+        self.assertEqual(self.one(r"PHP_UPLOAD_TMP_DIR: (\S+)", read("compose.yaml")), "/srv/uploads/incoming")
+
+
+@unittest.skipIf(BASH is None, "no shell that can run the guard here")
+class SettingsGuardTest(unittest.TestCase):
+    GUARD = os.path.join(ROOT, "app", "docker", "settings-guard.sh")
+
+    def run_guard(self, **settings):
+        env = {"PATH": os.environ.get("PATH", ""), "BRIDGE_TOKEN": "a" * 64, "ANALYST_TOKEN": "b" * 64, "IMPORT_DEDUP_KEY": "c" * 64}
+        for name, value in settings.items():
+            if value is None:
+                env.pop(name)
+            else:
+                env[name] = value
+        return subprocess.run([BASH, self.GUARD], env=env, capture_output=True, text=True, timeout=30)
+
+    def test_good_settings_pass(self):
+        done = self.run_guard()
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def test_a_missing_placeholder_or_short_key_is_refused(self):
+        for value, reason in ((None, "empty or still change-me"), ("", "empty or still change-me"),
+                              ("change-me", "empty or still change-me"), ("change-me-later" + "x" * 40, "empty or still change-me"),
+                              ("x" * 31, "at least 32 characters")):
+            done = self.run_guard(IMPORT_DEDUP_KEY=value)
+            self.assertEqual(done.returncode, 1, value)
+            self.assertIn(reason, done.stderr, value)
+        self.assertEqual(self.run_guard(IMPORT_DEDUP_KEY="x" * 32).returncode, 0)
+
+    def test_equal_or_missing_model_tokens_are_refused(self):
+        for settings in ({"ANALYST_TOKEN": "a" * 64}, {"BRIDGE_TOKEN": None, "ANALYST_TOKEN": None}):
+            done = self.run_guard(**settings)
+            self.assertEqual(done.returncode, 1, settings)
+            self.assertIn("must differ", done.stderr)
 
 
 class SubnetAndPortsTest(unittest.TestCase):
@@ -306,10 +424,10 @@ class GenerateSecretsTest(unittest.TestCase):
 
     def test_every_secret_is_replaced_and_nothing_else(self):
         values = self.values()
-        for name in ("POSTGRES_PASSWORD", "DB_PASSWORD", "DB_MIGRATION_PASSWORD", "BRIDGE_TOKEN", "ANALYST_TOKEN"):
+        for name in ("POSTGRES_PASSWORD", "DB_PASSWORD", "DB_MIGRATION_PASSWORD", "BRIDGE_TOKEN", "ANALYST_TOKEN", "IMPORT_DEDUP_KEY"):
             self.assertRegex(values[name], r"^[0-9a-f]{64}$", name)
         self.assertRegex(values["APP_KEY"], r"^base64:[A-Za-z0-9+/]{43}=$")
-        self.assertEqual(len(set(values[name] for name in values if re.search("PASSWORD|TOKEN", name))), 5)
+        self.assertEqual(len(set(values[name] for name in values if re.search("PASSWORD|TOKEN|KEY$", name))), 7)
         self.assertEqual(values["SITE_ORIGIN"], "http://localhost")
         self.assertFalse(any(value.startswith("change-me") for value in values.values()))
 
@@ -328,6 +446,57 @@ class GenerateSecretsTest(unittest.TestCase):
         values = self.values()
         self.assertEqual(values["DB_PASSWORD"], "chosen-by-a-person")
         self.assertRegex(values["BRIDGE_TOKEN"], r"^[0-9a-f]{64}$")
+
+    def test_a_secret_the_settings_lack_is_added_with_its_comment(self):
+        # A settings file from before the dedup key, with every other secret already chosen.
+        first = self.values()
+        with open(self.target, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+        at = next(i for i, line in enumerate(lines) if line.startswith("IMPORT_DEDUP_KEY="))
+        start = at
+        while start > 0 and lines[start - 1].startswith("#"):
+            start -= 1
+        comment = lines[start:at]
+        self.assertTrue(comment, "the template has no comment above IMPORT_DEDUP_KEY")
+        with open(self.target, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("\n".join(lines[:start] + lines[at + 1:]) + "\n")
+        done = self.run_script()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("0 secret(s) written and 1 added", done.stdout)
+        with open(self.target, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertEqual(len(re.findall(r"(?m)^IMPORT_DEDUP_KEY=[0-9a-f]{64}$", text)), 1)
+        self.assertIn("\n".join(comment) + "\nIMPORT_DEDUP_KEY=", text)
+        after = self.values()
+        del first["IMPORT_DEDUP_KEY"]
+        self.assertEqual({name: after[name] for name in first}, first)
+        self.assertIn("0 secret(s) written and 0 added", self.run_script().stdout)
+
+    def test_a_key_is_present_however_it_is_spaced_and_never_assigned_twice(self):
+        self.values()
+        with open(self.target, encoding="utf-8") as handle:
+            filled = handle.read()
+        chosen = "d" * 64
+        for form in (f"IMPORT_DEDUP_KEY={chosen}", f"IMPORT_DEDUP_KEY = {chosen}", f"IMPORT_DEDUP_KEY= {chosen}",
+                     f"IMPORT_DEDUP_KEY ={chosen}", f"  IMPORT_DEDUP_KEY={chosen}", f"\tIMPORT_DEDUP_KEY =  {chosen}",
+                     "IMPORT_DEDUP_KEY="):
+            text = re.sub(r"(?m)^IMPORT_DEDUP_KEY=.*$", lambda _: form, filled)
+            with open(self.target, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(text)
+            done = self.run_script()
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn("and 0 added", done.stdout, repr(form))
+            with open(self.target, encoding="utf-8") as handle:
+                after = handle.read()
+            self.assertEqual(len(re.findall(r"(?m)^\s*IMPORT_DEDUP_KEY\s*=", after)), 1, repr(form))
+            self.assertIn(form + "\n", after, repr(form))
+
+    def test_a_fresh_file_gets_nothing_twice(self):
+        done = self.run_script()
+        self.assertIn("and 0 added", done.stdout)
+        with open(self.target, encoding="utf-8") as handle:
+            names = [line.split("=")[0] for line in handle if re.match(r"^[A-Z_]+=", line)]
+        self.assertEqual(len(names), len(set(names)))
 
     def test_a_missing_template_is_an_error_and_not_a_guess(self):
         done = self.run_script(self.target, os.path.join(self.folder, "missing"))
@@ -697,6 +866,10 @@ class CheckDeployScriptTest(unittest.TestCase):
         config = good_config()
         for name in ("worker", "scheduler", "db", "backup", "analyst", "bridge"):
             config["services"][name] = service()
+        config["services"]["worker"]["command"] = ["sh", "-c", "sh docker/settings-guard.sh && exec php artisan queue:work"]
+        for name in ("worker", "scheduler"):
+            config["services"][name]["environment"] = {"UPLOAD_ROOT": "/srv/uploads"}
+            config["services"][name]["volumes"] = [{"type": "volume", "source": "uploads", "target": "/srv/uploads"}]
         config["services"]["analyst"]["networks"] = {"analyst_net": None}
         config["services"]["bridge"]["networks"] = {"bridge_net": None}
         for name in ("db-init", "models"):

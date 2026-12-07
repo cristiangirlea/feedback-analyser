@@ -17,6 +17,8 @@ x-dev-app: &dev-app
   volumes:
     - ./app:/srv/app
     - app_vendor:/srv/app/vendor
+    # The framework's server takes the same upload sizes as production.
+    - ./app/docker/php-dev.ini:/usr/local/etc/php/conf.d/zz-dev.ini:ro
 
 # The API serves plain http to the proxy on the api network, which is what the API trusts here.
 x-dev-env: &dev-env
@@ -49,7 +51,8 @@ services:
 
   app:
     <<: *dev-app
-    command: ["php", "artisan", "serve", "--host=0.0.0.0", "--port=8000"]
+    # The same refusals as in production, before the framework's server.
+    command: ["sh", "-c", "sh docker/settings-guard.sh && exec php artisan serve --host=0.0.0.0 --port=8000"]
     environment:
       <<: *dev-env
       PHP_CLI_SERVER_WORKERS: "4"
@@ -66,7 +69,7 @@ services:
 
   worker:
     <<: *dev-app
-    command: ["php", "artisan", "queue:work", "--tries=3", "--timeout=60"]
+    command: ["sh", "-c", "sh docker/settings-guard.sh && exec php artisan queue:work --tries=3 --timeout=60"]
     environment:
       <<: *dev-env
 

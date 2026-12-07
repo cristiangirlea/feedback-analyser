@@ -3,8 +3,8 @@
 # lint, type check, unit tests and the production build with no network; the production image
 # built with environment files planted in its context, which must not reach it; the settings
 # the server refuses to start with; then the end-to-end suite against the app's production image
-# with its PostgreSQL, the web image, and a Playwright runner on the same private network, and
-# once more with the API stopped.
+# with its PostgreSQL and its queue worker, the web image, and a Playwright runner on the same
+# private network, and once more with the API stopped.
 # Called by scripts/check.sh. CHECK_REQUIRE_DOCKER=1 makes a missing docker a failure.
 set -euo pipefail
 
@@ -41,6 +41,7 @@ app_image="$run:app"
 network="$run-net"
 database="$run-db"
 app="$run-app"
+worker="$run-worker"
 front="$run-front"
 web="$run-web"
 web_down="$run-web-down"
@@ -60,6 +61,8 @@ db_admin="check_admin"
 db_owner="feedback_owner_test"
 db_app="feedback_test"
 db_owner_password="check-only-owner-not-a-secret"
+# Visibly fake; the API and its worker make the dedup keys of the uploads with it.
+dedup_key="check-only-not-a-secret-dedup-key-0123456789"
 
 created_containers=()
 created_networks=()
@@ -118,7 +121,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 dump_logs() {
-  for name in "$front" "$app" "$web"; do
+  for name in "$front" "$app" "$worker" "$web"; do
     echo "--- last log lines of $name" >&2
     docker logs --tail 30 "$name" >&2 2>&1 || true
   done
@@ -256,21 +259,39 @@ docker run --detach --name "$app" --label "$label" --network "$network" \
   --env DB_MIGRATION_USERNAME="$db_owner" \
   --env DB_MIGRATION_PASSWORD="$db_owner_password" \
   --env DB_PASSWORD="$db_password" \
-  --env LIMIT_AUTH_PER_ADDRESS=10000 --env LIMIT_AUTH_PER_EMAIL_AND_ADDRESS=25 \
+  --env LIMIT_AUTH_PER_ADDRESS=10000 --env LIMIT_AUTH_PER_EMAIL_AND_ADDRESS=60 \
   --env TOKEN_SIGN_IN_TTL_MINUTES="$token_ttl_minutes" \
   --env LIST_DEFAULT_PAGE_SIZE="$list_page_size" --env LIST_MAX_PAGE_SIZE="$list_page_size" \
   --env LIMIT_API_FAILED_AUTH_PER_ADDRESS=10000 \
+  --env IMPORT_DEDUP_KEY="$dedup_key" \
   --env MIGRATE_ON_START=1 \
+  --volume /srv/app/storage/app/uploads \
   "$app_image" >/dev/null
 
 # The app speaks FastCGI; this front proxy gives the web server the HTTP address it expects.
-nginx_conf="server { listen 8080; client_max_body_size 1m; location / { include fastcgi_params; fastcgi_pass $app:9000; fastcgi_param SCRIPT_FILENAME /srv/app/public/index.php; fastcgi_param SCRIPT_NAME /index.php; } }"
+# It lets through the largest file the API takes, with the form around it, as a deployment's proxy must.
+nginx_conf="server { listen 8080; client_max_body_size 21m; location / { include fastcgi_params; fastcgi_pass $app:9000; fastcgi_param SCRIPT_FILENAME /srv/app/public/index.php; fastcgi_param SCRIPT_NAME /index.php; } }"
 created_containers+=("$front")
 docker run --detach --name "$front" --label "$label" --network "$network" \
   --env NGINX_CONF="$nginx_conf" \
   --entrypoint sh "$NGINX_IMAGE" \
   -c 'printf "%s\n" "$NGINX_CONF" > /etc/nginx/conf.d/default.conf && exec nginx -g "daemon off;"' >/dev/null
 wait_for "the API" sh -c "docker exec '$front' wget -qO- http://127.0.0.1:8080/readyz | grep -q '\"status\":\"ok\"'"
+
+# The queue worker reads the uploads: the same image, started once the API has migrated, as the
+# application role only, with the API's upload volume, so both see the same private disk.
+created_containers+=("$worker")
+docker run --detach --name "$worker" --label "$label" --network "$network" --stop-timeout 90 \
+  --env APP_ENV=production \
+  --env APP_KEY=base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \
+  --env DB_HOST="$database" \
+  --env DB_DATABASE="$db_name" \
+  --env DB_USERNAME="$db_app" \
+  --env DB_PASSWORD="$db_password" \
+  --env IMPORT_DEDUP_KEY="$dedup_key" \
+  --volumes-from "$app" \
+  "$app_image" php artisan queue:work --tries=3 --sleep=1 >/dev/null
+wait_for "the queue worker" docker exec "$worker" test -f /tmp/feedback-worker-heartbeat
 
 # Read-only root, a tmpfs for the cache the server writes, no capabilities.
 run_web() {

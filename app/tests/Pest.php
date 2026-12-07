@@ -1,8 +1,10 @@
 <?php
 
 use App\Enums\Role;
+use App\Models\Import;
 use App\Models\Invitation;
 use App\Models\Membership;
+use App\Models\Source;
 use App\Models\User;
 use App\Models\Workspace;
 use App\Services\ApiTokens;
@@ -10,9 +12,11 @@ use App\Services\Invitations;
 use App\Services\IssuedToken;
 use App\Support\WorkspaceContext;
 use Illuminate\Database\ConnectionInterface;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Routing\Route as RoutingRoute;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Testing\TestResponse;
 use Tests\AcrossWorkspaces;
 use Tests\RefreshDatabaseAsOwner;
@@ -23,6 +27,9 @@ pest()->extend(TestCase::class)->use(RefreshDatabaseAsOwner::class)->in('Feature
 
 // These tests commit, on two connections or as the owning role, so they clean up themselves instead of rolling back.
 pest()->extend(TestCase::class)->in('Concurrency', 'Database');
+
+// Uploads go to a disk of the tests' own, emptied before each test.
+pest()->beforeEach(fn () => Storage::fake('uploads'))->in('Feature');
 
 // The routes that take no token. Every other registered route must refuse a request without one.
 const PUBLIC_ROUTES = [
@@ -169,4 +176,56 @@ function call(?string $token, string $method, string $uri, array $body = []): Te
     $test = $token === null ? $test->withoutToken() : $test->withToken($token);
 
     return $test->json($method, '/'.ltrim($uri, '/'), $body);
+}
+
+function sourceIn(Workspace $workspace, string $name = 'Reviews'): Source
+{
+    return app(WorkspaceContext::class)->run($workspace->id, fn (): Source => Source::query()->create(['name' => $name]));
+}
+
+// A file as a browser would send it; the name and the type are the client's word and nothing more.
+function uploadOf(string $content, string $name = 'feedback.csv', string $type = 'text/csv'): UploadedFile
+{
+    return UploadedFile::fake()->createWithContent($name, $content)->mimeType($type);
+}
+
+// With no word about the first row, the API takes it for the column names.
+function upload(object $actor, Source|int $source, string $content, string $name = 'feedback.csv', ?bool $hasHeader = null): TestResponse
+{
+    $sourceId = $source instanceof Source ? $source->id : $source;
+    $body = ['file' => uploadOf($content, $name)] + ($hasHeader === null ? [] : ['has_header' => $hasHeader ? '1' : '0']);
+
+    return call($actor->token, 'POST', "api/v1/workspaces/{$actor->workspace->id}/sources/{$sourceId}/imports", $body);
+}
+
+/**
+ * Uploads a file and starts its import; with the tests' queue the job has run when this returns.
+ *
+ * @param  array<string, mixed>  $mapping
+ */
+function importFile(object $actor, Source|int $source, string $content, array $mapping = ['text' => 'comment'], string $name = 'feedback.csv', ?bool $hasHeader = null): int
+{
+    $id = upload($actor, $source, $content, $name, $hasHeader)->assertCreated()->json('data.id');
+    call($actor->token, 'POST', "api/v1/workspaces/{$actor->workspace->id}/imports/{$id}/start", ['column_mapping' => $mapping])->assertStatus(202);
+
+    return $id;
+}
+
+/**
+ * The rows of an import as line => [status, reason].
+ *
+ * @return array<int, array{string, string|null}>
+ */
+function rowsOf(int $importId): array
+{
+    return everywhere('import_rows')->where('import_id', $importId)->orderBy('line_number')->get()
+        ->mapWithKeys(fn (object $row): array => [$row->line_number => [$row->status, $row->reason]])->all();
+}
+
+/**
+ * The model of an import, read inside its workspace.
+ */
+function importOf(object $actor, int $importId): Import
+{
+    return app(WorkspaceContext::class)->run($actor->workspace->id, fn (): Import => Import::query()->findOrFail($importId));
 }

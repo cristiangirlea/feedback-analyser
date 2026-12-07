@@ -3,9 +3,12 @@
 namespace App\Http;
 
 use App\Enums\Role;
+use App\Imports\ColumnMapping;
 use App\Models\ApiToken;
+use App\Models\Import;
 use App\Models\Invitation;
 use App\Models\Membership;
+use App\Models\Source;
 use App\Models\User;
 use App\Models\Workspace;
 use App\Support\Secret;
@@ -74,6 +77,49 @@ final class Present
             'role' => $invitation->role->value,
             'expires_at' => $invitation->expires_at->toIso8601ZuluString(),
             'created_at' => $invitation->created_at?->toIso8601ZuluString(),
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public static function source(Source $source): array
+    {
+        return [
+            'id' => $source->id,
+            'name' => $source->name,
+            'column_mapping' => ColumnMapping::saved($source->column_mapping)?->toArray(),
+            'created_at' => $source->created_at?->toIso8601ZuluString(),
+        ];
+    }
+
+    /**
+     * The report of an import. A file is told by when it was uploaded, its format and its size:
+     * the name a client gave it is not kept, and neither the fingerprint nor the name on the disk
+     * leaves the application.
+     *
+     * @return array<string, mixed>
+     */
+    public static function import(Import $import): array
+    {
+        $reason = $import->report['reason'] ?? null;
+
+        return [
+            'id' => $import->id,
+            'source_id' => $import->source_id,
+            'format' => $import->format,
+            'size_bytes' => $import->size_bytes,
+            'has_header' => $import->has_header,
+            'status' => $import->status->value,
+            'failure' => is_string($reason) ? $reason : null,
+            'rows' => [
+                'read' => $import->rows_read,
+                'new' => $import->rows_new,
+                'duplicate' => $import->rows_duplicate,
+                'rejected' => $import->rows_rejected,
+            ],
+            'created_at' => $import->created_at?->toIso8601ZuluString(),
+            'finished_at' => $import->finished_at?->toIso8601ZuluString(),
         ];
     }
 }

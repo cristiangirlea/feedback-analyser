@@ -25,7 +25,16 @@ SECRET_HOLDERS = {
     "DB_MIGRATION_PASSWORD": {"migrate", "db-init"},
     "BRIDGE_TOKEN": {"app", "worker", "bridge"},
     "ANALYST_TOKEN": {"app", "worker", "analyst"},
+    # The installation's key for dedup keys and file fingerprints.
+    "IMPORT_DEDUP_KEY": {"app", "worker"},
 }
+# The uploads volume, its mount point and the only services that may mount it: all three must.
+UPLOADS_VOLUME = "uploads"
+UPLOADS_TARGET = "/srv/uploads"
+UPLOADS_USERS = {"app", "worker", "scheduler"}
+# The services that refuse a placeholder key or equal tokens before they start, and the script that does it.
+GUARDED = {"app", "worker"}
+GUARD = "docker/settings-guard.sh"
 
 
 def _memory_limit(service):
@@ -80,9 +89,41 @@ def findings(config, production):
         options = (service.get("logging") or {}).get("options") or {}
         if "max-size" not in options:
             found.append(f"{name}: no log size limit")
+    found.extend(_uploads(services))
+    found.extend(_guarded(services))
     if PROXY in services and not services[PROXY].get("ports"):
         found.append(f"{PROXY}: publishes nothing")
     found.extend(_isolation(config, services))
+    return found
+
+
+def _uploads(services):
+    """The uploads volume is shared by the API's services that read or delete uploads, and no other."""
+    found = []
+    for name, service in sorted(services.items()):
+        mounts = [m for m in service.get("volumes") or [] if isinstance(m, dict) and m.get("source") == UPLOADS_VOLUME]
+        if name not in UPLOADS_USERS:
+            if mounts:
+                found.append(f"{name}: mounts the {UPLOADS_VOLUME} volume, which only {', '.join(sorted(UPLOADS_USERS))} may")
+            continue
+        root = str((service.get("environment") or {}).get("UPLOAD_ROOT", ""))
+        if not any(m.get("target") == root == UPLOADS_TARGET for m in mounts):
+            found.append(f"{name}: does not mount the {UPLOADS_VOLUME} volume at UPLOAD_ROOT ({UPLOADS_TARGET})")
+        if any(m.get("target") != UPLOADS_TARGET for m in mounts):
+            found.append(f"{name}: mounts the {UPLOADS_VOLUME} volume somewhere other than {UPLOADS_TARGET}")
+        if any(m.get("read_only") for m in mounts):
+            found.append(f"{name}: mounts the {UPLOADS_VOLUME} volume read-only, so uploads cannot be stored or removed")
+    return found
+
+
+def _guarded(services):
+    """The app and the worker start through the settings guard, whatever command a file gives them."""
+    found = []
+    for name in sorted(GUARDED & set(services)):
+        command = services[name].get("command") or []
+        words = command if isinstance(command, list) else [command]
+        if not any(GUARD in str(word) for word in words):
+            found.append(f"{name}: does not start through {GUARD}")
     return found
 
 

@@ -48,6 +48,8 @@
         <env name="DB_MIGRATION_PASSWORD" value="test-only-not-a-secret"/>
         <!-- For one test: a member of the application role whose own default names a workspace. -->
         <env name="DB_DEFAULTED_USERNAME" value="feedback_defaulted_test"/>
+        <!-- Visibly fake; the dedup keys of the tests are made with it. -->
+        <env name="IMPORT_DEDUP_KEY" value="test-only-not-a-secret-dedup-key-0123456789"/>
         <env name="LOG_CHANNEL" value="none"/>
         <env name="QUEUE_CONNECTION" value="sync"/>
     </php>

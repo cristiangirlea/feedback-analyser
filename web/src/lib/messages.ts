@@ -48,3 +48,109 @@ export function signInProblem(code: unknown, wait: unknown): Problem | null {
   if (code === 'rate') return { text: rateLimitText(waitFrom(wait)) };
   return typeof code === 'string' && Object.hasOwn(SIGN_IN_PROBLEMS, code) ? SIGN_IN_PROBLEMS[code as SignInCode] : null;
 }
+
+// Sources and imports. A code travels in a page address or comes from the API; the words stay here.
+export const FORBIDDEN_TEXT = 'Your role in this workspace does not allow this.';
+
+export const IMPORT_STATUS: Record<string, string> = {
+  uploaded: 'Uploaded; waiting for its columns to be chosen',
+  queued: 'Waiting to be read',
+  running: 'Being read',
+  parsed: 'Read; its new rows wait for masking',
+  finished: 'Finished',
+  failed: 'Failed',
+};
+
+export function importStatusText(status: string): string {
+  return Object.hasOwn(IMPORT_STATUS, status) ? IMPORT_STATUS[status] : 'In an unknown state';
+}
+
+export const IMPORT_FAILURES: Record<string, string> = {
+  too_many_bad_rows: 'Too large a share of its rows were bad, so the import was stopped. Correct the file and upload it again.',
+  too_many_rows: 'The file has more rows than one import may have. Split it and upload the parts.',
+  job_failed: 'The import stopped because of a fault in the service. Upload the file again.',
+  upload_missing: 'The uploaded file could no longer be read. Upload it again.',
+  no_columns: 'The first row of the file does not name its columns.',
+  too_many_columns: 'The file has more columns than a file may have.',
+  column_name_invalid: 'A column name in the file is too long to be a name, or holds a control character. Correct the file and upload it again.',
+  invalid_json: 'The file is not one JSON array of objects from start to end. Correct the file and upload it again.',
+  stalled: 'The import made no progress for a day, so it was stopped and its upload deleted. Upload the file again.',
+  no_mapping: 'No columns were chosen for this file.',
+  not_started: 'No columns were chosen within a day, so the upload was deleted. Upload the file again.',
+};
+
+export function importFailureText(failure: string | null): string {
+  return failure !== null && Object.hasOwn(IMPORT_FAILURES, failure) ? IMPORT_FAILURES[failure] : 'The import failed.';
+}
+
+export const ROW_STATUS: Record<string, string> = {
+  pending: 'New; waits for masking',
+  stored: 'New; stored',
+  duplicate: 'Seen before',
+  quarantined: 'Bad row',
+};
+
+export const ROW_REASONS: Record<string, string> = {
+  malformed_row: 'The row could not be read as a row of this file',
+  invalid_encoding: 'The row is not valid UTF-8 text',
+  missing_text: 'The comment text is empty',
+  text_too_long: 'The comment text is too long',
+  invalid_date: 'The date is not written as an ISO date, such as 2026-03-01',
+  invalid_rating: 'The rating is not a whole number from 0 to 100',
+  line_too_long: 'The line is too long',
+  duplicate_column: 'Two properties of the object come to the same column name',
+};
+
+export function rowReasonText(reason: string | null): string {
+  if (reason === null) return '';
+  return Object.hasOwn(ROW_REASONS, reason) ? ROW_REASONS[reason] : 'The row was refused';
+}
+
+export const SHOWN_TEXT: Record<string, string> = {
+  read: 'Rows read',
+  new: 'New rows',
+  duplicate: 'Rows seen before',
+  rejected: 'Bad rows',
+};
+
+// Problems of the source, upload and mapping forms, by the code in the page address.
+export const SOURCE_PROBLEMS: Record<string, string> = {
+  name: 'Enter a name of at most 120 characters.',
+  confirm: 'Tick the box to confirm the deletion.',
+  forbidden: FORBIDDEN_TEXT,
+  missing: 'This source no longer exists.',
+  unreachable: UNREACHABLE_TEXT,
+};
+
+export const UPLOAD_PROBLEMS: Record<string, string> = {
+  file: 'Choose a CSV or JSON text file.',
+  columns: 'The first row of the file does not name its columns: a name is missing, is there twice, or there are too many. If the first row is not column names, untick the box and upload again.',
+  names: 'A column name in the file is longer than 64 characters or holds a control character, so it may be text and not a name. If the first row is not column names, untick the box and upload again.',
+  json: 'The file is not one JSON array of objects from start to end.',
+  delimiter: 'The file can be split into columns in more than one way. Use one delimiter throughout, and put cells that hold it in quotes.',
+  'too-large': 'The file is larger than an upload may be.',
+  forbidden: FORBIDDEN_TEXT,
+  missing: 'This source no longer exists.',
+  unreachable: UNREACHABLE_TEXT,
+};
+
+export const MAPPING_PROBLEMS: Record<string, string> = {
+  text: 'Choose the column that holds the comment text.',
+  twice: 'A column can have one role only.',
+  column: 'Choose columns from the lists.',
+  personal: 'A column chosen as the external id or as a label looks like personal data or free text. Those columns are stored unmasked, so choose another or none.',
+  mapping: 'These columns cannot be used for this file. Choose again.',
+  started: 'This import was started before.',
+  gone: 'The uploaded file is no longer kept. Upload it again.',
+  forbidden: FORBIDDEN_TEXT,
+  unreachable: UNREACHABLE_TEXT,
+};
+
+// A file without a single row has no columns to choose from.
+export const NO_ROWS_SAVED_TEXT = 'This file has no rows, so there are no columns to choose. It can be started with the columns saved for this source, and will finish with nothing imported.';
+export const NO_ROWS_TEXT = 'This file has no rows, so there is nothing to map and nothing to import. Upload a file that has rows.';
+
+export function formProblem(problems: Record<string, string>, code: unknown, wait: unknown): string | null {
+  if (code === 'rate') return rateLimitText(waitFrom(wait));
+  return typeof code === 'string' && Object.hasOwn(problems, code) ? problems[code] : null;
+}

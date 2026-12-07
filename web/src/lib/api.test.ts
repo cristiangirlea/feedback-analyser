@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { callApi } from './api.ts';
+import { callApi, forwardUpload } from './api.ts';
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -59,4 +59,20 @@ test('the browser address goes out in X-Forwarded-For and the token as a bearer'
   assert.equal(sent.get('authorization'), 'Bearer fba_a_b');
   await callApi('GET', '/me', {});
   assert.equal(sent.get('x-forwarded-for'), null);
+});
+
+test('an upload goes on as a stream with the length the browser declared', async () => {
+  let sent: Headers = new Headers();
+  let streamed = false;
+  globalThis.fetch = async (_input, init) => {
+    sent = new Headers(init?.headers);
+    streamed = init?.body instanceof ReadableStream;
+    return new Response('{"data":{}}', { status: 201 });
+  };
+  const body = new ReadableStream<Uint8Array>({ start: (c) => { c.enqueue(new Uint8Array(3)); c.close(); } });
+  const result = await forwardUpload('/workspaces/1/sources/2/imports', { token: 'fba_a_b', contentType: 'multipart/form-data; boundary=x', length: 3, body });
+  assert.equal(result.kind, 'ok');
+  assert.equal(streamed, true);
+  assert.equal(sent.get('content-length'), '3');
+  assert.equal(sent.get('content-type'), 'multipart/form-data; boundary=x');
 });

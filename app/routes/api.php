@@ -1,8 +1,10 @@
 <?php
 
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\ImportController;
 use App\Http\Controllers\InvitationController;
 use App\Http\Controllers\MemberController;
+use App\Http\Controllers\SourceController;
 use App\Http\Controllers\TokenController;
 use App\Http\Controllers\WorkspaceController;
 use Illuminate\Support\Facades\Route;
@@ -30,7 +32,7 @@ Route::middleware(['auth.token', 'throttle:api'])->group(function (): void {
     // Ids are bounded so an oversized number is a 404, not a database error.
     Route::prefix('/workspaces/{workspace}')
         ->middleware('workspace.match')
-        ->where(['workspace' => '[0-9]{1,18}', 'user' => '[0-9]{1,18}', 'token' => '[0-9]{1,18}', 'invitation' => '[0-9]{1,18}'])
+        ->where(['workspace' => '[0-9]{1,18}', 'user' => '[0-9]{1,18}', 'token' => '[0-9]{1,18}', 'invitation' => '[0-9]{1,18}', 'source' => '[0-9]{1,18}', 'import' => '[0-9]{1,18}'])
         ->group(function (): void {
             Route::get('/', [WorkspaceController::class, 'show'])->name('workspaces.show');
             Route::patch('/', [WorkspaceController::class, 'update'])->name('workspaces.update');
@@ -46,5 +48,19 @@ Route::middleware(['auth.token', 'throttle:api'])->group(function (): void {
             Route::get('/tokens', [TokenController::class, 'index'])->name('tokens.index');
             Route::post('/tokens', [TokenController::class, 'store'])->name('tokens.store');
             Route::delete('/tokens/{token}', [TokenController::class, 'destroy'])->name('tokens.destroy');
+
+            Route::get('/sources', [SourceController::class, 'index'])->name('sources.index');
+            Route::post('/sources', [SourceController::class, 'store'])->name('sources.store');
+            Route::get('/sources/{source}', [SourceController::class, 'show'])->name('sources.show');
+            Route::patch('/sources/{source}', [SourceController::class, 'update'])->name('sources.update');
+            Route::delete('/sources/{source}', [SourceController::class, 'destroy'])->name('sources.destroy');
+
+            Route::get('/sources/{source}/imports', [ImportController::class, 'index'])->name('imports.index');
+            // Every byte of a file is read once, as a stream, to hash it, so uploads have a limit of their own on top of the API's.
+            Route::post('/sources/{source}/imports', [ImportController::class, 'store'])->middleware('throttle:uploads')->name('imports.store');
+            Route::get('/imports/{import}', [ImportController::class, 'show'])->name('imports.show');
+            Route::get('/imports/{import}/preview', [ImportController::class, 'preview'])->name('imports.preview');
+            Route::post('/imports/{import}/start', [ImportController::class, 'start'])->name('imports.start');
+            Route::get('/imports/{import}/rows', [ImportController::class, 'rows'])->name('imports.rows');
         });
 });

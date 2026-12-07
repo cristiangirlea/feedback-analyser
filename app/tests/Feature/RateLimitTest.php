@@ -6,6 +6,7 @@ it('has a named default for every limit', function () {
     expect(config('limits'))->toBe([
         'auth' => ['per_email_and_address' => 5, 'per_address' => 30, 'per_email' => 20],
         'api' => ['failed_auth_per_address' => 60, 'per_token' => 120, 'per_user' => 300],
+        'uploads' => ['per_user' => 10],
     ]);
 });
 

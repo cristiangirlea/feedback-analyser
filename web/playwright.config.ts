@@ -16,7 +16,7 @@ export default defineConfig({
   },
   projects: [
     // Everything that needs the API, and the set-up that leaves a signed-in browser for the project below.
-    { name: 'chromium', testMatch: ['web.spec.ts', 'stopped.setup.ts'], use: { browserName: 'chromium' } },
+    { name: 'chromium', testMatch: ['web.spec.ts', 'imports.spec.ts', 'stopped.setup.ts'], use: { browserName: 'chromium' } },
     // Run by the check script after it has stopped the API.
     { name: 'api-stopped', testMatch: 'stopped.spec.ts', use: { browserName: 'chromium' } },
   ],

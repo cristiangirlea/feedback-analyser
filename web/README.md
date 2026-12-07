@@ -1,7 +1,8 @@
 # web
 
-The Next.js front end of the feedback analyser. This slice is its base: sign-in, sign-out, a
-workspace switch and an empty home page for the workspace. There is no registration screen, no
+The Next.js front end of the feedback analyser. What exists: sign-in, sign-out, a workspace
+switch, an empty home page for the workspace, and the first stage of the pipeline: sources,
+uploads with a column chooser, and the import report. There is no registration screen, no
 invitation screen and no member management yet.
 
 Next.js 16 and React 19, TypeScript in strict mode, ESLint, Tailwind CSS. Every dependency is pinned
@@ -15,18 +16,53 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   expiry (read from the API's token list; if that cannot be read, `SESSION_FALLBACK_SECONDS`, 30 days
   by default). Pages read the cookie on the server and call the API with the bearer token. Nothing
   from the API is cached between people.
-- **Pages:** `/login`, `/` (the workspace's empty home), `/workspaces` (the switch).
-- **Handlers** (under `/session`, never `/api`, which belongs to the API), all `POST`:
+- **Pages:** `/login`, `/` (the workspace's empty home), `/workspaces` (the switch), and for
+  imports:
+
+  | Page | Shows |
+  | --- | --- |
+  | `/sources` | The sources of the workspace, and for an editor or owner the form that makes one |
+  | `/sources/{id}` | A source and its imports, each with its status and counts |
+  | `/sources/{id}/upload` | The form that uploads one file, with a box, ticked at first, that says its first row holds the column names |
+  | `/sources/{id}/delete` | For an owner: the question before a deletion, with a box to tick |
+  | `/imports/{id}/mapping` | The column chooser, built from the API's preview of the uploaded file: column names only, never a value. For a file with no rows it offers to start with the columns saved for the source, or says there is nothing to map |
+  | `/imports/{id}` | The report: when the file was uploaded, its format and size, status, the four counts, and the rows behind the count the address names |
+
+- **Handlers** (under `/session` and `/actions`, never `/api`, which belongs to the API), all `POST`:
 
   | Handler | Takes | Answers |
   | --- | --- | --- |
   | `/session/login` | JSON from the page's script, or an ordinary form post | JSON, or for a form a redirect to `/` or to `/login?error=...` |
   | `/session/logout` | a form post | a redirect to `/login`; the cookie is always cleared |
   | `/session/switch` | a form post | a redirect to `/` or to `/workspaces?error=...` |
+  | `/actions/sources` | a form post | a redirect to `/sources`, with a notice or `?error=...` |
+  | `/actions/sources/{id}/delete` | a form post with the box ticked | a redirect to `/sources`, or back to the question with `?error=...` |
+  | `/actions/upload/{id}` | a multipart form post with one file | a redirect to the column chooser, to the earlier import of the same file, or back with `?error=...` |
+  | `/actions/imports/{id}/start` | a form post that names each column by its place in the preview, or asks for the columns saved on the source | a redirect to the report, or back to the chooser with `?error=...` |
 
   Each one refuses a request whose `Origin` header is not exactly `SITE_ORIGIN` (403), a content
   type it does not take (415), a body over 8 KB (413) and a body that cannot be read (400), which
-  includes a form whose percent-encoding does not decode to UTF-8.
+  includes a form whose percent-encoding does not decode to UTF-8. The upload handler has its own
+  bounds: a multipart body with a declared length (411 without one) of at most `UPLOAD_MAX_BYTES`
+  and 64 KB for the form around the file.
+- **A file passes through as a stream.** The upload handler does not parse the body and does not
+  hold it: it hands the stream to the API, cut off if it carries more than it declared. What kind
+  of file it is, is for the API to find out from the bytes. The proxy file would hold a request's
+  body to read it, so this one route is left out of it; the production entry sets the fixed
+  headers on its answers like on every other.
+- **A number is a filter.** Each count on the report links to the rows it counts, and the address
+  says which (`?show=rejected&reason=missing_text&cursor=...`). The count and the list are the
+  API's, from one filter; this server adds up nothing. A row is its line in the file and a reason,
+  never its content.
+- **The name of a file is never shown.** The API does not keep it, and no page asks for it: an
+  import is told by its upload time, its format and its size. Column names are shown as they
+  are, which is why the upload asks whether the first row holds them: a first row that is a
+  comment is uploaded with the box unticked, and the columns are then named by position. The
+  same file uploaded again with the box the other way is a new upload: the one before it, if it
+  was never started, is gone, and its page with the names it showed with it.
+- **The role only hides forms.** A viewer is shown no upload, delete or column form, and an
+  editor no delete form; whether a
+  request is allowed is the API's answer, also when a handler is called directly.
 - **The cookie is cleared in two places only:** at sign-out, and in the response to the request
   for which the API answered 401 for this token (the proxy file does this for pages, the switch
   handler for itself). No address clears it on a plain visit. The API's status is judged before
@@ -74,6 +110,7 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
 | `API_INTERNAL_URL` | `http://localhost:8080` | Where this server reaches the API over the private network. Read on the server only |
 | `TRUSTED_PROXY_HOPS` | `0` | How many proxies of the stack stand between the browser and this server. `0` uses the address of the connection. Set it above 0 only when the listener is reachable solely through that many proxies and each appends the address it saw; otherwise leave it at 0. A value that is not a whole number from 0 to 99 stops the start |
 | `SESSION_FALLBACK_SECONDS` | `2592000` | Cookie life when the API does not name the token's expiry |
+| `UPLOAD_MAX_BYTES` | `20971520` | Largest file the upload handler hands on (20 MiB). Keep it equal to the API's `IMPORT_MAX_FILE_BYTES`; the API applies its own limit whatever this one says |
 
 ## Not done yet
 
@@ -91,6 +128,11 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   again.
 - An answer the HTTP parser gives before any request exists, such as a 431, carries none of the
   headers above.
+- A source cannot be renamed from the site, and its saved columns are changed only by choosing
+  again with the next file; the API can do both.
+- The report does not refresh itself while a file is being read; it offers a link to load it again.
+- The column chooser does not show the kind and rough length of the first records that the API's preview
+  also gives.
 
 ## Image
 
@@ -114,10 +156,11 @@ speaks FastCGI, so a front proxy has to give this server an HTTP address for it.
    file or its content is found or the search itself fails;
 3. starts the image without `SITE_ORIGIN`, with malformed values, and with a malformed
    `TRUSTED_PROXY_HOPS`, and expects it to stop each time;
-4. starts the app's production image with its PostgreSQL, a front proxy and this server, and runs
-   the Playwright suite (Chromium, one worker) in a container that shares the web server's
-   network. The suite registers the first account and creates its other data through the API
-   itself. The API runs with a list page of 2 and a sign-in token life of 14 days, so the tests can
+4. starts the app's production image with its PostgreSQL, its queue worker (which shares the
+   API's upload volume), a front proxy and this server, and runs the Playwright suite (Chromium,
+   one worker) in a container that shares the web server's network. The suite registers the first
+   account and creates its other data through the API itself; files are uploaded through the
+   site and read by the real worker. The API runs with a list page of 2 and a sign-in token life of 14 days, so the tests can
    tell paging and the token's expiry from the defaults;
 5. reads the front proxy's log: every call from this server carries the connection's address, and
    an address a test wrote into its own `X-Forwarded-For` appears nowhere;
