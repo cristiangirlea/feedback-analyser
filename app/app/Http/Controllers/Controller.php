@@ -95,7 +95,7 @@ abstract class Controller
         $userIds = $userIds instanceof Closure ? $userIds() : $userIds;
         $this->lockMemberships([$this->user($request)->id, ...$userIds]);
 
-        $bearer = ApiToken::lockBearer($this->token($request)->id);
+        $bearer = ApiToken::lockBearer($this->token($request));
 
         if ($bearer === null || ! $bearer->isUsable()) {
             throw new AuthenticationException;

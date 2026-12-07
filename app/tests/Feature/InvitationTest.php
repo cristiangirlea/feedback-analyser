@@ -35,7 +35,7 @@ it('answers an invitation the same whether or not the address has an account, an
     expect($known->id)->toBeInt();
 
     // Nobody became a member by being invited.
-    expect(DB::table('memberships')->where('workspace_id', $owner->workspace->id)->count())->toBe(2);
+    expect(everywhere('memberships')->where('workspace_id', $owner->workspace->id)->count())->toBe(2);
     expect($member->user->id)->toBeInt();
 });
 
@@ -45,7 +45,7 @@ it('stores only a hash of the secret, with an expiry from configuration, in UTC'
     $owner = actor();
 
     $data = invite($owner, 'new@example.test')->assertCreated()->json('data');
-    $row = DB::table('invitations')->where('id', $data['id'])->first();
+    $row = everywhere('invitations')->where('id', $data['id'])->first();
 
     expect($row->secret_hash)->toBe(hash('sha256', $data['secret']))
         ->and(json_encode($row))->not->toContain(substr($data['secret'], 17))
@@ -93,7 +93,7 @@ it('keeps one working secret per address: a new invitation replaces the pending 
 
 it('lets the invited person accept once, and only the person with that address', function () {
     $owner = actor();
-    $owner->workspace->update(['name' => 'Inviting Works']);
+    renameWorkspace($owner->workspace, 'Inviting Works');
     $secret = invite($owner, 'invited@example.test', 'viewer')->json('data.secret');
     $invited = actor(userAttributes: ['email' => 'invited@example.test']);
     $someoneElse = actor(userAttributes: ['email' => 'else@example.test']);
@@ -125,7 +125,7 @@ it('refuses an expired invitation and one for a person who is already a member',
     $lateComer = actor(userAttributes: ['email' => 'late@example.test']);
 
     call($member->token, 'POST', 'api/v1/invitations/accept', ['secret' => $forMember])->assertStatus(409);
-    expect(DB::table('memberships')->where('user_id', $member->user->id)->value('role'))->toBe('viewer');
+    expect(everywhere('memberships')->where('user_id', $member->user->id)->value('role'))->toBe('viewer');
 
     $this->travel(7)->days();
     $this->travel(1)->minutes();
@@ -143,13 +143,13 @@ it('takes the secret from the body only', function () {
     call(null, 'POST', "api/v1/register?invitation={$secret}", ['name' => 'Someone', 'password' => 'a-long-enough-password'])
         ->assertForbidden();
 
-    expect(DB::table('invitations')->whereNotNull('accepted_at')->count())->toBe(0);
+    expect(everywhere('invitations')->whereNotNull('accepted_at')->count())->toBe(0);
 });
 
 it('registers a person without an account from an invitation, with its address and no workspace of their own', function () {
     $owner = actor();
     $secret = invite($owner, 'newcomer@example.test', 'editor')->json('data.secret');
-    $workspaces = DB::table('workspaces')->count();
+    $workspaces = everywhere('workspaces')->count();
 
     $response = call(null, 'POST', 'api/v1/register', [
         'name' => 'New Comer',
@@ -164,7 +164,7 @@ it('registers a person without an account from an invitation, with its address a
         ->assertJsonPath('data.workspace.id', $owner->workspace->id)
         ->assertJsonPath('data.workspace.role', 'editor');
 
-    expect(DB::table('workspaces')->count())->toBe($workspaces)
+    expect(everywhere('workspaces')->count())->toBe($workspaces)
         ->and(DB::table('users')->where('email', 'attacker@example.test')->exists())->toBeFalse();
 
     call($response->json('data.token'), 'GET', 'api/v1/me')->assertOk()->assertJsonCount(1, 'data.workspaces');
@@ -198,5 +198,5 @@ it('keeps an invitation inside its workspace', function () {
     call($other->token, 'DELETE', "api/v1/workspaces/{$other->workspace->id}/invitations/{$id}")->assertNotFound();
     call($other->token, 'DELETE', "api/v1/workspaces/{$owner->workspace->id}/invitations/{$id}")->assertNotFound();
 
-    expect(DB::table('invitations')->where('id', $id)->value('revoked_at'))->toBeNull();
+    expect(everywhere('invitations')->where('id', $id)->value('revoked_at'))->toBeNull();
 });

@@ -9,16 +9,20 @@ use App\Services\ApiTokens;
 use App\Services\Invitations;
 use App\Services\IssuedToken;
 use App\Support\WorkspaceContext;
-use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Database\ConnectionInterface;
 use Illuminate\Routing\Route as RoutingRoute;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Testing\TestResponse;
+use Tests\AcrossWorkspaces;
+use Tests\RefreshDatabaseAsOwner;
 use Tests\TestCase;
 
-pest()->extend(TestCase::class)->use(RefreshDatabase::class)->in('Feature', 'Unit');
+// The tables are migrated as the role that owns them; every test runs as the application's role.
+pest()->extend(TestCase::class)->use(RefreshDatabaseAsOwner::class)->in('Feature', 'Unit');
 
-// These tests commit on two connections, so they clean up themselves instead of rolling back.
-pest()->extend(TestCase::class)->in('Concurrency');
+// These tests commit, on two connections or as the owning role, so they clean up themselves instead of rolling back.
+pest()->extend(TestCase::class)->in('Concurrency', 'Database');
 
 // The routes that take no token. Every other registered route must refuse a request without one.
 const PUBLIC_ROUTES = [
@@ -48,6 +52,61 @@ function registeredRoutes(): array
         ->sort()
         ->values()
         ->all();
+}
+
+// A bare query on a workspace table that sees the rows of every workspace of this test.
+function everywhere(string $table): AcrossWorkspaces
+{
+    return new AcrossWorkspaces($table);
+}
+
+// The role that owns the tables, on a connection of the tests' own: for emptying them and for structure, never for a request.
+function asOwner(): ConnectionInterface
+{
+    return DB::connection(TestCase::OWNER_CONNECTION);
+}
+
+/**
+ * Takes the database's layer away for one test, so the application's scope and write guard
+ * stand alone: a policy that lets the application role see and write every row, made before
+ * the test touches a table and dropped once its transaction has ended. With it, a guard that
+ * stopped guarding lets the foreign row through, and the test fails.
+ *
+ * @param  list<string>  $tables
+ */
+function withoutDatabasePolicies(array $tables = ['workspaces', 'memberships', 'api_tokens', 'invitations']): void
+{
+    $role = '"'.config('database.connections.pgsql.username').'"';
+    $drop = function () use ($tables): void {
+        foreach ($tables as $table) {
+            asOwner()->statement("drop policy if exists test_scope_only on {$table}");
+        }
+    };
+
+    $drop();
+
+    foreach ($tables as $table) {
+        asOwner()->statement("create policy test_scope_only on {$table} for all to {$role} using (true) with check (true)");
+    }
+
+    AcrossWorkspaces::$everyRowIsVisible = true;
+
+    test()->beforeApplicationDestroyed(function () use ($drop): void {
+        AcrossWorkspaces::$everyRowIsVisible = false;
+        $drop();
+    });
+}
+
+// A workspace row can only be changed inside that workspace.
+function renameWorkspace(Workspace $workspace, string $name): void
+{
+    app(WorkspaceContext::class)->run($workspace->id, fn () => $workspace->update(['name' => $name]));
+}
+
+// What the application does for its own connection, done by hand for a second one.
+function enterWorkspace(ConnectionInterface $connection, ?int $workspaceId): void
+{
+    $connection->select("select set_config('app.workspace_id', ?, false)", [(string) $workspaceId]);
 }
 
 function joinWorkspace(Workspace $workspace, User $user, Role $role): Membership

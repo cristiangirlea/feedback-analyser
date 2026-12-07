@@ -1,10 +1,13 @@
 # app
 
-The Laravel API of the feedback analyser. This slice is its base: accounts, workspaces with
-memberships, a role per person per workspace, invitations, API tokens bound to one workspace, and
-rate limits. The queue jobs, the tool layer and the MCP server come later.
+The Laravel API of the feedback analyser. What exists: accounts, workspaces with memberships, a
+role per person per workspace, invitations, API tokens bound to one workspace, rate limits, the
+tables of the design's data model, row-level security in the database as the second layer of
+workspace isolation, and a queue worker that runs every job in its own workspace. The pipeline's
+jobs, the endpoints for the new tables, the tool layer and the MCP server come later.
 
-Laravel 13 on PHP 8.4, PostgreSQL only (also in tests). JSON only; there are no pages.
+Laravel 13 on PHP 8.4, PostgreSQL with the pgvector extension (also in tests; the check runs
+PostgreSQL 16). JSON only; there are no pages.
 
 ## Endpoints
 
@@ -82,20 +85,27 @@ No mail is sent by this slice.
 
 - A token is `fba_<prefix>_<secret>`. Only the prefix and a SHA-256 hash of the whole token are
   stored. A revoked or expired token, and a token whose person is no longer a member, answer 401.
-- The token decides the workspace. `App\Support\WorkspaceContext` holds it for the request; it is
-  the single place the query scope reads and the place a database session setting will hook into.
-- Every model with a `workspace_id` uses `BelongsToWorkspace`. With no workspace set its queries
-  match no rows, in a request, a queue job and a console command alike. A job or command sets one
-  with `WorkspaceContext::run($workspaceId, ...)`.
+- The token decides the workspace. `App\Support\WorkspaceContext` holds it for the request. It is
+  the single place the query scope reads, and every change of it is written to the database
+  session, where the row-level security policies read it (see "The database").
+- Isolation is enforced twice, and neither layer steps aside for the other. The first is in the
+  application: every model with a `workspace_id` uses `BelongsToWorkspace`, and with no workspace
+  set its queries match no rows, in a request, a queue job and a console command alike. The
+  second is in PostgreSQL: a policy on every workspace table shows and accepts only rows of the
+  workspace the session names.
 - Writes are guarded the same way: a row can only be created, changed, deleted or restored inside
   its own workspace, its `workspace_id` never changes, and inserting in bulk through the model is
   refused.
-- Four lookups run outside the scope, each by name. `ApiToken::findByPrefix` and
-  `Invitation::findByPrefix` find a row by its secret, which is what names the workspace; the
+- Three lookups run before a workspace is known, each by name and each through a database
+  function (see "What works before a workspace is known"). `ApiToken::findBySecret` and
+  `Invitation::findBySecret` find a row by its secret, which is what names the workspace; the
   invitation is then read again inside that workspace, under a lock, by `Invitations::lockPending`.
-  `ApiToken::lockBearer` re-reads the request's own token by id. `Membership::acrossWorkspacesFor`
-  reads one person's own memberships, which `/me` and `/workspaces` list so that a person can
-  switch workspace.
+  `Membership::acrossWorkspacesFor` reads one person's own memberships, which `/me` and
+  `/workspaces` list so that a person can switch workspace. `ApiToken::lockBearer` re-reads the
+  request's own token under a lock inside the token's own workspace, which can differ from the
+  one the request acts in (accepting an invitation).
+- A workspace row is visible and writable only inside that workspace. A new one takes its id from
+  the sequence first and is inserted inside itself (`Workspace::performInsert`).
 - Every protected write takes its locks in one order, in one transaction: the workspace row;
   then every membership row it needs (the workspace's owners, the caller, the person it is
   about) in a single query by id; then the bearer token; then any other token row; then any
@@ -113,11 +123,322 @@ No mail is sent by this slice.
 - Code under `app/app` writes to workspace tables through the models only.
   `tests/Unit/ArchitectureTest.php` fails on `DB::table`, a raw statement, the bare query behind
   a model or relation, or a query with the scope taken off, outside a short list of named
-  exceptions. The reason: until the database enforces isolation itself (row-level security, the
-  next piece of work), the model layer is the only guard, and those paths go round it.
+  exceptions. The reason: those paths go round the first of the two layers, and one layer is
+  never skipped because the other exists.
 - Another workspace's id answers 404, never 403.
 - `tests/Feature/IsolationSweepTest.php` takes the route list from the router. A new route needs an
   entry there and in `tests/Feature/RoleMatrixTest.php`, or both tests fail.
+
+## The database
+
+### Two roles
+
+A database administrator makes two roles once, before the first migration, and adds the pgvector
+extension; `database/roles.sql` is the script. It reads the two passwords from the environment
+(`DB_MIGRATION_PASSWORD`, `DB_PASSWORD`) and stops when one is missing, so neither is ever part
+of a command line, where any user of the machine could read it:
+
+```
+read -r -s DB_MIGRATION_PASSWORD && read -r -s DB_PASSWORD && export DB_MIGRATION_PASSWORD DB_PASSWORD
+psql --set=ON_ERROR_STOP=1 --dbname="$DATABASE" \
+  --set=owner="$OWNING_ROLE" --set=app="$APPLICATION_ROLE" --file=database/roles.sql
+```
+
+Neither role is a superuser, neither has `BYPASSRLS` and neither may replicate. The script can be
+run again: it then sets the two passwords, the roles' attributes and the owner of the database
+once more, so a role that was given more in the meantime loses it, and makes nothing new. A
+server logs the statements that fail, so the script makes
+each role without a password, and only if it is missing, and gives the password in a statement of
+its own that has no ordinary reason to fail. A server set to log every statement
+(`log_statement = 'all'` or `'ddl'`) records that statement too: switch that off for the session
+or the role that runs the script.
+
+| Role | Setting | Used by | Rights |
+| --- | --- | --- | --- |
+| Owning role | `DB_MIGRATION_USERNAME`, `DB_MIGRATION_PASSWORD` | `php artisan migrate --database=migration` and nothing else | Owns the database, so its schema, and every table, sequence and function the migrations make |
+| Application role | `DB_USERNAME`, `DB_PASSWORD` | The web process, the queue worker and every other console command | What the migrations grant, below. It owns nothing and cannot change the structure |
+
+Nothing reaches the application role by default: there are no default privileges. Each migration
+grants its own tables through one helper, `RowSecurity::grant()`, after the policy is in place;
+the helper refuses a workspace table unless row-level security is enabled and forced on it and
+the isolation policy exists. What it grants:
+select, insert, update and delete on the table, and use (not read) of its id sequence. The
+exceptions: `audit_log` gets select and insert only, so it is append-only for the application;
+`failed_jobs` gets select, insert and delete; `migrations` gets nothing, not even read. The role
+also gets use of the schema and execute on the three lookup functions, which nobody else may
+call. It has no truncate, no references and no trigger right anywhere.
+
+`tests/Database/ReachTest.php` reads from the catalogue everything the application role can
+reach, in every schema it can use, counting a privilege on a single column like one on the table.
+A table, view, materialised view or sequence fails it unless it is a workspace table under its
+forced policy or one of the tables above a workspace listed there (`users`, `models`, `jobs`,
+`failed_jobs`, `cache`, `cache_locks`). A sequence must belong, by the catalogue and not by its
+name, to a column of such a table. A view over a workspace table fails it unless it is
+`security_invoker`: an ordinary view runs as its owner.
+
+The migrations read the application role's name from `DB_USERNAME` and stop with a message when
+the role does not exist, when it is the role that migrates, or when the extension is missing. The
+name is written into the grants, and a rollback revokes from the role `DB_USERNAME` names at that
+time. **To rename the application role, move its grants by hand first** (grant the new role what
+the old one has, then revoke from the old one), and only then change `DB_USERNAME`; otherwise the
+old role keeps its rights.
+
+**No process that serves holds the owning role.**
+
+- **Preferred: migrate in a container of its own.** A one-off run of the image with
+  `MIGRATE_ON_START=1` and `DB_MIGRATION_*`, which ends when the migrations are done, and web and
+  worker containers that are never given `DB_MIGRATION_*` at all.
+- **`MIGRATE_ON_START=1` on a container that then serves** is supported, with one thing to know.
+  The entrypoint removes any configuration cache (at `APP_CONFIG_CACHE` when that is set), runs the migrations in a step of their own,
+  removes `DB_MIGRATION_*` from the environment, and only then builds the cache and starts the
+  server or the worker. The server, the worker and the cached configuration do not hold the
+  owning role; the check looks for its password in both, on a first start and after a restart of
+  the same container. But the variables remain in the container's configured environment, so a
+  new process started in it (`docker exec`) sees them. Whoever may start such a process may
+  already do anything in the container.
+- **A mounted `.env` file must not hold `DB_MIGRATION_*`.** The entrypoint clears the process
+  environment, not a file: the cache built afterwards would read them back from it.
+- The `migration` connection answers to the migrate commands of the `artisan` binary only. A
+  request, a job or any other command that asks for it gets an exception, under its own name or
+  with a suffix (`migration::read`, `::write`, `::direct`), and the connection is forgotten when a
+  migration ends.
+- The application refuses to start when a setting points the default connection, the cache (and
+  so the rate limiter), the session or the queue at that connection, with or without a suffix.
+
+**The application refuses to serve on a privileged connection.** Whenever a session of its
+connection opens (the first statement of a request or a worker, and again after a reconnect; the
+session that writes, one that only reads, a direct one, and the same connection asked for as
+`pgsql::read`, `::write` or `::direct`), the role is checked before anything else runs: not a superuser, no `BYPASSRLS`, no right to
+replicate, not a member of a role that is a superuser or has `BYPASSRLS`, and neither the owner
+of a workspace table nor a member of its owner. A failure is an error for that request, `/readyz`
+answers 503, a worker stops, and the connection is not kept under any name, so the next attempt
+is checked again. `/healthz` asks the database nothing and still answers.
+
+### Row-level security
+
+Every table with a `workspace_id` column, and `workspaces` itself by its `id`, has row-level
+security enabled and forced, and exactly one policy, `workspace_isolation`, for select, insert,
+update and delete alike:
+
+```sql
+workspace_id = nullif(current_setting('app.workspace_id', true), '')::bigint
+```
+
+as both the `USING` and the `WITH CHECK` expression. A session with no setting, or an empty one,
+sees no row and can write none. A row cannot be inserted for, or moved to, another workspace. A
+setting that is not a number is an error, never a guess. Forced means the owning role is bound as
+well: connected as it with no setting, a query on a workspace table returns nothing.
+
+`users`, `models`, `cache`, `cache_locks`, `jobs` and `failed_jobs` sit above a workspace and
+have no policy.
+
+A row can also only point at rows of its own workspace: every reference between workspace tables
+is a foreign key on `(workspace_id, id)`, which the database checks whatever the session says.
+
+Each layer is tested alone. `tests/Feature/RowSecurityTest.php` reads the list of tables from the
+catalogue and tests each one with bare SQL as the application role, with no model and so no
+query scope; a table added later fails it until it has the forced policy and a row planted in the
+test. `WriteGuardTest` and `WorkspaceScopeTest` test the application's layer with the database's
+taken away: for the length of each test a policy lets the application role see and write every
+row, so a scope or a guard that stopped working lets the foreign row through and the test fails.
+
+### The setting
+
+`app.workspace_id` is **session-level**, written with `set_config(..., false)` by
+`App\Support\WorkspaceSession`, the one place that touches it. Transaction-local was not chosen:
+reads run outside transactions, and the workspace changes inside them (a registration creates a
+workspace and its first membership in one transaction). The reset is guaranteed instead:
+
+- Every change of the `WorkspaceContext` writes the setting: set, clear, and both ends of
+  `run()`. "None" is written as the empty string. It is written to every open session of the
+  application's connection: the one that writes, one that only reads, a direct one, and the same
+  connection asked for under a suffixed name.
+- A change that cannot be written does not happen: if entering a workspace fails at the session,
+  the context is what it was before and the failure goes to the caller. Leaving a workspace
+  always takes effect in the application, where "none" matches no row.
+- Per HTTP request: the token middleware clears it first, sets it once the token is known, and
+  clears it in a `finally`. A request without a valid token never has one.
+- Per queue job: set from the payload before the job is rebuilt, cleared after it, also when it
+  fails. A job without a workspace id starts by writing "none".
+- Per console command: `WorkspaceCommand` sets it for the length of the command.
+- A rollback undoes a session setting made inside the transaction, so after every rollback, of a
+  transaction or a savepoint, the setting is written again from the context.
+- A new session (the first statement, a reconnect) never inherits a workspace. Before its first
+  statement the setting is written: the context's workspace if there is one, and otherwise the
+  empty string, whatever default the role, the database or the client carries.
+- If the write fails because the transaction has already failed, the first error is the one that
+  is reported, and the setting is written again when that transaction ends.
+
+`tests/Feature/WorkspaceSessionTest.php` runs requests, jobs and commands one after another on one
+connection and reads the setting with bare SQL after each. A read replica is not supported: the
+setting is written on the write connection only, so a replica would show no rows.
+
+**Connect directly or through a pooler in session mode, never in transaction mode.** A pooler in
+transaction mode hands each transaction to whichever server session is free, so a setting written
+for one request would be met by another, and a request would read without the one it wrote. The
+application cannot detect this from inside: it sees one connection, the role check passes on
+every server session alike, and the setting it reads back is the one of whichever session answers
+that statement.
+
+### What works before a workspace is known
+
+Five paths start without a workspace. Three need an opening in the database; each is a
+`SECURITY DEFINER` function owned by the owning role, with `search_path` fixed to
+`pg_catalog, pg_temp`, callable by the application role only. No policy opens a table to the application.
+
+| Path | Opening | What it can return |
+| --- | --- | --- |
+| A request with a bearer token | `app_token_by_secret(prefix, hash)` | The one `api_tokens` row whose prefix and SHA-256 hash both match. Without the whole token, nothing: the prefix alone finds no row |
+| Accepting an invitation, registering with one | `app_invitation_by_secret(prefix, hash)` | The one `invitations` row whose prefix and hash both match. The row is then read again inside its workspace, under the lock |
+| `/me`, `/workspaces`, sign-in | `app_memberships_of(user_id)` | For that person only: workspace id, their role and the workspace name. No other member and no other column |
+| Registration, creating a workspace | None | The id comes from the sequence, the context is set to it, and the workspace row and the first membership are inserted through the ordinary policy |
+| Re-reading the bearer token under a lock | None | The read runs inside the token's own workspace, through the ordinary policy |
+
+Because the policy is forced, these functions would read nothing either. So the four tables they
+read (`workspaces`, `memberships`, `api_tokens`, `invitations`) have a second policy,
+`lookup_by_function`: for select only, for the owning role only, and only while the setting
+`app.definer_lookup` is `on`, which each function switches on for its one query and off before it
+returns. The application role gains nothing by setting it, since the policy is not for that role;
+a test does exactly that and reads no row.
+
+The lock order is unchanged: the workspace row, the membership rows by id, the bearer token, any
+other token, any invitation. The lookups take no lock.
+
+## Data model
+
+The tables of the design's section 7. Every workspace table has `workspace_id` (not null, a
+foreign key to `workspaces` that cascades, first in every index a list query uses) and the forced
+policy. Timestamps without a time zone hold UTC.
+
+| Table | Holds | Notes |
+| --- | --- | --- |
+| `users`, `workspaces`, `memberships`, `api_tokens`, `invitations` | As before | The last four now have the policy |
+| `sources` | Name, column mapping (JSON) | |
+| `imports` | Source, file hash, rows read, new, duplicate and rejected, status, report (JSON) | Removed with its source |
+| `import_rows` | Import, line number, dedup key, status (pending, stored, duplicate, quarantined), reason | No content, by constraint and not only by length: the dedup key is 64 hex characters, and the reason is one of `malformed_row`, `invalid_encoding`, `missing_text`, `text_too_long`, `invalid_date`, `invalid_rating` |
+| `comments` | Source, masked text, external id, dedup key, date at source, rating, language, labels (JSON), search vector | The dedup key is unique in a workspace. The search vector is a `tsvector` with a GIN index |
+| `mask_spans` | Comment, offsets, label, the rule or the model that found it (one of the two), score | |
+| `segments` | Comment, ordinal, offsets, masked text | |
+| `embeddings` | A segment or a comment (one of the two), window ordinal, model, `vector(384)` | One per segment and model; one per comment, window and model |
+| `sentiments` | A segment or a comment (one of the two), label (positive, neutral, negative), score, model | One per target and model |
+| `analysis_runs` | Kind, settings and model versions (JSON), status, started and finished | |
+| `themes` | Name, keywords (JSON), description, status (proposed, active, merged, archived), centre `vector(384)` with its model, named by (model, person) | |
+| `theme_assignments` | Segment, theme, distance, analysis run | |
+| `alerts` | Theme, week, the figures behind it (JSON) | |
+| `questions` | Masked question, filters, retrieval mode, ranking version, scores, retrieved ids, answer, citations, check results, model, feedback (up, down) | |
+| `agent_runs` | Theme, alert if started from one, who started it, status | |
+| `drafts` | Agent run, type, text, evidence ids (JSON), status, revision, reviewer | |
+| `models` | Task, name, revision, file hash | Above a workspace, unique as a whole |
+| `audit_log` | Workspace, person if one acted, action, subject type and id, time | Append-only for the application. No content, by shape: the action and the subject type are at most four lower-case segments joined by dots or underscores, each starting with a letter (`import.created`, `agent.v2.tool_call`). The constraint stops free text by its shape (no spaces, capitals or punctuation); it is not a vocabulary, and the application writes these values from constants only. No foreign key to the subject, so the row outlives it |
+| `jobs` | The queue of the database driver | Above a workspace; the payload carries the workspace id |
+| `failed_jobs` | Job class, the workspace it was for, attempts, exception class, time | Above a workspace. Never the payload, the message or the trace; both class columns take class names only |
+
+Every migration has a working `down`. `tests/Database/MigrationRoundTripTest.php` migrates up,
+down to nothing and up again in a schema of its own, and compares columns, indexes, constraints,
+policies, functions, grants and what the schema itself grants. The pgvector extension belongs to the database and is neither
+created nor dropped by a migration.
+
+No model, controller, route or pipeline job exists for the new tables yet.
+
+### Left out, and why
+
+Each of these is decided by the work that first uses it.
+
+- **Workspace settings and secrets**: the dedup key of a workspace, the trend rule's factor and
+  minimum, retention, the opt-in encrypted copy of original text and its column (decision D6).
+- **Value lists** of `imports.status`, `analysis_runs.kind` and `status`, `agent_runs.status`,
+  `drafts.type` and `status`, and `questions.retrieval_mode`: the design names the columns, not
+  all their values. They are bounded strings without a check constraint for now.
+- **The shape inside the JSON columns** (`column_mapping`, `report`, `labels`, `settings`,
+  `model_versions`, `figures`, `filters`, `scores`, `citations`, `check_results`).
+- **How the search vector is filled.** The ranking belongs to the retrieval package and has
+  versions, so the column is plain and not generated.
+- **A vector index** on `embeddings` and `themes`: its kind and parameters wait for measurement.
+- **How a merge, split or move of a theme is stored** (the rules of the themes package), and
+  whether a segment has one assignment or one per analysis run. `theme_assignments` therefore
+  has no uniqueness yet.
+- **Who asked a question, and when a draft was decided**: the audit log records both; a column
+  is added if a screen needs one.
+- **Limits and counters of an agent run**, and the text of a brief beyond the draft.
+- **Roles and abilities of an API token** (the design's `read`, `import`, `ask`, `mcp`).
+- **The agent framework's checkpoint tables**: the analyst owns them in a schema of its own.
+- **Retrying a failed job from its record**: the record keeps no payload, so the code that owns
+  the work dispatches it again.
+- **The shape of `dedup_key`** is set to 64 hex characters, for an HMAC-SHA-256, and the list of
+  `import_rows.reason` codes is a first one; the import work may change either with a migration.
+
+## Queue and console
+
+- The queue is the database driver on the application's own connection, so a job dispatched
+  inside a transaction is queued only if that transaction commits.
+- A job that touches workspace rows extends `App\Jobs\WorkspaceJob` and is given the workspace id
+  (or null). The id is copied to the top of the payload as `workspaceId`: an id, never text. The
+  worker sets the context and the session setting from it before the job is rebuilt or runs any
+  query, and clears both after the job, also when it fails. A workspace job carries ids, not
+  serialised models: a model is restored before the job's workspace is set, and would not be found.
+- A job without a workspace id, and any job that does not extend that class, runs with no
+  workspace and reads no rows. A job never inherits the workspace of the code that dispatched
+  it, nor of the job before.
+- A job can only be dispatched for the workspace that is set, or for none. The question is asked
+  at the moment `dispatch` is called, on every queue: dispatching for another workspace, or for
+  one while none is set, throws there, before anything is queued. A job that waits for its
+  transaction to commit (`afterCommit`) was judged when it was dispatched, and is sent at the
+  commit whatever workspace is set by then. Enter the workspace with `WorkspaceContext::run()`
+  and dispatch inside it, as a statement (a pending dispatch that is returned out of `run()` is
+  sent after the workspace was left, and refused). The question is asked on every call, also for
+  a job object that was dispatched before.
+- A chain is judged whole when it is dispatched: every member is for the workspace that is set,
+  or every member is for none. Otherwise nothing is queued, so a head never runs before a tail
+  that would be refused.
+- A workspace job that is run at once (`dispatchNow`, `dispatchSync`) goes through the
+  synchronous queue: it runs in its own workspace, or in none, and the caller's comes back after.
+- A job cleans up after a final failure in `whenFailed()`. The framework's `failed()` hook is
+  final in `WorkspaceJob`: it sets the job's own workspace (or none) itself, so the hook is in
+  the right workspace on a worker, on the synchronous queue, and when the job is failed before
+  it ever started; the caller's workspace comes back after it.
+- A transaction that a job, or its failure hook, left open is rolled back before the workspace
+  is cleared, before the failure is recorded and before the queue writes to its own table. The
+  database queue does this itself whenever it takes a job off its table or puts one back, so it
+  also holds where no job code runs again: a job on its last attempt that times out inside a
+  transaction is taken off the queue and recorded, not left for its reservation to expire. A job
+  that deletes or releases itself inside its own `handle()` is left alone: the queue's statement
+  joins the job's transaction, as the framework has it.
+- A job that fails for good leaves a row in `failed_jobs`: its class, its workspace id, the
+  attempt count, the class of the exception and the time. The row is written in a transaction of
+  its own, so a row that cannot be written does not cost the caller its transaction. A record
+  written inside a transaction of the caller goes with that transaction: rolled back, it is gone.
+- An exception that comes out of a job, or out of its failure hook, is logged as two class names, the job's and the
+  exception's, and nothing else: not its message, not a statement, not a statement's values.
+  Any of them can hold what a customer wrote. A job's name is its class name; a job cannot
+  give itself another.
+- A console command that touches workspace rows extends `App\Console\WorkspaceCommand`, which
+  adds `--workspace=<id>`, refuses anything but an existing workspace id and runs the command
+  inside it. Any other command runs with no workspace and reads no rows.
+- `php artisan workspace:probe --workspace=<id>` counts the members the command can read and
+  queues a job that logs what the worker can read, through the model and with bare SQL. With
+  `--without-context` the job carries no workspace and must log zero for both. The check uses it.
+
+The worker is the production image with another command:
+
+```
+docker run --env-file <settings> --stop-timeout 90 <image> php artisan queue:work --tries=3
+```
+
+- It needs the same settings as the web process (`APP_KEY`, `DB_*`, `LOG_*`, `QUEUE_*`) and never
+  `MIGRATE_ON_START` or `DB_MIGRATION_*`.
+- **Stop grace period.** A worker that is told to stop finishes its job first, and a job may run
+  for 60 seconds (the worker's `--timeout`). Docker waits 10 seconds by default before it kills
+  the container, which would cut a job off; `--stop-timeout 90` (`stop_grace_period` in Compose)
+  gives the job its time. Keep it above the timeout if you raise that.
+- **Health.** It listens on no port; `/healthz` and `/readyz` belong to the web process. Every
+  turn of the worker's loop touches `QUEUE_HEARTBEAT_FILE`, and the image's health check fails
+  once that file is older than `QUEUE_HEARTBEAT_MAX_AGE` seconds, so a worker that hangs or is
+  stopped turns unhealthy. The loop does not turn during a job: keep the age above the timeout.
+  A file dated in the future (the clock was set back) counts as stale, and the entrypoint
+  removes a file left by an earlier worker before a new one starts.
+- **Output.** The worker prints one fixed line per job: time, class, duration, outcome. It
+  refuses to start with `--json`, the one form of its output that carries exception text.
+- Restart it after a deploy: it keeps the code it started with.
 
 ## Configuration
 
@@ -127,7 +448,12 @@ Everything comes from the environment. No value below is a real one.
 | --- | --- | --- |
 | `APP_KEY` | none | Required; `php artisan key:generate --show` prints one |
 | `APP_ENV`, `APP_DEBUG`, `APP_URL` | `production`, `false`, `http://localhost` | The application refuses to start with `APP_DEBUG=true` in production |
-| `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`, `DB_SSLMODE` | `127.0.0.1`, `5432`, `feedback`, `feedback`, empty, `prefer` | PostgreSQL |
+| `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_SSLMODE` | `127.0.0.1`, `5432`, `feedback`, `prefer` | PostgreSQL |
+| `DB_USERNAME`, `DB_PASSWORD` | `feedback`, empty | The application role: the web process, the worker and the console commands. It must not own the tables |
+| `DB_MIGRATION_USERNAME`, `DB_MIGRATION_PASSWORD` | `feedback_owner`, empty | The owning role, for `php artisan migrate --database=migration` only |
+| `QUEUE_CONNECTION` | `database` | `sync` runs a job at once, in the process that dispatched it |
+| `QUEUE_NAME`, `QUEUE_RETRY_AFTER` | `default`, `90` | The queue a job goes to, and the seconds after which a job that was taken but not finished is offered again |
+| `QUEUE_HEARTBEAT_FILE`, `QUEUE_HEARTBEAT_MAX_AGE` | `/tmp/feedback-worker-heartbeat`, `120` | The file the worker's loop touches, and the age in seconds past which the health check calls the worker unhealthy |
 | `LOG_CHANNEL`, `LOG_LEVEL` | `stderr`, `info` | Every channel redacts passwords, tokens and invitation secrets; an unknown channel stops the start |
 | `CACHE_STORE` | `database` | Where rate limits are counted |
 | `TRUSTED_PROXIES` | empty | Addresses of the front proxy, comma separated; with none, forwarded headers are ignored |
@@ -142,7 +468,7 @@ Everything comes from the environment. No value below is a real one.
 | `TOKEN_SIGN_IN_TTL_MINUTES` | `43200` | Life of a token from sign-in or register (30 days) |
 | `INVITATION_TTL_MINUTES` | `10080` | Life of an invitation (7 days) |
 | `LIST_DEFAULT_PAGE_SIZE`, `LIST_MAX_PAGE_SIZE` | `50`, `200` | Rows per page of a list |
-| `MIGRATE_ON_START` | `0` | `1` on one container or a one-off run: it runs the migrations at start |
+| `MIGRATE_ON_START` | `0` | `1` on one container or a one-off run: it runs the migrations at start, as the owning role |
 
 A request over a limit answers 429 with `Retry-After`. Passwords are 12 characters or more and at
 most 72 bytes, the length bcrypt reads.
@@ -161,6 +487,21 @@ most 72 bytes, the length bcrypt reads.
   container builds its caches at start, so there the fix is the setting alone.
 - An exception is reduced to its class, a message without statement values or secrets, and file
   and line numbers before any logger receives it.
+- **What row-level security is for here, and what it is not.** It is the second layer against a
+  mistake in the application's own scoping: a query that forgets its workspace, a job that runs
+  without one. It is not a boundary against someone who can run SQL as the application role.
+  That role can write the session setting and so choose the workspace, and it reads every row of
+  `users`. It can call the lookup functions, and `app_memberships_of` answers for any person id
+  it is given. It can read and write the queue table, and a worker runs what a payload names, in
+  the workspace the payload names. Keeping SQL out of that role's hands (no injection, no shared
+  credentials) is the first layer's job and the deployment's.
+- Some things about another workspace show through even with the policies in place. A unique
+  constraint or a foreign key can reveal that a value exists elsewhere: a token prefix already in
+  use, a person who is still a member somewhere. Table statistics are counted over the whole
+  table.
+- The lookup functions compare the hash of a token or an invitation secret in the database, and
+  the application compares it once more in constant time. What the database compares is a
+  SHA-256 of a random secret, not the secret.
 
 ## Checks
 
@@ -169,14 +510,30 @@ most 72 bytes, the length bcrypt reads.
 
 The app's part is `scripts/check_app.sh`. It builds the `check` target of the `Dockerfile` and
 runs `composer validate`, `composer audit`, Pint, PHPStan with Larastan, and the Pest suite against
-a throwaway PostgreSQL. It then builds the production image and boots it once against that
-PostgreSQL: the migrations run, the configuration and routes are cached, and `/healthz` and
-`/readyz` must answer 200. Everything it created is removed; anything left is reported and fails
-the run.
+a throwaway PostgreSQL, in which it first makes the two roles from `database/roles.sql`: the tests
+migrate as the owning role and run as the application role. It then builds the production image
+and boots it against that PostgreSQL. As the web process: the migrations run as the owning role,
+the configuration and routes are cached, `/healthz` and `/readyz` must answer 200 as the
+application role, and the owning role's password must be in neither the cached configuration nor
+the server's environment. As a queue worker: two `workspace:probe` jobs are queued, and the
+worker must run the one with a workspace inside it and the one without reading no rows, empty the
+queue, and pass the image's health check. Everything it created is removed; anything left is
+reported and fails the run.
 
-The tests drop every table, so they refuse to run unless the database name ends in `_test`. A
-skipped, incomplete or risky test, or a warning, fails the run.
+The tests drop every table, so they refuse to run unless the database is named `*_test`. They
+write through the default connection, through `migration` (which drops and rebuilds the tables)
+and through their own copy of it, and each can be pointed elsewhere by its own settings; so the
+server behind each is asked, and the suite refuses to start unless all name the one database. In
+a test database only, a policy on `workspaces` lets the tests list the workspace ids while a
+test-only setting is on, so a test can look for rows in every workspace. A
+skipped, incomplete or risky test, or a warning, fails the run. To run them outside the check,
+the database needs the two roles and the extension, and the environment `DB_USERNAME`,
+`DB_PASSWORD`, `DB_MIGRATION_USERNAME` and `DB_MIGRATION_PASSWORD`; `phpunit.xml` has the names
+the check uses. One test also needs a third role, named by `DB_DEFAULTED_USERNAME`: a member of
+the application role, with the same password, whose own default sets `app.workspace_id` (only a
+superuser can give a role that default; `scripts/check_app.sh` shows the two statements).
 
 The default target of the `Dockerfile` is the production image: php-fpm on port 9000 for a front
-proxy that speaks FastCGI. Its entrypoint builds the framework caches and runs the migrations
-only where `MIGRATE_ON_START=1`; set it on one container or a one-off run, never on every replica.
+proxy that speaks FastCGI, or the queue worker when started with `php artisan queue:work`. Its
+entrypoint builds the framework caches and runs the migrations only where `MIGRATE_ON_START=1`;
+set it on one container or a one-off run, never on every replica and never on a worker.

@@ -47,14 +47,14 @@ function writeFixture(): array
 function rowCounts(): array
 {
     return [
-        'workspaces' => DB::table('workspaces')->count(),
-        'memberships' => DB::table('memberships')->count(),
-        'live tokens' => DB::table('api_tokens')->whereNull('revoked_at')->count(),
-        'tokens' => DB::table('api_tokens')->count(),
-        'pending invitations' => DB::table('invitations')->whereNull('revoked_at')->whereNull('accepted_at')->count(),
-        'invitations' => DB::table('invitations')->count(),
-        'names' => DB::table('workspaces')->where('name', 'Renamed')->count(),
-        'editors' => DB::table('memberships')->where('role', 'editor')->count(),
+        'workspaces' => everywhere('workspaces')->count(),
+        'memberships' => everywhere('memberships')->count(),
+        'live tokens' => everywhere('api_tokens')->whereNull('revoked_at')->count(),
+        'tokens' => everywhere('api_tokens')->count(),
+        'pending invitations' => everywhere('invitations')->whereNull('revoked_at')->whereNull('accepted_at')->count(),
+        'invitations' => everywhere('invitations')->count(),
+        'names' => everywhere('workspaces')->where('name', 'Renamed')->count(),
+        'editors' => everywhere('memberships')->where('role', 'editor')->count(),
     ];
 }
 
@@ -68,7 +68,7 @@ it('writes nothing when the bearer token was revoked after the request was authe
     DB::listen(function (QueryExecuted $query) use (&$done, $owner, $how): void {
         if (! $done && str_contains($query->sql, 'from "memberships"') && str_contains($query->sql, 'for update')) {
             $done = true;
-            DB::table('api_tokens')->where('id', $owner->tokenId)->update(
+            everywhere('api_tokens')->where('id', $owner->tokenId)->update(
                 $how === 'revoked' ? ['revoked_at' => now()] : ['expires_at' => now()->subSecond()],
             );
         }
@@ -175,7 +175,7 @@ it('refuses to invite the address of a current member, and says no more than the
     // An account that is not a member here is invited like an address with no account.
     $invite('account@example.test')->assertCreated();
     $invite('nobody@example.test')->assertCreated();
-    expect(DB::table('invitations')->pluck('email')->all())->toBe(['account@example.test', 'nobody@example.test']);
+    expect(everywhere('invitations')->pluck('email')->all())->toBe(['account@example.test', 'nobody@example.test']);
 });
 
 it('revokes the pending invitations of a removed member, so removal cannot be undone with one', function () {
@@ -191,23 +191,23 @@ it('revokes the pending invitations of a removed member, so removal cannot be un
 
     call($owner->token, 'DELETE', "api/v1/workspaces/{$owner->workspace->id}/members/{$second->user->id}")->assertNoContent();
 
-    expect(DB::table('invitations')->where('id', $back['invitation']->id)->value('revoked_at'))->not->toBeNull()
-        ->and(DB::table('invitations')->where('id', $unrelated['invitation']->id)->value('revoked_at'))->toBeNull()
-        ->and(DB::table('invitations')->where('id', $otherWorkspace['invitation']->id)->value('revoked_at'))->toBeNull();
+    expect(everywhere('invitations')->where('id', $back['invitation']->id)->value('revoked_at'))->not->toBeNull()
+        ->and(everywhere('invitations')->where('id', $unrelated['invitation']->id)->value('revoked_at'))->toBeNull()
+        ->and(everywhere('invitations')->where('id', $otherWorkspace['invitation']->id)->value('revoked_at'))->toBeNull();
 
     // Signed in elsewhere, the removed owner cannot come back with the old secret.
     call($inOther, 'POST', 'api/v1/invitations/accept', ['secret' => $back['plainText']])->assertUnprocessable();
     call(null, 'POST', 'api/v1/invitations/accept', ['email' => 'second@example.test', 'password' => UserFactory::PASSWORD, 'secret' => $back['plainText']])
         ->assertUnprocessable();
-    expect(DB::table('memberships')->where('workspace_id', $owner->workspace->id)->pluck('user_id')->all())->toBe([$owner->user->id]);
+    expect(everywhere('memberships')->where('workspace_id', $owner->workspace->id)->pluck('user_id')->all())->toBe([$owner->user->id]);
 });
 
 it('lets a person with no workspace left join again with their password and an invitation', function () {
     $owner = actor();
-    $owner->workspace->update(['name' => 'Second Home']);
+    renameWorkspace($owner->workspace, 'Second Home');
     $former = actor(Role::Viewer, null, ['email' => 'former@example.test']);
-    DB::table('api_tokens')->where('user_id', $former->user->id)->delete();
-    DB::table('memberships')->where('user_id', $former->user->id)->delete();
+    everywhere('api_tokens')->where('user_id', $former->user->id)->delete();
+    everywhere('memberships')->where('user_id', $former->user->id)->delete();
     $credentials = ['email' => ' Former@example.test', 'password' => UserFactory::PASSWORD];
 
     // Stuck without it: no workspace to sign in to, and the address already has an account.
@@ -225,7 +225,7 @@ it('lets a person with no workspace left join again with their password and an i
 
     // Used up, and the token is a sign-in token with an expiry.
     call(null, 'POST', 'api/v1/invitations/accept', $credentials + ['secret' => $secret])->assertUnprocessable();
-    expect(DB::table('api_tokens')->where('user_id', $former->user->id)->where('name', 'sign-in')->whereNotNull('expires_at')->count())->toBe(2);
+    expect(everywhere('api_tokens')->where('user_id', $former->user->id)->where('name', 'sign-in')->whereNotNull('expires_at')->count())->toBe(2);
 });
 
 it('answers the password form of accept like sign-in: one answer for a bad email or password, and its limits', function () {
@@ -248,7 +248,7 @@ it('answers the password form of accept like sign-in: one answer for a bad email
     // Sign-in's budget for this email and address is shared, and spent by now.
     $accept(['email' => 'person@example.test', 'password' => 'not-the-password'])->assertUnauthorized();
     $accept(['email' => 'person@example.test', 'password' => UserFactory::PASSWORD])->assertStatus(429)->assertHeader('Retry-After');
-    expect(DB::table('memberships')->where('user_id', $person->user->id)->count())->toBe(1)
+    expect(everywhere('memberships')->where('user_id', $person->user->id)->count())->toBe(1)
         ->and($other->user->id)->toBeInt();
 });
 
@@ -256,12 +256,12 @@ it('still checks a token in full when one is sent to the route that also takes a
     $owner = actor();
     $person = actor(userAttributes: ['email' => 'person@example.test']);
     $secret = inviteTo($owner->workspace, 'person@example.test')['plainText'];
-    DB::table('api_tokens')->where('id', $person->tokenId)->update(['revoked_at' => now()]);
+    everywhere('api_tokens')->where('id', $person->tokenId)->update(['revoked_at' => now()]);
 
     // A dead token is refused; the password in the same request is not a way round it.
     call($person->token, 'POST', 'api/v1/invitations/accept', ['secret' => $secret, 'email' => 'person@example.test', 'password' => UserFactory::PASSWORD])
         ->assertUnauthorized();
-    expect(DB::table('memberships')->where('user_id', $person->user->id)->count())->toBe(1);
+    expect(everywhere('memberships')->where('user_id', $person->user->id)->count())->toBe(1);
 });
 
 it('answers a deadlock or a serialisation failure from the database with 503 and Retry-After, never 500', function (string $state) {
@@ -281,5 +281,5 @@ it('answers a deadlock or a serialisation failure from the database with 503 and
         ->assertExactJson(['message' => 'The request collided with another one. Try again.']);
 
     expect($thrown)->toBeTrue()
-        ->and(DB::table('workspaces')->where('name', 'Renamed')->exists())->toBeFalse();
+        ->and(everywhere('workspaces')->where('name', 'Renamed')->exists())->toBeFalse();
 })->with(['deadlock detected' => ['40P01'], 'serialisation failure' => ['40001'], 'lock not available' => ['55P03']]);

@@ -3,7 +3,8 @@
 # Two targets. `check` is a CLI image with the development dependencies; the
 # repository check runs the linters and the tests in it. The default target is
 # the production image: php-fpm on port 9000, behind a front proxy that speaks
-# FastCGI. Configuration comes from the environment; see .env.example.
+# FastCGI. Started with `php artisan queue:work` instead, the same image is the
+# queue worker. Configuration comes from the environment; see .env.example.
 
 FROM composer:2.11.3 AS composer
 
@@ -35,9 +36,10 @@ RUN rm -rf tests phpunit.xml phpstan.neon pint.json \
 
 FROM php:8.4.28-fpm-alpine3.24
 # fcgi: cgi-fcgi, which the health check uses to ping php-fpm directly.
+# pcntl: lets the queue worker finish its job when told to stop, and end a job that overruns.
 RUN apk add --no-cache libpq fcgi \
     && apk add --no-cache --virtual .build-deps $PHPIZE_DEPS postgresql-dev \
-    && docker-php-ext-install pdo_pgsql opcache \
+    && docker-php-ext-install pdo_pgsql opcache pcntl \
     && apk del .build-deps \
     && cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
 COPY docker/php.ini "$PHP_INI_DIR/conf.d/zz-app.ini"
@@ -51,8 +53,7 @@ USER www-data
 EXPOSE 9000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
-    CMD SCRIPT_NAME=/ping SCRIPT_FILENAME=/ping REQUEST_METHOD=GET \
-        cgi-fcgi -bind -connect 127.0.0.1:9000 | grep -q pong || exit 1
+    CMD ["sh", "docker/healthcheck.sh"]
 
 ENTRYPOINT ["sh", "docker/entrypoint.sh"]
 CMD ["php-fpm"]

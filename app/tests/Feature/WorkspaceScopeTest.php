@@ -37,7 +37,10 @@ final class FailingJob implements ShouldQueue
     }
 }
 
+// The first layer alone: the database shows and takes every row here, so only the query scope is in the way.
 beforeEach(function () {
+    withoutDatabasePolicies();
+
     $this->first = actor();
     actor(Role::Editor, $this->first->workspace);
     $this->second = actor();
@@ -144,6 +147,7 @@ it('gives each request a clean context and leaves none behind', function () {
 });
 
 it('keeps workspaces themselves outside the scope, behind memberships', function () {
+    // The model has no scope of its own; in the database it is the policy that shows the current workspace only.
     expect(Workspace::query()->count())->toBe(2)
         ->and(Membership::acrossWorkspacesFor($this->first->user->id)->pluck('workspace_id')->all())->toBe([$this->first->workspace->id]);
 });

@@ -17,7 +17,7 @@ final class WorkspaceController extends Controller
     // The person's own workspaces, whichever one the token is bound to: switching needs them.
     public function index(Request $request): JsonResponse
     {
-        $memberships = Membership::acrossWorkspacesFor($this->user($request)->id)->with('workspace');
+        $memberships = Membership::acrossWorkspacesFor($this->user($request)->id);
 
         return $this->page($request, $memberships, 'workspace_id', fn (Membership $m): array => Present::workspace($m->workspace, $m->role));
     }

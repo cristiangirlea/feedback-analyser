@@ -2,7 +2,9 @@
 
 namespace App\Models;
 
+use App\Support\WorkspaceContext;
 use Database\Factories\WorkspaceFactory;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
@@ -22,4 +24,19 @@ class Workspace extends Model
     use HasFactory;
 
     protected $fillable = ['name'];
+
+    /**
+     * A new workspace is written inside itself: the database lets a workspace row through only
+     * when the session names that workspace, so the id is taken from the sequence first.
+     *
+     * @param  Builder<static>  $query
+     */
+    protected function performInsert(Builder $query): bool
+    {
+        if ($this->getKey() === null) {
+            $this->setAttribute('id', $this->getConnection()->scalar("select nextval(pg_get_serial_sequence('workspaces', 'id'))"));
+        }
+
+        return app(WorkspaceContext::class)->run((int) $this->getKey(), fn (): bool => parent::performInsert($query));
+    }
 }

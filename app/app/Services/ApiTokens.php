@@ -86,7 +86,7 @@ final class ApiTokens
             return null;
         }
 
-        $token = ApiToken::findByPrefix($prefix);
+        $token = ApiToken::findBySecret($prefix, Secret::hash($plainText));
 
         if (! Secret::matches($token?->token_hash, $plainText) || $token === null) {
             return null;

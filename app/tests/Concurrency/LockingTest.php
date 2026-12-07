@@ -17,7 +17,7 @@ use Tests\TestCase;
  */
 
 beforeEach(function () {
-    $this->artisan('migrate')->assertSuccessful();
+    $this->artisan('migrate', ['--database' => 'migration'])->assertSuccessful();
 
     config(['database.connections.second' => config('database.connections.pgsql')]);
     // These tests commit and truncate through this connection too, so it is checked like the first.
@@ -32,7 +32,7 @@ afterEach(function () {
     }
 
     // Nothing here is rolled back for us, so the rows are removed for the tests that follow.
-    DB::statement('truncate table users, workspaces restart identity cascade');
+    asOwner()->statement('truncate table users, workspaces restart identity cascade');
     DB::disconnect('second');
 });
 
@@ -43,18 +43,19 @@ it('keeps one owner when two owners step down at the same moment', function () {
     $stepDown = fn () => call($first->token, 'PATCH', "api/v1/workspaces/{$workspace}/members/{$first->user->id}", ['role' => 'viewer']);
 
     // The second owner's demotion is in flight: written, not yet committed.
+    enterWorkspace($this->other, $workspace);
     $this->other->beginTransaction();
     $this->other->update('update memberships set role = ? where workspace_id = ? and user_id = ?', ['viewer', $workspace, $second->user->id]);
 
     // The first owner's own demotion still sees two owners, so it must wait rather than proceed.
     $stepDown()->assertStatus(503)->assertHeader('Retry-After');
-    expect(DB::table('memberships')->where('user_id', $first->user->id)->value('role'))->toBe('owner');
+    expect(everywhere('memberships')->where('user_id', $first->user->id)->value('role'))->toBe('owner');
 
     $this->other->commit();
 
     // Now it sees the truth: it is the last owner.
     $stepDown()->assertStatus(409);
-    expect(DB::table('memberships')->where('workspace_id', $workspace)->where('role', 'owner')->count())->toBe(1);
+    expect(everywhere('memberships')->where('workspace_id', $workspace)->where('role', 'owner')->count())->toBe(1);
 });
 
 it('keeps one owner when one is removed while the other steps down', function () {
@@ -64,6 +65,7 @@ it('keeps one owner when one is removed while the other steps down', function ()
     $remove = fn () => call($first->token, 'DELETE', "api/v1/workspaces/{$workspace}/members/{$second->user->id}");
 
     // The first owner's own demotion is in flight on the other connection.
+    enterWorkspace($this->other, $workspace);
     $this->other->beginTransaction();
     $this->other->update('update memberships set role = ? where workspace_id = ? and user_id = ?', ['viewer', $workspace, $first->user->id]);
 
@@ -72,7 +74,7 @@ it('keeps one owner when one is removed while the other steps down', function ()
 
     // The caller is a viewer by now: the removal is refused, and the workspace keeps its owner.
     $remove()->assertForbidden();
-    expect(DB::table('memberships')->where('workspace_id', $workspace)->where('role', 'owner')->pluck('user_id')->all())->toBe([$second->user->id]);
+    expect(everywhere('memberships')->where('workspace_id', $workspace)->where('role', 'owner')->pluck('user_id')->all())->toBe([$second->user->id]);
 });
 
 it('checks the role under the lock, so a write cannot commit after its caller was demoted', function () {
@@ -93,14 +95,15 @@ it('checks the role under the lock, so a write cannot commit after its caller wa
         'revoke another token' => fn () => call($caller->token, 'DELETE', "{$base}/tokens/{$target->tokenId}"),
     ];
     $state = fn (): array => [
-        DB::table('workspaces')->where('id', $workspace)->value('name'),
-        DB::table('memberships')->where('workspace_id', $workspace)->orderBy('id')->pluck('role', 'user_id')->all(),
-        DB::table('invitations')->where('workspace_id', $workspace)->orderBy('id')->get(['email', 'revoked_at'])->map(fn ($row) => (array) $row)->all(),
-        DB::table('api_tokens')->where('workspace_id', $workspace)->orderBy('id')->get(['name', 'revoked_at'])->map(fn ($row) => (array) $row)->all(),
+        everywhere('workspaces')->where('id', $workspace)->value('name'),
+        everywhere('memberships')->where('workspace_id', $workspace)->orderBy('id')->pluck('role', 'user_id')->all(),
+        everywhere('invitations')->where('workspace_id', $workspace)->orderBy('id')->get(['email', 'revoked_at'])->map(fn ($row) => (array) $row)->all(),
+        everywhere('api_tokens')->where('workspace_id', $workspace)->orderBy('id')->get(['name', 'revoked_at'])->map(fn ($row) => (array) $row)->all(),
     ];
     $before = $state();
 
     // The other owner demotes the caller; the change is written but not committed yet.
+    enterWorkspace($this->other, $workspace);
     $this->other->beginTransaction();
     $this->other->update('update memberships set role = ? where workspace_id = ? and user_id = ?', ['viewer', $workspace, $caller->user->id]);
 
@@ -125,9 +128,10 @@ it('issues no token while the person\'s removal is in flight, and none once it h
     $member = actor(Role::Editor, $owner->workspace, ['email' => 'member@example.test']);
     $workspace = $owner->workspace->id;
     $signIn = fn () => call(null, 'POST', 'api/v1/login', ['email' => 'member@example.test', 'password' => UserFactory::PASSWORD]);
-    $tokens = fn (): int => DB::table('api_tokens')->where('user_id', $member->user->id)->count();
+    $tokens = fn (): int => everywhere('api_tokens')->where('user_id', $member->user->id)->count();
 
     // The removal has deleted the membership, and is about to revoke the tokens it can see.
+    enterWorkspace($this->other, $workspace);
     $this->other->beginTransaction();
     $this->other->delete('delete from memberships where workspace_id = ? and user_id = ?', [$workspace, $member->user->id]);
 
@@ -142,20 +146,21 @@ it('issues no token while the person\'s removal is in flight, and none once it h
     expect(fn () => tokenFor($owner->workspace, $member->user))->toThrow(AuthorizationException::class);
     $signIn()->assertForbidden();
     expect($tokens())->toBe(1)
-        ->and(DB::table('api_tokens')->where('user_id', $member->user->id)->whereNull('revoked_at')->count())->toBe(0);
+        ->and(everywhere('api_tokens')->where('user_id', $member->user->id)->whereNull('revoked_at')->count())->toBe(0);
 });
 
 it('holds no membership row while it waits for one, so two writes cannot wait on each other', function () {
     // The founding owner, whose row has the lower id, is a viewer by now; the later member owns the workspace.
     $founder = actor();
     $owner = actor(Role::Owner, $founder->workspace);
-    DB::table('memberships')->where('user_id', $founder->user->id)->update(['role' => 'viewer']);
+    everywhere('memberships')->where('user_id', $founder->user->id)->update(['role' => 'viewer']);
     $workspace = $founder->workspace->id;
-    $founderRow = DB::table('memberships')->where('user_id', $founder->user->id)->value('id');
-    $ownerRow = DB::table('memberships')->where('user_id', $owner->user->id)->value('id');
+    $founderRow = everywhere('memberships')->where('user_id', $founder->user->id)->value('id');
+    $ownerRow = everywhere('memberships')->where('user_id', $owner->user->id)->value('id');
     expect($founderRow)->toBeLessThan($ownerRow);
 
     // The founder's own write is in flight: it has its own row, the first in id order, and wants the owner's next.
+    enterWorkspace($this->other, $workspace);
     $this->other->beginTransaction();
     $this->other->select('select id from memberships where id = ? for update', [$founderRow]);
 
@@ -177,7 +182,7 @@ it('holds no membership row while it waits for one, so two writes cannot wait on
 
     $this->other->rollBack();
     $remove()->assertNoContent();
-    expect(DB::table('memberships')->where('workspace_id', $workspace)->pluck('user_id')->all())->toBe([$owner->user->id]);
+    expect(everywhere('memberships')->where('workspace_id', $workspace)->pluck('user_id')->all())->toBe([$owner->user->id]);
 });
 
 it('serialises accepting an invitation with the removal of that person', function () {
@@ -188,15 +193,16 @@ it('serialises accepting an invitation with the removal of that person', functio
     $accept = fn () => call($person->token, 'POST', 'api/v1/invitations/accept', ['secret' => $invitation['plainText']]);
 
     // A write of that workspace is in flight (a removal, say): it has changed an owner row and not committed.
+    enterWorkspace($this->other, $workspace);
     $this->other->beginTransaction();
     $this->other->update('update memberships set updated_at = now() where workspace_id = ? and user_id = ?', [$workspace, $owner->user->id]);
     $this->other->update('update invitations set revoked_at = now() where id = ?', [$invitation['invitation']->id]);
 
     // Accepting waits for it instead of joining on what it read before.
     $accept()->assertStatus(503);
-    expect(DB::table('memberships')->where('workspace_id', $workspace)->count())->toBe(1);
+    expect(everywhere('memberships')->where('workspace_id', $workspace)->count())->toBe(1);
 
     $this->other->commit();
     $accept()->assertUnprocessable();
-    expect(DB::table('memberships')->where('workspace_id', $workspace)->count())->toBe(1);
+    expect(everywhere('memberships')->where('workspace_id', $workspace)->count())->toBe(1);
 });

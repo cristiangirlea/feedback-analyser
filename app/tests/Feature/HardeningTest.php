@@ -45,7 +45,7 @@ it('stores a token expiry given with an offset as the same instant in UTC', func
         'name' => 'offset', 'expires_at' => '2031-01-01T10:00:00+02:00',
     ])->assertCreated()->assertJsonPath('data.expires_at', '2031-01-01T08:00:00Z');
 
-    expect(DB::table('api_tokens')->where('id', $created->json('data.id'))->value('expires_at'))->toBe('2031-01-01 08:00:00');
+    expect(everywhere('api_tokens')->where('id', $created->json('data.id'))->value('expires_at'))->toBe('2031-01-01 08:00:00');
 
     // It dies at that instant, not two hours later.
     $this->travelTo('2031-01-01 07:59:00');
@@ -58,7 +58,7 @@ it('stores an expiry as UTC whatever time zone the value carries', function () {
     $owner = actor();
     $issued = tokenFor($owner->workspace, $owner->user, 'zoned', new DateTimeImmutable('2031-06-01 12:00:00', new DateTimeZone('America/New_York')));
 
-    expect(DB::table('api_tokens')->where('id', $issued->token->id)->value('expires_at'))->toBe('2031-06-01 16:00:00');
+    expect(everywhere('api_tokens')->where('id', $issued->token->id)->value('expires_at'))->toBe('2031-06-01 16:00:00');
 });
 
 it('answers an error the same with and without debug mode, with no detail of the failure', function (bool $debug) {
@@ -250,7 +250,7 @@ it('issues no token to a person who is not a member of the workspace', function 
     });
 
     expect(fn () => tokenFor($owner->workspace, $stranger))->toThrow(AuthorizationException::class);
-    expect(DB::table('api_tokens')->where('user_id', $stranger->id)->count())->toBe(0);
+    expect(everywhere('api_tokens')->where('user_id', $stranger->id)->count())->toBe(0);
 
     // The membership is read under a row lock in the transaction that inserts the token.
     $seen = [];

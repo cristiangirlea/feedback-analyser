@@ -4,8 +4,10 @@ namespace App\Models;
 
 use App\Models\Concerns\BelongsToWorkspace;
 use App\Models\Scopes\WorkspaceScope;
+use App\Support\WorkspaceContext;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
+use SensitiveParameter;
 
 /**
  * @property int $id
@@ -41,22 +43,28 @@ class ApiToken extends Model
     }
 
     /**
-     * The token itself names the workspace, so this lookup runs before one is
-     * set. The caller must still compare the hash before trusting the row.
+     * The token itself names the workspace, so this lookup runs before one is set, through a
+     * database function that returns a row only for the prefix and the hash of the whole token.
      */
-    public static function findByPrefix(string $prefix): ?self
+    public static function findBySecret(string $prefix, #[SensitiveParameter] string $hash): ?self
     {
-        return self::query()->withoutGlobalScope(WorkspaceScope::class)->where('prefix', $prefix)->first();
+        return self::query()
+            ->withoutGlobalScope(WorkspaceScope::class)
+            ->fromRaw('app_token_by_secret(?, ?) as api_tokens', [$prefix, $hash])
+            ->first();
     }
 
     /**
      * The bearer token of the current request, re-read under a row lock. A request can act in
-     * another workspace than its token's (accepting an invitation), so this goes by id alone;
-     * the id comes from the authenticated request, never from input.
+     * another workspace than its token's (accepting an invitation), so the read runs in the
+     * token's own workspace; the token comes from the authenticated request, never from input.
      */
-    public static function lockBearer(int $id): ?self
+    public static function lockBearer(self $bearer): ?self
     {
-        return self::query()->withoutGlobalScope(WorkspaceScope::class)->lockForUpdate()->find($id);
+        return app(WorkspaceContext::class)->run(
+            $bearer->workspace_id,
+            fn (): ?self => self::query()->lockForUpdate()->find($bearer->id),
+        );
     }
 
     public function isUsable(): bool

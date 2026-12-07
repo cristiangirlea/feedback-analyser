@@ -12,7 +12,7 @@ use Tests\TestCase;
  */
 
 beforeEach(function () {
-    $this->artisan('migrate')->assertSuccessful();
+    $this->artisan('migrate', ['--database' => 'migration'])->assertSuccessful();
 
     config(['database.connections.second' => config('database.connections.pgsql')]);
     TestCase::assertTestDatabase(TestCase::connectedDatabase($this->app, 'second'));
@@ -20,6 +20,7 @@ beforeEach(function () {
     DB::statement("set lock_timeout = '400ms'");
 
     $this->holdWorkspace = function (int $workspaceId): void {
+        enterWorkspace($this->other, $workspaceId);
         $this->other->beginTransaction();
         $this->other->select('select id from workspaces where id = ? for update', [$workspaceId]);
     };
@@ -30,7 +31,7 @@ afterEach(function () {
         $this->other->rollBack();
     }
 
-    DB::statement('truncate table users, workspaces restart identity cascade');
+    asOwner()->statement('truncate table users, workspaces restart identity cascade');
     DB::disconnect('second');
 });
 
@@ -59,7 +60,7 @@ it('makes a removal wait for an acceptance in flight, then see the new member', 
     if ($ending === 'the acceptance commits') {
         $this->other->commit();
         $remove()->assertNoContent();
-        expect(DB::table('memberships')->where('workspace_id', $workspace)->pluck('user_id')->all())->toBe([$owner->user->id]);
+        expect(everywhere('memberships')->where('workspace_id', $workspace)->pluck('user_id')->all())->toBe([$owner->user->id]);
     } else {
         $this->other->rollBack();
         $remove()->assertNotFound();
@@ -114,8 +115,8 @@ it('never lets a reissue and a registration with the same invitation both succee
 
     // Asked under the lock, the answer is the true one: the address is a member now.
     $reissue()->assertUnprocessable()->assertJsonValidationErrors(['email']);
-    expect(DB::table('invitations')->where('workspace_id', $workspace)->whereNull('accepted_at')->whereNull('revoked_at')->count())->toBe(0)
-        ->and(DB::table('memberships')->where('workspace_id', $workspace)->count())->toBe(2);
+    expect(everywhere('invitations')->where('workspace_id', $workspace)->whereNull('accepted_at')->whereNull('revoked_at')->count())->toBe(0)
+        ->and(everywhere('memberships')->where('workspace_id', $workspace)->count())->toBe(2);
 });
 
 it('refuses a registration or an acceptance whose invitation was replaced while it waited', function () {
@@ -139,5 +140,5 @@ it('refuses a registration or an acceptance whose invitation was replaced while 
     $accept()->assertUnprocessable()->assertJsonValidationErrors(['secret']);
 
     expect(DB::table('users')->where('email', 'newcomer@example.test')->exists())->toBeFalse()
-        ->and(DB::table('memberships')->where('workspace_id', $workspace)->count())->toBe(1);
+        ->and(everywhere('memberships')->where('workspace_id', $workspace)->count())->toBe(1);
 });

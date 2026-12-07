@@ -87,7 +87,7 @@ final class AuthController extends Controller
         }
 
         $membership = array_key_exists('workspace_id', $data)
-            ? Membership::acrossWorkspacesFor($user->id)->with('workspace')->where('workspace_id', (int) $data['workspace_id'])->first()
+            ? Membership::acrossWorkspacesFor($user->id)->where('workspace_id', (int) $data['workspace_id'])->first()
             : ($memberships->count() === 1 ? $memberships->first() : null);
 
         if ($membership === null) {
@@ -230,7 +230,6 @@ final class AuthController extends Controller
     private function membershipsOf(User $user): Collection
     {
         return Membership::acrossWorkspacesFor($user->id)
-            ->with('workspace')
             ->orderBy('workspace_id')
             ->limit(Config::integer('lists.max_page_size'))
             ->get();
