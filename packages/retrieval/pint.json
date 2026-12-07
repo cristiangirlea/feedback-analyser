@@ -1,0 +1,9 @@
+{
+    "preset": "laravel",
+    "rules": {
+        "declare_strict_types": true
+    },
+    "notPath": [
+        "tests/Fixtures/loose_caller.php"
+    ]
+}
