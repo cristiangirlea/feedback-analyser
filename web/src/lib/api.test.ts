@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import { afterEach, test } from 'node:test';
+import { callApi } from './api.ts';
+
+const realFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = realFetch;
+});
+
+// The API answers with a status and a body of the test's choosing.
+function answer(status: number, body: string | null, headers: Record<string, string> = {}): void {
+  globalThis.fetch = async () => new Response(body, { status, headers });
+}
+
+test('a 401 for a token is a refused token, whatever its body', async () => {
+  for (const body of [null, '', '<html>Unauthorised</html>', '[1]', '{"message":"Unauthenticated."}']) {
+    answer(401, body);
+    assert.deepEqual(await callApi('GET', '/me', { token: 'fba_a_b' }), { kind: 'unauthorised' }, String(body));
+  }
+});
+
+test('a 401 without a token is a refusal with its status, body or not', async () => {
+  answer(401, '');
+  assert.deepEqual(await callApi('POST', '/login', { json: {} }), { kind: 'rejected', status: 401, body: {} });
+  answer(401, '{"message":"x"}');
+  assert.deepEqual(await callApi('POST', '/login', { json: {} }), { kind: 'rejected', status: 401, body: { message: 'x' } });
+});
+
+test('a success that cannot be read is not a success', async () => {
+  for (const body of ['', 'not json', '[1]', '"text"']) {
+    answer(200, body);
+    assert.deepEqual(await callApi('GET', '/me', { token: 'fba_a_b' }), { kind: 'unreachable' }, body);
+  }
+  answer(204, null);
+  assert.deepEqual(await callApi('POST', '/logout', { token: 'fba_a_b' }), { kind: 'ok', status: 204, body: {} });
+});
+
+test('a limit, a redirect and a server error are told by status alone', async () => {
+  answer(429, '', { 'Retry-After': '17' });
+  assert.deepEqual(await callApi('GET', '/me', { token: 'fba_a_b' }), { kind: 'rate_limited', retryAfter: 17 });
+  answer(429, '');
+  assert.deepEqual(await callApi('GET', '/me', { token: 'fba_a_b' }), { kind: 'rate_limited', retryAfter: 60 });
+  answer(503, '{"message":"x"}');
+  assert.deepEqual(await callApi('GET', '/me', { token: 'fba_a_b' }), { kind: 'unreachable' });
+  globalThis.fetch = async () => {
+    throw new Error('connection refused');
+  };
+  assert.deepEqual(await callApi('GET', '/me', { token: 'fba_a_b' }), { kind: 'unreachable' });
+});
+
+test('the browser address goes out in X-Forwarded-For and the token as a bearer', async () => {
+  let sent: Headers = new Headers();
+  globalThis.fetch = async (_input, init) => {
+    sent = new Headers(init?.headers);
+    return new Response('{}', { status: 200 });
+  };
+  await callApi('GET', '/me', { token: 'fba_a_b', address: '198.51.100.7' });
+  assert.equal(sent.get('x-forwarded-for'), '198.51.100.7');
+  assert.equal(sent.get('authorization'), 'Bearer fba_a_b');
+  await callApi('GET', '/me', {});
+  assert.equal(sent.get('x-forwarded-for'), null);
+});

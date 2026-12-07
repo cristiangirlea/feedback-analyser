@@ -1,5 +1,126 @@
 # web
 
-The Next.js front end.
+The Next.js front end of the feedback analyser. This slice is its base: sign-in, sign-out, a
+workspace switch and an empty home page for the workspace. There is no registration screen, no
+invitation screen and no member management yet.
 
-This folder is empty for now; it is filled as the part is built.
+Next.js 16 and React 19, TypeScript in strict mode, ESLint, Tailwind CSS. Every dependency is pinned
+exactly and `package-lock.json` is committed. What only the build needs is a development dependency.
+
+## How it is built
+
+- **One origin, no token in the browser's script.** The browser talks only to this server. Sign-in
+  is `POST /session/login`, which calls the API and keeps its token in the cookie `fa_session`:
+  `HttpOnly`, `SameSite=Strict`, path `/`, `Secure` everywhere except `next dev`, with the token's own
+  expiry (read from the API's token list; if that cannot be read, `SESSION_FALLBACK_SECONDS`, 30 days
+  by default). Pages read the cookie on the server and call the API with the bearer token. Nothing
+  from the API is cached between people.
+- **Pages:** `/login`, `/` (the workspace's empty home), `/workspaces` (the switch).
+- **Handlers** (under `/session`, never `/api`, which belongs to the API), all `POST`:
+
+  | Handler | Takes | Answers |
+  | --- | --- | --- |
+  | `/session/login` | JSON from the page's script, or an ordinary form post | JSON, or for a form a redirect to `/` or to `/login?error=...` |
+  | `/session/logout` | a form post | a redirect to `/login`; the cookie is always cleared |
+  | `/session/switch` | a form post | a redirect to `/` or to `/workspaces?error=...` |
+
+  Each one refuses a request whose `Origin` header is not exactly `SITE_ORIGIN` (403), a content
+  type it does not take (415), a body over 8 KB (413) and a body that cannot be read (400), which
+  includes a form whose percent-encoding does not decode to UTF-8.
+- **The cookie is cleared in two places only:** at sign-out, and in the response to the request
+  for which the API answered 401 for this token (the proxy file does this for pages, the switch
+  handler for itself). No address clears it on a plain visit. The API's status is judged before
+  its body, so a 401 with an empty or unreadable body counts the same. A 401 that arrives later in
+  the same page (the token was revoked in between) sends the person to `/login?expired=1`, and
+  that request clears the cookie.
+- **Forms never put a password in an address.** Every form has `method="post"` and its handler as
+  `action`, and works as the server sends it, with or without script.
+- **Nothing the API writes is handed on.** Messages are written here and chosen by the API's
+  status and error key; a person and a workspace are rebuilt from named fields (`id`, `name`,
+  `role`; `id`, `name`, `email`).
+- **Sign-out always signs the browser out.** If the API could not be told, the sign-in page says
+  that the old session stays valid there until it expires or is revoked.
+- **Switching workspace asks for the password again, and is all or nothing.** The API issues a
+  token for one workspace and only at sign-in. The handler signs in for the chosen workspace, then
+  revokes the old token, and only then replaces the cookie. If the old token could not be revoked,
+  it revokes the new one, keeps the cookie and says the switch did not happen. If the new one
+  could not be revoked either, the message says that a sign-in for the other workspace may still
+  be active and where to revoke it. The message is shown even when the page itself cannot be.
+- **The current workspace does not depend on a list.** Its name and the role come from the API's
+  answer for the token's own workspace. The switch lists the person's workspaces through the API's
+  paged list, following its cursor for at most 20 pages at the API's page size (1,000 workspaces
+  with the default of 50); beyond that the page says there are more than it lists.
+- **Errors belong to their control.** A problem with a field is described on that field
+  (`aria-describedby`, `aria-invalid` on it alone) and focus moves there. A failure of the service
+  is an alert for the page.
+- **Headers on every response:** `nosniff`, `Referrer-Policy: same-origin`, `X-Frame-Options: DENY`,
+  a permissions policy, and a content security policy with `frame-ancestors 'none'`. Pages get a
+  policy with a fresh nonce for scripts and styles (no `unsafe-inline`). The production entry
+  (`entry/start.mjs`) sets the fixed headers before the framework sees a request, so its own
+  redirects and errors carry them; `next.config.ts` and the proxy file set the same values. The
+  page loads nothing from any other site, and telemetry is off.
+- **The API is told the browser's address.** Every call to the API carries it in
+  `X-Forwarded-For`. The production entry reads it from the connection. With `TRUSTED_PROXY_HOPS`
+  above 0 the address is the one that many places from the end of the forwarded chain. That is
+  correct only when the listener can be reached solely through that many proxies and each of them
+  appends the address it saw. If the listener can also be reached directly, or the number is too
+  high, a client can choose the address: leave it at 0 then.
+
+## Settings
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SITE_ORIGIN` | none, required | This site's own origin as a browser writes it, such as `https://feedback.example.invalid`: scheme, host, and the port when it is not the default. The server does not start without it or with a malformed value |
+| `API_INTERNAL_URL` | `http://localhost:8080` | Where this server reaches the API over the private network. Read on the server only |
+| `TRUSTED_PROXY_HOPS` | `0` | How many proxies of the stack stand between the browser and this server. `0` uses the address of the connection. Set it above 0 only when the listener is reachable solely through that many proxies and each appends the address it saw; otherwise leave it at 0. A value that is not a whole number from 0 to 99 stops the start |
+| `SESSION_FALLBACK_SECONDS` | `2592000` | Cookie life when the API does not name the token's expiry |
+
+## Not done yet
+
+- Until the API is set to trust the front end's address, its per-address limits count the front
+  end as one address.
+- Signing in without script works for an account with one workspace. With several, the page
+  says that a choice is needed, and making it needs the page's script.
+- The workspace choice at sign-in is the API's list, which holds one page. Someone with more
+  workspaces than that signs in to one of the listed ones and switches from there.
+- A token that could not be revoked at sign-out can only be revoked through the API.
+- The API cannot exchange one token for another, so a switch is a sign-in and a revocation. Two
+  switches at the same moment, or an answer lost on the way back from the API, can leave a token
+  live until it expires.
+- A late answer for an old token can clear a newer session in another tab; the person signs in
+  again.
+- An answer the HTTP parser gives before any request exists, such as a 431, carries none of the
+  headers above.
+
+## Image
+
+`Dockerfile` has three targets: `check`, `e2e` (the Playwright runner) and the default, the
+production image. It runs `entry/start.mjs` as user 10001 with a read-only root file system and a
+tmpfs on `/app/.next/cache`, and listens on port 3000. `npm start` runs the same entry on the
+build in a checkout. `.dockerignore` keeps every `.env*` file, at any depth, out of the build
+context, and the build fails if one is found in anything the image is made from. The API
+speaks FastCGI, so a front proxy has to give this server an HTTP address for it.
+
+## Checks
+
+`bash scripts/check.sh` from the repository root runs them all; the web part is
+`scripts/check_web.sh`. It:
+
+1. builds the check image and runs lint, the type check, the unit tests (`npm run unit`, Node's own
+   test runner) and the production build with no network, then starts `npm start` once and
+   expects the security headers on a redirect of the framework's own;
+2. builds the production image from a copy of the build context with a `.env.production` file
+   and a `public/.env.check` file planted in it, searches the whole image, and fails if either
+   file or its content is found or the search itself fails;
+3. starts the image without `SITE_ORIGIN`, with malformed values, and with a malformed
+   `TRUSTED_PROXY_HOPS`, and expects it to stop each time;
+4. starts the app's production image with its PostgreSQL, a front proxy and this server, and runs
+   the Playwright suite (Chromium, one worker) in a container that shares the web server's
+   network. The suite registers the first account and creates its other data through the API
+   itself. The API runs with a list page of 2 and a sign-in token life of 14 days, so the tests can
+   tell paging and the token's expiry from the defaults;
+5. reads the front proxy's log: every call from this server carries the connection's address, and
+   an address a test wrote into its own `X-Forwarded-For` appears nowhere;
+6. stops the API and runs the tests that need it stopped.
+
+The Playwright image is pinned by digest and matches the version in `package.json`.

@@ -69,4 +69,7 @@ bash scripts/check_themes.sh
 echo "== evaluation package"
 bash scripts/check_evaluation.sh
 
+echo "== web"
+bash scripts/check_web.sh
+
 echo "check passed"

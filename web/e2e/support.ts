@@ -1,0 +1,198 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import http, { type IncomingHttpHeaders } from 'node:http';
+import { request as playwrightRequest, type APIRequestContext, type Page, expect } from '@playwright/test';
+
+function required(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`${name} is not set`);
+  return value;
+}
+
+export const WEB_ORIGIN = required('WEB_ORIGIN');
+export const API_ORIGIN = required('API_ORIGIN');
+export const UNREACHABLE_WEB_ORIGIN = required('UNREACHABLE_WEB_ORIGIN');
+// What the check script set on the API, so the tests know what a right answer looks like.
+export const TOKEN_TTL_MINUTES = Number(required('TOKEN_TTL_MINUTES'));
+export const LIST_PAGE_SIZE = Number(required('LIST_PAGE_SIZE'));
+// An address no part of the stack has; the check script looks for it in the API proxy's log.
+export const CLAIMED_ADDRESS = required('CLAIMED_ADDRESS');
+export const SESSION_COOKIE = 'fa_session';
+// Visibly fake; the API wants 12 characters or more.
+export const PASSWORD = 'not-a-real-password-1';
+// A browser kept signed in for the checks that run after the API has been stopped.
+export const STOPPED_STATE_FILE = '/tmp/fa-e2e-stopped-state.json';
+
+export type Person = {
+  name: string;
+  email: string;
+  password: string;
+  shared: { id: number; name: string; role: string };
+  own: { id: number; name: string };
+  sharedToken: string;
+};
+
+let counter = 0;
+function unique(label: string): string {
+  counter += 1;
+  return `${label}-${Date.now().toString(36)}-${counter}`;
+}
+
+export async function apiContext(): Promise<APIRequestContext> {
+  return playwrightRequest.newContext({ baseURL: API_ORIGIN, extraHTTPHeaders: { Accept: 'application/json' } });
+}
+
+async function call<T>(api: APIRequestContext, method: 'POST' | 'GET', path: string, token: string | null, data?: unknown, expected = 200): Promise<T> {
+  const response = await api.fetch(`/api/v1${path}`, {
+    method,
+    data,
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (response.status() !== expected) {
+    throw new Error(`${method} ${path} answered ${response.status()}: ${await response.text()}`);
+  }
+  return (await response.json()) as T;
+}
+
+export type Admin = { api: APIRequestContext; token: string; name: string; email: string; workspace: { id: number; name: string } };
+
+// Written once by the global set-up, because a worker that restarts after a failure must not register again.
+const ADMIN_FILE = '/tmp/fa-e2e-admin.json';
+
+export async function saveFirstAccount(): Promise<void> {
+  // A later run in the same runner (the checks with the API stopped) reuses the account.
+  if (existsSync(ADMIN_FILE)) return;
+  const api = await apiContext();
+  const admin = await registerFirstAccount(api);
+  writeFileSync(ADMIN_FILE, JSON.stringify({ token: admin.token, name: admin.name, email: admin.email, workspace: admin.workspace }));
+  await api.dispose();
+}
+
+export async function loadFirstAccount(): Promise<Admin> {
+  const saved = JSON.parse(readFileSync(ADMIN_FILE, 'utf8')) as Omit<Admin, 'api'>;
+  return { ...saved, api: await apiContext() };
+}
+
+// The installation's first account; registration is closed after it. It has one workspace only.
+export async function registerFirstAccount(api: APIRequestContext): Promise<Admin> {
+  const workspaceName = unique('Shared');
+  const email = `${unique('admin')}@example.test`;
+  const name = 'First Admin';
+  const answer = await call<{ data: { token: string; workspace: { id: number } } }>(
+    api,
+    'POST',
+    '/register',
+    null,
+    { name, email, password: PASSWORD, workspace_name: workspaceName },
+    201,
+  );
+  return { api, token: answer.data.token, name, email, workspace: { id: answer.data.workspace.id, name: workspaceName } };
+}
+
+// A person invited into the shared workspace with a role, who then creates a workspace of their own.
+export async function createPerson(admin: Admin, role: 'viewer' | 'editor' | 'owner'): Promise<Person> {
+  const email = `${unique('person')}@example.test`;
+  const name = `Person ${unique('n')}`;
+  const invited = await call<{ data: { secret: string } }>(
+    admin.api,
+    'POST',
+    `/workspaces/${admin.workspace.id}/members`,
+    admin.token,
+    { email, role },
+    201,
+  );
+  const registered = await call<{ data: { token: string } }>(
+    admin.api,
+    'POST',
+    '/register',
+    null,
+    { name, password: PASSWORD, invitation: invited.data.secret },
+    201,
+  );
+  const own = await createWorkspace(admin.api, registered.data.token);
+  return {
+    name,
+    email,
+    password: PASSWORD,
+    shared: { id: admin.workspace.id, name: admin.workspace.name, role },
+    own,
+    sharedToken: registered.data.token,
+  };
+}
+
+export async function createWorkspace(api: APIRequestContext, token: string): Promise<{ id: number; name: string }> {
+  const name = unique('Own');
+  const made = await call<{ data: { id: number } }>(api, 'POST', '/workspaces', token, { name }, 201);
+  return { id: made.data.id, name };
+}
+
+// A token straight from the API, for a workspace, without going through the site.
+export async function apiSignIn(api: APIRequestContext, person: Person, workspaceId: number): Promise<string> {
+  const answer = await call<{ data: { token: string } }>(api, 'POST', '/login', null, {
+    email: person.email,
+    password: person.password,
+    workspace_id: workspaceId,
+  });
+  return answer.data.token;
+}
+
+export type TokenRow = { prefix: string; revoked_at: string | null };
+
+// Every token row of a workspace the bearer may see, following the cursor to the end.
+export async function apiTokens(api: APIRequestContext, token: string, workspaceId: number): Promise<TokenRow[]> {
+  const rows: TokenRow[] = [];
+  let cursor: string | null = null;
+  do {
+    const query: string = cursor ? `?cursor=${encodeURIComponent(cursor)}` : '';
+    const page: { data: TokenRow[]; meta: { next_cursor: string | null } } = await call(api, 'GET', `/workspaces/${workspaceId}/tokens${query}`, token);
+    rows.push(...page.data);
+    cursor = page.meta.next_cursor;
+  } while (cursor);
+  return rows;
+}
+
+export async function apiStatus(api: APIRequestContext, token: string, path = '/me'): Promise<number> {
+  const response = await api.get(`/api/v1${path}`, { headers: { Authorization: `Bearer ${token}` } });
+  return response.status();
+}
+
+// The form posts natively until the page is interactive; a sign-in that goes through the script waits for that.
+export async function openSignIn(page: Page, origin = ''): Promise<void> {
+  await page.goto(`${origin}/login`);
+  await expect(page.getByRole('form', { name: 'Sign in' })).toHaveAttribute('data-interactive', 'true');
+}
+
+// Signs in through the screen, choosing the workspace the API asks about.
+export async function signIn(page: Page, person: Person, workspaceId: number, password = person.password): Promise<void> {
+  await openSignIn(page);
+  await page.getByLabel('Email').fill(person.email);
+  await page.getByLabel('Password').fill(password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByLabel('Workspace').selectOption(String(workspaceId));
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByTestId('user-name')).toHaveText(person.name);
+}
+
+export async function sessionToken(page: Page): Promise<string> {
+  const cookie = (await page.context().cookies()).find((c) => c.name === SESSION_COOKIE);
+  if (!cookie) throw new Error('no session cookie');
+  return cookie.value;
+}
+
+export type RawAnswer = { status: number; headers: IncomingHttpHeaders; body: string };
+
+// A request written header by header, Host included, which a browser or its test client would not allow.
+export function rawRequest(method: string, path: string, headers: Record<string, string>, body: string | Buffer = ''): Promise<RawAnswer> {
+  const site = new URL(WEB_ORIGIN);
+  return new Promise((resolve, reject) => {
+    const request = http.request(
+      { host: site.hostname, port: site.port, method, path, headers: { ...headers, 'Content-Length': String(Buffer.byteLength(body)) } },
+      (response) => {
+        const chunks: Buffer[] = [];
+        response.on('data', (chunk: Buffer) => chunks.push(chunk));
+        response.on('end', () => resolve({ status: response.statusCode ?? 0, headers: response.headers, body: Buffer.concat(chunks).toString('utf8') }));
+      },
+    );
+    request.on('error', reject);
+    request.end(body);
+  });
+}

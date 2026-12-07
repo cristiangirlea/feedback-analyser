@@ -1,0 +1,14 @@
+.next
+node_modules
+# At any depth: `public/` and every other folder is copied into an image too.
+**/.env*
+.git
+.gitignore
+.dockerignore
+Dockerfile
+*.md
+*.log
+*.tsbuildinfo
+next-env.d.ts
+playwright-report
+test-results
