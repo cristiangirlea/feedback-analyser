@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # The app's checks, run in containers so the host needs only bash and docker:
 # composer validate and audit, Pint, static analysis, the Pest suite against PostgreSQL,
-# and one boot of the production image against that PostgreSQL.
+# and one boot of the production image against that PostgreSQL, as the web process and
+# as a queue worker. The database has the two roles of app/database/roles.sql: the tests
+# and the booted containers connect as the application's role and migrate as the owning one.
 # Called by scripts/check.sh. CHECK_REQUIRE_DOCKER=1 makes a missing docker a failure.
 set -euo pipefail
 
@@ -35,10 +37,18 @@ production_image="$run:production"
 network="$run-net"
 database="$run-db"
 booted="$run-app"
+worker="$run-worker"
 # Only ever used by the throwaway database of this run. Both database names end in _test.
 db_password="check-only-not-a-secret"
 db_name="feedback_test"
 boot_db_name="feedback_boot_test"
+# The administrator only makes the roles and the second database; nothing of the app connects as it.
+db_admin="check_admin"
+db_owner="feedback_owner_test"
+db_app="feedback_test"
+db_defaulted="feedback_defaulted_test"
+# Its own, so the run can look for it where it must not be.
+db_owner_password="check-only-owner-not-a-secret"
 
 created_containers=()
 created_networks=()
@@ -46,7 +56,7 @@ created_images=()
 
 cleanup() {
   status=$?
-  trap - EXIT INT TERM
+  trap - EXIT HUP INT TERM
   set +e
 
   # A step whose client was killed can still be running; it is found by this run's label.
@@ -92,6 +102,7 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -127,7 +138,7 @@ created_containers+=("$database")
 docker run --detach --name "$database" --label "$label" --network "$network" \
   --tmpfs /var/lib/postgresql/data \
   --env POSTGRES_DB="$db_name" \
-  --env POSTGRES_USER=feedback_test \
+  --env POSTGRES_USER="$db_admin" \
   --env POSTGRES_PASSWORD="$db_password" \
   "$POSTGRES_IMAGE" >/dev/null
 
@@ -140,7 +151,7 @@ echo "-- app: wait for the database"
 ready=0
 for _ in $(seq 1 "$WAIT_SECONDS"); do
   # Over TCP: the socket alone already answers during the image's set-up phase, before the real start.
-  if docker exec "$database" pg_isready --quiet --host 127.0.0.1 --username feedback_test --dbname "$db_name"; then
+  if docker exec "$database" pg_isready --quiet --host 127.0.0.1 --username "$db_admin" --dbname "$db_name"; then
     ready=1
     break
   fi
@@ -152,13 +163,28 @@ if [ "$ready" -ne 1 ]; then
   exit 1
 fi
 
+echo "-- app: create the two database roles"
+# The file a maintainer runs once on a real database, read here from the checkout.
+# The file reads the two passwords from the environment, never from its arguments.
+docker exec --interactive --env DB_MIGRATION_PASSWORD="$db_owner_password" --env DB_PASSWORD="$db_password" \
+  "$database" psql --quiet --set=ON_ERROR_STOP=1 --username "$db_admin" --dbname "$db_name" \
+  --set=owner="$db_owner" --set=app="$db_app" \
+  --file=- < app/database/roles.sql >/dev/null
+# For one test: a member of the application role whose own default names a workspace.
+docker exec "$database" psql --quiet --set=ON_ERROR_STOP=1 --username "$db_admin" --dbname "$db_name" --command "
+  create role $db_defaulted login password '$db_password' in role $db_app;
+  alter role $db_defaulted set app.workspace_id = '1';" >/dev/null
+
 # A skipped, incomplete or risky test, or a warning, fails the run.
 step "tests" \
   --env DB_HOST="$database" \
   --env DB_PORT=5432 \
   --env DB_DATABASE="$db_name" \
-  --env DB_USERNAME=feedback_test \
+  --env DB_USERNAME="$db_app" \
   --env DB_PASSWORD="$db_password" \
+  --env DB_MIGRATION_USERNAME="$db_owner" \
+  --env DB_MIGRATION_PASSWORD="$db_owner_password" \
+  --env DB_DEFAULTED_USERNAME="$db_defaulted" \
   "$check_image" vendor/bin/pest --colors=never \
   --fail-on-skipped --fail-on-incomplete --fail-on-risky --fail-on-warning
 
@@ -168,40 +194,132 @@ docker build --quiet --label "$label" --tag "$production_image" app >/dev/null
 
 echo "-- app: boot the production image"
 # Its own empty database, so the entrypoint really migrates and caches from nothing.
-docker exec "$database" psql --quiet --username feedback_test --dbname "$db_name" \
-  --command "create database $boot_db_name" >/dev/null
+docker exec "$database" psql --quiet --set=ON_ERROR_STOP=1 --username "$db_admin" --dbname "$db_name" \
+  --command "create database $boot_db_name owner $db_owner" >/dev/null
+docker exec "$database" psql --quiet --set=ON_ERROR_STOP=1 --username "$db_admin" --dbname "$boot_db_name" \
+  --command "create extension vector" >/dev/null
 created_containers+=("$booted")
 docker run --detach --name "$booted" --label "$label" --network "$network" \
   --env APP_ENV=production \
   --env APP_KEY=base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \
   --env DB_HOST="$database" \
   --env DB_DATABASE="$boot_db_name" \
-  --env DB_USERNAME=feedback_test \
+  --env DB_USERNAME="$db_app" \
   --env DB_PASSWORD="$db_password" \
+  --env DB_MIGRATION_USERNAME="$db_owner" \
+  --env DB_MIGRATION_PASSWORD="$db_owner_password" \
   --env MIGRATE_ON_START=1 \
   "$production_image" >/dev/null
 
-booted_ok=0
-for _ in $(seq 1 "$WAIT_SECONDS"); do
-  if answers_ok /readyz; then
-    booted_ok=1
-    break
+# Waits for the booted container to answer both probes, or fails the run.
+wait_until_it_answers() {
+  booted_ok=0
+  for _ in $(seq 1 "$WAIT_SECONDS"); do
+    if answers_ok /readyz; then
+      booted_ok=1
+      break
+    fi
+    sleep 1
+  done
+  if [ "$booted_ok" -ne 1 ] || ! answers_ok /healthz; then
+    echo "the production image did not answer 200 on /healthz and /readyz ($1)" >&2
+    docker logs --tail 40 "$booted" >&2 || true
+    exit 1
   fi
-  sleep 1
-done
-if [ "$booted_ok" -ne 1 ] || ! answers_ok /healthz; then
-  echo "the production image did not answer 200 on /healthz and /readyz" >&2
-  docker logs --tail 40 "$booted" >&2 || true
-  exit 1
-fi
+}
+
+# It migrated as the owning role, and then let go of it: neither the cached configuration nor
+# the environment of the server holds that role's password or its settings. What cannot be
+# read is not taken for clean: only a count of exactly 0 over both files passes.
+owning_role_is_dropped() {
+  # shellcheck disable=SC2016
+  # Each file is read once, into a variable, and a read that fails is an answer of its own.
+  look='config="$(cat bootstrap/cache/config.php)" || { echo "cannot read the configuration cache"; exit 0; }; environment="$(tr "\0" "\n" < /proc/1/environ)" || { echo "cannot read the environment of the server"; exit 0; }; printf "%s\n%s\n" "$config" "$environment" | grep -c -e "$1" -e DB_MIGRATION_ || true'
+  kept="$(docker exec "$booted" sh -c "$look" sh "$db_owner_password")"
+  if [ "$kept" != "0" ]; then
+    echo "the production image kept the owning role's credentials, or they could not be looked for ($1): ${kept:-no answer}" >&2
+    exit 1
+  fi
+}
+
+wait_until_it_answers "first start"
 # The entrypoint cached the configuration and the routes, and ran the migrations.
 docker exec "$booted" sh -c 'test -s bootstrap/cache/config.php && test -s bootstrap/cache/routes-v7.php'
-migrations="$(docker exec "$database" psql --username feedback_test --dbname "$boot_db_name" \
+migrations="$(docker exec "$database" psql --username "$db_admin" --dbname "$boot_db_name" \
   --tuples-only --no-align --command 'select count(*) from migrations')"
 if [ "${migrations:-0}" -lt 1 ]; then
   echo "the production image ran no migration" >&2
   exit 1
 fi
-echo "production image: migrated ($migrations), caches built, /healthz and /readyz answer 200"
+owning_role_is_dropped "first start"
+
+# The same container again: it finds the cache of its first start, built without the owning
+# role, and must still migrate as that role and then serve without it.
+docker restart "$booted" >/dev/null
+wait_until_it_answers "after a restart"
+owning_role_is_dropped "after a restart"
+echo "production image: migrated ($migrations), caches built, /healthz and /readyz answer 200, owning role dropped, also after a restart"
+
+echo "-- app: boot the production image as a queue worker"
+# The same image with another command, as the application's role only: a worker never migrates.
+created_containers+=("$worker")
+# With the stop grace the README gives a worker: longer than a job may run.
+docker run --detach --name "$worker" --label "$label" --network "$network" --stop-timeout 90 \
+  --env APP_ENV=production \
+  --env APP_KEY=base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \
+  --env DB_HOST="$database" \
+  --env DB_DATABASE="$boot_db_name" \
+  --env DB_USERNAME="$db_app" \
+  --env DB_PASSWORD="$db_password" \
+  "$production_image" php artisan queue:work --tries=3 >/dev/null
+
+# One workspace with one member, written by the administrator: the app has no account yet to make them with.
+docker exec "$database" psql --quiet --set=ON_ERROR_STOP=1 --username "$db_admin" --dbname "$boot_db_name" --command "
+  insert into users (id, name, email, password) values (1, 'Check', 'check@example.test', 'not-a-hash');
+  insert into workspaces (id, name) values (1, 'Check');
+  insert into memberships (workspace_id, user_id, role) values (1, 1, 'owner');" >/dev/null
+
+# Two jobs: one that carries the workspace, and one that carries none and so must read nothing.
+docker exec "$booted" php artisan workspace:probe --workspace=1
+docker exec "$booted" php artisan workspace:probe --workspace=1 --without-context
+
+with_workspace="workspace probe: workspace=1 members=1 rows=1"
+without_workspace="workspace probe: workspace=none members=0 rows=0"
+worked=0
+for _ in $(seq 1 "$WAIT_SECONDS"); do
+  worker_log="$(docker logs "$worker" 2>&1 || true)"
+  case "$worker_log" in
+    *"$with_workspace"*"$without_workspace"*)
+      worked=1
+      break
+      ;;
+  esac
+  sleep 1
+done
+if [ "$worked" -ne 1 ]; then
+  echo "the queue worker did not run both jobs: one in its workspace, one reading nothing" >&2
+  docker logs --tail 40 "$worker" >&2 || true
+  exit 1
+fi
+# A job writes its log line before the worker takes it off the queue, so the queue is given time to empty.
+queued=1
+for _ in $(seq 1 "$WAIT_SECONDS"); do
+  queued="$(docker exec "$database" psql --username "$db_admin" --dbname "$boot_db_name" \
+    --tuples-only --no-align --command 'select count(*) from jobs')"
+  if [ "${queued:-1}" -eq 0 ]; then
+    break
+  fi
+  sleep 1
+done
+if [ "${queued:-1}" -ne 0 ]; then
+  echo "the queue worker left $queued job(s) in the queue" >&2
+  exit 1
+fi
+# The loop of a running worker keeps its heartbeat fresh, which is what the image's health check reads.
+if ! docker exec "$worker" sh docker/healthcheck.sh; then
+  echo "the health check of a running queue worker failed" >&2
+  exit 1
+fi
+echo "queue worker: ran a job in its workspace, a job without one read no rows, health check passes"
 
 echo "-- app: passed"

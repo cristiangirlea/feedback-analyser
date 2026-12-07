@@ -1,11 +1,11 @@
 <?php
 
 /*
- * Until the database enforces isolation itself, the model layer is the only guard. A write that
- * goes round it (the query builder on a table name, a raw statement, the bare query behind a
- * relation or a model, a query with the workspace scope taken off) is not confined to the
- * current workspace. So such code is not allowed under app/app, except in the few named places
- * below, each of which says why it is safe.
+ * Isolation is enforced twice, by the model layer and by the database's policies, and neither
+ * is skipped because the other exists. A write that goes round the model (the query builder on
+ * a table name, a raw statement, the bare query behind a relation or a model, a query with the
+ * workspace scope taken off) is not confined by the first of the two. So such code is not
+ * allowed under app/app, except in the few named places below, each of which says why it is safe.
  */
 
 const WAYS_ROUND_THE_MODEL = [
@@ -22,10 +22,14 @@ const WAYS_ROUND_THE_MODEL = [
 const ALLOWED_WAYS_ROUND = [
     // The builder itself: it is where the bare query is confined to the workspace.
     'Models/Builders/WorkspaceBuilder.php' => ['a bare query (getQuery, toBase)', 'the bare query property'],
-    // Three reads that must run before, or across, a workspace; each is keyed on a secret or a person.
+    // Three reads that must run before, or across, a workspace; each reads a database function keyed on a secret or a person.
     'Models/ApiToken.php' => ['a scope taken off'],
     'Models/Invitation.php' => ['a scope taken off'],
     'Models/Membership.php' => ['a scope taken off'],
+    // What the migrations call to put a table under row-level security: structure, never rows.
+    'Support/RowSecurity.php' => ['DB::statement('],
+    // Counts once through the model and once with a bare query, to show the database's policy on its own.
+    'Jobs/ProbeWorkspace.php' => ['DB::table('],
 ];
 
 /**

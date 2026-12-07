@@ -12,6 +12,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Tests\TestCase;
 
 // A scoped model that can be restored; no table of this slice can, and the guard must cover it.
 final class GuardProbe extends Model
@@ -23,14 +24,17 @@ final class GuardProbe extends Model
     protected $guarded = [];
 }
 
+// The first layer alone: the database shows and takes every row here, so only the model's guard is in the way.
 beforeEach(function () {
+    withoutDatabasePolicies();
+
     $this->a = actor();
     $this->b = actor();
     $this->context = app(WorkspaceContext::class);
     $this->inA = fn (Closure $do) => $this->context->run($this->a->workspace->id, $do);
     $this->inB = fn (Closure $do) => $this->context->run($this->b->workspace->id, $do);
     $this->tokenOfA = fn (): ApiToken => ($this->inA)(fn () => ApiToken::query()->findOrFail($this->a->tokenId));
-    $this->nameOfA = fn () => DB::table('api_tokens')->where('id', $this->a->tokenId)->value('name');
+    $this->nameOfA = fn () => everywhere('api_tokens')->where('id', $this->a->tokenId)->value('name');
 });
 
 it('refuses to save a loaded row with no workspace set or from another workspace', function () {
@@ -59,10 +63,10 @@ it('refuses to delete a loaded row with no workspace set or from another workspa
 
     expect(fn () => $token->delete())->toThrow(WorkspaceContextException::class);
     expect(fn () => ($this->inB)(fn () => $token->delete()))->toThrow(WorkspaceContextException::class);
-    expect(DB::table('api_tokens')->where('id', $this->a->tokenId)->exists())->toBeTrue();
+    expect(everywhere('api_tokens')->where('id', $this->a->tokenId)->exists())->toBeTrue();
 
     ($this->inA)(fn () => $token->delete());
-    expect(DB::table('api_tokens')->where('id', $this->a->tokenId)->exists())->toBeFalse();
+    expect(everywhere('api_tokens')->where('id', $this->a->tokenId)->exists())->toBeFalse();
 });
 
 it('still confines a save and a delete to the workspace when model events are muted', function () {
@@ -86,10 +90,10 @@ it('refuses to create a row with events muted when no workspace is set or for an
 
     expect(fn () => $new()->saveQuietly())->toThrow(WorkspaceContextException::class);
     expect(fn () => ($this->inB)(fn () => $new(['workspace_id' => $this->a->workspace->id])->saveQuietly()))->toThrow(WorkspaceContextException::class);
-    expect(DB::table('invitations')->count())->toBe(0);
+    expect(everywhere('invitations')->count())->toBe(0);
 
     ($this->inB)(fn () => $new()->saveQuietly());
-    expect(DB::table('invitations')->value('workspace_id'))->toBe($this->b->workspace->id);
+    expect(everywhere('invitations')->value('workspace_id'))->toBe($this->b->workspace->id);
 });
 
 it('never lets the workspace of a row change', function () {
@@ -106,7 +110,7 @@ it('never lets the workspace of a row change', function () {
     expect(fn () => ($this->inA)(fn () => ApiToken::query()->update(['api_tokens.workspace_id' => $this->b->workspace->id])))
         ->toThrow(WorkspaceContextException::class, 'cannot change');
 
-    expect(DB::table('api_tokens')->where('id', $this->a->tokenId)->value('workspace_id'))->toBe($this->a->workspace->id);
+    expect(everywhere('api_tokens')->where('id', $this->a->tokenId)->value('workspace_id'))->toBe($this->a->workspace->id);
 });
 
 it('applies the scope to bulk update and bulk delete', function () {
@@ -117,7 +121,7 @@ it('applies the scope to bulk update and bulk delete', function () {
         ->and(($this->nameOfA)())->toBe('test token');
 
     expect(($this->inB)(fn () => Membership::query()->where('id', '>', 0)->delete()))->toBe(1)
-        ->and(DB::table('memberships')->where('workspace_id', $this->a->workspace->id)->count())->toBe(1);
+        ->and(everywhere('memberships')->where('workspace_id', $this->a->workspace->id)->count())->toBe(1);
 });
 
 it('refuses every bulk insert through the model, with or without a workspace', function (Closure $insert) {
@@ -125,7 +129,7 @@ it('refuses every bulk insert through the model, with or without a workspace', f
 
     expect(fn () => $insert($row))->toThrow(WorkspaceContextException::class, 'in bulk');
     expect(fn () => ($this->inA)(fn () => $insert($row)))->toThrow(WorkspaceContextException::class, 'in bulk');
-    expect(DB::table('memberships')->where('user_id', $this->b->user->id)->count())->toBe(1);
+    expect(everywhere('memberships')->where('user_id', $this->b->user->id)->count())->toBe(1);
 })->with([
     'insert' => [fn (array $row) => Membership::query()->insert($row)],
     'insert of several' => [fn (array $row) => Membership::insert([$row, $row])],
@@ -146,7 +150,7 @@ it('confines a forced delete through the builder to the current workspace', func
         ->and($unscoped())->toBe(0)
         ->and(($this->inB)($unscoped))->toBe(0)
         ->and(($this->inB)(fn () => ApiToken::query()->withoutGlobalScopes()->delete()))->toBe(1)
-        ->and(DB::table('api_tokens')->where('id', $this->a->tokenId)->exists())->toBeTrue();
+        ->and(everywhere('api_tokens')->where('id', $this->a->tokenId)->exists())->toBeTrue();
 
     expect(($this->inA)($delete))->toBe(1);
 });
@@ -156,7 +160,7 @@ it('never moves a row to another workspace by counting, through the builder or a
     $token = ($this->tokenOfA)();
 
     expect(fn () => ($this->inA)(fn () => $move($token, $other)))->toThrow(WorkspaceContextException::class, 'cannot change');
-    expect(DB::table('api_tokens')->where('id', $this->a->tokenId)->value('workspace_id'))->toBe($this->a->workspace->id);
+    expect(everywhere('api_tokens')->where('id', $this->a->tokenId)->value('workspace_id'))->toBe($this->a->workspace->id);
 })->with([
     'increment' => [fn (ApiToken $token, int $by) => ApiToken::query()->increment('workspace_id', $by)],
     'decrement' => [fn (ApiToken $token, int $by) => ApiToken::query()->decrement('workspace_id', -$by)],
@@ -171,7 +175,7 @@ it('never moves a row to another workspace by counting, through the builder or a
 ]);
 
 it('confines counting through the builder to the current workspace', function () {
-    $id = fn (int $tokenId) => DB::table('api_tokens')->where('id', $tokenId)->value('user_id');
+    $id = fn (int $tokenId) => everywhere('api_tokens')->where('id', $tokenId)->value('user_id');
     $userOfA = $id($this->a->tokenId);
 
     // Counting an ordinary column is allowed, and reaches only the rows of the workspace that is set.
@@ -195,17 +199,26 @@ it('has no switch that lets a builder insert, and refuses the remaining ways rou
 
     expect(fn () => ($this->inA)(fn () => Membership::query()->truncate()))->toThrow(WorkspaceContextException::class);
     expect(fn () => ($this->inA)(fn () => Membership::query()->updateFrom(['role' => 'owner'])))->toThrow(WorkspaceContextException::class);
-    expect(DB::table('memberships')->count())->toBe(2);
+    expect(everywhere('memberships')->count())->toBe(2);
 });
 
 it('guards restoring like every other write', function () {
-    Schema::create('guard_probes', function (Blueprint $table): void {
+    // Made by the role that owns the tables and left without a policy: here the guard of the model stands alone.
+    $schema = Schema::connection(TestCase::OWNER_CONNECTION);
+    $schema->dropIfExists('guard_probes');
+    // Dropped once this test's transaction has ended; until then it holds the table.
+    $this->beforeApplicationDestroyed(fn () => $schema->dropIfExists('guard_probes'));
+    $schema->create('guard_probes', function (Blueprint $table): void {
         $table->id();
         $table->foreignId('workspace_id');
         $table->string('note');
         $table->softDeletes();
         $table->timestamps();
     });
+    // No table reaches the application by default, so this one is granted by hand.
+    $role = '"'.config('database.connections.pgsql.username').'"';
+    asOwner()->statement("grant select, insert, update, delete on guard_probes to {$role}");
+    asOwner()->statement("grant usage on sequence guard_probes_id_seq to {$role}");
 
     $probe = ($this->inA)(fn () => GuardProbe::query()->create(['note' => 'kept']));
     ($this->inA)(fn () => $probe->delete());
@@ -233,7 +246,7 @@ it('does not reload a row for another workspace', function () {
 });
 
 it('keeps a write inside the workspace when the caller\'s own conditions hold an "or"', function (Closure $write) {
-    $rowOfA = fn () => DB::table('api_tokens')->where('id', $this->a->tokenId)->first(['name', 'user_id']);
+    $rowOfA = fn () => everywhere('api_tokens')->where('id', $this->a->tokenId)->first(['name', 'user_id']);
     $before = $rowOfA();
 
     // "id is A's token, or id is nobody's" must still mean: among the rows of the workspace that is set.

@@ -4,7 +4,7 @@ namespace App\Exceptions;
 
 use LogicException;
 
-/** A workspace-scoped row was written without a workspace, for another one, or in bulk. */
+/** A workspace-scoped row was written, or a job dispatched, without a workspace, for another one, or in bulk. */
 final class WorkspaceContextException extends LogicException
 {
     public static function missing(string $model): self
@@ -20,6 +20,11 @@ final class WorkspaceContextException extends LogicException
     public static function immutable(string $model): self
     {
         return new self("The workspace of a {$model} cannot change.");
+    }
+
+    public static function dispatch(string $job): self
+    {
+        return new self("A {$job} can only be dispatched for the workspace that is set; enter that workspace first.");
     }
 
     public static function bulkInsert(string $model): self

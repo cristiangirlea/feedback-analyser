@@ -61,7 +61,7 @@ it('refuses an invitation with a bad address or role', function () {
     call($owner->token, 'POST', $uri, ['email' => 'person@example.test', 'role' => 'admin'])
         ->assertUnprocessable()->assertJsonValidationErrors(['role']);
 
-    expect(DB::table('invitations')->count())->toBe(0);
+    expect(everywhere('invitations')->count())->toBe(0);
 });
 
 it('never removes or demotes the last owner', function () {
@@ -73,7 +73,7 @@ it('never removes or demotes the last owner', function () {
     call($owner->token, 'DELETE', $self)->assertStatus(409);
     call($owner->token, 'PATCH', $self, ['role' => 'owner'])->assertOk();
 
-    expect(DB::table('memberships')->where('user_id', $owner->user->id)->value('role'))->toBe('owner');
+    expect(everywhere('memberships')->where('user_id', $owner->user->id)->value('role'))->toBe('owner');
 
     // With a second owner, the first may step down, and then manages nothing.
     call($owner->token, 'PATCH', "api/v1/workspaces/{$owner->workspace->id}/members/{$editor->user->id}", ['role' => 'owner'])->assertOk();
@@ -123,17 +123,17 @@ it('does not let a person be deleted while they hold a membership or a token', f
     $owner = actor();
     $second = actor();
     joinWorkspace($second->workspace, $owner->user, Role::Owner);
-    DB::table('memberships')->where('user_id', $second->user->id)->delete();
-    DB::table('api_tokens')->where('user_id', $second->user->id)->delete();
+    everywhere('memberships')->where('user_id', $second->user->id)->delete();
+    everywhere('api_tokens')->where('user_id', $second->user->id)->delete();
 
     $delete = fn () => DB::transaction(fn () => DB::table('users')->where('id', $owner->user->id)->delete());
 
     expect($delete)->toThrow(QueryException::class);
-    expect(DB::table('memberships')->where('user_id', $owner->user->id)->where('role', 'owner')->count())->toBe(2);
+    expect(everywhere('memberships')->where('user_id', $owner->user->id)->where('role', 'owner')->count())->toBe(2);
 
     // Tokens alone hold the person as well; with neither left, the row can go.
-    DB::table('memberships')->where('user_id', $owner->user->id)->delete();
+    everywhere('memberships')->where('user_id', $owner->user->id)->delete();
     expect($delete)->toThrow(QueryException::class);
-    DB::table('api_tokens')->where('user_id', $owner->user->id)->delete();
+    everywhere('api_tokens')->where('user_id', $owner->user->id)->delete();
     expect($delete())->toBe(1);
 });

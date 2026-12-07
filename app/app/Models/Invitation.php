@@ -8,6 +8,7 @@ use App\Models\Scopes\WorkspaceScope;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
+use SensitiveParameter;
 
 /**
  * @property int $id
@@ -45,12 +46,15 @@ class Invitation extends Model
     }
 
     /**
-     * The secret names the workspace, so this lookup runs before one is set. The caller must
-     * still compare the hash before trusting the row.
+     * The secret names the workspace, so this lookup runs before one is set, through a database
+     * function that returns a row only for the prefix and the hash of the whole secret.
      */
-    public static function findByPrefix(string $prefix): ?self
+    public static function findBySecret(string $prefix, #[SensitiveParameter] string $hash): ?self
     {
-        return self::query()->withoutGlobalScope(WorkspaceScope::class)->where('prefix', $prefix)->first();
+        return self::query()
+            ->withoutGlobalScope(WorkspaceScope::class)
+            ->fromRaw('app_invitation_by_secret(?, ?) as invitations', [$prefix, $hash])
+            ->first();
     }
 
     /**

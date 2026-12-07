@@ -1,7 +1,6 @@
 <?php
 
 use App\Enums\Role;
-use Illuminate\Support\Facades\DB;
 
 /**
  * Two workspaces, each with one planted, recognisable value per field a response could carry.
@@ -11,7 +10,7 @@ use Illuminate\Support\Facades\DB;
 function plantWorkspace(string $tag): object
 {
     $owner = actor(Role::Owner, null, ['name' => "Owner Of {$tag}", 'email' => "owner.{$tag}@example.test"], "owner-token-{$tag}");
-    $owner->workspace->update(['name' => "Workspace {$tag} Holdings"]);
+    renameWorkspace($owner->workspace, "Workspace {$tag} Holdings");
     $member = actor(Role::Editor, $owner->workspace, ['name' => "Member Of {$tag}", 'email' => "member.{$tag}@example.test"], "member-token-{$tag}");
     $invitation = inviteTo($owner->workspace, "invited.{$tag}@example.test");
 
@@ -40,10 +39,10 @@ function plantWorkspace(string $tag): object
  */
 function sweepSnapshot(int $workspaceId): array
 {
-    $rows = fn (string $table, array $columns) => DB::table($table)->where('workspace_id', $workspaceId)->orderBy('id')->get($columns)->map(fn ($row) => (array) $row)->all();
+    $rows = fn (string $table, array $columns) => everywhere($table)->where('workspace_id', $workspaceId)->orderBy('id')->get($columns)->map(fn ($row) => (array) $row)->all();
 
     return [
-        'name' => DB::table('workspaces')->where('id', $workspaceId)->value('name'),
+        'name' => everywhere('workspaces')->where('id', $workspaceId)->value('name'),
         'members' => $rows('memberships', ['user_id', 'role']),
         'tokens' => $rows('api_tokens', ['id', 'name', 'revoked_at']),
         'invitations' => $rows('invitations', ['id', 'email', 'accepted_at', 'revoked_at']),

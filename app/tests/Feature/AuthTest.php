@@ -144,7 +144,7 @@ it('answers a registration that loses a race for its email like any duplicate', 
     // The loser's transaction is undone whole (here that takes the planted row with it).
     expect($landed)->toBeTrue()
         ->and(DB::table('users')->where('name', 'Ada Example')->exists())->toBeFalse()
-        ->and(DB::table('workspaces')->count())->toBe(0);
+        ->and(everywhere('workspaces')->count())->toBe(0);
 });
 
 it('signs in a person with one workspace without asking which', function () {
@@ -295,5 +295,5 @@ it('revokes the token on sign-out', function () {
     call($actor->token, 'POST', 'api/v1/logout')->assertNoContent();
     call($actor->token, 'GET', 'api/v1/me')->assertUnauthorized();
 
-    expect(DB::table('api_tokens')->where('id', $actor->tokenId)->value('revoked_at'))->not->toBeNull();
+    expect(everywhere('api_tokens')->where('id', $actor->tokenId)->value('revoked_at'))->not->toBeNull();
 });
