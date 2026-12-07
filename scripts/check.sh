@@ -72,4 +72,7 @@ bash scripts/check_evaluation.sh
 echo "== analyst"
 bash scripts/check_analyst.sh
 
+echo "== web"
+bash scripts/check_web.sh
+
 echo "check passed"
