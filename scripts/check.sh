@@ -56,10 +56,14 @@ else
   echo "skipped: docker not found"
 fi
 
-echo "== themes package"
-bash scripts/check_themes.sh
+echo "== app"
+# Builds the app's check image and runs its linters and tests against a throwaway PostgreSQL.
+bash scripts/check_app.sh
 
 echo "== retrieval package"
 bash scripts/check_retrieval.sh
+
+echo "== themes package"
+bash scripts/check_themes.sh
 
 echo "check passed"

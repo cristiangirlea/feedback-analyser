@@ -1,0 +1,75 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Http\Present;
+use App\Models\ApiToken;
+use App\Rules\NoSecret;
+use App\Services\ApiTokens;
+use App\Services\IssuedToken;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Http\Response;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+
+final class TokenController extends Controller
+{
+    public function __construct(private readonly ApiTokens $tokens) {}
+
+    // An owner sees every token of the workspace, since an owner may revoke any; others see their own.
+    public function index(Request $request): JsonResponse
+    {
+        Gate::authorize('view', $this->currentWorkspace());
+
+        $tokens = ApiToken::query();
+
+        if (! Gate::allows('viewAll', ApiToken::class)) {
+            $tokens->where('user_id', $this->user($request)->id);
+        }
+
+        return $this->page($request, $tokens, 'id', Present::token(...));
+    }
+
+    // Owners only. The only response that carries the token itself.
+    public function store(Request $request): JsonResponse
+    {
+        $data = $this->validateBody($request, [
+            'name' => ['required', 'string', 'max:100', new NoSecret],
+            'expires_at' => ['sometimes', 'nullable', 'date', 'after:now'],
+        ]);
+
+        $issued = DB::transaction(function () use ($request, $data): IssuedToken {
+            $this->lockForWrite($request);
+            Gate::authorize('create', ApiToken::class);
+
+            // Parsed with its offset; the service stores the instant as UTC.
+            $expiresAt = isset($data['expires_at']) ? Carbon::parse($data['expires_at']) : null;
+
+            return $this->tokens->issue($this->user($request), $data['name'], $expiresAt, membershipLocked: true);
+        });
+
+        return response()->json([
+            'data' => Present::token($issued->token) + ['token' => $issued->plainText],
+        ], 201);
+    }
+
+    public function destroy(Request $request, string $workspace, string $token): Response
+    {
+        DB::transaction(function () use ($request, $token): void {
+            $this->lockForWrite($request);
+            $found = ApiToken::query()->lockForUpdate()->find((int) $token);
+
+            if ($found === null) {
+                throw new NotFoundHttpException;
+            }
+
+            Gate::authorize('revoke', $found);
+            $this->tokens->revoke($found);
+        });
+
+        return response()->noContent();
+    }
+}

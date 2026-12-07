@@ -1,0 +1,104 @@
+<?php
+
+/*
+ * Until the database enforces isolation itself, the model layer is the only guard. A write that
+ * goes round it (the query builder on a table name, a raw statement, the bare query behind a
+ * relation or a model, a query with the workspace scope taken off) is not confined to the
+ * current workspace. So such code is not allowed under app/app, except in the few named places
+ * below, each of which says why it is safe.
+ */
+
+const WAYS_ROUND_THE_MODEL = [
+    'DB::table(' => '/\bDB::table\s*\(/',
+    'DB::statement(' => '/\bDB::(statement|unprepared|affectingStatement)\s*\(/',
+    'DB::insert/update/delete(' => '/\bDB::(insert|update|delete)\s*\(/',
+    'DB::connection(' => '/\bDB::connection\s*\(/',
+    'a bare query (getQuery, toBase)' => '/->\s*(getQuery|toBase|getBaseQuery)\s*\(/',
+    'the bare query property' => '/\$this->query\b/',
+    'a scope taken off' => '/withoutGlobalScopes?\s*\(/',
+    'newQueryWithoutScopes(' => '/newQueryWithoutScopes?\s*\(/',
+];
+
+const ALLOWED_WAYS_ROUND = [
+    // The builder itself: it is where the bare query is confined to the workspace.
+    'Models/Builders/WorkspaceBuilder.php' => ['a bare query (getQuery, toBase)', 'the bare query property'],
+    // Three reads that must run before, or across, a workspace; each is keyed on a secret or a person.
+    'Models/ApiToken.php' => ['a scope taken off'],
+    'Models/Invitation.php' => ['a scope taken off'],
+    'Models/Membership.php' => ['a scope taken off'],
+];
+
+/**
+ * @return array<string, string> relative path => contents
+ */
+function applicationSources(): array
+{
+    $root = dirname(__DIR__, 2).'/app';
+    $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
+    $sources = [];
+
+    foreach ($files as $file) {
+        if ($file->getExtension() === 'php') {
+            $sources[str_replace('\\', '/', substr($file->getPathname(), strlen($root) + 1))] = (string) file_get_contents($file->getPathname());
+        }
+    }
+
+    ksort($sources);
+
+    return $sources;
+}
+
+/**
+ * @return list<string>
+ */
+function waysRoundIn(string $path, string $source): array
+{
+    $found = [];
+
+    foreach (WAYS_ROUND_THE_MODEL as $name => $pattern) {
+        if (preg_match($pattern, $source) === 1 && ! in_array($name, ALLOWED_WAYS_ROUND[$path] ?? [], true)) {
+            $found[] = "{$path}: {$name}";
+        }
+    }
+
+    return $found;
+}
+
+it('writes to workspace tables through the models only', function () {
+    $sources = applicationSources();
+    $found = [];
+
+    foreach ($sources as $path => $source) {
+        array_push($found, ...waysRoundIn($path, $source));
+    }
+
+    expect(count($sources))->toBeGreaterThan(20)
+        ->and($found)->toBe([], 'code under app/app goes round the model; use the model, or add a named exception with its reason');
+});
+
+it('keeps the allow list to files that exist and still need it', function () {
+    $sources = applicationSources();
+
+    foreach (ALLOWED_WAYS_ROUND as $path => $names) {
+        expect($sources)->toHaveKey($path);
+
+        foreach ($names as $name) {
+            expect(preg_match(WAYS_ROUND_THE_MODEL[$name], $sources[$path]))->toBe(1, "{$path} no longer needs: {$name}");
+        }
+    }
+});
+
+it('would catch each way round the model', function (string $code, string $expected) {
+    expect(waysRoundIn('Http/Controllers/Example.php', "<?php\n".$code))->toBe(["Http/Controllers/Example.php: {$expected}"]);
+})->with([
+    ['DB::table(\'memberships\')->where(\'id\', 1)->delete();', 'DB::table('],
+    ['DB::statement(\'delete from api_tokens\');', 'DB::statement('],
+    ['DB::unprepared($sql);', 'DB::statement('],
+    ['DB::update(\'update memberships set role = ?\', [$role]);', 'DB::insert/update/delete('],
+    ['DB::connection(\'other\')->table(\'invitations\')->truncate();', 'DB::connection('],
+    ['$user->memberships()->getQuery()->update([\'role\' => \'owner\']);', 'a bare query (getQuery, toBase)'],
+    ['Membership::query()->toBase()->delete();', 'a bare query (getQuery, toBase)'],
+    ['ApiToken::withoutGlobalScopes()->delete();', 'a scope taken off'],
+    ['ApiToken::query()->withoutGlobalScope(WorkspaceScope::class)->update($values);', 'a scope taken off'],
+    ['$token->newQueryWithoutScopes()->delete();', 'newQueryWithoutScopes('],
+]);
