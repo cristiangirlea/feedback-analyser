@@ -18,6 +18,13 @@ from support import ScriptedSocket, parse
 # Room for one job per split of a submission.
 ROOMY = dataclasses.replace(BASE, capacity=10**6, result_capacity=10**6)
 EVERY_SPLIT_UP_TO = 2048
+
+
+def stopped() -> float:
+    """A clock that stands still: a slow machine must not turn many small reads into a timeout."""
+    return 0.0
+
+
 Outcome = tuple[int, str | None] | None
 
 
@@ -54,7 +61,7 @@ def one_at_a_time(data: bytes) -> list[bytes]:
 @pytest.mark.parametrize("case", VALID + MALFORMED, ids=lambda case: str(case[0]))
 def test_answer_does_not_depend_on_how_reads_are_split(case: Case) -> None:
     _, data, status, code = case
-    service = Service(ROOMY)
+    service = Service(ROOMY, clock=stopped)
     expected = (status, code)
     assert outcome(service, [data]) == expected, "at once"
     assert outcome(service, one_at_a_time(data)) == expected, "one byte at a time"
@@ -65,7 +72,7 @@ def test_answer_does_not_depend_on_how_reads_are_split(case: Case) -> None:
 @pytest.mark.parametrize("case", SILENT, ids=lambda case: str(case[0]))
 def test_only_what_the_protocol_exempts_closes_silently(case: tuple[str, bytes]) -> None:
     _, data = case
-    service = Service(ROOMY)
+    service = Service(ROOMY, clock=stopped)
     assert outcome(service, [data]) is None
     assert outcome(service, one_at_a_time(data)) is None
     for point in range(1, len(data)):
