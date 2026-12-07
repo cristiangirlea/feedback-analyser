@@ -37,10 +37,11 @@ from .layer import (
     regroup,
     run,
 )
+from .own import BoundEngine
 from .plain import KMeansEngine
 from .rules import CannotLink, ItemsInTheme, MustLink, Rule, ThemesAreOne
 from .standard import BertopicEngine
-from .state import FORMAT_VERSION, State, Theme, ThemeState
+from .state import FORMAT_VERSION, State, Theme, ThemeState, VectorSum
 
 __version__ = version("stable-themes")
 
@@ -48,6 +49,7 @@ __all__ = [
     "FORMAT_VERSION",
     "MERGE_SUGGESTION_CAP",
     "BertopicEngine",
+    "BoundEngine",
     "CannotLink",
     "CannotLinkConstraint",
     "Engine",
@@ -75,6 +77,7 @@ __all__ = [
     "ThemeState",
     "ThemesAreOne",
     "ThemesError",
+    "VectorSum",
     "__version__",
     "add_rule",
     "class_keywords",

@@ -4,9 +4,13 @@ import hashlib
 import json
 import math
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any, overload
+
+import numpy as np
+from numpy.typing import NDArray
 
 from ._checks import name, real, whole
 from .errors import InputError, StateFormatError
@@ -44,6 +48,59 @@ def possible_sum(vector_sum: Iterable[float], member_count: int) -> bool:
     return length <= member_count * (1.0 + CENTRE_TOLERANCE) + CENTRE_TOLERANCE
 
 
+class VectorSum(Sequence[float]):
+    """A theme's vector sum: reads and compares like a tuple of floats, held as 64-bit floats.
+
+    A tuple of floats takes four times the memory, which counts with many themes.
+    """
+
+    __slots__ = ("_values",)
+
+    def __init__(self, values: NDArray[np.float64]) -> None:
+        held = np.array(values, dtype=np.float64)
+        held.setflags(write=False)
+        self._values = held
+
+    @property
+    def array(self) -> NDArray[np.float64]:
+        """The components as a read-only array, not a copy."""
+        return self._values
+
+    def __array__(self, dtype: Any = None, copy: bool | None = None) -> NDArray[Any]:
+        if dtype is None or np.dtype(dtype) == np.float64:
+            return self._values.copy() if copy else self._values
+        return self._values.astype(dtype)
+
+    def __len__(self) -> int:
+        return int(self._values.size)
+
+    @overload
+    def __getitem__(self, index: int) -> float: ...
+    @overload
+    def __getitem__(self, index: slice) -> tuple[float, ...]: ...
+    def __getitem__(self, index: int | slice) -> float | tuple[float, ...]:
+        if isinstance(index, slice):
+            return tuple(self._values[index].tolist())
+        return float(self._values[index])
+
+    def __iter__(self) -> Iterator[float]:
+        return iter(self._values.tolist())
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, VectorSum):
+            return bool(self._values.tolist() == other._values.tolist())
+        if isinstance(other, tuple):
+            return bool(tuple(self._values.tolist()) == other)
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        # Equal to a tuple of the same floats, so it hashes like one.
+        return hash(tuple(self._values.tolist()))
+
+    def __repr__(self) -> str:
+        return repr(tuple(self._values.tolist()))
+
+
 @dataclass(frozen=True)
 class Theme:
     """One theme. `vector_sum` is the sum of its members' unit vectors.
@@ -54,7 +111,7 @@ class Theme:
 
     id: str
     state: ThemeState
-    vector_sum: tuple[float, ...]
+    vector_sum: Sequence[float]
     member_count: int
     merged_into: str | None = None
 
@@ -62,8 +119,12 @@ class Theme:
         name(self.id, "a theme id")
         if not isinstance(self.state, ThemeState):
             raise InputError(f"theme {self.id!r}: the state must be a ThemeState")
-        what = f"theme {self.id!r}: a component of the vector sum"
-        object.__setattr__(self, "vector_sum", tuple(real(v, what) for v in self.vector_sum))
+        held = self.vector_sum
+        # A sum that is one already was checked when it was made, or is checked below.
+        if not isinstance(held, VectorSum) or not bool(np.isfinite(held.array).all()):
+            what = f"theme {self.id!r}: a component of the vector sum"
+            held = VectorSum(np.asarray([real(v, what) for v in held], dtype=np.float64))
+        object.__setattr__(self, "vector_sum", held)
         whole(self.member_count, f"theme {self.id!r}: the member count", minimum=0)
         if self.merged_into is not None:
             name(self.merged_into, f"theme {self.id!r}: merged_into")

@@ -8,8 +8,9 @@ It reads no database, calls no model and never computes an embedding. Text is ta
 place only, for keywords, and must already be masked. The package keeps nothing between calls:
 the caller stores the state and passes it back.
 
-Status: first version. The stable layer, the rules, keywords, the engine interface, the plain
-engine and the standard engine are built. See "Not built yet" at the end.
+Status: first version. The stable layer, the rules, keywords, the engine interface and three
+engines behind it (the plain one, the standard one and the package's own) are built. See "Not
+built yet" at the end.
 
 ## Install
 
@@ -68,7 +69,7 @@ Both return a `RunResult`:
 | `assigned` | The (item, theme) pairs this run made |
 | `unassigned` | The items no theme took |
 | `new_themes` | The ids of the themes this run created |
-| `merge_suggestions` | Pairs of themes whose centres lie within the bound of each other: the closest pairs, at most `MERGE_SUGGESTION_CAP` (1,000) of them |
+| `merge_suggestions` | Pairs of themes whose centres lie within the bound of each other: the closest pairs first, at most `MERGE_SUGGESTION_CAP` (1,000) of them. Distances within `1e-12` of the next one are one distance, and equal distances come in order of the two ids |
 | `split_suggestions` | Themes that took two or more separate groups in this run |
 
 Suggestions are only returned. A run never applies one. `RunResult.to_json()` gives the whole
@@ -91,16 +92,28 @@ One function compares distances, and its rules hold everywhere:
 
 ## Memory
 
+`Items` keeps an array of 32-bit or 64-bit floats as it is given and does not copy it, so it
+must not be changed afterwards. Rows are checked, widened to 64-bit floats and scaled to
+length one a block of 4,096 at a time, wherever the layer reads them. `items.vectors` still
+gives every row as 64-bit floats in order of id; that is a full copy, made when first asked
+for, and the layer does not ask.
+
 Distances are computed in blocks of at most two million cells (16 MB), never as one matrix of
-items by themes, and merge suggestions the same way. Rules are never spelt out as pairs of
-items or pairs of themes. A run of 100,000 new items against 5,000 themes in eight dimensions
-is tested to stay under 200 MiB at its peak.
+items by themes, and merge suggestions the same way: with many themes, a block of rows
+against a block of columns. Rules are never spelt out as pairs of items or pairs of themes. A
+run of 100,000 new items against 5,000 themes in eight dimensions is tested to stay under
+200 MiB at its peak.
+
+scikit-learn is loaded when the plain engine first groups, not when the package is imported:
+a process that uses another engine does not hold it.
 
 ## The state
 
 `State` holds `themes`, `assignments` (item id to theme id), `rules` and `format_version`.
 A `Theme` has an `id`, a `state` (`proposed`, `active`, `merged`, `archived`), a `vector_sum`
-(the sum of its members' unit vectors), a `member_count` and, when merged, `merged_into`. Its
+(the sum of its members' unit vectors), a `member_count` and, when merged, `merged_into`. The
+sum is given as any sequence of numbers and held as a `VectorSum`: it reads, compares and
+hashes like a tuple of floats, and takes a quarter of the memory of one. Its
 `centre` is the sum divided by the count. The sum and the count are what is stored, so members
 can join and leave without a mean being rounded back and forth.
 
@@ -191,8 +204,9 @@ An engine is any object with one method:
 def group(self, request: EngineRequest) -> EngineResult: ...
 ```
 
-`EngineRequest` holds `ids` (sorted), `vectors` (unit rows, 64-bit floats), `groups` (the
-number asked for, or `None`), `bound`, and the constraints among those items:
+`EngineRequest` holds `ids` (sorted), `vectors` (unit rows as 64-bit floats, one per id, a copy
+made for the engine), `groups` (the number asked for, or `None`), `bound`, `min_group_size`
+(the layer's setting: a smaller group becomes no theme) and the constraints among those items:
 
 - `must_link`: one `MustLinkConstraint(rule_ids, items)` per block of items that must share
   a group.
@@ -202,6 +216,11 @@ number asked for, or `None`), `bound`, and the constraints among those items:
 `EngineResult` holds `groups` of ids and the ids `left_out`. Every id must appear exactly
 once, or the layer raises `EngineResultError`. An engine never sees or returns a theme id. The
 layer checks every result against the constraints.
+
+An engine that sets `takes_row_numbers = True` is handed no copy. Its request's `vectors` is
+then the caller's whole array, as wide as it was given and read-only, and `rows` holds, per
+id, the row its vector is at. Such an engine checks and scales the rows itself. The package's
+own engine does this; the other two take the copy.
 
 ## The engines
 
@@ -243,10 +262,148 @@ to install. Importing the package never loads the extra.
 - The library's clustering step does not return a single group. Items that hold one new theme
   and nothing else come back all left out, and stay unassigned until a later run.
 
+`BoundEngine(radii=(2.0, 1.0, 0.5), repeats=3, rounds=5)` is the package's own engine. It needs
+no number of groups: the bound decides how many there are, and the request's `groups` is not
+used. It returns groups of at least `min_group_size` items in which every item lies within the
+bound of the group's centre, and leaves out every item that fits no such group. The bound
+holds for every item by its own vector, must-linked or not, against the normalised sum of the
+group's vectors. No group is returned whose vectors cancel: a sum shorter than `1e-9` per
+member is the centre of nothing.
+
+The method, in the original vector space throughout:
+
+1. Must-linked items become one point first and stay one: the block is placed by the sum of
+   its vectors and goes where it goes as a whole. Its items are still measured one by one,
+   so a block joins a group only when each of its items lies within the bound there. A block
+   whose vectors cancel has no direction and is left out.
+2. A threshold pass goes over the ungrouped points in order of id. Each point joins the first
+   cell whose first point it lies within the radius of, or else starts a cell. A cell of at
+   least `min_group_size` items gives a seed: the centre of its points.
+3. The seeds are settled. Each point goes to the nearest centre within the bound, the centres
+   are taken again from their members, and groups are merged: each group in turn reads the
+   centres within the bound of its own, nearest first, and merges with the first one that no
+   cannot-link forbids and with which every item of both would still meet the bound. A
+   partner that is refused is passed over and the next one is tried. After a merge the group
+   reads again. A point a cannot-link names takes the nearest centre the rule leaves open,
+   in order of id. This repeats for `rounds` rounds or until nothing changes.
+4. The check: a point with an item outside the bound leaves its group, and a group left with
+   fewer than `min_group_size` items is dropped. What is left is kept, and steps 2 to 4 run
+   again on the points still ungrouped, first at the same radius and then at the narrower
+   ones.
+5. A point still ungrouped that is a group by itself becomes one: a must-linked block of at
+   least `min_group_size` items that each lie within the bound of the rest of the block.
+
+Must-linked items that no group can hold within the bound stay together and ungrouped. Two
+must-linked items a quarter turn apart, at a bound of 0.15, are each 0.29 from the centre of
+the two, so they come back left out, both of them. The layer and the other two engines put no
+bound on a must-linked block; this engine does, because the bound is what its groups mean.
+
+An item is measured against the centre of the other items of its group, not against a centre
+that includes it. That is the question the layer asks of a new item, and it implies the bound
+against the whole group's centre. It matters for small groups: two items a small angle apart
+sit about a quarter of their distance from their own midpoint (0.29 of it at a quarter turn),
+so without it nearly any two items would count as a group.
+
+The first radius is twice the bound because of how cosine distance behaves: two items that
+each lie at the bound from a common centre, in unrelated directions, are almost twice the
+bound from each other. A pass at a fraction of the bound around an item finds only groups much
+tighter than the bound.
+
+| Setting | Default | Trades |
+| --- | --- | --- |
+| `radii` | `(2.0, 1.0, 0.5)` | The radii of the threshold passes as multiples of the bound, widest first. A wider first radius finds looser groups and joins more neighbouring ones in one cell; narrower radii find tight groups that a wide cell hid. A radius that is reached costs at least one pass over the ungrouped items; once a pass finds no two items within its radius of each other, the narrower radii are not tried. |
+| `repeats` | `3` | How often one radius is tried again while it still finds groups. More finds groups that an earlier, larger group stood in the way of; each repeat is one more pass. |
+| `rounds` | `5` | The rounds of assignment and merging per pass. More lets centres settle further in overlapping data; each round compares every ungrouped point with every centre. |
+
+Memory: the vectors are never copied as a whole, through the layer or without it, and 32-bit
+rows are used as they are. Items are read 1,024 rows at a time and widened to 64-bit floats
+for the arithmetic. A threshold pass compares a chunk only with the first points of the
+cells, in blocks of two million distances. Beside the input the engine holds one array of
+64-bit sums, one row per group being settled, a few whole numbers per item, and blocks of a
+fixed size. It never holds a second set of sums, nor the centres beside the sums: a distance
+is the product with a sum divided by the sum's length.
+
+The merge step holds no matrix of groups by groups and remembers nothing about a refusal. With
+`G` groups it reads the distances between centres a block of rows at a time, and one more row
+for a group after each merge it takes part in. There are fewer than `G` merges, so that is
+fewer than `3 * G * G` comparisons of two centres in one step.
+Whether a merged group would meet the bound is asked of at most 64 partners at once.
+
+Measured with `tests/measure_engine.py`: 100,000 vectors of 384 dimensions as 32-bit floats
+(154 MB), bound 0.3, in a container limited to 512 MiB with no swap, 24 processors visible and
+one thread used. "Through `run`" is the layer's `run` from an empty state; "engine alone" is
+the engine called with an `EngineRequest`.
+
+| Case | Option | Through `run` | Engine alone |
+| --- | --- | --- | --- |
+| A seeded mixture: 400 clusters of very different sizes, 20,000 noise items | none | 315 MiB, 8 s | 293 MiB, 8 s |
+| Noise alone: 100,000 items, no two of them a group | `--clusters 0` | 314 MiB, 44 s | 292 MiB, 43 s |
+| Many groups: 50,000 groups of two | `--pairs` | 419 MiB, 220 s | 393 MiB, 201 s |
+
+Each figure is the peak resident memory of the whole process (the interpreter and numpy, the
+input, the grouping and, through `run`, the new state) and the wall time of the grouping. In
+the first row all 400 clusters came back whole and no noise item was grouped; in the last,
+all 50,000 pairs. To repeat a row, in an image built from this folder:
+
+```
+docker build --file check.Dockerfile --tag themes-measure .
+docker run --rm --network none --memory 512m --memory-swap 512m themes-measure \
+    python tests/measure_engine.py [--clusters 0 | --pairs] [--engine-only]
+```
+
+The check runs two of them on 20,000 vectors through `run`. Each ceiling is the peak measured
+for that case plus 40 MiB, so that a runner which differs by that much still passes.
+
+| Step | Peak | Ceiling | Catches | Does not catch |
+| --- | --- | --- | --- | --- |
+| The mixture, 80 groups | 157 MiB | 197 MiB | A copy of all the vectors as 64-bit floats (measured 214 MiB) | Anything kept per group: there are too few groups |
+| `--pairs`, 10,000 groups | 167 MiB | 207 MiB | A matrix of groups by groups (measured 908 MiB) and the 64-bit copy (223 MiB) | One more array of group sums (measured 174 MiB) |
+
+One more array of group sums is 30 MiB at this size, less than the headroom, so neither step
+fails on it. It shows only in the measurement at full size, where it is 154 MB.
+
+What it does badly:
+
+- An item exactly at the bound can fall either way. A distance that equals the bound to
+  within the rounding of a sum or a product is within it in one run and outside it in a run
+  that reads the same rows in blocks of another size.
+- Clusters wider than the bound. Only the core within the bound is one group; the rest comes
+  back as smaller groups or is left out.
+- Clusters of very different density. One bound serves all: a tight cluster next to another,
+  close enough that both fit within the bound of one centre, comes back as one group with it.
+- Chains. A long run of items in which each is near the next is cut into pieces of the width
+  of the bound, at places the order of ids decides.
+- Small loose groups. Three or four items near the bound from their centre are often left
+  out, because each is measured against the centre of the few others.
+- Noise and many groups cost time. An item that joins no cell is compared with every cell
+  before it, and every item with every centre in each round, so both grow with the square
+  of the number of items when most are noise or groups are very small. Memory does not.
+- Overlapping groups cost time too: a group asks each centre within the bound of its own
+  whether the two may merge, until one may.
+- Many themes cost memory in the state, not in the engine: a theme's sum is one 64-bit float
+  per dimension, so 50,000 themes of 384 dimensions are 154 MB.
+
+The three engines on two seeded mixtures of 3,000 items (30 clusters, 600 noise items, bound
+0.3), from `tests/compare_engines.py`. The plain engine is told the true number of clusters.
+"Outside the bound" counts grouped items farther than the bound from their group's centre.
+The standard engine's seconds include compiling its code on the first call.
+
+| Dimensions | Engine | Groups | Clustered items recovered | Noise items grouped | Items outside the bound | Seconds |
+| --- | --- | --- | --- | --- | --- | --- |
+| 384 | plain | 30 | 1.000 | 600 | 1269 | 0.1 |
+| 384 | standard | 30 | 0.999 | 525 | 526 | 10.2 |
+| 384 | own | 30 | 1.000 | 0 | 0 | 0.1 |
+| 24 | plain | 30 | 0.982 | 600 | 707 | 0.0 |
+| 24 | standard | 31 | 1.000 | 451 | 452 | 2.9 |
+| 24 | own | 36 | 0.995 | 11 | 0 | 0.0 |
+
+The mixtures are made of round clusters no wider than the bound, which is the case the
+package's own engine is built for. They say nothing about data of another shape.
+
 ## What repeats
 
-With the plain engine, the same state, items, settings and rules give the same result, byte
-for byte in `to_json()`, twice in one process and in two processes.
+With the plain engine or the package's own, the same state, items, settings and rules give
+the same result, byte for byte in `to_json()`, twice in one process and in two processes.
 
 - Input order does not matter: ids are sorted first (by Unicode code point), and that order
   decides every tie.
@@ -254,11 +411,33 @@ for byte in `to_json()`, twice in one process and in two processes.
   the most central item, then each time the item farthest from those chosen.
 - Numeric work runs on one thread, because the thread count changes floating-point sums. The
   limit is process-wide, so numeric sections also take one process-wide lock: runs started
-  from several threads take turns, and none can lift another's limit.
+  from several threads take turns, and none can lift another's limit. The plain engine takes
+  the limit again once scikit-learn is loaded, because a limit set before does not reach the
+  thread pools a library brings with it; its first call then counts as its later ones do.
 - New theme ids come from the member ids, never from a counter or a clock.
 
 This holds on one machine with one set of installed versions. Another processor or another
 build of numpy or scikit-learn may round differently.
+
+The package's own engine has no seed. It sorts by id itself, so a direct caller may pass the
+items in any order. Its arithmetic is in 64-bit floats whatever the input, on one thread.
+
+No decision of that engine hangs on the last bits of a product. Sums are plain additions in a
+fixed order. Every other number that decides something is compared in one of three ways: with
+a threshold, where a distance within `1e-12` of it counts as within; as the nearest of
+several, where distances within `1e-12` of the smallest are equal and the smaller id or the
+earlier group wins; or as an order of partners to merge with, where distances closer than
+`1e-12` to the next one are one distance and the earlier group goes first. Two builds of the
+linear-algebra library that round a product differently, by parts in `1e16`, then agree.
+
+What is tested: an input on which two distances are equal in exact arithmetic and two
+kernels of the library round them apart, a case with rules, and two mixtures of 1,500 items
+give the same output under each of the library's kernels that the test machine can run (of
+Nehalem, Sandy Bridge, Haswell and Skylake-X). What remains possible: a distance that differs
+from a threshold, or from the distance next to it, by `1e-12` to within the rounding of a
+product falls on one side with one build and on the other with another, and so does a sum
+whose length lies that close to the floor of `1e-9` per member. Nothing rules that out, and
+another processor family, another build of numpy and a later version of numpy are not tested.
 
 With the standard engine, the layer's own steps repeat as above. The grouping inside the
 library is seeded and every worker count of its components is set to one. A repeat of two
@@ -275,7 +454,12 @@ All derive from `ThemesError`: `InputError`, `StateFormatError`, `RuleConflictEr
 
 ## Not built yet
 
-- The package's own engine. The engine interface is where it will plug in.
+- The other two engines without a copy. Each is handed its items as 64-bit floats, so a run
+  with one of them holds the vectors twice over, as before.
+- A promise of the same bytes on another processor family or another build of numpy. "What
+  repeats" says what is tested and what remains possible.
+- For the package's own engine: a bound per group, for data whose clusters differ much in
+  width, and an index for the threshold pass, for data that is mostly noise.
 - A way to choose the number of groups for the plain engine from the bound.
 - Split suggestions for a theme's old members: the package holds no vectors of old items, so
   a run suggests a split only from the groups it saw.
@@ -284,8 +468,11 @@ All derive from `ThemesError`: `InputError`, `StateFormatError`, `RuleConflictEr
 ## Development
 
 From the repository root, `bash scripts/check_themes.sh` builds an image from this folder
-alone and runs ruff, mypy in strict mode and pytest inside it, with no network. The image
-installs only wheels whose hashes are listed in `requirements/`. Setting
-`CHECK_THEMES_EXTRA=1` also builds an image with the extra and runs the tests marked
-`bertopic`. A plain `pytest` skips those tests when the extra is not installed, and
-`pytest -m "not scale"` leaves out the one large test.
+alone and runs ruff, mypy in strict mode and pytest inside it, with no network. It then runs
+`tests/measure_engine.py` twice on 20,000 vectors under a memory limit. The image installs only
+wheels whose hashes are listed in `requirements/`. Setting `CHECK_THEMES_EXTRA=1` also builds
+an image with the extra and runs the tests marked `bertopic`. A plain `pytest` skips those
+tests when the extra is not installed, and `pytest -m "not scale"` leaves out the large tests.
+
+`tests/test_engine_contract.py` holds the tests every engine passes through the layer. The
+measurement at full size is run by hand; the commands are with the figures above.

@@ -93,6 +93,23 @@ echo "-- themes: mypy --strict"
 inside "$core_image" mypy
 echo "-- themes: pytest (without the extra)"
 inside "$core_image" pytest -m "not bertopic"
+# Two memory ceilings, on a fifth of the measured size, through the layer's run. Each is the
+# peak measured for its case plus 40 MiB, so a runner that differs by that much still passes.
+#
+# The mixture (80 groups) peaks at 157 MiB. Its ceiling catches a copy of all the vectors
+# as 64-bit floats, which measured 214 MiB. With so few groups it sees nothing kept per group.
+echo "-- themes: 20,000 vectors through run, a mixture within 197 MiB"
+run_options=(--memory 256m --memory-swap 256m)
+inside "$core_image" python tests/measure_engine.py --items 20000 --max-rss-mib 197 --max-seconds 120
+# The pairs (10,000 groups) peak at 167 MiB. Their ceiling catches a matrix of groups by
+# groups, which measured 908 MiB and ends at the container's limit, and the 64-bit copy as
+# well (223 MiB). Neither step catches one more array of group sums: 30 MiB here, which
+# measured 174 MiB and is less than the headroom.
+echo "-- themes: 20,000 vectors through run, 10,000 groups within 207 MiB"
+run_options=(--memory 256m --memory-swap 256m)
+inside "$core_image" python tests/measure_engine.py --items 20000 --pairs --max-rss-mib 207 \
+  --max-seconds 240
+run_options=()
 
 if [ "${CHECK_THEMES_EXTRA:-0}" = "1" ]; then
   echo "-- themes: build the image with the bertopic extra"
