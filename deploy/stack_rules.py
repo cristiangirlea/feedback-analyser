@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""The rules scripts/check_deploy.sh holds the Compose files to, and its small helpers.
+
+    stack_rules.py rules [--production]     read `docker compose config --format json` on stdin
+    stack_rules.py variables COMPOSE... -- TEMPLATE...
+                                            every ${NAME} the Compose files read is in a template
+    stack_rules.py subnet                   a /24 in 10.x that no Docker network uses (used ones on stdin)
+    stack_rules.py ports COUNT              COUNT local ports free for TCP and UDP, one per line
+
+Each command exits 0 when it is satisfied, 1 with its findings on stderr, 2 on a bad call.
+"""
+import ipaddress
+import json
+import random
+import re
+import socket
+import sys
+
+# The only service with published ports.
+PROXY = "proxy"
+# Steps that run to the end and are not restarted; they need no health check.
+ONE_OFFS = {"migrate", "db-init", "models"}
+# Where each secret may be: the owning role's password and the two model tokens.
+SECRET_HOLDERS = {
+    "DB_MIGRATION_PASSWORD": {"migrate", "db-init"},
+    "BRIDGE_TOKEN": {"app", "worker", "bridge"},
+    "ANALYST_TOKEN": {"app", "worker", "analyst"},
+}
+
+
+def _memory_limit(service):
+    if service.get("mem_limit"):
+        return True
+    limits = ((service.get("deploy") or {}).get("resources") or {}).get("limits") or {}
+    return bool(limits.get("memory"))
+
+
+def _networks(service):
+    networks = service.get("networks") or {}
+    return set(networks if isinstance(networks, (dict, list)) else [])
+
+
+def _subnets(config, network):
+    entries = (((config.get("networks") or {}).get(network) or {}).get("ipam") or {}).get("config") or []
+    return {entry["subnet"] for entry in entries if entry.get("subnet")}
+
+
+def findings(config, production):
+    """What a merged Compose configuration breaks of the stack's rules."""
+    found = []
+    services = config.get("services") or {}
+    if not services:
+        return ["no services"]
+    for name, service in sorted(services.items()):
+        one_off = name in ONE_OFFS
+        if one_off and service.get("restart") != "no":
+            found.append(f"{name}: a one-off step must have restart: \"no\"")
+        if not one_off and not service.get("healthcheck"):
+            found.append(f"{name}: no health check")
+        if not _memory_limit(service):
+            found.append(f"{name}: no memory limit")
+        if service.get("ports") and name != PROXY:
+            found.append(f"{name}: publishes a port; only {PROXY} may")
+        environment = service.get("environment") or {}
+        for secret, holders in SECRET_HOLDERS.items():
+            if secret in environment and name not in holders:
+                found.append(f"{name}: holds {secret}, which only {', '.join(sorted(holders))} may")
+        if not production:
+            continue
+        if not one_off and service.get("restart") != "unless-stopped":
+            found.append(f"{name}: restart is not unless-stopped")
+        if "no-new-privileges:true" not in (service.get("security_opt") or []):
+            found.append(f"{name}: no-new-privileges is not set")
+        if [cap.upper() for cap in service.get("cap_drop") or []] != ["ALL"]:
+            found.append(f"{name}: capabilities are not all dropped")
+        if not service.get("read_only"):
+            found.append(f"{name}: the root file system is not read-only")
+        if not service.get("pids_limit"):
+            found.append(f"{name}: no process limit")
+        options = (service.get("logging") or {}).get("options") or {}
+        if "max-size" not in options:
+            found.append(f"{name}: no log size limit")
+    if PROXY in services and not services[PROXY].get("ports"):
+        found.append(f"{PROXY}: publishes nothing")
+    found.extend(_isolation(config, services))
+    return found
+
+
+def _isolation(config, services):
+    found = []
+    if "bridge" in services and "analyst" in services:
+        shared = _networks(services["bridge"]) & _networks(services["analyst"])
+        if shared:
+            found.append(f"bridge and analyst share a network: {', '.join(sorted(shared))}")
+    # The API trusts a forwarded address only from the range of a private network the proxy is on.
+    if PROXY in services and "app" in services:
+        trusted = str((services["app"].get("environment") or {}).get("TRUSTED_PROXIES", "")).split(",")
+        private = {net for net in _networks(services[PROXY]) if _subnets(config, net)}
+        allowed = set()
+        for net in private:
+            allowed |= _subnets(config, net)
+        for entry in trusted:
+            if entry and entry not in allowed:
+                found.append(f"app: TRUSTED_PROXIES has {entry}, which is no network the proxy shares")
+        if not any(entry in allowed for entry in trusted):
+            found.append("app: TRUSTED_PROXIES names none of the proxy's private networks")
+    return found
+
+
+VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)")
+KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=", re.M)
+
+
+def variables_read(text):
+    """Names of the variables a Compose file reads; `$$` is an escaped dollar, not a variable."""
+    return set(VARIABLE.findall(text.replace("$$", "")))
+
+
+def template_keys(text):
+    return set(KEY.findall(text))
+
+
+def missing_from_templates(compose_texts, template_texts):
+    read = set()
+    for text in compose_texts:
+        read |= variables_read(text)
+    known = set()
+    for text in template_texts:
+        known |= template_keys(text)
+    return sorted(read - known)
+
+
+def pick_subnet(used, rng=random):
+    """A /24 in 10.100.0.0 to 10.250.255.0 that overlaps none of the networks in use."""
+    taken = []
+    for item in used:
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            taken.append(ipaddress.ip_network(item, strict=False))
+        except ValueError:
+            continue
+    candidates = [(second, third) for second in range(100, 251) for third in range(256)]
+    rng.shuffle(candidates)
+    for second, third in candidates:
+        candidate = ipaddress.ip_network(f"10.{second}.{third}.0/24")
+        if not any(candidate.overlaps(other) for other in taken if other.version == 4):
+            return str(candidate)
+    return None
+
+
+def port_is_free(port):
+    """True when this local port can be bound for TCP and for UDP, as the proxy publishes both."""
+    tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        tcp.bind(("127.0.0.1", port))
+        udp.bind(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        tcp.close()
+        udp.close()
+
+
+def _os_chosen_ports():
+    for _ in range(1000):
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        finally:
+            probe.close()
+        yield port
+
+
+def free_ports(count, candidates=None):
+    """Distinct ports from candidates (the operating system's choices by default) that are free.
+
+    Another process can still take one before it is used.
+    """
+    ports = []
+    for port in candidates if candidates is not None else _os_chosen_ports():
+        if len(ports) == count:
+            break
+        if port not in ports and port_is_free(port):
+            ports.append(port)
+    if len(ports) != count:
+        raise RuntimeError("no free ports found")
+    return ports
+
+
+def main(argv):
+    if len(argv) < 2:
+        print(__doc__, file=sys.stderr)
+        return 2
+    command = argv[1]
+    if command == "rules":
+        config = json.load(sys.stdin)
+        found = findings(config, "--production" in argv[2:])
+        for line in found:
+            print(line, file=sys.stderr)
+        return 1 if found else 0
+    if command == "variables":
+        rest = argv[2:]
+        if "--" not in rest or rest.index("--") == 0 or rest.index("--") == len(rest) - 1:
+            return 2
+        split = rest.index("--")
+        texts = []
+        for group in (rest[:split], rest[split + 1:]):
+            texts.append([])
+            for path in group:
+                with open(path, encoding="utf-8") as handle:
+                    texts[-1].append(handle.read())
+        absent = missing_from_templates(texts[0], texts[1])
+        for name in absent:
+            print(f"{name}: read by a Compose file, missing from the settings templates", file=sys.stderr)
+        return 1 if absent else 0
+    if command == "subnet":
+        subnet = pick_subnet(sys.stdin.read().split())
+        if subnet is None:
+            print("no free subnet found", file=sys.stderr)
+            return 1
+        print(subnet)
+        return 0
+    if command == "ports":
+        try:
+            count = int(argv[2])
+        except (IndexError, ValueError):
+            return 2
+        print("\n".join(str(port) for port in free_ports(count)))
+        return 0
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

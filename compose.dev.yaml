@@ -1,0 +1,92 @@
+# Development override, used together with compose.yaml and its own settings file:
+#   cp .env.dev.example .env.dev
+#   docker compose --env-file .env.dev -f compose.yaml -f compose.dev.yaml up -d
+# It has a project name, volumes and settings of its own, so it never touches a production stack
+# started from the same checkout. The source is mounted and the framework's own dev servers run.
+# vendor/ and node_modules/ live in named volumes, never on the bind mount, which is too slow on
+# Windows. After a change to composer.lock or package-lock.json, install again inside the container
+# with `composer install` or `npm ci` (through `run --rm <service>` with the same options).
+name: feedback-analyser-dev
+
+x-dev-app: &dev-app
+  # The check target: the CLI image with composer and the development dependencies.
+  build: { context: ./app, target: check }
+  image: ${IMAGE_PREFIX:-feedback-analyser}/app-dev:local
+  read_only: false
+  tmpfs: !reset []
+  volumes:
+    - ./app:/srv/app
+    - app_vendor:/srv/app/vendor
+
+# The API serves plain http to the proxy on the api network, which is what the API trusts here.
+x-dev-env: &dev-env
+  APP_ENV: local
+  APP_DEBUG: "true"
+  LOG_LEVEL: debug
+  TRUSTED_PROXIES: ${DEV_API_SUBNET:-10.214.78.0/24}
+
+services:
+  proxy:
+    volumes:
+      - ./deploy/proxy/Caddyfile.dev:/etc/caddy/Caddyfile:ro
+    networks:
+      api: {}
+
+  web:
+    build: { context: ./web, target: check }
+    image: ${IMAGE_PREFIX:-feedback-analyser}/web-dev:local
+    command: ["npm", "run", "dev", "--", "--hostname", "0.0.0.0"]
+    environment:
+      NODE_ENV: development
+    read_only: false
+    tmpfs: !reset []
+    volumes:
+      - ./web:/app
+      - web_node_modules:/app/node_modules
+      - web_next:/app/.next
+    healthcheck:
+      start_period: 120s
+
+  app:
+    <<: *dev-app
+    command: ["php", "artisan", "serve", "--host=0.0.0.0", "--port=8000"]
+    environment:
+      <<: *dev-env
+      PHP_CLI_SERVER_WORKERS: "4"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/healthz"]
+    networks:
+      api: {}
+
+  migrate:
+    <<: *dev-app
+    command: ["php", "artisan", "migrate", "--database=migration", "--force"]
+    environment:
+      <<: *dev-env
+
+  worker:
+    <<: *dev-app
+    command: ["php", "artisan", "queue:work", "--tries=3", "--timeout=60"]
+    environment:
+      <<: *dev-env
+
+  scheduler:
+    <<: *dev-app
+    environment:
+      <<: *dev-env
+
+  analyst:
+    volumes:
+      - ./analyst/src:/app:ro
+
+networks:
+  api:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${DEV_API_SUBNET:-10.214.78.0/24}
+
+volumes:
+  app_vendor:
+  web_node_modules:
+  web_next:

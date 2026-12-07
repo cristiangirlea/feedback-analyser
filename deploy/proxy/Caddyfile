@@ -1,0 +1,83 @@
+# The front proxy. SITE_ADDRESS is a host name for automatic HTTPS, or http://localhost for plain http.
+{
+	admin off
+}
+
+# Every forwarding field is written here, never passed on from the client.
+(forwarding) {
+	header_up X-Forwarded-For {remote_host}
+	header_up X-Forwarded-Host {host}
+	header_up X-Forwarded-Proto {scheme}
+	header_up -X-Forwarded-Port
+	header_up -X-Forwarded-Prefix
+	header_up -Forwarded
+}
+
+{$SITE_ADDRESS:http://localhost} {
+	encode zstd gzip
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+	}
+	# Only over HTTPS: a browser would keep refusing plain http on a host after seeing it.
+	@https protocol https
+	header @https Strict-Transport-Security "max-age=31536000"
+
+	@api path /api /api/*
+	# The framework's front controller, over the socket the app shares with this proxy alone.
+	handle @api {
+		rewrite * /index.php
+		reverse_proxy unix//run/fpm/php-fpm.sock {
+			import forwarding
+			transport fastcgi {
+				root /srv/app/public
+				split .php
+			}
+		}
+	}
+	handle {
+		reverse_proxy web:3000 {
+			import forwarding
+		}
+	}
+}
+
+# The web server's way to the API. It answers a peer inside the front network only, and drops the
+# connection of any other without a reply. Its own health check comes from loopback.
+# It passes on unchanged the address the web server read from its own connection, and presents
+# its own address as the peer, which is the one address the API trusts.
+:8081 {
+	@local remote_ip 127.0.0.1 ::1
+	handle /proxy-health {
+		handle @local {
+			respond "ok" 200
+		}
+		abort
+	}
+	@web remote_ip {$FRONT_SUBNET}
+	@api path /api /api/*
+	handle @web {
+		handle @api {
+			rewrite * /index.php
+			reverse_proxy unix//run/fpm/php-fpm.sock {
+				header_up X-Forwarded-For {http.request.header.X-Forwarded-For}
+				header_up -X-Forwarded-Host
+				header_up -X-Forwarded-Proto
+				header_up -X-Forwarded-Port
+				header_up -X-Forwarded-Prefix
+				header_up -Forwarded
+				transport fastcgi {
+					root /srv/app/public
+					split .php
+					env REMOTE_ADDR {http.request.local.host}
+				}
+			}
+		}
+		handle {
+			respond 404
+		}
+	}
+	handle {
+		abort
+	}
+}
