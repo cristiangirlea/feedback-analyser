@@ -1,0 +1,50 @@
+<?php
+
+use App\Http\Controllers\AuthController;
+use App\Http\Controllers\InvitationController;
+use App\Http\Controllers\MemberController;
+use App\Http\Controllers\TokenController;
+use App\Http\Controllers\WorkspaceController;
+use Illuminate\Support\Facades\Route;
+
+// Public: the only API routes that take no token.
+Route::middleware('throttle:auth')->group(function (): void {
+    Route::post('/register', [AuthController::class, 'register'])->name('auth.register');
+    Route::post('/login', [AuthController::class, 'login'])->name('auth.login');
+});
+
+// With a bearer token, or with an email and password for an account that has no workspace left
+// to sign in to. The secret names the inviting workspace, so the route carries no workspace id.
+Route::post('/invitations/accept', [InvitationController::class, 'accept'])
+    ->middleware(['auth.token:optional', 'throttle.either'])
+    ->name('invitations.accept');
+
+// The token picks the workspace; the limiter runs after it so it can count per token.
+Route::middleware(['auth.token', 'throttle:api'])->group(function (): void {
+    Route::post('/logout', [AuthController::class, 'logout'])->name('auth.logout');
+    Route::get('/me', [AuthController::class, 'me'])->name('auth.me');
+
+    Route::get('/workspaces', [WorkspaceController::class, 'index'])->name('workspaces.index');
+    Route::post('/workspaces', [WorkspaceController::class, 'store'])->name('workspaces.store');
+
+    // Ids are bounded so an oversized number is a 404, not a database error.
+    Route::prefix('/workspaces/{workspace}')
+        ->middleware('workspace.match')
+        ->where(['workspace' => '[0-9]{1,18}', 'user' => '[0-9]{1,18}', 'token' => '[0-9]{1,18}', 'invitation' => '[0-9]{1,18}'])
+        ->group(function (): void {
+            Route::get('/', [WorkspaceController::class, 'show'])->name('workspaces.show');
+            Route::patch('/', [WorkspaceController::class, 'update'])->name('workspaces.update');
+
+            Route::get('/members', [MemberController::class, 'index'])->name('members.index');
+            Route::post('/members', [MemberController::class, 'store'])->name('members.store');
+            Route::patch('/members/{user}', [MemberController::class, 'update'])->name('members.update');
+            Route::delete('/members/{user}', [MemberController::class, 'destroy'])->name('members.destroy');
+
+            Route::get('/invitations', [InvitationController::class, 'index'])->name('invitations.index');
+            Route::delete('/invitations/{invitation}', [InvitationController::class, 'destroy'])->name('invitations.destroy');
+
+            Route::get('/tokens', [TokenController::class, 'index'])->name('tokens.index');
+            Route::post('/tokens', [TokenController::class, 'store'])->name('tokens.store');
+            Route::delete('/tokens/{token}', [TokenController::class, 'destroy'])->name('tokens.destroy');
+        });
+});

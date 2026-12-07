@@ -1,0 +1,1 @@
+{"format": 1, "thresholds": [{"measure": "precision:neg", "comparison": ">", "value": 0.7, "tolerance": 0.0333333333333334}]}
