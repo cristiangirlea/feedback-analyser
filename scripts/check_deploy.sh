@@ -1,0 +1,623 @@
+#!/usr/bin/env bash
+# The Compose stack's checks, run in a project of their own so no stack a person runs is touched:
+# the Compose files keep the stack's rules; the placeholder and token guards refuse; the stack
+# starts and is healthy; the API's FastCGI listener is on no network; a first account registers and
+# signs in through the proxy; forwarded headers a client writes are overwritten; the API counts
+# requests by the browser's address; the database logs no row; and a backup restores into a new
+# database volume (a truncated dump is refused and changes nothing), where the catalogue is the
+# source's and the account signs in again. The bridge and its model fetch are not started: they
+# download the model files, which is too much for every run.
+# Called by scripts/check.sh. CHECK_REQUIRE_DOCKER=1 makes a missing docker a failure.
+# CHECK_DEPLOY_DEADLINE_SECONDS bounds the whole script, and every call has a timeout of its own.
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+if ! docker info >/dev/null 2>&1; then
+  if [ "${CHECK_REQUIRE_DOCKER:-0}" = "1" ]; then
+    echo "docker is not available and CHECK_REQUIRE_DOCKER=1" >&2
+    exit 1
+  fi
+  echo "skipped: docker not found"
+  exit 0
+fi
+if ! docker compose version >/dev/null 2>&1; then
+  echo "docker compose is not available" >&2
+  exit 1
+fi
+for tool in curl timeout; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "$tool is not available" >&2
+    exit 1
+  fi
+done
+
+PY=""
+for candidate in python3 python; do
+  if "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then
+    PY="$candidate"
+    break
+  fi
+done
+if [ -z "$PY" ]; then
+  echo "no working Python 3.10 or newer found as python3 or python" >&2
+  exit 1
+fi
+
+# Git Bash would rewrite the container paths below into Windows paths.
+export MSYS_NO_PATHCONV=1
+
+WAIT_SECONDS="${CHECK_DEPLOY_WAIT_SECONDS:-240}"
+DEADLINE_SECONDS="${CHECK_DEPLOY_DEADLINE_SECONDS:-480}"
+started="$SECONDS"
+end=$((started + DEADLINE_SECONDS))
+
+# Seconds a call may take: its own cap, or what is left of the whole script's time.
+budget() {
+  local left=$((end - SECONDS))
+  if [ "$left" -le 0 ]; then
+    echo "the deploy check passed its deadline of ${DEADLINE_SECONDS}s" >&2
+    exit 124
+  fi
+  if [ "$left" -lt "$1" ]; then
+    echo "$left"
+  else
+    echo "$1"
+  fi
+}
+# Runs a command for at most cap seconds, and kills it a few seconds later if it ignores that.
+bounded() {
+  local cap="$1"
+  shift
+  timeout --kill-after=5 "$(budget "$cap")" "$@"
+}
+
+# A random suffix per run, so two checks on one machine never share a name.
+suffix="$(od -An -N6 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || true)"
+if [ "${#suffix}" -ne 12 ]; then
+  suffix="$(printf '%04x%04x%04x' "$RANDOM" "$RANDOM" "$RANDOM")"
+fi
+project="fa-deploy-check-$suffix"
+# Everything this run creates carries this label or Compose's own project label.
+label="feedback-analyser.check=$project"
+project_label="com.docker.compose.project=$project"
+export IMAGE_PREFIX="$project"
+client_a="$project-client-a"
+client_b="$project-client-b"
+header_network="$project-headers"
+header_echo="$project-header-echo"
+header_proxy="$project-header-proxy"
+header_client="$project-header-client"
+
+scratch="$(mktemp -d)"
+settings="$scratch/stack.vars"
+template_copy="$scratch/template.vars"
+# The Docker client is a native program: on Windows it needs the paths as Windows writes them.
+native() {
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -m "$1"
+  else
+    echo "$1"
+  fi
+}
+settings_native="$(native "$settings")"
+template_native="$(native "$template_copy")"
+
+watchdog=""
+cleanup() {
+  status=$?
+  # A second signal, or one from the deadline, must not cut the removal short.
+  trap '' HUP INT TERM
+  trap - EXIT
+  set +e
+  if [ -n "$watchdog" ]; then
+    kill "$watchdog" >/dev/null 2>&1
+  fi
+
+  timeout -k 5 60 docker rm -f -v "$client_a" "$client_b" "$header_echo" "$header_proxy" "$header_client" >/dev/null 2>&1
+  # The project's containers, networks and volumes, by Compose's own label, even if its client was killed.
+  timeout -k 5 120 docker compose --project-name "$project" --env-file "$settings_native" -f compose.yaml \
+    down --volumes --remove-orphans --timeout 5 >/dev/null 2>&1
+  for id in $(timeout -k 5 30 docker ps -aq --filter "label=$project_label" --filter "label=$label" 2>/dev/null) \
+    $(timeout -k 5 30 docker ps -aq --filter "label=$project_label" 2>/dev/null) \
+    $(timeout -k 5 30 docker ps -aq --filter "label=$label" 2>/dev/null); do
+    timeout -k 5 60 docker rm -f -v "$id" >/dev/null 2>&1
+  done
+  for id in $(timeout -k 5 30 docker network ls -q --filter "label=$project_label" 2>/dev/null) \
+    $(timeout -k 5 30 docker network ls -q --filter "name=$header_network" 2>/dev/null); do
+    timeout -k 5 60 docker network rm "$id" >/dev/null 2>&1
+  done
+  for id in $(timeout -k 5 30 docker volume ls -q --filter "label=$project_label" 2>/dev/null); do
+    timeout -k 5 60 docker volume rm -f "$id" >/dev/null 2>&1
+  done
+  for service in app web proxy analyst backup; do
+    timeout -k 5 60 docker image rm -f "$IMAGE_PREFIX/$service:local" >/dev/null 2>&1
+  done
+  rm -rf "$scratch"
+
+  # Removal is not trusted: what still carries the project's label or the check's own is looked up and reported.
+  survivors() {
+    timeout -k 5 30 docker "$@" --filter "label=$project_label" && timeout -k 5 30 docker "$@" --filter "label=$label"
+  }
+  left=""
+  if ! containers="$(survivors ps -aq 2>&1)"; then
+    left="$left containers (could not be listed)"
+  elif [ -n "$containers" ]; then
+    left="$left containers: $(echo "$containers" | tr '\n' ' ')"
+  fi
+  if ! networks="$(survivors network ls -q 2>&1)"; then
+    left="$left networks (could not be listed)"
+  elif [ -n "$networks" ]; then
+    left="$left networks: $(echo "$networks" | tr '\n' ' ')"
+  fi
+  if ! volumes="$(survivors volume ls -q 2>&1)"; then
+    left="$left volumes (could not be listed)"
+  elif [ -n "$volumes" ]; then
+    left="$left volumes: $(echo "$volumes" | tr '\n' ' ')"
+  fi
+  if ! images="$(timeout -k 5 30 docker images -q --filter "reference=$IMAGE_PREFIX/*" 2>&1)"; then
+    left="$left images (could not be listed)"
+  elif [ -n "$images" ]; then
+    left="$left images: $(echo "$images" | tr '\n' ' ')"
+  fi
+
+  if [ -n "$left" ]; then
+    echo "clean-up of $project left behind:$left" >&2
+    echo "remove them with: docker rm -f -v, docker network rm, docker volume rm, docker image rm (label $project_label)" >&2
+    if [ "$status" -eq 0 ]; then
+      status=1
+    fi
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# The deadline: a backstop for anything a call's own timeout does not reach.
+(
+  while [ "$SECONDS" -lt "$end" ]; do
+    sleep 1
+  done
+  kill -TERM "$$" >/dev/null 2>&1
+) &
+watchdog=$!
+
+# Every compose call is bounded: cap (seconds) is set per call, 120 by default.
+compose() {
+  bounded "${cap:-120}" docker compose --project-name "$project" --env-file "$settings_native" -f compose.yaml "$@"
+}
+
+dump_logs() {
+  cap=60 compose logs --no-color --tail 25 >&2 || true
+}
+
+fail() {
+  echo "$1" >&2
+  if [ -s "$scratch/compose.log" ]; then
+    tail -n 25 "$scratch/compose.log" >&2
+  fi
+  dump_logs
+  exit 1
+}
+
+echo "-- deploy: settings for this run"
+# A subnet no Docker network uses and two free ports, so the run never meets a stack that is running.
+used_subnets="$(bounded 30 docker network inspect $(bounded 30 docker network ls -q) --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' 2>/dev/null || true)"
+subnet="$(printf '%s\n' "$used_subnets" | "$PY" deploy/stack_rules.py subnet)"
+ports="$("$PY" deploy/stack_rules.py ports 2)"
+http_port="$(printf '%s\n' "$ports" | sed -n 1p)"
+https_port="$(printf '%s\n' "$ports" | sed -n 2p)"
+origin="http://localhost:$http_port"
+sh deploy/generate-secrets.sh "$settings" >/dev/null
+# Later lines win. Registration is open so the check can make the first account.
+{
+  echo "REGISTRATION_OPEN=true"
+  echo "HTTP_PORT=$http_port"
+  echo "HTTPS_PORT=$https_port"
+  echo "SITE_ORIGIN=$origin"
+  echo "FRONT_SUBNET=$subnet"
+  echo "IMAGE_PREFIX=$IMAGE_PREFIX"
+} >> "$settings"
+cp .env.example "$template_copy"
+
+echo "-- deploy: the Compose files"
+if [ -f .env.dev.example ]; then
+  "$PY" deploy/stack_rules.py variables compose.yaml compose.dev.yaml -- .env.example .env.dev.example
+else
+  echo "note: .env.dev.example is not in the tree, so the development override's own settings are not checked"
+  "$PY" deploy/stack_rules.py variables compose.yaml -- .env.example
+fi
+cap=30 compose config -q
+cap=30 compose -f compose.dev.yaml config -q
+cap=30 compose config --format json | "$PY" deploy/stack_rules.py rules --production
+cap=30 compose -f compose.dev.yaml config --format json | "$PY" deploy/stack_rules.py rules
+# The development stack has a project of its own, so it cannot replace or reuse a production one.
+prod_name="$(bounded 30 docker compose --env-file "$settings_native" -f compose.yaml config --format json | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["name"])')"
+dev_name="$(bounded 30 docker compose --env-file "$settings_native" -f compose.yaml -f compose.dev.yaml config --format json | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["name"])')"
+if [ "$prod_name" = "$dev_name" ] || [ -z "$dev_name" ]; then
+  fail "the development stack shares its project name with the production stack ($prod_name, $dev_name)"
+fi
+
+echo "-- deploy: the placeholder guard refuses the unmodified template"
+# The guard runs before anything connects, so no database is needed to see it refuse.
+if guard="$(bounded 120 docker compose --project-name "$project" --env-file "$template_native" -f compose.yaml \
+  run --rm --no-deps -T db-init 2>&1)"; then
+  fail "db-init accepted the unmodified settings template"
+fi
+case "$guard" in
+  *"still change-me"*) ;;
+  *) fail "db-init stopped without naming the placeholder: $guard" ;;
+esac
+
+echo "-- deploy: start the stack"
+# The bridge and its model fetch are left out; nothing in this stack calls them yet.
+up_started="$SECONDS"
+if ! cap=$((WAIT_SECONDS + 120)) compose up --detach --build --wait --wait-timeout "$WAIT_SECONDS" \
+  proxy web app worker scheduler db backup analyst >"$scratch/compose.log" 2>&1; then
+  fail "the stack did not start and become healthy"
+fi
+echo "deploy: built and healthy after $((SECONDS - up_started))s"
+
+for service in proxy web app worker scheduler db backup analyst; do
+  id="$(compose ps -q "$service")"
+  state="$(bounded 30 docker inspect --format '{{.State.Health.Status}}' "$id" 2>/dev/null || true)"
+  if [ "$state" != "healthy" ]; then
+    fail "$service is $state, not healthy"
+  fi
+done
+
+# Only the proxy has published ports, whatever the files say.
+published="$(bounded 30 docker ps --filter "label=$project_label" --format '{{.Label "com.docker.compose.service"}} {{.Ports}}' | grep -- '->' | cut -d' ' -f1 | sort -u | tr '\n' ' ')"
+if [ "$published" != "proxy " ]; then
+  fail "services with published ports: ${published:-none}, expected the proxy alone"
+fi
+
+# A refused connection is the answer wanted; a control that connects shows the probe itself works.
+echo "-- deploy: the API's FastCGI listener is on no network"
+probe_python="import socket,sys; socket.create_connection((sys.argv[1], int(sys.argv[2])), 3)"
+probe_php='exit(@fsockopen($argv[1], (int) $argv[2], $e, $s, 3) ? 0 : 1);'
+exec_in() {
+  local service="$1"
+  shift
+  bounded 30 docker exec "$(compose ps -q "$service")" "$@"
+}
+exec_in analyst python -c "$probe_python" 127.0.0.1 8080 || fail "control: the analyst cannot reach its own port"
+if exec_in analyst python -c "$probe_python" app 9000 >/dev/null 2>&1; then
+  fail "the analyst reached the API's FastCGI port"
+fi
+exec_in worker php -r "$probe_php" db 5432 || fail "control: the worker cannot reach the database"
+if exec_in worker php -r "$probe_php" app 9000 >/dev/null 2>&1; then
+  fail "the worker, a peer of the API on the database network, reached the API's FastCGI port"
+fi
+exec_in db bash -c 'exec 3<>/dev/tcp/127.0.0.1/5432' || fail "control: the database cannot reach its own port"
+if exec_in db bash -c 'exec 3<>/dev/tcp/app/9000' >/dev/null 2>&1; then
+  fail "the database reached the API's FastCGI port"
+fi
+exec_in app sh -c 'test -S /run/fpm/php-fpm.sock' || fail "the API has no FastCGI socket"
+echo "deploy: no network address of the API accepts a FastCGI connection"
+
+base="$origin"
+http() {
+  curl --silent --show-error --max-time 20 --resolve "localhost:$http_port:127.0.0.1" "$@"
+}
+status_of() {
+  http --output /dev/null --write-out '%{http_code}' "$@"
+}
+
+password="not-a-real-password-1"
+email="first@example.invalid"
+register_body="$(printf '{"name":"First","email":"%s","password":"%s","workspace_name":"First"}' "$email" "$password")"
+login_body="$(printf '{"email":"%s","password":"%s"}' "$email" "$password")"
+
+# Signs in through the web server and the proxy, then reads the API with the token it was given.
+# The token goes to curl in a file, never on a command line.
+sign_in() {
+  headers="$(http --dump-header - --output /dev/null --request POST "$base/session/login" \
+    --header "Origin: $origin" --header 'Content-Type: application/json' --data "$login_body")"
+  case "$headers" in
+    HTTP/*" 200"*) ;;
+    *) fail "sign-in through the proxy failed: $(printf '%s\n' "$headers" | head -n 1)" ;;
+  esac
+  token="$(printf '%s\n' "$headers" | tr -d '\r' | sed -n 's/^[Ss]et-[Cc]ookie: fa_session=\([^;]*\).*/\1/p' | head -n 1)"
+  if [ -z "$token" ]; then
+    fail "sign-in set no session cookie"
+  fi
+  (umask 077; printf 'Authorization: Bearer %s\n' "$token" > "$scratch/auth.hdr")
+  me="$(status_of "$base/api/v1/me" --header "@$(native "$scratch/auth.hdr")" --header 'Accept: application/json')"
+  rm -f "$scratch/auth.hdr"
+  if [ "$me" != "200" ]; then
+    fail "the token from the sign-in was refused by the API ($me)"
+  fi
+}
+
+register() {
+  http --output /dev/null --write-out '%{http_code}' --request POST "$base/api/v1/register" \
+    --header 'Content-Type: application/json' --header 'Accept: application/json' --data "$1"
+}
+
+echo "-- deploy: the sign-in page, two accounts, a sign-in"
+page="$(http "$base/login")" || fail "the sign-in page did not load"
+case "$page" in
+  *assword*) ;;
+  *) fail "the sign-in page has no password field" ;;
+esac
+registered="$(register "$register_body")"
+if [ "$registered" != "201" ]; then
+  fail "registering the first account answered $registered, not 201"
+fi
+# A second account has a workspace of its own: the restored database must keep them apart.
+registered="$(register '{"name":"Second","email":"second@example.invalid","password":"not-a-real-password-2","workspace_name":"Second"}')"
+if [ "$registered" != "201" ]; then
+  fail "registering the second account answered $registered, not 201"
+fi
+sign_in
+echo "deploy: accounts registered and one signed in through the proxy"
+
+echo "-- deploy: the worker and the scheduler are healthy"
+# up --wait proved it; this reads each state once more, from Docker, after the traffic above.
+for service in worker scheduler; do
+  state="$(bounded 30 docker inspect --format '{{.State.Health.Status}}' "$(compose ps -q "$service")")"
+  if [ "$state" != "healthy" ]; then
+    fail "$service is $state"
+  fi
+done
+
+echo "-- deploy: the model tokens must differ"
+if cap=60 compose run --rm --no-deps -T -e BRIDGE_TOKEN=x -e ANALYST_TOKEN=x app >"$scratch/compose.log" 2>&1; then
+  fail "the app started with the same value for BRIDGE_TOKEN and ANALYST_TOKEN"
+fi
+grep -q 'must differ' "$scratch/compose.log" || fail "the app stopped for another reason than equal tokens"
+
+echo "-- deploy: forwarded headers a client writes are overwritten"
+# The real Caddyfile in front of an upstream that echoes what it received, on a network of its own.
+proxy_image="$IMAGE_PREFIX/proxy:local"
+bounded 60 docker network create --internal --label "$label" "$header_network" >/dev/null
+echo_config='{
+	admin off
+	auto_https off
+}
+:3000 {
+	respond "xff={http.request.header.X-Forwarded-For};host={http.request.header.X-Forwarded-Host};proto={http.request.header.X-Forwarded-Proto};port={http.request.header.X-Forwarded-Port};prefix={http.request.header.X-Forwarded-Prefix};forwarded={http.request.header.Forwarded}"
+}'
+bounded 60 docker run --detach --name "$header_echo" --label "$label" --network "$header_network" --network-alias web \
+  --cap-drop ALL --security-opt no-new-privileges --memory 128m --pids-limit 64 --env ECHO_CONFIG="$echo_config" \
+  --entrypoint sh "$proxy_image" -c 'printf "%s\n" "$ECHO_CONFIG" > /tmp/Caddyfile && exec caddy run --config /tmp/Caddyfile --adapter caddyfile' >/dev/null
+bounded 60 docker run --detach --name "$header_proxy" --label "$label" --network "$header_network" --network-alias hdrproxy \
+  --cap-drop ALL --security-opt no-new-privileges --memory 128m --pids-limit 64 \
+  --env SITE_ADDRESS=http://localhost --env FRONT_SUBNET="$subnet" \
+  --volume "$(native "$PWD")/deploy/proxy/Caddyfile:/etc/caddy/Caddyfile:ro" "$proxy_image" >/dev/null
+bounded 60 docker run --detach --name "$header_client" --label "$label" --network "$header_network" \
+  --cap-drop ALL --security-opt no-new-privileges --memory 32m --pids-limit 16 --entrypoint sleep "$proxy_image" 600 >/dev/null
+client_address="$(bounded 30 docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$header_client")"
+clean="xff=$client_address;host=localhost;proto=http;port=;prefix=;forwarded="
+seen=""
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+  seen="$(bounded 20 docker exec "$header_client" wget -q -O- --header 'Host: localhost' http://hdrproxy/ 2>/dev/null || true)"
+  [ -n "$seen" ] && break
+  sleep 1
+done
+if [ "$seen" != "$clean" ]; then
+  fail "a plain request through the public route reached its upstream as '$seen', not '$clean'"
+fi
+for spoof in 'X-Forwarded-For: 203.0.113.7' 'X-Forwarded-Host: evil.example.invalid' 'X-Forwarded-Proto: https' \
+  'X-Forwarded-Port: 4444' 'X-Forwarded-Prefix: /evil' 'Forwarded: for=203.0.113.8;host=evil.example.invalid'; do
+  seen="$(bounded 20 docker exec "$header_client" wget -q -O- --header 'Host: localhost' --header "$spoof" http://hdrproxy/)"
+  if [ "$seen" != "$clean" ]; then
+    fail "the header '$spoof' reached the upstream: '$seen'"
+  fi
+done
+# The private listener answers a peer inside the front network only: from anywhere else, nothing at all.
+answered="$(bounded 20 docker exec "$header_client" wget -S -q -O /dev/null --timeout 5 --tries 1 http://hdrproxy:8081/api/v1/me 2>&1 || true)"
+case "$answered" in
+  *HTTP/*) fail "the private listener answered a peer outside the front network: $answered" ;;
+esac
+bounded 60 docker rm -f -v "$header_echo" "$header_proxy" "$header_client" >/dev/null
+bounded 60 docker network rm "$header_network" >/dev/null
+echo "deploy: every forwarding header is written by the proxy"
+
+echo "-- deploy: the API counts requests by the browser's address"
+for client in "$client_a" "$client_b"; do
+  bounded 60 docker run --detach --name "$client" --label "$label" --network "${project}_public" \
+    --cap-drop ALL --security-opt no-new-privileges --memory 32m --pids-limit 16 \
+    --entrypoint sleep "$proxy_image" 600 >/dev/null
+done
+# The status line of one request from a client container, with a forwarded address of its own choosing.
+client_post() {
+  bounded 30 docker exec "$1" wget -S -q -O /dev/null --timeout 10 --tries 1 --header 'Host: localhost' \
+    --header 'Content-Type: application/json' --header "Origin: $origin" \
+    --header "X-Forwarded-For: $4" --post-data "$3" "$2" 2>&1 | sed -n 's/^ *HTTP\/[0-9.]* \([0-9]*\).*/\1/p' | head -n 1 || true
+}
+# Sign-in allows 5 tries a minute per email and address. Client A spends them, each time naming a
+# different address in its own header, which must change nothing; client B has an address of its own.
+# Only the expected statuses pass: a wrong password is 401 and the limit is 429.
+for step in web api; do
+  case "$step" in
+    web) url="http://proxy/session/login"; address_prefix="198.51.100" ;;
+    api) url="http://proxy/api/v1/login"; address_prefix="203.0.113" ;;
+  esac
+  body="$(printf '{"email":"%s@example.invalid","password":"wrong-password-123"}' "$step")"
+  for n in 1 2 3 4 5; do
+    answer="$(client_post "$client_a" "$url" "$body" "$address_prefix.$n")"
+    if [ "$answer" != "401" ]; then
+      fail "client A's try $n through $step answered '${answer:-nothing}', not 401"
+    fi
+  done
+  answer="$(client_post "$client_a" "$url" "$body" "$address_prefix.6")"
+  if [ "$answer" != "429" ]; then
+    fail "client A's sixth try through $step answered '${answer:-nothing}', not 429: a forwarded address chosen by the client is trusted"
+  fi
+  answer="$(client_post "$client_b" "$url" "$body" "$address_prefix.9")"
+  if [ "$answer" != "401" ]; then
+    fail "client B's first try through $step answered '${answer:-nothing}', not 401: the limit counts the proxy's address, not the browser's"
+  fi
+done
+# The private listener is for the web server alone: from outside it gives no answer, which is no status.
+answer="$(client_post "$client_b" "http://proxy:8081/api/v1/login" '{"email":"direct@example.invalid","password":"x"}' "192.0.2.1")"
+if [ -n "$answer" ]; then
+  fail "the private listener answered a client outside the front network with $answer"
+fi
+# The same count through the host's published port, where the address is the host's.
+host_body='{"email":"host@example.invalid","password":"wrong-password-123"}'
+for n in 1 2 3 4 5 6; do
+  answer="$(status_of --request POST "$base/api/v1/login" --header 'Content-Type: application/json' \
+    --header 'Accept: application/json' --header "X-Forwarded-For: 192.0.2.$n" --data "$host_body")"
+  expected=401
+  [ "$n" = "6" ] && expected=429
+  if [ "$answer" != "$expected" ]; then
+    fail "try $n through the published port answered $answer, not $expected"
+  fi
+done
+echo "deploy: limits follow the browser's address; a forwarded address a client writes is ignored"
+bounded 60 docker rm -f -v "$client_a" "$client_b" >/dev/null
+
+# Statements come on standard input: psql reads variables and scripts there.
+dbsql() {
+  compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "${DBNAME:-$POSTGRES_DB}" -tA -F"|" -q "$@"' sh "$@"
+}
+dbsql_as_app() {
+  compose exec -T db sh -c 'exec psql -U "$1" -d "$POSTGRES_DB" -tA -q' sh "$@"
+}
+
+echo "-- deploy: the database logs no row of a failed statement"
+sentinel="sentinel-9f3a61c2"
+dbsql <<SQL >/dev/null
+insert into users (id, name, email, password) values (9001, 'x', '$sentinel@example.invalid', 'x');
+SQL
+if refused="$(dbsql 2>&1 <<SQL
+insert into users (id, name, email, password) values (9002, 'x', '$sentinel@example.invalid', 'x');
+SQL
+)"; then
+  fail "the failing insert did not fail"
+fi
+case "$refused" in
+  *"duplicate key"* | *"violates unique"*) ;;
+  *) fail "the insert failed for another reason: $refused" ;;
+esac
+dbsql >/dev/null <<SQL
+delete from users where id = 9001;
+SQL
+db_log="$(cap=60 compose logs --no-color db 2>&1)"
+case "$db_log" in
+  *"$sentinel"*) fail "the database log holds the value of a failed insert" ;;
+esac
+case "$db_log" in
+  *"duplicate key"*) ;;
+  *) fail "the database log shows no error at all, so the check proves nothing" ;;
+esac
+
+# What the restore must reproduce: roles, extensions, row security, policies, grants and functions.
+cat > "$scratch/catalogue.sql" <<'SQL'
+select 'role', rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolreplication, rolbypassrls
+  from pg_roles where rolname in (current_setting('app.owner_role', true), current_setting('app.app_role', true)) order by 2;
+select 'extension', extname from pg_extension order by 2;
+select 'row security', relname, relrowsecurity, relforcerowsecurity from pg_class
+  where relnamespace = 'public'::regnamespace and relkind = 'r' order by 2;
+select 'policy', tablename, policyname, cmd, roles::text, qual, with_check from pg_policies order by 2, 3;
+select 'grant', relname, coalesce(relacl::text, '') from pg_class
+  where relnamespace = 'public'::regnamespace and relkind in ('r', 'S') order by 2;
+select 'function', proname, prosecdef, coalesce(proacl::text, '') from pg_proc
+  where pronamespace = 'public'::regnamespace order by 2;
+SQL
+catalogue() {
+  # The two role names are set for the session, so the first query can name them.
+  { printf "select set_config('app.owner_role', '%s', false), set_config('app.app_role', '%s', false);\n" feedback_owner feedback; cat "$scratch/catalogue.sql"; } \
+    | dbsql | sed 1d
+}
+# The row of the second workspace is invisible with the first one's context, and visible with its own.
+workspace_rows() {
+  printf "begin;\nselect set_config('app.workspace_id', '%s', true);\nselect count(*) from memberships where workspace_id = %s;\ncommit;\n" "$1" "$2" \
+    | dbsql_as_app feedback | tail -n 1
+}
+catalogue > "$scratch/catalogue.before"
+if [ ! -s "$scratch/catalogue.before" ] || ! grep -q '^policy|' "$scratch/catalogue.before" || ! grep -q '^role|feedback_owner|' "$scratch/catalogue.before"; then
+  fail "the catalogue listing of the source has no roles or policies"
+fi
+check_workspaces() {
+  [ "$(workspace_rows 1 2)" = "0" ] || fail "$1: the first workspace sees a row of the second"
+  [ "$(workspace_rows 2 2)" = "1" ] || fail "$1: the second workspace does not see its own row"
+  [ "$(workspace_rows '' 2)" = "0" ] || fail "$1: a session without a workspace sees a row"
+}
+check_workspaces "source"
+
+echo "-- deploy: backup"
+count_users() {
+  dbsql <<'SQL' | tr -d '[:space:]'
+select count(*) from users;
+SQL
+}
+before="$(count_users)"
+if [ "$before" != "2" ]; then
+  fail "expected two accounts before the backup, found ${before:-none}"
+fi
+dump_mode="$(compose exec -T backup sh -c 'rm -f /backups/*; backup.sh >/dev/null && ls -l /backups | tail -n 1 | cut -c1-10')"
+if [ "$(printf '%s' "$dump_mode" | tr -d '\r')" != "-rw-------" ]; then
+  fail "the dump is not readable by its owner alone: $dump_mode"
+fi
+dump="$(compose exec -T backup restore.sh | tr -d '\r' | sed -n 1p)"
+case "$dump" in
+  *.dump) ;;
+  *) fail "no dump listed after the backup" ;;
+esac
+echo "deploy: dump $dump"
+
+echo "-- deploy: restore refusals"
+# Anything connected to the database stops a restore.
+refusal="$(compose exec -T backup restore.sh "$dump" "--replace=feedback" 2>&1)" && fail "restore ran while the API was connected"
+case "$refusal" in
+  *"other connection"*) ;;
+  *) fail "restore refused for another reason than a connected client: $refusal" ;;
+esac
+# A filename alone is not consent.
+if compose exec -T backup restore.sh "$dump" >/dev/null 2>&1; then
+  fail "restore ran without --replace"
+fi
+if compose exec -T backup restore.sh "$dump" "--replace=other" >/dev/null 2>&1; then
+  fail "restore ran with another database named"
+fi
+# With the API stopped: a truncated dump, whose catalogue still reads, is refused and changes nothing.
+cap=120 compose stop proxy web app worker scheduler >"$scratch/compose.log" 2>&1 || fail "the services did not stop"
+compose exec -T backup sh -c 'size=$(wc -c < "/backups/$1"); head -c $((size - 1024)) "/backups/$1" > /backups/truncated.dump' sh "$dump"
+refusal="$(compose exec -T backup restore.sh truncated.dump "--replace=feedback" 2>&1)" && fail "a truncated dump was restored"
+case "$refusal" in
+  *"feedback is unchanged"*) ;;
+  *) fail "the truncated dump was not refused at the restore: $refusal" ;;
+esac
+[ "$(count_users)" = "2" ] || fail "a refused restore changed the database"
+leftover="$(dbsql <<'SQL' | tr -d '[:space:]'
+select count(*) from pg_database where datname like 'feedback\_restore\_%';
+SQL
+)"
+[ "$leftover" = "0" ] || fail "a refused restore left $leftover half-made database(s)"
+compose exec -T backup rm -f /backups/truncated.dump
+
+echo "-- deploy: restore drill"
+# A new machine: the dump is copied out, then the database volume and the dumps volume are destroyed.
+bounded 60 docker compose --project-name "$project" --env-file "$settings_native" -f compose.yaml cp "backup:/backups/$dump" "$(native "$scratch")/$dump"
+compose down --timeout 10 >"$scratch/compose.log" 2>&1
+bounded 60 docker volume rm "${project}_db_data" "${project}_backups" >/dev/null
+cap=$((WAIT_SECONDS + 60)) compose up --detach --wait --wait-timeout "$WAIT_SECONDS" db >"$scratch/compose.log" 2>&1 || fail "the new database did not start"
+cap=60 compose run --rm --no-deps -T db-init >"$scratch/compose.log" 2>&1 || fail "the roles were not made in the new database"
+# The documented import: the archive goes in on standard input and comes out owned by the restore user.
+cap=60 compose run --rm --no-deps -T backup import.sh "$dump" < "$scratch/$dump" >"$scratch/compose.log" 2>&1 || fail "the dump could not be imported into the new volume"
+listed="$(cap=60 compose run --rm --no-deps -T backup restore.sh | tr -d '' | sed -n 1p)"
+[ "$listed" = "$dump" ] || fail "the imported dump is not listed: '$listed'"
+cap=120 compose run --rm --no-deps -T backup restore.sh "$dump" "--replace=feedback" 2>&1 || fail "the restore failed"
+# Before anything migrates: what the restore made is what was dumped.
+catalogue > "$scratch/catalogue.after"
+if ! cmp -s "$scratch/catalogue.before" "$scratch/catalogue.after"; then
+  diff "$scratch/catalogue.before" "$scratch/catalogue.after" >&2 || true
+  fail "the restored catalogue differs from the source's"
+fi
+check_workspaces "restored"
+[ "$(count_users)" = "2" ] || fail "expected two accounts after the restore"
+if ! cap=$((WAIT_SECONDS + 120)) compose up --detach --wait --wait-timeout "$WAIT_SECONDS" \
+  proxy web app worker scheduler db backup analyst >"$scratch/compose.log" 2>&1; then
+  fail "the stack did not become healthy on the restored database"
+fi
+sign_in
+echo "deploy: restored on a new machine; the catalogue matches, workspaces stay apart, the account signs in again"
+
+echo "deploy: the whole step took $((SECONDS - started))s"
+echo "-- deploy: passed"

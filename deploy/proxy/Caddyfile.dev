@@ -1,0 +1,59 @@
+# The development proxy: plain http, the API from `php artisan serve` and the front end from `next dev`.
+{
+	admin off
+	auto_https off
+}
+
+(forwarding) {
+	header_up X-Forwarded-For {remote_host}
+	header_up X-Forwarded-Host {host}
+	header_up X-Forwarded-Proto {scheme}
+	header_up -X-Forwarded-Port
+	header_up -X-Forwarded-Prefix
+	header_up -Forwarded
+}
+
+:80 {
+	@api path /api /api/*
+	handle @api {
+		reverse_proxy app:8000 {
+			import forwarding
+		}
+	}
+	handle {
+		reverse_proxy web:3000 {
+			import forwarding
+		}
+	}
+}
+
+# The web server's way to the API, as in the production file.
+:8081 {
+	@local remote_ip 127.0.0.1 ::1
+	handle /proxy-health {
+		handle @local {
+			respond "ok" 200
+		}
+		abort
+	}
+	@web remote_ip {$FRONT_SUBNET}
+	@api path /api /api/*
+	handle @web {
+		handle @api {
+			reverse_proxy app:8000 {
+				header_up X-Forwarded-For {http.request.header.X-Forwarded-For}
+				header_up -X-Forwarded-Host
+				header_up -X-Forwarded-Proto
+				header_up -X-Forwarded-Port
+				header_up -X-Forwarded-Prefix
+				header_up -Forwarded
+			}
+		}
+		handle {
+			respond 404
+		}
+	}
+	handle {
+		abort
+	}
+}
