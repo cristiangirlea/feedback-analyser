@@ -70,6 +70,13 @@ RULE_GLOBS = {
     "eval.md": "eval/**",
 }
 PATHS_ITEM = re.compile(r"^\s+-\s*(.*?)\s*$")
+THEMES_LOCKS = [
+    "packages/themes/requirements/core.txt",
+    "packages/themes/requirements/bertopic.txt",
+]
+THEMES_DOCKERFILE = "packages/themes/check.Dockerfile"
+WHEELS_ONLY = "--only-binary :all:"
+PINNED = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*==[^\s=]+$")
 
 
 def read_text(path):
@@ -249,6 +256,68 @@ def ci_failures():
         return [f"cannot read {path}: {err}"]
 
 
+def lock_entries(text):
+    entries = []
+    current = ""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not current and (not stripped or stripped.startswith("#")):
+            continue
+        current = (current + " " + stripped.rstrip("\\").strip()).strip()
+        if not stripped.endswith("\\"):
+            entries.append(current)
+            current = ""
+    if current:
+        entries.append(current)
+    return entries
+
+
+def lock_failures(name, text):
+    failures = []
+    entries = lock_entries(text)
+    if WHEELS_ONLY not in entries:
+        failures.append(f"{name}: no line {WHEELS_ONLY}")
+    packages = [entry.split() for entry in entries if not entry.startswith("-")]
+    if not packages:
+        failures.append(f"{name}: no packages listed")
+    for parts in packages:
+        if not PINNED.match(parts[0]):
+            failures.append(f"{name}: {parts[0]} is not pinned to one version with ==")
+        elif not any(part.startswith("--hash=sha256:") for part in parts[1:]):
+            failures.append(f"{name}: {parts[0]} has no sha256 hash")
+    return failures
+
+
+def lock_install_failures(name, text):
+    # The hashes only count when the install that reads them demands them.
+    installs = [line for line in text.splitlines() if "pip install" in line and " -r " in line]
+    if not installs:
+        return [f"{name}: no pip install from a requirements file"]
+    failures = []
+    for line in installs:
+        for flag in ("--require-hashes", WHEELS_ONLY):
+            if flag not in line:
+                failures.append(f"{name}: the requirements install lacks {flag}")
+    return failures
+
+
+def themes_locks_failures():
+    failures = []
+    for name in THEMES_LOCKS:
+        try:
+            failures.extend(lock_failures(name, read_text(name)))
+        except OSError as err:
+            failures.append(f"cannot read {name}: {err}")
+    try:
+        failures.extend(lock_install_failures(THEMES_DOCKERFILE, read_text(THEMES_DOCKERFILE)))
+    except OSError as err:
+        failures.append(f"cannot read {THEMES_DOCKERFILE}: {err}")
+    if len(failures) > MAX_WORDING_HITS:
+        extra = len(failures) - MAX_WORDING_HITS
+        failures = failures[:MAX_WORDING_HITS] + [f"... and {extra} more"]
+    return failures
+
+
 def wording_hits(path_name, text):
     hits = []
     for number, line in enumerate(text.splitlines(), 1):
@@ -332,6 +401,7 @@ CHECKS = [
     ("changelog", changelog_failures),
     ("settings", settings_file_failures),
     ("ci-private-guard", ci_failures),
+    ("themes-locks", themes_locks_failures),
     ("public-wording", public_wording_failures),
     ("no-plan-inputs", plan_inputs_failures),
 ]
