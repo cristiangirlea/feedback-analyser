@@ -1,0 +1,54 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Citable\Retrieval;
+
+use Citable\Retrieval\Ranking\RankingRegistry;
+use Citable\Retrieval\Record\DatabaseSearchRecorder;
+use Citable\Retrieval\Record\SearchRecorder;
+use Illuminate\Contracts\Config\Repository;
+use Illuminate\Contracts\Container\Container;
+use Illuminate\Database\ConnectionResolverInterface;
+use Illuminate\Support\ServiceProvider;
+
+final class RetrievalServiceProvider extends ServiceProvider
+{
+    public function register(): void
+    {
+        $this->mergeConfigFrom(__DIR__.'/../config/retrieval.php', 'retrieval');
+
+        $this->app->singleton(RankingRegistry::class, static fn (): RankingRegistry => RankingRegistry::withShippedVersions());
+
+        $this->app->singleton(Settings::class, static function (Container $app): Settings {
+            $config = $app->make(Repository::class)->get('retrieval');
+
+            return Settings::fromArray(is_array($config) ? $config : []);
+        });
+
+        $this->app->singleton(SearchRecorder::class, static fn (Container $app): SearchRecorder => new DatabaseSearchRecorder(
+            $app->make(ConnectionResolverInterface::class),
+            $app->make(Settings::class)->connection,
+        ));
+
+        $this->app->singleton(Retriever::class, static fn (Container $app): Retriever => new Retriever(
+            $app->make(ConnectionResolverInterface::class),
+            $app->make(RankingRegistry::class),
+            $app->make(SearchRecorder::class),
+            $app->make(Settings::class),
+        ));
+    }
+
+    public function boot(): void
+    {
+        if ($this->app->runningInConsole()) {
+            $this->publishes([
+                __DIR__.'/../config/retrieval.php' => $this->app->configPath('retrieval.php'),
+            ], 'retrieval-config');
+
+            $this->publishesMigrations([
+                __DIR__.'/../database/migrations' => $this->app->databasePath('migrations'),
+            ], 'retrieval-migrations');
+        }
+    }
+}

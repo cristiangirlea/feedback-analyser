@@ -1,0 +1,101 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Citable\Retrieval\Internal;
+
+use Citable\Retrieval\Corpus;
+use Citable\Retrieval\Exceptions\InvalidCorpus;
+use Citable\Retrieval\Ranking\Weights;
+
+/**
+ * A corpus after its names were checked: every name here is quoted and safe to place in SQL.
+ *
+ * @internal
+ */
+final readonly class CorpusShape
+{
+    /**
+     * @param  non-empty-array<string, string>  $requiredScope  declared name to quoted name, in declared order
+     * @param  array<string, string>  $optionalScope  declared name to quoted name
+     * @param  array<string, string>  $filterColumns  declared name to quoted name
+     * @param  array<string, true>  $floatFilterColumns  declared names that take a float
+     * @param  array<string, string>  $weightedFields  quoted column name to weight label
+     */
+    private function __construct(
+        public string $name,
+        public string $table,
+        public string $key,
+        public string $text,
+        public string $searchVector,
+        public array $requiredScope,
+        public array $optionalScope,
+        public array $filterColumns,
+        public array $floatFilterColumns,
+        public array $weightedFields,
+    ) {}
+
+    public static function of(Corpus $corpus): self
+    {
+        $name = $corpus->name();
+        if ($name === '' || ! Text::storable($name) || mb_strlen($name, 'UTF-8') > 100) {
+            throw new InvalidCorpus('A corpus name is 1 to 100 characters of text.');
+        }
+
+        $requiredScope = self::quoteAll($corpus->requiredScopeColumns());
+        if ($requiredScope === []) {
+            throw new InvalidCorpus("Corpus {$name} declares no required scope column, so no search of it can be scoped.");
+        }
+        $optionalScope = self::quoteAll($corpus->optionalScopeColumns());
+        if (array_intersect_key($requiredScope, $optionalScope) !== []) {
+            throw new InvalidCorpus("Corpus {$name} declares a scope column as both required and optional.");
+        }
+
+        $filterColumns = self::quoteAll($corpus->filterColumns());
+        $floatFilterColumns = [];
+        foreach (self::quoteAll($corpus->floatFilterColumns()) as $column => $quoted) {
+            if (! isset($filterColumns[$column])) {
+                throw new InvalidCorpus("Corpus {$name} declares a float filter column that is not a filter column.");
+            }
+            $floatFilterColumns[$column] = true;
+        }
+
+        $weightedFields = [];
+        foreach ($corpus->weightedFields() as $column => $label) {
+            if (! is_string($column) || ! in_array($label, Weights::LABELS, true)) {
+                throw new InvalidCorpus("Corpus {$name}: weighted fields map a column name to one of A, B, C or D.");
+            }
+            $weightedFields[Identifier::quote($column)] = $label;
+        }
+
+        return new self(
+            $name,
+            Identifier::quoteTable($corpus->table()),
+            Identifier::quote($corpus->keyColumn()),
+            Identifier::quote($corpus->textColumn()),
+            Identifier::quote($corpus->searchVectorColumn()),
+            $requiredScope,
+            $optionalScope,
+            $filterColumns,
+            $floatFilterColumns,
+            $weightedFields,
+        );
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $columns
+     * @return array<string, string>
+     */
+    private static function quoteAll(array $columns): array
+    {
+        $quoted = [];
+        foreach ($columns as $column) {
+            if (! is_string($column)) {
+                throw new InvalidCorpus('A corpus declares its columns as strings.');
+            }
+            $quoted[$column] = Identifier::quote($column);
+        }
+
+        return $quoted;
+    }
+}

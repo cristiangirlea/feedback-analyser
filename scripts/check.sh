@@ -59,4 +59,7 @@ fi
 echo "== themes package"
 bash scripts/check_themes.sh
 
+echo "== retrieval package"
+bash scripts/check_retrieval.sh
+
 echo "check passed"
