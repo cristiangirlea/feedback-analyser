@@ -1,0 +1,9 @@
+parameters:
+    level: max
+    paths:
+        - src
+        - config
+        - database
+        - tests
+    tmpDir: /tmp/phpstan
+    treatPhpDocTypesAsCertain: false

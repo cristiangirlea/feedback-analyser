@@ -56,4 +56,7 @@ else
   echo "skipped: docker not found"
 fi
 
+echo "== retrieval package"
+bash scripts/check_retrieval.sh
+
 echo "check passed"
