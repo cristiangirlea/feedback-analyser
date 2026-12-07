@@ -55,6 +55,11 @@ claimed_address="203.0.113.77"
 scratch=""
 db_password="check-only-not-a-secret"
 db_name="feedback_web_test"
+# The administrator only makes the two roles; the API migrates as the owner and serves as the other.
+db_admin="check_admin"
+db_owner="feedback_owner_test"
+db_app="feedback_test"
+db_owner_password="check-only-owner-not-a-secret"
 
 created_containers=()
 created_networks=()
@@ -224,11 +229,16 @@ created_containers+=("$database")
 docker run --detach --name "$database" --label "$label" --network "$network" \
   --tmpfs /var/lib/postgresql/data \
   --env POSTGRES_DB="$db_name" \
-  --env POSTGRES_USER=feedback_test \
+  --env POSTGRES_USER="$db_admin" \
   --env POSTGRES_PASSWORD="$db_password" \
   "$POSTGRES_IMAGE" >/dev/null
 # Over TCP: the socket alone already answers during the image's set-up phase.
-wait_for "the database" docker exec "$database" pg_isready --quiet --host 127.0.0.1 --username feedback_test --dbname "$db_name"
+wait_for "the database" docker exec "$database" pg_isready --quiet --host 127.0.0.1 --username "$db_admin" --dbname "$db_name"
+# The file a maintainer runs once on a real database; it reads the two passwords from the environment.
+docker exec --interactive --env DB_MIGRATION_PASSWORD="$db_owner_password" --env DB_PASSWORD="$db_password" \
+  "$database" psql --quiet --set=ON_ERROR_STOP=1 --username "$db_admin" --dbname "$db_name" \
+  --set=owner="$db_owner" --set=app="$db_app" \
+  --file=- < app/database/roles.sql >/dev/null
 
 # Registration stays closed: the first account is the installation's first person, as in production.
 # The sign-in limits are raised for the address, since every browser here comes from one address, and
@@ -242,7 +252,9 @@ docker run --detach --name "$app" --label "$label" --network "$network" \
   --env APP_KEY=base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \
   --env DB_HOST="$database" \
   --env DB_DATABASE="$db_name" \
-  --env DB_USERNAME=feedback_test \
+  --env DB_USERNAME="$db_app" \
+  --env DB_MIGRATION_USERNAME="$db_owner" \
+  --env DB_MIGRATION_PASSWORD="$db_owner_password" \
   --env DB_PASSWORD="$db_password" \
   --env LIMIT_AUTH_PER_ADDRESS=10000 --env LIMIT_AUTH_PER_EMAIL_AND_ADDRESS=25 \
   --env TOKEN_SIGN_IN_TTL_MINUTES="$token_ttl_minutes" \
