@@ -8,11 +8,13 @@ import numpy as np
 from ._checks import real, whole
 from ._index import RuleIndex
 from ._numeric import (
+    BLOCK_CELLS,
+    DISTANCE_TOLERANCE,
     Matrix,
     block_rows,
-    cosine_distances,
     nearest,
     single_thread,
+    unit_rows,
     within,
 )
 from .engine import (
@@ -23,8 +25,8 @@ from .engine import (
     MustLinkConstraint,
 )
 from .errors import EngineResultError, InputError, RuleConflictError
-from .items import Items
-from .state import State, Theme, ThemeState, canonical_json, theme_id
+from .items import ROWS_AT_ONCE, Items
+from .state import State, Theme, ThemeState, VectorSum, canonical_json, theme_id
 
 # A run returns at most this many merge suggestions: the closest pairs.
 MERGE_SUGGESTION_CAP = 1000
@@ -239,8 +241,35 @@ class _Run:
             self._place([item], anchor)
         return sorted(blocks.values())
 
+    def _total(self, group: Sequence[str]) -> Matrix:
+        """The sum of a group's vectors, added in the order given, a block of rows at a time."""
+        total = np.zeros((1, self.items.dimensions), dtype=np.float64)
+        for start in range(0, len(group), ROWS_AT_ONCE):
+            rows = self.items.rows(group[start : start + ROWS_AT_ONCE])
+            # The sum so far goes first, so the additions happen in the same order as at once.
+            carried = rows if start == 0 else np.vstack((total, rows))
+            total = np.add.reduce(carried, axis=0, keepdims=True)
+        return np.asarray(total[0], dtype=np.float64)
+
     def _sums(self, groups: Sequence[Sequence[str]]) -> Matrix:
         """Per group, the sum of its vectors: the direction of its centre."""
+        sums = np.zeros((len(groups), self.items.dimensions), dtype=np.float64)
+        waiting: list[int] = []
+        held = 0
+        for number, group in enumerate(groups):
+            if len(group) > ROWS_AT_ONCE:
+                sums[number] = self._total(group)
+                continue
+            if held + len(group) > ROWS_AT_ONCE:
+                sums[waiting] = self._sums_at_once([groups[n] for n in waiting])
+                waiting, held = [], 0
+            waiting.append(number)
+            held += len(group)
+        if waiting:
+            sums[waiting] = self._sums_at_once([groups[n] for n in waiting])
+        return sums
+
+    def _sums_at_once(self, groups: Sequence[Sequence[str]]) -> Matrix:
         flat = [item for group in groups for item in group]
         starts = np.cumsum([0, *(len(group) for group in groups[:-1])])
         return np.asarray(np.add.reduceat(self.items.rows(flat), starts, axis=0), dtype=np.float64)
@@ -254,12 +283,14 @@ class _Run:
         found: list[str | None] = [None] * len(groups)
         if not self.open or not groups:
             return found
-        centres = np.asarray([theme.vector_sum for theme in self.open], dtype=np.float64)
-        step = block_rows(len(self.open))
+        centres = unit_rows(_matrix(self.open))
+        # Neither the block of distances nor the block of sums holds more than a block's cells.
+        step = max(1, BLOCK_CELLS // max(len(self.open), self.items.dimensions))
         bound = self.settings.bound
         for start in range(0, len(groups), step):
             chunk = groups[start : start + step]
-            distances = cosine_distances(self._sums(chunk), centres)
+            sums = unit_rows(self._sums(chunk))
+            distances = np.asarray(1.0 - sums @ centres.T, dtype=np.float64)
             columns = nearest(distances, bound)
             for offset, group in enumerate(chunk):
                 column = int(columns[offset])
@@ -279,7 +310,7 @@ class _Run:
         found = self._nearest_open(blocks)
         return [block for block, theme in zip(blocks, found, strict=True) if theme is None]
 
-    def _request(self, loose: tuple[str, ...], groups: int | None) -> EngineRequest:
+    def _request(self, loose: tuple[str, ...], groups: int | None, numbered: bool) -> EngineRequest:
         present = set(loose)
         blocks: dict[str, list[str]] = {}
         for item in loose:
@@ -296,13 +327,20 @@ class _Run:
             sides = [side for side in sides if side]
             if len(sides) > 1:
                 cannot.append(CannotLinkConstraint(rule.id, tuple(sides)))
+        rules = (must, tuple(cannot), self.settings.min_group_size)
+        if numbered:
+            # No copy: the engine reads the caller's array through the row numbers.
+            places = self.items.places(loose)
+            source = self.items.source
+            return EngineRequest(loose, source, groups, self.settings.bound, *rules, places)
         vectors = self.items.rows(loose)
         vectors.setflags(write=False)
-        return EngineRequest(loose, vectors, groups, self.settings.bound, must, tuple(cannot))
+        return EngineRequest(loose, vectors, groups, self.settings.bound, *rules)
 
     def _group(self, engine: Engine, loose: tuple[str, ...], groups: int | None) -> list[str]:
         """Step three: the engine groups what is left; the layer decides what each group is."""
-        request = self._request(loose, groups)
+        numbered = getattr(engine, "takes_row_numbers", False) is True
+        request = self._request(loose, groups, numbered)
         found, left_out = _checked(request, engine.group(request))
         taken = set(self.themes)
         for group, theme in zip(found, self._nearest_open(found), strict=True):
@@ -347,14 +385,13 @@ class _Run:
                 total = np.asarray(theme.vector_sum, dtype=np.float64)
                 count = theme.member_count
             if added:
-                total = total + self.items.rows(added).sum(axis=0)
+                total = total + self._total(added)
                 count += len(added)
-            vector_sum = tuple(float(value) for value in total)
-            themes.append(Theme(theme.id, theme.state, vector_sum, count, theme.merged_into))
+            held = VectorSum(total)
+            themes.append(Theme(theme.id, theme.state, held, count, theme.merged_into))
         for label, group in self.created.items():
-            total = self.items.rows(group).sum(axis=0) if group else np.zeros(dimensions)
-            vector_sum = tuple(float(value) for value in total)
-            themes.append(Theme(label, self.new_state, vector_sum, len(group)))
+            total = self._total(group) if group else np.zeros(dimensions)
+            themes.append(Theme(label, self.new_state, VectorSum(total), len(group)))
         return State(tuple(themes), {**self.kept, **self.placed}, self.state.rules)
 
     def _kept_apart(self) -> dict[str, dict[int, set[int]]]:
@@ -375,16 +412,29 @@ class _Run:
         if len(open_themes) < 2:
             return ()
         apart = self._kept_apart()
-        centres = np.asarray([theme.vector_sum for theme in open_themes], dtype=np.float64)
         ruled = np.asarray([theme.id in apart for theme in open_themes], dtype=np.bool_)
-        step = block_rows(len(open_themes))
+        count = len(open_themes)
+        dimensions = len(open_themes[0].vector_sum)
+        # Few themes: every centre is held at once. Many: a block of rows and one of columns.
+        whole = count * dimensions <= BLOCK_CELLS
+        # With many, the blocks are a quarter of the size: two of them are read each time.
+        step = block_rows(count) if whole else max(1, int((BLOCK_CELLS // 4) ** 0.5))
+        width = count if whole else min(step, max(1, BLOCK_CELLS // (4 * dimensions)))
+        centres = unit_rows(_matrix(open_themes)) if whole else None
         best = np.empty((0, 3))
-        for start in range(0, len(open_themes), step):
-            distances = cosine_distances(centres[start : start + step], centres)
+        for start, first in _blocks_of_pairs(count, step, width):
+            if centres is not None:
+                down, across = centres[start : start + step], centres
+            else:
+                down = unit_rows(_matrix(open_themes[start : start + step]))
+                across = unit_rows(_matrix(open_themes[first : first + width]))
+            distances = np.asarray(down @ across.T, dtype=np.float64)
+            np.subtract(1.0, distances, out=distances)
             rows, columns = np.nonzero(within(distances, self.settings.bound))
+            columns = columns + first
             upper = columns > rows + start
             rows, columns = rows[upper], columns[upper]
-            found = np.column_stack((distances[rows, columns], rows + start, columns))
+            found = np.column_stack((distances[rows, columns - first], rows + start, columns))
             # Only a pair with a rule on both themes can be kept apart, so only those are read.
             for at in np.flatnonzero(ruled[rows + start] & ruled[columns]):
                 left, right = (
@@ -394,13 +444,47 @@ class _Run:
                 if _separated(apart[left], apart[right]):
                     found[at, 0] = np.inf
             found = found[np.isfinite(found[:, 0])]
-            best = np.vstack((best, found))
-            # Closest first; equal distances in order of the two ids.
-            best = best[np.lexsort((best[:, 2], best[:, 1], best[:, 0]))][:MERGE_SUGGESTION_CAP]
+            best = _closest_first(np.vstack((best, found)), whole_ties=True)
         return tuple(
             MergeSuggestion((open_themes[int(left)].id, open_themes[int(right)].id), float(far))
-            for far, left, right in best
+            for far, left, right in _closest_first(best, whole_ties=False)
         )
+
+
+def _closest_first(pairs: Matrix, *, whole_ties: bool) -> Matrix:
+    """Rows of distance and two theme numbers: the closest pairs, at most the cap of them.
+
+    Distances closer than the tolerance to the next one are one distance, and equal
+    distances go in order of the two ids, so the last bits of a product, which change
+    with the shape of a block, never decide the order. With `whole_ties` the pairs that
+    tie with the last one kept are kept as well, for a later block may add to that tie.
+    """
+    if pairs.shape[0] == 0:
+        return pairs
+    pairs = pairs[np.lexsort((pairs[:, 2], pairs[:, 1], pairs[:, 0]))]
+    steps = np.diff(pairs[:, 0]) > DISTANCE_TOLERANCE
+    rank = np.concatenate((np.zeros(1, dtype=np.intp), np.cumsum(steps)))
+    pairs = pairs[np.lexsort((pairs[:, 2], pairs[:, 1], rank))]
+    if pairs.shape[0] <= MERGE_SUGGESTION_CAP:
+        return pairs
+    if whole_ties:
+        return np.asarray(pairs[rank <= rank[MERGE_SUGGESTION_CAP - 1]], dtype=np.float64)
+    return np.asarray(pairs[:MERGE_SUGGESTION_CAP], dtype=np.float64)
+
+
+def _matrix(themes: Sequence[Theme]) -> Matrix:
+    """The vector sums of the given themes, one per row."""
+    return np.asarray([theme.vector_sum for theme in themes], dtype=np.float64)
+
+
+def _blocks_of_pairs(count: int, step: int, width: int) -> list[tuple[int, int]]:
+    """The first row and first column of every block that holds a pair above the diagonal."""
+    return [
+        (start, first)
+        for start in range(0, count, step)
+        for first in range(0, count, width)
+        if first + width > start + 1
+    ]
 
 
 def _separated(one: dict[int, set[int]], other: dict[int, set[int]]) -> bool:

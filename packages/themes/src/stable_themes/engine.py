@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Protocol
 
-from ._numeric import Matrix
+from ._numeric import Indices, Vectors
 
 
 @dataclass(frozen=True)
@@ -27,14 +27,23 @@ class CannotLinkConstraint:
 
 @dataclass(frozen=True, eq=False)
 class EngineRequest:
-    """What an engine is given. Ids are sorted; row n of `vectors` belongs to `ids[n]`."""
+    """What an engine is given. Ids are sorted; row n of `vectors` belongs to `ids[n]`.
+
+    `min_group_size` is the layer's setting: a smaller group becomes no theme.
+
+    `rows` is set only for an engine that declares `takes_row_numbers = True`. `vectors`
+    is then the caller's whole array, uncopied and as wide as it was given, and the vector
+    of `ids[n]` is `vectors[rows[n]]`.
+    """
 
     ids: tuple[str, ...]
-    vectors: Matrix
+    vectors: Vectors
     groups: int | None
     bound: float
     must_link: tuple[MustLinkConstraint, ...] = ()
     cannot_link: tuple[CannotLinkConstraint, ...] = ()
+    min_group_size: int = 2
+    rows: Indices | None = None
 
 
 @dataclass(frozen=True)
