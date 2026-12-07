@@ -1,8 +1,282 @@
 # retrieval
 
-A Composer package for Laravel on PostgreSQL with pgvector.
+A Composer package for Laravel 13 on PostgreSQL. It searches a table the host describes, only
+inside a scope the host names, ranks the rows with a named and versioned ranking, and writes one
+record per search.
 
-It will hold keyword and vector search merged into one ranking, an optional rerank, a decision
-whether to answer, and answers as claims with checked citations.
+Version 0.1.0 holds the keyword mode only. See "Not built yet" below.
 
-This folder is empty for now; it is filled as the package is built.
+## What it does
+
+- **A corpus contract.** The host describes one searchable set of rows: the table, the key
+  column, the text column, the `tsvector` column and the columns a scope may use. The package
+  never guesses a name, and every name is checked as a plain identifier before it reaches SQL.
+- **A required scope.** Every search puts an equality constraint on every scope column the
+  corpus requires. A search without a scope, with one that misses a required column, or with an
+  undeclared column is refused with a typed exception before any query runs. Scope values are
+  always bound parameters.
+- **Keyword search with a versioned ranking.** PostgreSQL full-text search. A ranking version is
+  an immutable definition: the text search configuration, the field weights, the normalisation,
+  how the query is built, which terms are dropped as too common, and the score floor. A row
+  scoring at or above the floor is returned. Changing any value means a new version name; the
+  registry refuses to redefine a name.
+- **A record of every search that returns.** One row in `retrieval_searches`, written in the same
+  call, with the ranking version, also when the result is empty. The id comes back with the
+  results. "The search record" below states where this ends.
+
+The user's words are data throughout: each word is a bound parameter of its own, and no operator
+of the text search language is passed through.
+
+## Install
+
+The package is not published to a package index. Require `citable/retrieval` through a Composer
+path repository that points at this folder, then:
+
+```
+php artisan vendor:publish --tag=retrieval-config
+php artisan vendor:publish --tag=retrieval-migrations
+php artisan migrate
+```
+
+It needs PHP 8.4, `illuminate/database` and `illuminate/support` 13, and a PostgreSQL connection.
+
+## Wire a corpus
+
+Implement `Citable\Retrieval\Corpus` once for each set of rows:
+
+```php
+use Citable\Retrieval\Corpus;
+
+final class ArticleCorpus implements Corpus
+{
+    public function name(): string { return 'articles'; }
+    public function table(): string { return 'articles'; }
+    public function keyColumn(): string { return 'id'; }
+    public function textColumn(): string { return 'body'; }
+    public function searchVectorColumn(): string { return 'search_vector'; }
+    public function weightedFields(): array { return ['title' => 'A', 'body' => 'D']; }
+    public function requiredScopeColumns(): array { return ['account_id']; }
+    public function optionalScopeColumns(): array { return ['project_id']; }
+    public function filterColumns(): array { return ['published_at', 'section', 'price']; }
+    public function floatFilterColumns(): array { return ['price']; }
+}
+```
+
+Put the column that separates one tenant from another first in `requiredScopeColumns()`. No
+search can leave a required column out, and the first one is the column stored with each record.
+
+The host keeps the search-vector column up to date. It must be built with the text search
+configuration of the ranking version in use; `SearchVector::expression()` returns the matching
+SQL expression, for example for a generated column in the host's own migration:
+
+```php
+use Citable\Retrieval\Ranking\ShippedRankings;
+use Citable\Retrieval\SearchVector;
+use Illuminate\Support\Facades\DB;
+
+$vector = SearchVector::expression(new ArticleCorpus, ShippedRankings::keywordEnglishV1());
+
+DB::statement("ALTER TABLE articles ADD COLUMN search_vector tsvector GENERATED ALWAYS AS ({$vector}) STORED");
+DB::statement('CREATE INDEX articles_search_vector ON articles USING gin (search_vector)');
+```
+
+The key column must be unique in the table. An index on the scope columns keeps the statistics
+of a search cheap, because they are counted inside the scope.
+
+## Search inside a scope
+
+```php
+use Citable\Retrieval\Operator;
+use Citable\Retrieval\Retriever;
+use Citable\Retrieval\Scope;
+use Citable\Retrieval\SearchRequest;
+
+$scope = Scope::where('account_id', $accountId)
+    ->filter('section', Operator::In, ['news', 'guides'])
+    ->filter('published_at', Operator::AtLeast, '2026-01-01T00:00:00Z');
+
+$result = app(Retriever::class)->search(
+    new ArticleCorpus,
+    new SearchRequest('late parcel delivery', $scope, limit: 10),
+);
+
+foreach ($result->hits as $hit) {
+    // $hit->key, $hit->score, $hit->excerpt
+}
+
+$result->recordId;        // the id of the search record, a random UUID
+$result->outcome;         // Outcome::Hits, EmptyQuery, NoMatch or BelowFloor
+$result->floorRefused();  // rows matched and the floor refused them all
+```
+
+Equality constraints go on the corpus's scope columns, filters on its filter columns. A column
+takes one equality constraint; a second one on the same column is refused.
+
+Scope and filter values are strings, integers and booleans, and finite floats on the columns the
+corpus declares for floats. A date goes in as a string. Nothing else is accepted and nothing is
+cast: the package takes each value as it comes and checks its exact type, so a `1.0` from a
+caller without strict types is refused, never turned into `1`. A string holding a NUL character
+or invalid UTF-8, or longer than 255 characters, is refused. A scope has at most 16 filters, an
+`In` filter takes a list (not a keyed array) of at most 100 values, and a scope binds at most 200
+values in all. The values are copied when they are checked, so the record holds what was
+searched.
+
+Hits are ordered by score, highest first, then by key. The limit defaults to 10 and is at most
+100; a limit outside 1 to 100 is refused. A score is the exact double PostgreSQL computed and
+compared with the floor, whatever the session's float output setting. The excerpt is plain text
+cut by PostgreSQL from the stored text, without highlight markers.
+
+Every exception the package raises extends `Citable\Retrieval\Exceptions\RetrievalException`.
+Refusals before any query: `ScopeRequired`, `UndeclaredColumn`, `InvalidScope`,
+`InvalidIdentifier`, `InvalidCorpus`, `InvalidQuery`, `LimitOutOfBounds`, `UnknownRanking`,
+`InvalidConfiguration`. A ranking name in a request must look like a ranking version name (lower
+case letters, digits, dots, dashes, underscores, at most 64); any other value is refused without
+being repeated in the message. A database error during the search or while writing its record,
+also running out of the time budget, is rethrown as `SearchFailed`. It is built from the
+SQLSTATE code alone; the driver's own exception, whose message and trace can hold the query
+words and the scope values, is neither attached nor passed to it.
+
+## The time budget
+
+Each search has one time budget for the whole call, the `timeout_ms` setting (5000 by default).
+The package applies it as a local statement timeout inside its own transaction: the search
+statement gets the budget, and the record insert gets what the search left of it. A search over
+the budget fails with `SearchFailed` (`timedOut()` is true), returns nothing and writes no
+record. A caller's own transaction gets its previous timeout back.
+
+The budget starts when the package's first statement is sent, so establishing the connection is
+outside it. It bounds the search and record statements, not the commit. The record's `scope` and
+`results` are written with every number at full precision, whatever the host's PHP settings.
+
+The budget matters because the result limit bounds the answer, not the work. To weigh a term by
+its rarity, a search counts the rows of the scope and, for every word of the query, the rows of
+the scope that contain it; it then scores every row that matches a kept word before it takes the
+top ones. In a scope of a few thousand rows that is quick. In a scope of millions of rows, a
+query of many frequent words can read a large share of them. Narrow the scope with filters, keep
+an index on the scope columns beside the GIN index on the search vector, and lower `timeout_ms`
+where a slow search is worse than none.
+
+## The ranking
+
+`keyword-en-v1` is the version that ships:
+
+| Part | Value |
+| --- | --- |
+| Text search configuration | `english` (word forms match, stop words are dropped) |
+| Field weights | A 1.0, B 0.4, C 0.2, D 0.1 (each between 0 and 1) |
+| Normalisation | 1 (the score is divided by 1 + the logarithm of the text length) |
+| Query | cut at every character that is not a letter, a digit or a combining mark (a mark stays inside its word, so a decomposed accent does not split it); each word is one term, any term may match, at most 32 distinct words are read |
+| Common terms | in a scope of 25 rows or more, a term found in more than half of the rows is dropped |
+| Score floor | 0.01 |
+
+A row's score is the sum, over the kept terms it matches, of the term's rarity in the scope
+(between 0 and 1) times `ts_rank` for that term. Rarity and the common-term share are counted
+over the rows the scope can see, so rows outside the scope never change a score. The sum is
+computed in double precision over the terms in a fixed order, and PostgreSQL itself compares it
+with the floor, so the same data gives the same decision on every run.
+
+A query with nothing left after stop words and common terms returns nothing (`EmptyQuery`). A
+search where rows matched but none reached the floor returns nothing and says so (`BelowFloor`).
+
+A host can register further versions under new names and pick one per request or in the config:
+
+```php
+use Citable\Retrieval\Ranking\RankingRegistry;
+use Citable\Retrieval\Ranking\RankingVersion;
+
+app(RankingRegistry::class)->register(new RankingVersion('keyword-en-strict', scoreFloor: 0.05));
+```
+
+## The search record
+
+`retrieval_searches` holds one row per search: a random UUID as its id, the time, the corpus
+name, the mode, the ranking version, the scope as JSON, the limit, the returned keys with their
+scores, their count, whether the floor refused everything, and the duration in microseconds.
+
+Two settings decide what is kept of the query itself, and they are independent:
+
+| Setting | Default | What the record stores |
+| --- | --- | --- |
+| `store_query_text` | on | The query text as given, in `query_text`. Off: that column is null. |
+| `query_digest` | off | An HMAC-SHA-256 of the query text, keyed with `query_digest_key`, in `query_digest`. It lets a host tell equal queries apart from different ones without reading them. Off: that column is null. |
+
+With `query_digest` on and no key of at least 32 bytes configured, every search is refused with
+`InvalidConfiguration`; an unkeyed digest is never stored. With both settings off the record
+holds nothing of the query. A host that treats queries as sensitive should also mask them before
+they reach the package.
+
+**Where the guarantee ends.**
+
+- A search that throws before its transaction commits writes no record. Outside a caller's
+  transaction the search statement and the record insert run in one transaction the package
+  begins and ends itself, so a refusal, a database error, a search over its time budget, a query
+  listener that throws after the insert, or a host listener that throws on the begin or just
+  before the commit all end without a row, and the connection is left with no open transaction.
+- A host listener that throws after the commit (Laravel's `TransactionCommitted` event) is
+  outside the package's control: the call throws and the record exists.
+- When the caller already has a transaction open on that connection, through the framework or
+  directly on its PDO handle (the package asks the handle), the package works under a
+  savepoint of its own with a random name, which it releases on every path; the framework's
+  transaction level is not touched. If the caller rolls back, the record disappears, while the id
+  it was given stays in its hands. Search outside a transaction, or commit, when the record must
+  outlive the request. A search inside a caller's transaction that has already failed is refused
+  with `SearchFailed` (SQLSTATE 25P02): roll that transaction back first.
+- A recorder of your own that writes somewhere else is outside that transaction; what it has
+  written stays if a later step throws.
+
+**What others see.** The query words and the scope values travel to PostgreSQL as bound
+parameters. Laravel's query listeners (`DB::listen`, a debug bar, a query log) receive those
+bindings for every search, and PostgreSQL's own logs can hold them when statement logging is on.
+Turning `store_query_text` off does not change that; it is for the host to configure both.
+
+**Row policies.** The record stores the corpus name as `corpus`, the corpus's first required
+scope column as `scope_column` and that column's value as `scope_value` (text, at most 255
+characters). They do not depend on the order in which a caller wrote the scope. The three
+together tell one tenant's records from another's, and the table's index starts with them. The
+corpus is part of it: two corpora can both have an `account_id` of 7 that means two different
+customers, so a policy on the scope column and value alone would show one's records to the
+other. A policy names all three, one corpus at a time:
+
+```sql
+ALTER TABLE retrieval_searches ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY article_searches ON retrieval_searches
+    USING (
+        corpus = 'articles'
+        AND scope_column = 'account_id'
+        AND scope_value = current_setting('app.account_id')
+    );
+```
+
+It separates tenants only when that first required column is the tenant column of the corpus.
+The full scope, with optional columns and filters, is in the `scope` JSON.
+
+The package only ever inserts a record, and a trigger refuses any update of a row. The trigger
+and its function are named after the table with the connection's prefix
+(`<prefix>retrieval_searches_refuse_update`), in the schema the connection creates its tables
+in. Removing rows (for retention, or when a tenant leaves) is the host's decision and is not
+blocked.
+
+To store records elsewhere, bind your own `Citable\Retrieval\Record\SearchRecorder`.
+
+## Settings
+
+`config/retrieval.php`: `connection`, `ranking`, `default_limit`, `max_query_length` (1000
+characters; a longer query is refused), `timeout_ms` (the time budget of one search, 5000),
+`store_query_text`, `query_digest` and `query_digest_key`.
+
+## Not built yet
+
+- Vector search, the merged ranking of keyword and vector results, and reranking. `Mode` has one
+  case, `Keyword`.
+- The decision whether to answer for the other modes, and answers with checked citations.
+- A query syntax that passes operators through (phrases, exclusion). `QuerySyntax` has one case,
+  `Words`.
+- A test kit for hosts.
+
+## Tests
+
+The tests need a PostgreSQL server and no other code. From the repository root,
+`bash scripts/check_retrieval.sh` builds an image from this folder only, starts PostgreSQL beside
+it, and runs the manifest validation, the dependency audit, the style check, the static analysis
+and the tests.

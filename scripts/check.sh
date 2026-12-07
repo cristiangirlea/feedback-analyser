@@ -60,4 +60,7 @@ echo "== app"
 # Builds the app's check image and runs its linters and tests against a throwaway PostgreSQL.
 bash scripts/check_app.sh
 
+echo "== retrieval package"
+bash scripts/check_retrieval.sh
+
 echo "check passed"

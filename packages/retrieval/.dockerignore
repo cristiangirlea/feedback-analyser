@@ -1,0 +1,26 @@
+# Nothing reaches the builder unless it is listed here: local settings, keys and editor files stay out.
+*
+!composer.json
+!composer.lock
+!phpstan.neon.dist
+!phpunit.xml.dist
+!pint.json
+!config/
+!database/
+!src/
+!tests/
+
+# Also inside the folders let in above.
+**/.env
+**/.env.*
+**/*.local.*
+**/.DS_Store
+**/Thumbs.db
+**/.idea/
+**/.vscode/
+**/*.log
+**/*.swp
+**/.phpunit.cache/
+**/.phpunit.result.cache
+**/vendor/
+**/node_modules/
