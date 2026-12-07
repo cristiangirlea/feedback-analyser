@@ -53,6 +53,19 @@ x-model-env: &model-env
   ANALYST_URL: http://analyst:8080
   ANALYST_TOKEN: ${ANALYST_TOKEN:-}
 
+# Where uploads wait for their import, in the one volume the app, worker and scheduler share. The
+# file limit is the image's PHP limits and the proxy's body limit less their room; raise all together.
+x-upload-env: &upload-env
+  UPLOAD_ROOT: /srv/uploads
+  IMPORT_MAX_FILE_BYTES: "20971520"
+  # PHP's copies of uploads in progress, on the volume and not in the small memory-backed /tmp;
+  # the scheduler's sweep removes those a dead process left.
+  PHP_UPLOAD_TMP_DIR: /srv/uploads/incoming
+
+# Only the app and worker make dedup keys and file fingerprints; the scheduler only deletes files.
+x-dedup-env: &dedup-env
+  IMPORT_DEDUP_KEY: ${IMPORT_DEDUP_KEY:-}
+
 # What the framework writes at runtime, as the image's www-data user (82).
 x-app-tmpfs: &app-tmpfs
   - /tmp:rw,noexec,nosuid,size=64m,uid=82,gid=82
@@ -109,6 +122,8 @@ services:
     image: ${IMAGE_PREFIX:-feedback-analyser}/web:local
     environment:
       SITE_ORIGIN: ${SITE_ORIGIN:-http://localhost}
+      # The largest file the upload handler hands on: the API's IMPORT_MAX_FILE_BYTES.
+      UPLOAD_MAX_BYTES: "20971520"
       # The proxy's private listener: the API speaks FastCGI and the web server needs HTTP.
       API_INTERNAL_URL: http://proxy:8081
       # One proxy stands in front of this server.
@@ -136,13 +151,15 @@ services:
       - sh
       - -c
       - |
-        if [ "$$BRIDGE_TOKEN" = "$$ANALYST_TOKEN" ]; then echo "BRIDGE_TOKEN and ANALYST_TOKEN must differ" >&2; exit 1; fi
+        sh docker/settings-guard.sh || exit 1
+        mkdir -p -m 0700 "$$PHP_UPLOAD_TMP_DIR"
         exec php-fpm -y /srv/app/docker/php-fpm.socket.conf
     environment:
-      <<: [*app-env, *model-env]
+      <<: [*app-env, *model-env, *upload-env, *dedup-env]
       FPM_LISTEN: /run/fpm/php-fpm.sock
     volumes:
       - fpm_socket:/run/fpm
+      - uploads:/srv/uploads
     read_only: true
     tmpfs: *app-tmpfs
     extra_hosts: ["host.docker.internal:host-gateway"]
@@ -186,10 +203,12 @@ services:
       - sh
       - -c
       - |
-        if [ "$$BRIDGE_TOKEN" = "$$ANALYST_TOKEN" ]; then echo "BRIDGE_TOKEN and ANALYST_TOKEN must differ" >&2; exit 1; fi
+        sh docker/settings-guard.sh || exit 1
         exec php artisan queue:work --tries=3 --timeout=60
     environment:
-      <<: [*app-env, *model-env]
+      <<: [*app-env, *model-env, *upload-env, *dedup-env]
+    volumes:
+      - uploads:/srv/uploads
     read_only: true
     tmpfs: *app-tmpfs
     extra_hosts: ["host.docker.internal:host-gateway"]
@@ -222,7 +241,10 @@ services:
           sleep 60 &
           wait $$!
         done
-    environment: *app-env
+    environment:
+      <<: [*app-env, *upload-env]
+    volumes:
+      - uploads:/srv/uploads
     read_only: true
     tmpfs: *app-tmpfs
     mem_limit: 256m
@@ -429,6 +451,9 @@ volumes:
   bridge_models:
   proxy_data:
   proxy_config:
+  # Uploads waiting for their import, mounted by app, worker and scheduler only. Owned by the API's
+  # user from the image's mount point; a disk volume takes no noexec or nosuid from Compose. Not in the dumps.
+  uploads:
   # The API's FastCGI socket: memory only, owned by the API's user, mounted by the app and the proxy.
   fpm_socket:
     driver: local

@@ -78,13 +78,14 @@ export async function callApi(
  */
 export async function forwardUpload(
   path: string,
-  options: { token: string; address?: string; contentType: string; body: ReadableStream<Uint8Array> },
+  options: { token: string; address?: string; contentType: string; length: number; body: ReadableStream<Uint8Array> },
 ): Promise<ApiResult> {
   let response: Response;
   try {
     response = await fetch(`${apiBase()}/api/v1${path}`, {
       method: 'POST',
-      headers: { ...headersFor(options), 'Content-Type': options.contentType },
+      // The length the browser declared and the handler checked: the API's FastCGI needs one, so the proxy need not hold the body to count it.
+      headers: { ...headersFor(options), 'Content-Type': options.contentType, 'Content-Length': String(options.length) },
       body: options.body,
       // A streamed request body needs this in Node's fetch.
       duplex: 'half',

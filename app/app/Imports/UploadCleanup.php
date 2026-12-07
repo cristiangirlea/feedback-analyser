@@ -52,6 +52,38 @@ final class UploadCleanup
             }
         }
 
+        return $deleted + $this->sweepIncoming();
+    }
+
+    /**
+     * PHP's own copies of uploads in progress. A request that ends removes its copy, whatever
+     * became of it; a process that dies leaves it, with what a customer wrote in it.
+     */
+    private function sweepIncoming(): int
+    {
+        $folder = Config::string('imports.incoming_dir');
+
+        if ($folder === '' || ! is_dir($folder)) {
+            return 0;
+        }
+
+        $deleted = 0;
+
+        foreach (scandir($folder) ?: [] as $name) {
+            // PHP's names for these files; anything else in the folder is not ours to remove.
+            if (preg_match('/^php[A-Za-z0-9]{6,32}$/', $name) !== 1) {
+                continue;
+            }
+
+            $path = $folder.DIRECTORY_SEPARATOR.$name;
+            // A request may finish and remove its copy between the listing and here.
+            $written = @filemtime($path);
+
+            if (is_file($path) && ! is_link($path) && $written !== false && now()->getTimestamp() - $written >= self::ORPHAN_GRACE && @unlink($path)) {
+                $deleted++;
+            }
+        }
+
         return $deleted;
     }
 

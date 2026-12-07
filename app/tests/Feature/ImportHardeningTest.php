@@ -408,6 +408,38 @@ it('fails an import that was never started, or that stopped moving, after the co
         ->and($import->stored_name)->toBeNull();
 })->with(['uploaded', 'queued', 'running']);
 
+it('removes the temporary upload files a dead PHP process left after an hour, and nothing else there', function () {
+    $folder = sys_get_temp_dir().DIRECTORY_SEPARATOR.'incoming-'.bin2hex(random_bytes(6));
+    mkdir($folder, 0700);
+    config(['imports.incoming_dir' => $folder]);
+    $file = fn (string $name, int $age): string => tap($folder.DIRECTORY_SEPARATOR.$name, function (string $path) use ($age): void {
+        file_put_contents($path, A_COMMENT);
+        touch($path, now()->getTimestamp() - $age);
+    });
+
+    try {
+        $orphan = $file('phpAb12Cd', 2 * 3600);
+        $inProgress = $file('phpEf34Gh', 60);
+        $notPhps = $file('keep.txt', 2 * 3600);
+
+        expect(Artisan::call('imports:clean-uploads'))->toBe(0)
+            ->and(Artisan::output())->toContain('uploads deleted: 1')
+            ->and(file_exists($orphan))->toBeFalse()
+            ->and(file_exists($inProgress))->toBeTrue()
+            ->and(file_exists($notPhps))->toBeTrue();
+    } finally {
+        array_map('unlink', glob($folder.DIRECTORY_SEPARATOR.'*') ?: []);
+        rmdir($folder);
+    }
+});
+
+it('sweeps no temporary folder when none is set, or when it is missing', function (string $folder) {
+    config(['imports.incoming_dir' => $folder]);
+
+    expect(Artisan::call('imports:clean-uploads'))->toBe(0)
+        ->and(Artisan::output())->toContain('uploads deleted: 0');
+})->with(['', '/nonexistent/incoming']);
+
 it('keeps the upload of a parsed import, whose rows wait for the masking stage, however long', function () {
     $id = importFile($this->editor, $this->source, "comment\nfine\n");
 

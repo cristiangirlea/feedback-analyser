@@ -49,7 +49,8 @@ services:
 
   app:
     <<: *dev-app
-    command: ["php", "artisan", "serve", "--host=0.0.0.0", "--port=8000"]
+    # The same refusals as in production, before the framework's server.
+    command: ["sh", "-c", "sh docker/settings-guard.sh && exec php artisan serve --host=0.0.0.0 --port=8000"]
     environment:
       <<: *dev-env
       PHP_CLI_SERVER_WORKERS: "4"
@@ -66,7 +67,7 @@ services:
 
   worker:
     <<: *dev-app
-    command: ["php", "artisan", "queue:work", "--tries=3", "--timeout=60"]
+    command: ["sh", "-c", "sh docker/settings-guard.sh && exec php artisan queue:work --tries=3 --timeout=60"]
     environment:
       <<: *dev-env
 

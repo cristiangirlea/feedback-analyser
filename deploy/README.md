@@ -20,7 +20,8 @@ docker compose up -d
 string for each password and token, `base64:` and 32 random bytes for `APP_KEY`). It replaces
 only a value that is still `change-me`, so it is safe to run again. The stack does not start
 while a database password is still `change-me`, and the app and worker do not start with the same
-value for `BRIDGE_TOKEN` and `ANALYST_TOKEN`.
+value for `BRIDGE_TOKEN` and `ANALYST_TOKEN`, or with an `IMPORT_DEDUP_KEY` that is empty, still
+`change-me` or shorter than 32 characters.
 
 With the example settings the site is at `http://localhost`, on this machine only. For a real
 host, set these in `.env` and start again:
@@ -63,11 +64,20 @@ docker compose logs -f app worker   # follow some services; no argument follows 
 docker compose ps                   # state and health of each service
 ```
 
-`docker compose down --volumes` also deletes the database, the dumps and the model files. Do not
+`docker compose down --volumes` also deletes the database, the dumps, the model files and the
+uploads waiting for their import. Do not
 run it on a stack that matters.
 
-To update, pull the new revision and run `docker compose up -d --build`. The images are rebuilt,
-`migrate` runs again, and the app, worker and scheduler are recreated on the new image, so no
+To update, pull the new revision, add the settings it brings, and start again:
+
+```sh
+sh deploy/generate-secrets.sh       # adds a secret the new .env.example has and .env lacks
+docker compose up -d --build
+```
+
+The script keeps every value already in `.env` and adds each missing secret with its comment and a
+new random value; compare `.env` with `.env.example` for any other new setting. The images are
+rebuilt, `migrate` runs again, and the app, worker and scheduler are recreated on the new image, so no
 worker keeps old code. A worker finishes the job it is running first: it is given 90 seconds,
 longer than a job may run. Take a dump before an update that adds migrations:
 `docker compose exec backup backup.sh`.
@@ -93,6 +103,17 @@ docker compose exec backup backup.sh                 # a dump now
 docker compose exec backup restore.sh                # list the dumps, newest first
 docker compose cp backup:/backups/<dump> .           # copy one off this machine
 ```
+
+**Uploads are not in the dumps.** A file waits in the `uploads` volume while its import is
+unfinished, and holds unmasked comment text. The clean-up (`imports:clean-uploads`, every ten
+minutes in `scheduler`) deletes the file of an import that failed or was never started after
+`IMPORT_FAILED_UPLOAD_HOURS` (24), of one whose rows have all been masked, and a file no import names
+after an hour. It also removes what a PHP process that died in the middle of an upload left in
+`/srv/uploads/incoming`, once it is an hour old. Nothing in this stack masks rows yet, so the file of an import with new rows stays
+until that stage exists. A dump brings back the imports and their rows, not the files: keep the
+volume when you restore on the same machine. Restored without its file, an import that was never
+started cannot be started (409), a queued or running one fails when its job finds no file, and a
+parsed one cannot finish its masking, which reads the rows from the file; upload the file again.
 
 The dumps are on the same machine as the database. Copy them elsewhere on a schedule of your own;
 nothing here does it for you, and a dump holds comment text and personal data, so protect the
@@ -155,6 +176,27 @@ front end, so one origin serves both.
   `app` and `worker`, so they cannot reach each other.
 - `web` has a route to the proxy only.
 
+**Request bodies.** The proxy takes at most 21 MiB on the two upload routes (`POST` to
+`/api/v1/workspaces/<id>/sources/<id>/imports` and to the web handler `/actions/upload/<id>`), on the
+public site and on the private listener, and at most 1 MiB on every other request; a larger body is
+answered 413. 21 MiB is a 20 MiB file (`IMPORT_MAX_FILE_BYTES`, the web's `UPLOAD_MAX_BYTES`) with
+room for its form. The API image's PHP allows 21M per file and 22M per request, above the proxy, so
+the proxy is the bound. The four are set in `compose.yaml`, `deploy/proxy/Caddyfile` and
+`app/docker/php.ini`; raise them together, never one alone. PHP writes an upload in progress to
+`/srv/uploads/incoming` on the volume (`PHP_UPLOAD_TMP_DIR`), not to its small memory-backed `/tmp`,
+so uploads at once do not fill it.
+
+The proxy passes a body on as it arrives, on both listeners. The API's FastCGI transport holds only
+the first few KiB of a body (Caddy's default) and needs its length: a body for the API that declares
+none is answered 411 once it is longer than that. Any ordinary client declares it, and the web
+handler, which takes only an upload with a declared length within the limit, forwards it with that
+same `Content-Length`. The private listener answers peers in the `front` network alone, which is
+the web server; it forwards an upload once it has found a session. The check sends four 20 MiB
+uploads at once through the web handler, each sent slowly enough that all four are open together,
+and reads the proxy's memory while it holds four connections: it rises by less than 40 MiB over
+the reading before, where holding the four bodies whole would add 80 MiB. Where the memory cannot
+be read (no cgroup v2), that measurement is skipped and said so.
+
 **What Compose cannot close.** On a native Linux host the host's own processes can reach the
 addresses of an internal bridge network, and so reach `web` and the bridge and analyst ports
 from the host. An internal network keeps containers apart, not the host from them. Anyone with a
@@ -203,6 +245,12 @@ from the environment that is not there; the check fails if it does.
 - `BRIDGE_TOKEN` and `ANALYST_TOKEN` reach the service they belong to and `app` and `worker`,
   which call them, and no other service. The check fails if the rendered configuration says
   otherwise.
+- `IMPORT_DEDUP_KEY` is the key of the dedup keys and file fingerprints of imports. It reaches
+  `app`, which fingerprints an upload, and `worker`, which makes the dedup keys and checks the
+  fingerprint before it reads a file; the scheduler's clean-up only deletes files and does not
+  hold it. Uploads answer 503 without it. Changing it later makes every row and file look new, and
+  fails every import still waiting for its file: the file no longer matches its fingerprint.
+  The check fails if another service holds it.
 - `LLM_BASE_URL` is empty and nothing calls a model server yet. `app`, `worker` and `analyst`
   map `host.docker.internal` to the host (`extra_hosts: ["host.docker.internal:host-gateway"]`).
   Reaching a model server on the host needs a network with a route out, which the stack does not
@@ -217,6 +265,13 @@ analyst, backup and proxy images run as a user that is not root; the database ru
 `postgres` user. The bridge image is pinned by digest and limited to 2048 MiB, the size its
 measurements call for with the sentiment model loaded (one worker child). One-off steps
 (`db-init`, `migrate`, `models`) have no health check because they end, and are not restarted.
+
+Uploads live in the named volume `uploads`, mounted at `/srv/uploads` (`UPLOAD_ROOT`) by `app`,
+`worker` and `scheduler` only, and not in their memory-backed storage, which each container has to
+itself and loses on a restart. A new volume takes the owner and mode of the image's mount point:
+the API's user (82), `0700`. Compose cannot mount an ordinary disk volume `noexec` or `nosuid`;
+the services that mount it run with all capabilities dropped and `no-new-privileges`, and nothing
+runs a file from it.
 
 Memory limits: proxy 256 MiB, web 512, app 512, worker 512, scheduler 256, migrate 256, db 1024,
 bridge 2048, models 1024, analyst 512, backup 256, db-init 128.
@@ -236,6 +291,7 @@ The source is mounted, the API runs under `php artisan serve` and the front end 
 `next dev`, behind the same proxy on plain `http://localhost` at the port in `.env.dev`.
 `vendor/` and `node_modules/` are named volumes, never on the bind mount. After a change to a
 lock file, install inside the container (`run --rm app composer install` with the same options).
+The app and worker refuse to start on the same settings as in production (`app/docker/settings-guard.sh`).
 The API serves HTTP to the proxy on a network of its own in this stack, and trusts that
 network's range (`DEV_API_SUBNET`). Under `next dev` the front end does not read the browser's
 address, so sign-in through the front end counts as one address there.
@@ -253,7 +309,18 @@ second signal arrives during clean-up. The whole script has a deadline
 - starts the unmodified settings template against the placeholder guard and expects a refusal;
 - starts the stack, proves the API's port is on no network, registers two accounts and signs in
   through the proxy;
-- proves the forwarding and address rules above and that the model tokens must differ;
+- proves the forwarding and address rules above, that the model tokens must differ, and that
+  the app and worker refuse a placeholder or short dedup key;
+- through the published port, creates a source, uploads a CSV file, starts it and waits until the
+  worker has written its rows with the expected counts; shows the waiting upload is readable by
+  app, worker and scheduler, owned by the API's user, in a volume no other service mounts; shows
+  the clean-up is scheduled every ten minutes, keeps a file that is not due and deletes a file no
+  import names, and a temporary upload file of PHP's, once each is past its hour; restarts app and worker, and shows the first report
+  unchanged and the waiting file read by the job;
+- uploads 20 MiB through the API and four files of 20 MiB at once through the web handler, with the
+  proxy's peak memory read before and after; shows PHP's upload folder empty afterwards, and a
+  21 MiB upload (with a token and without), one without a length on the private listener and a
+  2 MiB request elsewhere stopped by the proxy;
 - shows the database log holds no row of a failed insert;
 - takes a backup, tries restores that must refuse (a connected client, no acknowledgement, a
   truncated dump), destroys the database and dump volumes, restores on the new volume and signs
@@ -269,8 +336,8 @@ bridge yet.
 - One machine, one database, one bridge worker child. There is no failover, and no second
   instance of any service.
 - The dumps live beside the database; copying them off the machine is yours to arrange.
-- The scheduler runs `schedule:run` once a minute and has no tasks to run until the app defines
-  some. Its health check proves the loop turns.
+- The scheduler runs `schedule:run` once a minute; its one task is the upload clean-up
+  (`imports:clean-uploads`, every ten minutes). Its health check proves the loop turns.
 - The analyst has no database access in this stack yet; it is reachable from the app and worker
   and holds no data.
 - The proxy answers only the hosts in `SITE_ADDRESS`. A request for another host name is not

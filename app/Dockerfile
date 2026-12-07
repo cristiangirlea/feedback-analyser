@@ -48,6 +48,9 @@ WORKDIR /srv/app
 COPY --from=build /srv/app /srv/app
 # Only what the framework writes at runtime belongs to the worker user.
 RUN chown -R www-data:www-data storage bootstrap/cache
+# The uploads volume's mount point and PHP's folder for uploads in progress: a new named volume
+# takes this owner and mode on its first mount.
+RUN mkdir -p /srv/uploads/incoming && chown -R www-data:www-data /srv/uploads && chmod -R 0700 /srv/uploads
 
 USER www-data
 EXPOSE 9000

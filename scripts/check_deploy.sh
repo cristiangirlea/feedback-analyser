@@ -3,7 +3,9 @@
 # the Compose files keep the stack's rules; the placeholder and token guards refuse; the stack
 # starts and is healthy; the API's FastCGI listener is on no network; a first account registers and
 # signs in through the proxy; forwarded headers a client writes are overwritten; the API counts
-# requests by the browser's address; the database logs no row; and a backup restores into a new
+# requests by the browser's address; an upload is read by the worker from the volume app, worker
+# and scheduler share, also after a restart; the proxy takes a 20 MiB upload and stops a larger
+# body; the database logs no row; and a backup restores into a new
 # database volume (a truncated dump is refused and changes nothing), where the catalogue is the
 # source's and the account signs in again. The bridge and its model fetch are not started: they
 # download the model files, which is too much for every run.
@@ -48,7 +50,7 @@ fi
 export MSYS_NO_PATHCONV=1
 
 WAIT_SECONDS="${CHECK_DEPLOY_WAIT_SECONDS:-240}"
-DEADLINE_SECONDS="${CHECK_DEPLOY_DEADLINE_SECONDS:-480}"
+DEADLINE_SECONDS="${CHECK_DEPLOY_DEADLINE_SECONDS:-540}"
 started="$SECONDS"
 end=$((started + DEADLINE_SECONDS))
 
@@ -370,6 +372,260 @@ if cap=60 compose run --rm --no-deps -T -e BRIDGE_TOKEN=x -e ANALYST_TOKEN=x app
 fi
 grep -q 'must differ' "$scratch/compose.log" || fail "the app stopped for another reason than equal tokens"
 
+# Statements come on standard input: psql reads variables and scripts there.
+dbsql() {
+  compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "${DBNAME:-$POSTGRES_DB}" -tA -F"|" -q "$@"' sh "$@"
+}
+dbsql_as_app() {
+  compose exec -T db sh -c 'exec psql -U "$1" -d "$POSTGRES_DB" -tA -q' sh "$@"
+}
+
+echo "-- deploy: the app and worker refuse a placeholder dedup key"
+for pair in "app=change-me" "worker=" "worker=too-short-for-a-key"; do
+  if cap=60 compose run --rm --no-deps -T -e "IMPORT_DEDUP_KEY=${pair#*=}" "${pair%%=*}" >"$scratch/compose.log" 2>&1; then
+    fail "${pair%%=*} started with the dedup key '${pair#*=}'"
+  fi
+  grep -q 'IMPORT_DEDUP_KEY' "$scratch/compose.log" || fail "${pair%%=*} stopped for another reason than its dedup key"
+done
+
+echo "-- deploy: an upload is read by the worker from the shared volume, also after a restart"
+# The token goes to curl in files, never on a command line: once for the API, once as the web's cookie.
+(umask 077; printf 'Authorization: Bearer %s\n' "$token" > "$scratch/auth.hdr"; printf 'Cookie: fa_session=%s\n' "$token" > "$scratch/cookie.hdr")
+# Writes the body to $scratch/answer.json and prints the status.
+api() {
+  http --output "$(native "$scratch/answer.json")" --write-out '%{http_code}' --header "@$(native "$scratch/auth.hdr")" \
+    --header 'Accept: application/json' "$@" || true
+}
+field() {
+  "$PY" -c 'import json,sys
+value = json.load(open(sys.argv[1], encoding="utf-8"))
+for key in sys.argv[2].split("."):
+    value = value[key]
+print(value)' "$(native "$scratch/answer.json")" "$1"
+}
+[ "$(api "$base/api/v1/me")" = "200" ] || fail "the API did not answer who is signed in"
+workspace="$(field data.current_workspace_id)" || fail "the API's answer named no workspace"
+v1="$base/api/v1/workspaces/$workspace"
+[ "$(api --request POST "$v1/sources" --header 'Content-Type: application/json' --data '{"name":"Deploy check"}')" = "201" ] \
+  || fail "the source was not created: $(cat "$scratch/answer.json")"
+source_id="$(field data.id)" || fail "the new source has no id"
+upload_file() {
+  api --request POST "$v1/sources/$source_id/imports" --form "file=@$(native "$1");type=text/csv"
+}
+start_import() {
+  api --request POST "$v1/imports/$1/start" --header 'Content-Type: application/json' --data '{"column_mapping":{"text":"comment"}}'
+}
+# Waits until the worker has read every row of the import, then checks its counts: read, new, duplicate, rejected.
+read_by_worker() {
+  local id="$1" expected="$2" status="" waited=0
+  while [ "$waited" -lt 90 ]; do
+    [ "$(api "$v1/imports/$id")" = "200" ] || fail "import $id could not be read"
+    status="$(field data.status)"
+    case "$status" in
+      parsed | finished) break ;;
+      failed) fail "import $id failed: $(field data.failure)" ;;
+    esac
+    sleep 2
+    waited=$((waited + 2))
+  done
+  case "$status" in
+    parsed | finished) ;;
+    *) fail "import $id is still $status after ${waited}s" ;;
+  esac
+  counts="$(field data.rows.read) $(field data.rows.new) $(field data.rows.duplicate) $(field data.rows.rejected)"
+  [ "$counts" = "$expected" ] || fail "import $id counted '$counts', not '$expected'"
+  rows="$(printf 'select count(*) from import_rows where import_id = %s;\n' "$id" | dbsql | tr -d '[:space:]')"
+  [ "$rows" = "${expected%% *}" ] || fail "import $id has $rows rows in the database, not ${expected%% *}"
+}
+stored_path() {
+  printf "/srv/uploads/%s/%s" "$workspace" "$(printf 'select stored_name from imports where id = %s;\n' "$1" | dbsql | tr -d '[:space:]')"
+}
+printf 'comment\nThe parcel came late\nFriendly staff\nThe parcel came late\n' > "$scratch/first.csv"
+printf 'comment\nThe app logs me out\nQuick refund\n' > "$scratch/second.csv"
+[ "$(upload_file "$scratch/first.csv")" = "201" ] || fail "the first upload was refused: $(cat "$scratch/answer.json")"
+first="$(field data.id)" || fail "the first upload has no id"
+[ "$(start_import "$first")" = "202" ] || fail "the first import did not start: $(cat "$scratch/answer.json")"
+# Two identical comments without an external id are two rows, not a duplicate.
+read_by_worker "$first" "3 3 0 0"
+first_report="$(field data.status) $(field data.rows.read) $(field data.rows.new)"
+# The second waits, unstarted, across the restart.
+[ "$(upload_file "$scratch/second.csv")" = "201" ] || fail "the second upload was refused: $(cat "$scratch/answer.json")"
+second="$(field data.id)" || fail "the second upload has no id"
+second_path="$(stored_path "$second")"
+for service in app worker scheduler; do
+  exec_in "$service" test -r "$second_path" || fail "$service cannot read the upload at $second_path"
+done
+# The volume, PHP's folder on it and the stored file, each the API user's alone; stat fails on a missing one.
+owner="$(exec_in worker stat -c '%u:%g %a' /srv/uploads /srv/uploads/incoming "$second_path" | tr -d '\r' | tr '\n' ' ' || true)"
+[ "$owner" = "82:82 700 82:82 700 82:82 600 " ] || fail "the uploads volume, its incoming folder or the upload is not the API user's alone: '$owner'"
+# Every container of the project, the ended migrate step too: only these three mount the volume.
+mounting="$(bounded 30 docker ps -a --no-trunc --filter "label=$project_label" --format '{{.Label "com.docker.compose.service"}} {{.Mounts}}' \
+  | grep -F "${project}_uploads" | cut -d' ' -f1 | sort -u | tr '\n' ' ' || true)"
+[ "$mounting" = "app scheduler worker " ] || fail "the uploads volume is mounted by: ${mounting:-nothing}, expected app, scheduler and worker"
+# The scheduler runs the clean-up every ten minutes; run once now, it keeps an upload that is not
+# due and deletes a file no import names that is past its hour.
+orphan="/srv/uploads/$workspace/$(printf 'f%.0s' $(seq 1 40))"
+exec_in worker sh -c 'printf x > "$1" && touch -d "@$(( $(date +%s) - 7200 ))" "$1"' sh "$orphan" || fail "the worker could not write to the uploads volume"
+# What a PHP process that died mid-upload leaves in its folder: removed after its hour, a fresh one kept.
+exec_in worker sh -c 'cd /srv/uploads/incoming && printf x > phpDead01 && touch -d "@$(( $(date +%s) - 7200 ))" phpDead01 && printf x > phpLive01' \
+  || fail "the worker could not write to PHP's upload folder"
+schedule="$(exec_in scheduler php artisan schedule:list --no-interaction)" || fail "the scheduler could not list its schedule"
+printf '%s\n' "$schedule" | grep -q '\*/10 \* \* \* \*.*imports:clean-uploads' || fail "the clean-up is not scheduled every ten minutes: $schedule"
+exec_in scheduler php artisan imports:clean-uploads --no-interaction >/dev/null || fail "the clean-up failed in the scheduler"
+exec_in worker test -r "$second_path" || fail "the clean-up removed an upload that was not due"
+if exec_in worker test -e "$orphan"; then
+  fail "the clean-up in the scheduler left a file no import names, two hours old"
+fi
+if exec_in worker test -e /srv/uploads/incoming/phpDead01; then
+  fail "the clean-up in the scheduler left a temporary upload file two hours old"
+fi
+exec_in worker test -e /srv/uploads/incoming/phpLive01 || fail "the clean-up removed a temporary upload file that may still be in use"
+exec_in worker rm -f /srv/uploads/incoming/phpLive01
+cap=120 compose restart app worker >"$scratch/compose.log" 2>&1 || fail "app and worker did not restart"
+for service in app worker; do
+  state=""
+  for _ in $(seq 1 45); do
+    state="$(bounded 30 docker inspect --format '{{.State.Health.Status}}' "$(compose ps -q "$service")" || true)"
+    [ "$state" = "healthy" ] && break
+    sleep 2
+  done
+  [ "$state" = "healthy" ] || fail "$service is $state after its restart"
+done
+exec_in worker test -r "$second_path" || fail "the upload did not survive the restart of app and worker"
+[ "$(api "$v1/imports/$first")" = "200" ] || fail "the first import could not be read after the restart"
+[ "$(field data.status) $(field data.rows.read) $(field data.rows.new)" = "$first_report" ] || fail "the first import's report changed across the restart"
+[ "$(start_import "$second")" = "202" ] || fail "the second import did not start after the restart: $(cat "$scratch/answer.json")"
+read_by_worker "$second" "2 2 0 0"
+echo "deploy: uploads are shared by app, worker and scheduler, owned by the API's user, and outlive a restart"
+
+echo "-- deploy: the proxy lets an upload of the advertised size through, and no more"
+# 20 MiB is IMPORT_MAX_FILE_BYTES; the API and the web handler both take it, the proxy stops a 21 MiB body.
+# Five different files of exactly 20 MiB, and one a MiB over.
+"$PY" -c 'import sys
+size = int(sys.argv[2])
+line = b"a comment that is long enough to fill the file\n"
+for n, path in enumerate(sys.argv[3:]):
+    with open(path, "wb") as out:
+        out.write(b"comment\n")
+        while size - out.tell() > len(line):
+            out.write(line)
+        out.write(str(n).encode() * (size - out.tell() - 1) + b"\n")
+with open(sys.argv[3], "rb") as first, open(sys.argv[1], "wb") as over:
+    over.write(first.read() + b"y" * (1024 * 1024 + 1))' "$(native "$scratch/over-limit.csv")" 20971520 \
+  "$(native "$scratch/at-limit-1.csv")" "$(native "$scratch/at-limit-2.csv")" "$(native "$scratch/at-limit-3.csv")" \
+  "$(native "$scratch/at-limit-4.csv")" "$(native "$scratch/at-limit-5.csv")"
+answer="$(upload_file "$scratch/at-limit-1.csv")"
+[ "$answer" = "201" ] || fail "an upload of 20 MiB to the API answered $answer, not 201"
+answer="$(upload_file "$scratch/over-limit.csv")"
+# The API alone would answer 422 for this size (PHP takes up to 22M): 413 is the proxy's.
+[ "$answer" = "413" ] || fail "an upload of 21 MiB to the API answered $answer, not the proxy's 413"
+# One file through the web handler; more curl options may follow the file.
+web_upload() {
+  local file="$1"
+  shift
+  http --output /dev/null --write-out '%{http_code} %{redirect_url}' --header "@$(native "$scratch/cookie.hdr")" \
+    --header "Origin: $origin" --request POST "$base/actions/upload/$source_id" --form "file=@$(native "$file");type=text/csv" "$@" || true
+}
+# Four at once through the web handler, the browser's path. The proxy passes each body on as it
+# arrives, so while all four are in flight its memory stays near what it uses at rest. Each client
+# sends at 2 MiB/s, so the four are open together for seconds; the window counts only while all
+# four run and the proxy holds four connections on its public port, and compares memory.current
+# there with the reading before.
+proxy_memory() {
+  exec_in proxy cat /sys/fs/cgroup/memory.current 2>/dev/null | tr -d '\r[:space:]' || true
+}
+# Established connections on the proxy's port 80 (0050 in /proc/net/tcp, state 01).
+proxy_connections() {
+  exec_in proxy cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk '$2 ~ /:0050$/ && $4 == "01"' | wc -l | tr -d '[:space:]' || true
+}
+baseline="$(proxy_memory)"
+measure=1
+case "$baseline" in
+  '' | *[!0-9]*)
+    measure=0
+    echo "skipped: the proxy's memory cannot be read here (cgroup v2 memory.current), so the uploads run unmeasured"
+    ;;
+esac
+uploads=""
+for n in 2 3 4 5; do
+  web_upload "$scratch/at-limit-$n.csv" --limit-rate 2M >"$scratch/status-$n" 2>/dev/null &
+  uploads="$uploads $!"
+done
+highest=0
+overlapping=0
+while :; do
+  running=0
+  for pid in $uploads; do
+    if kill -0 "$pid" 2>/dev/null; then
+      running=$((running + 1))
+    fi
+  done
+  [ "$running" -eq 0 ] && break
+  if [ "$measure" = "1" ] && [ "$running" -eq 4 ]; then
+    open="$(proxy_connections)"
+    now="$(proxy_memory)"
+    case "$now" in
+      '' | *[!0-9]*) ;;
+      *)
+        if [ "${open:-0}" -ge 4 ]; then
+          overlapping=$((overlapping + 1))
+          [ "$now" -gt "$highest" ] && highest="$now"
+        fi
+        ;;
+    esac
+  fi
+  sleep 0.5
+done
+# Only these: the deadline's watchdog is a background job too.
+wait $uploads || true
+for n in 2 3 4 5; do
+  case "$(cat "$scratch/status-$n")" in
+    "303 "*/imports/[0-9]*/mapping) ;;
+    *) fail "upload $n of four at once through the web handler, 20 MiB each, answered '$(cat "$scratch/status-$n")', not a mapping page" ;;
+  esac
+done
+if [ "$measure" = "1" ]; then
+  [ "$overlapping" -ge 3 ] || fail "the four uploads were seen in flight together only $overlapping time(s), too few to measure"
+  rise=$(((highest - baseline) / 1048576))
+  echo "deploy: the proxy used $((baseline / 1048576)) MiB before four 20 MiB uploads and at most $((highest / 1048576)) MiB while all four were open (a rise of ${rise} MiB, over $overlapping readings)"
+  # Holding the four bodies whole would add 80 MiB.
+  [ "$((highest - baseline))" -lt $((40 * 1048576)) ] || fail "the proxy's memory rose by ${rise} MiB while four uploads were open: it holds their bodies"
+fi
+left="$(exec_in app sh -c 'test -d /srv/uploads/incoming && find /srv/uploads/incoming -mindepth 1 | wc -l' | tr -d '[:space:]' || true)"
+[ "$left" = "0" ] || fail "PHP's upload folder is missing or holds ${left:-an unknown number of} file(s) after the uploads"
+answer="$(web_upload "$scratch/over-limit.csv")"
+case "$answer" in
+  "413 "* | "303 "*"too-large"*) ;;
+  *) fail "an upload of 21 MiB through the web handler answered '$answer', not a refusal" ;;
+esac
+# Any other request is held to 1 MiB.
+"$PY" -c 'import sys; open(sys.argv[1], "wb").write(b"{\"email\":\"" + b"a" * (2 * 1024 * 1024) + b"\"}")' "$(native "$scratch/large.json")"
+answer="$(status_of --request POST "$base/api/v1/login" --header 'Content-Type: application/json' --header 'Accept: application/json' \
+  --data-binary "@$(native "$scratch/large.json")" || true)"
+[ "$answer" = "413" ] || fail "a 2 MiB request to another route answered $answer, not 413"
+# Without a token too: the bound comes before anyone is known.
+answer="$(status_of --request POST "$v1/sources/$source_id/imports" --form "file=@$(native "$scratch/over-limit.csv");type=text/csv" || true)"
+[ "$answer" = "413" ] || fail "an anonymous upload of 21 MiB answered $answer, not 413"
+# The private listener holds the web server to the same bounds, with a declared length and with none.
+probe_body='const [url, size, streamed] = process.argv.slice(-3);
+const bytes = new Uint8Array(Number(size));
+const body = streamed === "1" ? new ReadableStream({ start(c) { for (let i = 0; i < bytes.length; i += 65536) c.enqueue(bytes.subarray(i, i + 65536)); c.close(); } }) : bytes;
+fetch(url, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body, duplex: "half" })
+  .then((r) => console.log(r.status), (e) => console.log("error " + String(e.cause || e)));'
+for probe in "imports 22020097 0" "imports 22020097 1" "login 2097153 0"; do
+  set -- $probe
+  url="http://proxy:8081/api/v1/workspaces/$workspace/sources/$source_id/imports"
+  [ "$1" = "login" ] && url="http://proxy:8081/api/v1/login"
+  answer="$(exec_in web node -e "$probe_body" "$url" "$2" "$3" | tr -d '\r' || true)"
+  # A streamed body declares no length, so the FastCGI transport answers 411 past its first KiB; neither reaches PHP.
+  case "$3:$answer" in
+    *:413 | 1:411) ;;
+    *) fail "the private listener answered '$answer' to $2 bytes for $1 (streamed: $3), not a refusal" ;;
+  esac
+done
+rm -f "$scratch/auth.hdr" "$scratch/cookie.hdr" "$scratch"/*.csv "$scratch"/status-* "$scratch/large.json" "$scratch/answer.json"
+echo "deploy: 20 MiB uploads pass to the API and the web handler; 21 MiB and large other bodies stop at the proxy"
+
 echo "-- deploy: forwarded headers a client writes are overwritten"
 # The real Caddyfile in front of an upstream that echoes what it received, on a network of its own.
 proxy_image="$IMAGE_PREFIX/proxy:local"
@@ -471,14 +727,6 @@ for n in 1 2 3 4 5 6; do
 done
 echo "deploy: limits follow the browser's address; a forwarded address a client writes is ignored"
 bounded 60 docker rm -f -v "$client_a" "$client_b" >/dev/null
-
-# Statements come on standard input: psql reads variables and scripts there.
-dbsql() {
-  compose exec -T db sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "${DBNAME:-$POSTGRES_DB}" -tA -F"|" -q "$@"' sh "$@"
-}
-dbsql_as_app() {
-  compose exec -T db sh -c 'exec psql -U "$1" -d "$POSTGRES_DB" -tA -q' sh "$@"
-}
 
 echo "-- deploy: the database logs no row of a failed statement"
 sentinel="sentinel-9f3a61c2"

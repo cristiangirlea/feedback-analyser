@@ -3,6 +3,27 @@
 	admin off
 }
 
+# Request bodies. An upload route takes a file of IMPORT_MAX_FILE_BYTES (20 MiB) with its form
+# around it; PHP allows 22M, so the proxy is the tighter bound. Every other request is small.
+# Bodies are passed on as they arrive; one for the API must declare its length, since the FastCGI
+# transport holds only its first few KiB and answers 411 to a longer body without one.
+(body_limits) {
+	@upload {
+		method POST
+		path_regexp ^/(api/v1/workspaces/[0-9]+/sources/[0-9]+/imports|actions/upload/[0-9]+)$
+	}
+	@other not {
+		method POST
+		path_regexp ^/(api/v1/workspaces/[0-9]+/sources/[0-9]+/imports|actions/upload/[0-9]+)$
+	}
+	request_body @upload {
+		max_size 21MiB
+	}
+	request_body @other {
+		max_size 1MiB
+	}
+}
+
 # Every forwarding field is written here, never passed on from the client.
 (forwarding) {
 	header_up X-Forwarded-For {remote_host}
@@ -15,6 +36,7 @@
 
 {$SITE_ADDRESS:http://localhost} {
 	encode zstd gzip
+	import body_limits
 	header {
 		-Server
 		X-Content-Type-Options nosniff
@@ -48,6 +70,7 @@
 # its own address as the peer, which is the one address the API trusts.
 :8081 {
 	@local remote_ip 127.0.0.1 ::1
+	import body_limits
 	handle /proxy-health {
 		handle @local {
 			respond "ok" 200

@@ -38,6 +38,9 @@ return [
     // Rows the preview describes.
     'preview_rows' => (int) env('IMPORT_PREVIEW_ROWS', 20),
 
+    // PHP's folder for uploads in progress (its upload_tmp_dir), swept of what a dead process left; empty, not swept.
+    'incoming_dir' => (string) env('PHP_UPLOAD_TMP_DIR', ''),
+
     // How long the upload of a failed import, or one that was never started, is kept.
     'failed_upload_hours' => (int) env('IMPORT_FAILED_UPLOAD_HOURS', 24),
 

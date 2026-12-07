@@ -32,6 +32,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ sou
     token: caller.token,
     address: caller.address,
     contentType: request.headers.get('content-type') ?? '',
+    length: checked.length,
     body: bounded(request.body, Math.min(checked.length, limit + MULTIPART_OVERHEAD_BYTES)),
   });
 
