@@ -1,7 +1,8 @@
 """The plain engine: k-means from scikit-learn, made repeatable."""
 
+from typing import Any
+
 import numpy as np
-from sklearn.cluster import KMeans
 
 from ._checks import MAX_SEED, whole
 from ._numeric import Indices, Matrix, single_thread, unit_rows
@@ -33,17 +34,22 @@ class KMeansEngine:
         wanted = whole(request.groups, "the number of groups", minimum=1)
         if not request.ids:
             return EngineResult(())
-        with single_thread():
-            return self._group(request, wanted)
+        # Loaded here: a run with another engine then never pays for the library.
+        from sklearn.cluster import KMeans
 
-    def _group(self, request: EngineRequest, wanted: int) -> EngineResult:
+        # Taken after the import, and again inside a caller's limit: a limit set earlier
+        # does not reach the thread pools the library has only just loaded.
+        with single_thread():
+            return self._group(request, wanted, KMeans)
+
+    def _group(self, request: EngineRequest, wanted: int, k_means: Any) -> EngineResult:
         blocks = _blocks(request)
         row = {item: n for n, item in enumerate(request.ids)}
         sums = [request.vectors[[row[item] for item in block]].sum(axis=0) for block in blocks]
         points = unit_rows(np.asarray(sums, dtype=np.float64))
         weights = np.asarray([len(block) for block in blocks], dtype=np.float64)
         count = min(wanted, len(blocks))
-        model = KMeans(
+        model = k_means(
             n_clusters=count,
             init=_spread_start(points, count),
             n_init=1,

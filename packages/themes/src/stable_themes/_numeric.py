@@ -10,6 +10,8 @@ from threadpoolctl import threadpool_limits
 
 Matrix = NDArray[np.float64]
 Indices = NDArray[np.intp]
+# What an engine is handed: the layer passes 64-bit rows, a direct caller may pass 32-bit.
+Vectors = NDArray[np.float32] | NDArray[np.float64]
 
 # Two cosine distances closer than this are the same distance.
 DISTANCE_TOLERANCE = 1e-12
