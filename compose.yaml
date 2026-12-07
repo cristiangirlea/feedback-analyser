@@ -1,4 +1,438 @@
-# Services are added as the parts are built.
-# This file is the one definition of the stack.
+# The one definition of the stack. Copy .env.example to .env, then `docker compose up -d`.
+# compose.dev.yaml is an override for development; deploy/README.md covers running it for real.
 name: feedback-analyser
-services: {}
+
+x-service: &service
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+# One-off steps run to the end and are not restarted.
+x-job: &job
+  restart: "no"
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+# The API's production image: php-fpm by default, the queue worker and the scheduler with another command.
+x-app-build: &app-build
+  build: { context: ./app }
+  image: ${IMAGE_PREFIX:-feedback-analyser}/app:local
+
+# What every service of the API's image reads. No model token is here: see x-model-env.
+x-app-env: &app-env
+  APP_ENV: production
+  APP_DEBUG: "false"
+  APP_KEY: ${APP_KEY:-}
+  APP_URL: ${SITE_ORIGIN:-http://localhost}
+  DB_HOST: db
+  DB_PORT: "5432"
+  DB_DATABASE: ${POSTGRES_DB:-feedback}
+  DB_SSLMODE: disable
+  DB_USERNAME: ${DB_USERNAME:-feedback}
+  DB_PASSWORD: ${DB_PASSWORD:-}
+  LOG_CHANNEL: stderr
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  QUEUE_CONNECTION: database
+  CACHE_STORE: database
+  QUEUE_HEARTBEAT_MAX_AGE: "120"
+  # The range the proxy and the web server share: the API reads the browser's address from the forwarded header of a peer in it.
+  TRUSTED_PROXIES: ${FRONT_SUBNET:-10.214.77.0/24}
+  REGISTRATION_OPEN: ${REGISTRATION_OPEN:-false}
+
+# Only the two services that call the bridge, the analyst or a model server hold their addresses and tokens.
+x-model-env: &model-env
+  LLM_BASE_URL: ${LLM_BASE_URL:-}
+  BRIDGE_URL: http://bridge:8090
+  BRIDGE_TOKEN: ${BRIDGE_TOKEN:-}
+  ANALYST_URL: http://analyst:8080
+  ANALYST_TOKEN: ${ANALYST_TOKEN:-}
+
+# What the framework writes at runtime, as the image's www-data user (82).
+x-app-tmpfs: &app-tmpfs
+  - /tmp:rw,noexec,nosuid,size=64m,uid=82,gid=82
+  - /srv/app/storage:rw,noexec,nosuid,size=128m,uid=82,gid=82
+  - /srv/app/bootstrap/cache:rw,noexec,nosuid,size=16m,uid=82,gid=82
+
+x-db-env: &db-env
+  PGHOST: db
+  PGDATABASE: ${POSTGRES_DB:-feedback}
+  PGUSER: ${POSTGRES_USER:-postgres_admin}
+  PGPASSWORD: ${POSTGRES_PASSWORD:-}
+  PGCONNECT_TIMEOUT: "5"
+
+services:
+  # The only service with published ports. A host name in SITE_ADDRESS gets a certificate by itself.
+  proxy:
+    <<: *service
+    build: { context: ./deploy/proxy }
+    image: ${IMAGE_PREFIX:-feedback-analyser}/proxy:local
+    ports:
+      - "${HTTP_BIND:-127.0.0.1}:${HTTP_PORT:-80}:80"
+      - "${HTTP_BIND:-127.0.0.1}:${HTTPS_PORT:-443}:443"
+      - "${HTTP_BIND:-127.0.0.1}:${HTTPS_PORT:-443}:443/udp"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-http://localhost}
+      FRONT_SUBNET: ${FRONT_SUBNET:-10.214.77.0/24}
+    # The group of the API's user, which owns the socket the proxy speaks FastCGI over.
+    group_add: ["82"]
+    volumes:
+      - ./deploy/proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - proxy_data:/data
+      - proxy_config:/config
+      - fpm_socket:/run/fpm
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=16m,uid=65532,gid=65532"]
+    mem_limit: 256m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/proxy-health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      app: { condition: service_healthy }
+      web: { condition: service_healthy }
+    networks:
+      public: {}
+      front: {}
+
+  web:
+    <<: *service
+    build: { context: ./web }
+    image: ${IMAGE_PREFIX:-feedback-analyser}/web:local
+    environment:
+      SITE_ORIGIN: ${SITE_ORIGIN:-http://localhost}
+      # The proxy's private listener: the API speaks FastCGI and the web server needs HTTP.
+      API_INTERNAL_URL: http://proxy:8081
+      # One proxy stands in front of this server.
+      TRUSTED_PROXY_HOPS: "1"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m,uid=10001,gid=10001
+      - /app/.next/cache:rw,noexec,nosuid,size=256m,uid=10001,gid=10001
+    mem_limit: 512m
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/login"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    networks:
+      front: {}
+
+  # PHP-FPM on a socket shared with the proxy alone: it listens on no network address. It never
+  # migrates and never holds the owning role.
+  app:
+    <<: [*service, *app-build]
+    command:
+      - sh
+      - -c
+      - |
+        if [ "$$BRIDGE_TOKEN" = "$$ANALYST_TOKEN" ]; then echo "BRIDGE_TOKEN and ANALYST_TOKEN must differ" >&2; exit 1; fi
+        exec php-fpm -y /srv/app/docker/php-fpm.socket.conf
+    environment:
+      <<: [*app-env, *model-env]
+      FPM_LISTEN: /run/fpm/php-fpm.sock
+    volumes:
+      - fpm_socket:/run/fpm
+    read_only: true
+    tmpfs: *app-tmpfs
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    mem_limit: 512m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "sh", "docker/healthcheck.sh"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    networks:
+      data: {}
+      bridge_net: {}
+      analyst_net: {}
+
+  # The one place the owning role's credentials are used for the API: it migrates, then ends.
+  migrate:
+    <<: [*job, *app-build]
+    command: ["true"]
+    environment:
+      <<: *app-env
+      MIGRATE_ON_START: "1"
+      DB_MIGRATION_USERNAME: ${DB_MIGRATION_USERNAME:-feedback_owner}
+      DB_MIGRATION_PASSWORD: ${DB_MIGRATION_PASSWORD:-}
+    read_only: true
+    tmpfs: *app-tmpfs
+    mem_limit: 256m
+    pids_limit: 64
+    depends_on:
+      db-init: { condition: service_completed_successfully }
+    networks:
+      data: {}
+
+  # The queue worker: a job may run 60 seconds, so a stop is given longer than that.
+  worker:
+    <<: [*service, *app-build]
+    command:
+      - sh
+      - -c
+      - |
+        if [ "$$BRIDGE_TOKEN" = "$$ANALYST_TOKEN" ]; then echo "BRIDGE_TOKEN and ANALYST_TOKEN must differ" >&2; exit 1; fi
+        exec php artisan queue:work --tries=3 --timeout=60
+    environment:
+      <<: [*app-env, *model-env]
+    read_only: true
+    tmpfs: *app-tmpfs
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    stop_grace_period: 90s
+    mem_limit: 512m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "sh", "docker/healthcheck.sh"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    networks:
+      data: {}
+      bridge_net: {}
+      analyst_net: {}
+
+  # Runs the scheduled commands once a minute; the heartbeat is touched after each run that succeeds.
+  scheduler:
+    <<: [*service, *app-build]
+    command:
+      - sh
+      - -c
+      - |
+        trap 'exit 0' TERM INT
+        while true; do
+          php artisan schedule:run --no-interaction && touch /tmp/scheduler-heartbeat
+          sleep 60 &
+          wait $$!
+        done
+    environment: *app-env
+    read_only: true
+    tmpfs: *app-tmpfs
+    mem_limit: 256m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "sh", "-c", "test $$(( $$(date +%s) - $$(stat -c %Y /tmp/scheduler-heartbeat) )) -le 150"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    networks:
+      data: {}
+
+  # The database logs no statement and no row detail of an error: those can hold what a customer wrote.
+  db:
+    <<: *service
+    image: pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f # 0.8.7-pg16
+    user: "999:999"
+    command: ["postgres", "-c", "log_min_error_statement=panic", "-c", "log_error_verbosity=terse", "-c", "log_statement=none"]
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-feedback}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m,uid=999,gid=999
+      - /var/run/postgresql:rw,noexec,nosuid,size=1m,uid=999,gid=999
+    shm_size: 128m
+    mem_limit: 1g
+    pids_limit: 256
+    healthcheck:
+      # Over TCP: the image's set-up phase already answers on its socket.
+      test: ["CMD-SHELL", "pg_isready -q -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      data: {}
+
+  # Makes the two roles of app/database/roles.sql; safe to run again, and sets both passwords each time.
+  # roles.sql sets the owning role's password, so this is the one step besides migrate that holds it.
+  db-init:
+    <<: *job
+    image: pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f # 0.8.7-pg16
+    user: "999:999"
+    entrypoint:
+      - sh
+      - -c
+      - |
+        need() {
+          case "$$2" in
+            '' | change-me*) echo "$$1 is empty or still change-me: set it in the settings file" >&2; exit 1 ;;
+          esac
+        }
+        need POSTGRES_PASSWORD "$$POSTGRES_PASSWORD"
+        need DB_PASSWORD "$$DB_PASSWORD"
+        need DB_MIGRATION_PASSWORD "$$DB_MIGRATION_PASSWORD"
+        exec psql --quiet --set=ON_ERROR_STOP=1 --set=owner="$$DB_MIGRATION_USERNAME" --set=app="$$DB_USERNAME" --file=/roles.sql
+    environment:
+      <<: *db-env
+      DB_USERNAME: ${DB_USERNAME:-feedback}
+      DB_PASSWORD: ${DB_PASSWORD:-}
+      DB_MIGRATION_USERNAME: ${DB_MIGRATION_USERNAME:-feedback_owner}
+      DB_MIGRATION_PASSWORD: ${DB_MIGRATION_PASSWORD:-}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes:
+      - ./app/database/roles.sql:/roles.sql:ro
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=8m,uid=999,gid=999"]
+    mem_limit: 128m
+    pids_limit: 32
+    depends_on:
+      db: { condition: service_healthy }
+    networks:
+      data: {}
+
+  # The ONNX worker for masking, embeddings and sentiment; its own network, no route out.
+  bridge:
+    <<: *service
+    image: ghcr.io/cristiangirlea/php-python-ai-bridge-worker-onnx@sha256:782f5f1ae287a61a85aa5a61a1d9562c25ebcead250f35c73b9c1ee6976eecd5 # 0.7.0
+    environment:
+      BRIDGE_TOKEN: ${BRIDGE_TOKEN:-}
+      BRIDGE_STATE_DIR: /state
+      BRIDGE_TRUST_NETWORK: "1"
+      BRIDGE_LOG: json
+    volumes:
+      - bridge_models:/cache:ro
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m,uid=65532,gid=65532
+      - /state:rw,noexec,nosuid,size=64m,uid=65532,gid=65532,mode=0700
+    stop_grace_period: 60s
+    mem_limit: 2048m
+    pids_limit: 128
+    healthcheck:
+      # Ready means a child has loaded the models; that takes a while after a start.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os, urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:8090/readyz', headers={'Authorization': 'Bearer ' + os.environ['BRIDGE_TOKEN']}), timeout=4)"
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+    depends_on:
+      models: { condition: service_completed_successfully }
+    networks:
+      bridge_net: {}
+
+  # Fetches the pinned model files into the volume the bridge reads; the only step with network access.
+  models:
+    <<: *job
+    image: ghcr.io/cristiangirlea/php-python-ai-bridge-worker-onnx@sha256:782f5f1ae287a61a85aa5a61a1d9562c25ebcead250f35c73b9c1ee6976eecd5 # 0.7.0
+    command: ["fetch"]
+    volumes:
+      - bridge_models:/cache
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=512m,uid=65532,gid=65532"]
+    mem_limit: 1g
+    pids_limit: 64
+    networks:
+      fetch: {}
+
+  analyst:
+    <<: *service
+    build: { context: ./analyst }
+    image: ${IMAGE_PREFIX:-feedback-analyser}/analyst:local
+    environment:
+      ANALYST_TOKEN: ${ANALYST_TOKEN:-}
+    read_only: true
+    ipc: none
+    tmpfs:
+      - /dev/mqueue:ro
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    stop_grace_period: 45s
+    mem_limit: 512m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "python", "-m", "analyst.healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      analyst_net: {}
+
+  # A dump every night, kept BACKUP_KEEP deep, in the backups volume; restore.sh puts one back.
+  # It waits for the migrations, so a first dump never holds a half-made schema.
+  backup:
+    <<: *service
+    build: { context: ./deploy/backup }
+    image: ${IMAGE_PREFIX:-feedback-analyser}/backup:local
+    environment:
+      <<: *db-env
+      DB_OWNER: ${DB_MIGRATION_USERNAME:-feedback_owner}
+      BACKUP_AT: ${BACKUP_AT:-03:15}
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
+    volumes:
+      - backups:/backups
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=8m,uid=999,gid=999"]
+    mem_limit: 256m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "health.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      db-init: { condition: service_completed_successfully }
+      migrate: { condition: service_completed_successfully }
+    networks:
+      data: {}
+
+networks:
+  # The proxy alone: the published ports and its outbound certificate requests.
+  public: {}
+  # The proxy and the web server. The API trusts this range: the proxy tells it the browser's address.
+  front:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${FRONT_SUBNET:-10.214.77.0/24}
+  # The database and the services that use it.
+  data: { internal: true }
+  # The bridge, and the app and worker that call it.
+  bridge_net: { internal: true }
+  # The analyst, and the app and worker that call it.
+  analyst_net: { internal: true }
+  # The model fetch only.
+  fetch: {}
+
+volumes:
+  db_data:
+  backups:
+  bridge_models:
+  proxy_data:
+  proxy_config:
+  # The API's FastCGI socket: memory only, owned by the API's user, mounted by the app and the proxy.
+  fpm_socket:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: uid=82,gid=82,mode=0750,size=1m
