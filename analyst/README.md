@@ -1,5 +1,201 @@
 # analyst
 
-The Python service: theme grouping, theme naming and the agent.
+The Python service of the product: theme grouping, theme naming and the agent. This folder holds
+its skeleton only: an HTTP service that speaks the job protocol, runs one test task in a worker
+process, and is checked and packaged. Version 0.1.0.
 
-This folder is empty for now; it is filled as the part is built.
+## What is built
+
+- An HTTP service on the standard library only (sockets, threads and `multiprocessing`).
+- The job protocol of `php-python-ai-bridge` v0.6.2, protocol v1, in the subset below. The
+  bridge's own protocol document is the reference; this page says what the analyst does.
+- One public task, `test.delay`, which sleeps for a bounded time and returns a small typed
+  result. Three more tasks exist for the tests and are refused unless `ANALYST_TEST_TASKS=1`:
+  `test.hold` runs until the test creates its release file, `test.die` waits the same way and
+  then kills its worker, and `test.env` lists the worker's `ANALYST_` variables.
+- A hardened container image and a check that builds it, starts it and runs one job.
+
+## What is not built yet
+
+Grouping, theme naming, the agent, LangGraph, any database access, any model call, and the
+dependency on the themes and evaluation packages. No job carries comment text. Persistence of
+jobs (they live in memory and a restart loses them), several tokens, owners, an instance prefix on
+job ids, the `models_loading` readiness reason and the warning for a non-loopback host are not
+built either.
+
+## Endpoints
+
+Every route needs `Authorization: Bearer <token>`. Every response closes the connection.
+
+| Route | Answer |
+|---|---|
+| `GET /healthz` | 200 `{"status":"ok","protocol":"1","backend":"analyst"}`. Liveness only. |
+| `GET /readyz` | 200 `{"status":"ready"}`, or 503 `{"status":"not_ready","reason":"draining"}` / `"no_idle_child"`. |
+| `GET /metrics` | 200, Prometheus text format. |
+| `POST /v1/jobs` | 202 with the job snapshot. Body: `task`, `input`, optional `timeout_ms` (100 to 300000, default 30000, counted from submission) and `idempotency_key` (1 to 128 printable ASCII characters). |
+| `GET /v1/jobs/{id}` | 200 snapshot, or 404. |
+| `POST /v1/jobs/{id}/cancel` | Body `{}`. 200 with the current or final snapshot, or 404. |
+
+A snapshot has `id`, `task`, `status`, `timeout_ms`, `result`, `error` and `progress` (always null
+for now). Status moves `queued`, `running`, then `succeeded`, `failed`, `timed_out` or
+`cancelled`. A job is `running` once a worker process has said it took the job and the service
+has recorded that, not when it was handed over. A job's `error` is `{"code","message"}` with one of `task_failed`, `worker_crashed`,
+`deadline_exceeded` or `service_restarted`. Job ids are 32 lowercase hex characters.
+
+Deadlines and retention hold at every call, not only when a timer passes: a result that arrives
+after its job's deadline is dropped and the job is `timed_out`, a job past its deadline is never
+handed to a worker, a poll never returns a result past its retention, and an idempotency key
+whose job has expired starts a new job. A timed-out job counts as ended at its deadline.
+
+Errors are fixed JSON, `{"error":{"code":...,"message":...}}`, never a traceback:
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `invalid_request` | Bad framing, headers, length, content type, JSON or task input; unknown task; a body on a `GET`; a request cut short by the client's half-close; a `Content-Length` of more than 64 digits. |
+| 401 | `unauthorized` | Missing or wrong token. Checked before routing, so unknown routes answer 401 too. |
+| 404 | `not_found` | Unknown route or job, a query string on a route, a job that expired. A `POST` to an unknown route is read as JSON first. |
+| 405 | `method_not_allowed` | Any method but GET and POST. |
+| 408 | `request_timeout` | The body did not arrive within five seconds. |
+| 413 | `payload_too_large` | `Content-Length` over 262144, judged by its value (leading zeros count for nothing), answered without reading the body and before the method, the route and the token are looked at. |
+| 429 | `capacity_exceeded` | Queued and running jobs, or retained results, are at their limit. Has `Retry-After`: at the job limit an estimate from recent run times, from 1 to 300 seconds; at the retained-result limit the whole seconds until the first result expires. |
+| 431 | `headers_too_large` | Request line over 8192 bytes or header block over 16384, before authentication. |
+| 500 | `internal_error` | Anything unexpected. |
+| 503 | `draining`, `service_busy` | Stopping (after the body is read), or every connection slot is taken (written on accept). Both have `Retry-After: 1`. |
+
+Framing is strict: CRLF line ends only, no folded headers, one `Content-Length`, no
+`Transfer-Encoding` in any form, JSON objects with unique keys. The answer depends on the bytes
+alone, never on how they were split into packets. Three cases close without a reply: an empty
+request line, an end of stream before any byte, and a timeout while the head is read. A bare line
+feed or a lone carriage return is a 400 like any other bad framing. The request line is a
+method, a target and a version with one space between them: a tab, another control character or
+a second space is a 400 (a tab is allowed in header values only), and so is a method that is not
+an HTTP token of letters, digits and the token punctuation.
+
+A connection has five seconds for its request line and headers and, where a body is read, five
+more for the body. The reply and the close come out of the same time: after the reply the service
+stops sending and discards what the client still sends, never more than 327680 bytes, for up to
+two seconds of what is left of that phase and never after it, so the close does not reset a
+client that is still sending. Bytes after the first request are never handled: a second request
+on the same connection gets no answer. A connection therefore holds its slot for ten seconds at
+most, plus up to one second to write a reply when that time is used up. If no thread can be
+started for a connection, it is closed, counted and the service goes on accepting.
+
+A job is offered to an idle worker and stays `queued`. The worker answers that it took it and
+waits; the service records the job as `running` and only then tells the worker to go. If the job
+was cancelled, expired or failed by a drain in between, the worker is told to drop it and goes
+back to waiting; just before the worker is told to go the job is looked at once more, and a
+worker whose job has ended by then is ended without being told. A worker that hears neither
+answer within thirty seconds exits. If a worker dies before the service has heard that
+it took the job, the job is queued again for another worker, once; a second such death fails it
+as `worker_crashed`. A worker that dies after that fails its job as `worker_crashed`. Whatever a
+worker wrote before it died is read first, so a result or an acknowledgement already sent is
+never lost. A job past its deadline, queued or running, ends as `timed_out`. Once a job is
+`running`, a cancel or a deadline that ends it always costs its worker: the worker is ended,
+replaced and counted, even when its answer was already on the way. A task may have started when
+a cancel arrives and is then stopped with its worker. No job is run twice.
+
+A worker that ends, or cannot be started, before it was told to go on any job delays the next
+start in its place: one second, then two, four and so on up to thirty, counted from the moment it
+was ended, until a worker is told to go. A worker that had run a job is replaced at once.
+`/readyz` and `/metrics` answer from what the thread that watches the workers last published, so
+they never wait for it; `/readyz` counts a worker as idle only when it has said it is ready and
+its process is alive, and says not ready when nothing was published for five seconds. What is
+published can be one pass of that thread old, about ten milliseconds as a rule: a worker that
+took a job or died since then is still reported as it was. A worker seen dead is not counted in
+the pool size. A stop waits two seconds for that thread and then ends the workers regardless; a
+worker that thread is starting at that moment is ended by the thread itself as soon as the start
+returns, and none is started after a stop began. An unexpected error in it is logged as one
+`monitor_error` line and the thread goes on. A service whose start fails part of the way closes
+its port and stops its workers.
+
+## Settings
+
+Read once at start. A missing token or an invalid value refuses the start with a message naming
+the variable, never its value. An empty variable counts as unset.
+
+| Variable | Default | Range | Meaning |
+|---|---|---|---|
+| `ANALYST_TOKEN` | none | 32 to 4096 printable ASCII characters, no spaces | The bearer token. Removed from the environment before any worker starts. The maximum is a quarter of the header block limit, so the `Authorization` header always fits a request. |
+| `ANALYST_TOKEN_FILE` | none | A regular file of at most 65536 bytes, mode 0600 or stricter | The token, read from a file instead; the same 32 to 4096 characters. Set exactly one of the two. The file is opened without blocking and without following a link, and judged by what was opened: a symbolic link, directory, FIFO or device is refused by its kind, and so is a file that holds more than the limit when it is read. |
+| `ANALYST_HOST` | `127.0.0.1` | An IPv4 or IPv6 address | Bind address; the socket takes the address's family, and `::` listens on IPv6 only. An IPv4-mapped IPv6 address is refused: give the IPv4 address. The image sets `0.0.0.0`. |
+| `ANALYST_PORT` | `8080` | 1 to 65535 | Port. |
+| `ANALYST_CONCURRENCY` | `2` | 1 to 32 | Worker processes. |
+| `ANALYST_CAPACITY` | `128` | 1 to 1024 | Queued and running jobs. |
+| `ANALYST_RESULT_CAPACITY` | `384` | 1 to 65536 | Finished jobs kept. |
+| `ANALYST_RETENTION_SECONDS` | `300` | 1 to 86400 | How long a finished job is kept, in memory. |
+| `ANALYST_DRAIN_SECONDS` | `30` | 0 to 300 | How long running jobs may finish after SIGTERM. |
+| `ANALYST_MAX_CONNECTIONS` | `32` | 1 to 256 | Open connections; the next one gets `service_busy`. |
+| `ANALYST_TEST_TASKS` | `0` | `0` or `1` | Enables the fault-test tasks. |
+| `ANALYST_LOG` | `json` | `json` or `off` | One JSON line per event on stderr. |
+
+## Logs and metrics
+
+Logs are one JSON object per line: `start`, `request` (method, route template, status, duration),
+`job` (id, task, status, queue and run time), `drain`, `stop` and `monitor_error` (no keys). Keys
+outside each event's fixed list are dropped. No body, header, token, query string, idempotency key
+or exception text is ever written.
+
+Metrics are `analyst_`-prefixed: job counters by task and status, submissions, rejections, worker
+replacements by reason, connections closed because no thread could be started
+(`analyst_thread_start_failures_total`), queue and running gauges, pool size and readiness as
+last published, the three limits, the retained count, and two histograms (submission to terminal status, submission to running). Labels
+come from fixed sets; there is no job id, key or input in them.
+
+## Running
+
+SIGTERM or SIGINT starts a drain: new submissions get 503 `draining`, queued jobs fail as
+`service_restarted`, running jobs may finish for `ANALYST_DRAIN_SECONDS`, reads keep working and
+`/readyz` says not ready. A second signal, or the end of the time, stops the workers; a job still
+running is reported `cancelled`. Give the container a stop timeout longer than the drain time.
+
+```
+docker build --tag analyst analyst
+docker run --detach --name analyst \
+  --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --ipc none --tmpfs /dev/mqueue:ro \
+  --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m \
+  --memory 512m --pids-limit 128 \
+  --publish 127.0.0.1:8080:8080 \
+  --env ANALYST_TOKEN_FILE=/run/secrets/analyst_token \
+  --volume ./analyst_token:/run/secrets/analyst_token:ro \
+  analyst
+```
+
+`--read-only` covers the root file system only. `--ipc none` leaves out the shared-memory mount
+and the read-only mount hides the message-queue directory, so `/tmp` is the one place that takes
+writes. The memory and process limits are sized for the skeleton; raise them with the work the
+service is given.
+
+The image runs as user 10001, has an exec-form entrypoint (no shell), precompiled bytecode, and a
+`HEALTHCHECK` that calls `/healthz` with the service's own token at the configured host and port
+(loopback of the same family when the host is a wildcard address). The token file must be a
+regular file, not a link, readable by that user and by nobody else.
+
+## Checks
+
+`bash scripts/check_analyst.sh` (also run by `scripts/check.sh`) first tests its own clean-up
+against a stand-in for docker, then builds a check image from this folder only, runs `ruff check`,
+`ruff format --check`, `mypy` (strict) and `pytest` in it with no network, then builds the
+production image, starts it with the flags above, waits for health, checks from inside the
+container that it runs as 10001 with no capabilities and that only `/tmp` takes a write, runs one
+`test.delay` job, and stops it. Its `curl` calls bypass any proxy. A resource the script cannot
+show to be gone fails the run, and so does a `docker inspect` that fails while it waits for
+health. Its clean-up is set before anything exists and ignores signals from its first line.
+
+The tests include the fault tests: `test_fault_busy`, `test_fault_busy_connections`,
+`test_fault_timeout`, `test_fault_malformed_frame`, `test_fault_oversized_payload` and
+`test_fault_worker_death`. `test_parser.py` gives every request of the corpus to the connection
+handler at once, one byte at a time and in two-way splits (every split of a request up to 2048
+bytes, the ends and a spread of a longer one) and expects the same answer each time.
+`test_jobs.py` drives the job table with a clock the test moves. `test_pool.py` runs the worker
+monitor one pass at a time, with the test playing the workers on real pipes and owning the clock.
+`test_connection.py` serves one connection from a scripted peer on such a clock, so budgets,
+drains and deadlines are checked to the second without waiting.
+
+`requirements-dev.txt` is locked with hashes and installed with `--require-hashes` and
+`--only-binary=:all:`. The service itself has no third-party dependency. The base image is pinned
+by digest.
+
+## Licence
+
+MIT, see `LICENSE`.
