@@ -56,4 +56,7 @@ else
   echo "skipped: docker not found"
 fi
 
+echo "== evaluation package"
+bash scripts/check_evaluation.sh
+
 echo "check passed"

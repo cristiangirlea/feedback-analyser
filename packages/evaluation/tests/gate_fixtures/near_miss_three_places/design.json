@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "name": "near_miss_three_places",
+  "task": "classification",
+  "reference": "reference.jsonl",
+  "systems": [
+    {
+      "name": "candidate",
+      "predictions": "predictions.jsonl"
+    }
+  ],
+  "labels": [
+    "no",
+    "yes"
+  ],
+  "measures": [
+    "accuracy"
+  ],
+  "bootstrap": {
+    "seed": 7,
+    "repeats": 20
+  }
+}

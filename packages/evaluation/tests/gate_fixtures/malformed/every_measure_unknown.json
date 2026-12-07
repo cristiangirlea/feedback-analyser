@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "thresholds": [
+    {
+      "measure": "exactness",
+      "comparison": ">=",
+      "value": 0.1
+    },
+    {
+      "measure": "coverage",
+      "comparison": ">=",
+      "value": 0.1
+    }
+  ]
+}

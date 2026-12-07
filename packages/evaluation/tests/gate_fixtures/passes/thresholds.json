@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "thresholds": [
+    {
+      "measure": "accuracy",
+      "comparison": ">=",
+      "value": 0.8
+    },
+    {
+      "measure": "macro_f1",
+      "comparison": ">=",
+      "value": 0.7,
+      "system": "candidate"
+    }
+  ]
+}
