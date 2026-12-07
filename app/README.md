@@ -60,7 +60,10 @@ No mail is sent by this slice.
 - A person whose account has no workspace left cannot sign in, so they accept with their email,
   password and the secret instead, under the same limits and with the same answers as sign-in,
   and get a token for the workspace they joined.
-- An account is its email address, lower-cased as a whole and without surrounding spaces:
+- An account is its email address, lower-cased as a whole and without surrounding white space
+  (Unicode spaces and the invisible characters listed in `App\Support\EmailAddress` are dropped at
+  either end, any other character is part of the address; the limit of 255 characters applies to
+  what is left):
   `Ada@Example.test` and `ada@example.test` are one account. Nothing else is folded, so addresses
   that only look alike (an accented or non-Latin letter in place of a plain one) are different
   accounts. An address that is not valid UTF-8, or that holds a NUL byte or any other control
@@ -87,14 +90,20 @@ No mail is sent by this slice.
 - Writes are guarded the same way: a row can only be created, changed, deleted or restored inside
   its own workspace, its `workspace_id` never changes, and inserting in bulk through the model is
   refused.
-- Three lookups run outside the scope, each by name: `ApiToken::findByPrefix` and
-  `Invitation::lockByPrefix` (the secret names the workspace), and
-  `Membership::acrossWorkspacesFor` (one person's own memberships, which `/me` and `/workspaces`
-  list so that a person can switch workspace).
+- Four lookups run outside the scope, each by name. `ApiToken::findByPrefix` and
+  `Invitation::findByPrefix` find a row by its secret, which is what names the workspace; the
+  invitation is then read again inside that workspace, under a lock, by `Invitations::lockPending`.
+  `ApiToken::lockBearer` re-reads the request's own token by id. `Membership::acrossWorkspacesFor`
+  reads one person's own memberships, which `/me` and `/workspaces` list so that a person can
+  switch workspace.
 - Every protected write takes its locks in one order, in one transaction: the workspace row;
   then every membership row it needs (the workspace's owners, the caller, the person it is
   about) in a single query by id; then the bearer token; then any other token row; then any
-  invitation row. The writes of one workspace therefore take turns.
+  invitation row. The writes of one workspace therefore take turns. There is no exception:
+  sign-in, which only issues a token, takes the workspace row and the membership rows in the same
+  order through the same code, so no path locks a membership, or inserts a row that refers to a
+  workspace, without holding that workspace's row. (A workspace being created needs no lock:
+  nothing else can refer to it yet.)
 - Every read a decision rests on (is this address a member, does it have an account, which
   membership is meant, how many owners are there, is this invitation still pending) comes after
   the workspace row is locked, and nothing looked up earlier is reused. A request that names an

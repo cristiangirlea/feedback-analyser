@@ -236,15 +236,17 @@ it('keeps a write inside the workspace when the caller\'s own conditions hold an
     $rowOfA = fn () => DB::table('api_tokens')->where('id', $this->a->tokenId)->first(['name', 'user_id']);
     $before = $rowOfA();
 
-    // "id is nobody's, or id is A's token" must still mean: among the rows of the workspace that is set.
-    $query = fn () => ApiToken::query()->withoutGlobalScopes()->where('id', -1)->orWhere('id', $this->a->tokenId);
+    // "id is A's token, or id is nobody's" must still mean: among the rows of the workspace that is set.
+    // The branch that matches another workspace's row comes first: left ungrouped, the workspace
+    // condition would bind to the last branch only and this one would get through.
+    $query = fn () => ApiToken::query()->withoutGlobalScopes()->where('id', $this->a->tokenId)->orWhere('id', -1);
 
     expect(($this->inB)(fn () => $write($query())))->toBe(0)
         ->and($write($query()))->toBe(0)
         ->and($rowOfA())->toEqual($before);
 
     // With an "or" that matches every row, only the current workspace's row is reached.
-    $all = fn () => ApiToken::query()->withoutGlobalScopes()->where('id', -1)->orWhere('id', '>', 0);
+    $all = fn () => ApiToken::query()->withoutGlobalScopes()->where('id', '>', 0)->orWhere('id', -1);
     expect(($this->inB)(fn () => $write($all())))->toBe(1)
         ->and($rowOfA())->toEqual($before);
 })->with([

@@ -69,7 +69,7 @@ final class AuthController extends Controller
     public function login(Request $request): JsonResponse
     {
         $data = $this->validateBody($request, [
-            'email' => ['required', 'string', 'max:255', new UsableEmail],
+            'email' => ['required', 'string', new UsableEmail],
             'password' => ['required', 'string', new PasswordBytes],
             'workspace_id' => ['sometimes', 'integer', 'min:1'],
         ]);
@@ -149,7 +149,7 @@ final class AuthController extends Controller
 
             $data = $this->validateBody($request, [
                 'name' => ['required', 'string', 'max:255', new NoSecret],
-                'email' => ['required', 'string', new UsableEmail, 'email', 'max:255', new NoSecret, 'unique:users,email'],
+                'email' => ['required', 'string', new UsableEmail, 'email', new NoSecret, 'unique:users,email'],
                 'password' => $this->newPasswordRules(),
                 'workspace_name' => ['required', 'string', 'max:120', new NoSecret],
             ], $body);

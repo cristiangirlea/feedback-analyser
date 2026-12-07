@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Models\Workspace;
 use App\Support\RequestBody;
 use App\Support\WorkspaceContext;
+use App\Support\WorkspaceLocks;
 use Closure;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Database\Eloquent\Builder;
@@ -101,33 +102,18 @@ abstract class Controller
         }
     }
 
-    /**
-     * The row of the current workspace, before any other lock. The writes of one workspace take
-     * turns on it, so a membership or invitation another request is still creating cannot be
-     * missed: every read a decision rests on comes after this, never before.
-     */
+    // Both locks are taken by one class, the same for a controller and for the token service.
     protected function lockWorkspace(): void
     {
-        $id = $this->context()->id();
-
-        if ($id === null || Workspace::query()->lockForUpdate()->find($id) === null) {
-            throw new NotFoundHttpException;
-        }
+        app(WorkspaceLocks::class)->workspace();
     }
 
     /**
-     * Every owner row of the current workspace and the rows of the given people, in one query
-     * by id, after the workspace row.
-     *
      * @param  list<int>  $userIds
      */
     protected function lockMemberships(array $userIds): void
     {
-        Membership::query()
-            ->where(fn (Builder $query) => $query->where('role', Role::Owner)->orWhereIn('user_id', $userIds))
-            ->orderBy('id')
-            ->lockForUpdate()
-            ->get();
+        app(WorkspaceLocks::class)->memberships($userIds);
     }
 
     /**

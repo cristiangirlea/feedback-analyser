@@ -98,6 +98,48 @@ it('refuses an address that is not valid UTF-8, which only a form body can carry
     expect($spy->checks)->toBe(0)->and($owner->user->email)->toBe('ada@example.test');
 });
 
+it('signs in and accepts with white space around the address, however much of it', function (string $padded) {
+    $owner = actor();
+    $person = actor(userAttributes: ['email' => 'ada@example.test']);
+    $secret = inviteTo($owner->workspace, 'ada@example.test')['plainText'];
+
+    call(null, 'POST', 'api/v1/login', ['email' => $padded, 'password' => UserFactory::PASSWORD])
+        ->assertOk()->assertJsonPath('data.user.email', 'ada@example.test');
+    call(null, 'POST', 'api/v1/invitations/accept', ['email' => $padded, 'password' => UserFactory::PASSWORD, 'secret' => $secret])
+        ->assertOk()->assertJsonPath('data.workspace.id', $owner->workspace->id);
+
+    expect(DB::table('memberships')->where('user_id', $person->user->id)->count())->toBe(2);
+})->with([
+    'a trailing non-breaking space' => ["ada@example.test\u{00A0}"],
+    'a leading non-breaking space and a zero-width space' => ["\u{00A0}\u{200B}Ada@example.test"],
+    'ordinary spaces past 255 characters' => [str_repeat(' ', 150).'ada@example.test'.str_repeat(' ', 150)],
+    'an ideographic space and a byte order mark' => ["\u{3000}ada@example.test\u{FEFF}"],
+]);
+
+it('trims white space but never a control character at either end, and limits the length of what is left', function () {
+    $owner = actor(userAttributes: ['email' => 'ada@example.test']);
+    $spy = HashSpy::install();
+    $signIn = fn (string $email) => call(null, 'POST', 'api/v1/login', ['email' => $email, 'password' => UserFactory::PASSWORD]);
+
+    foreach (['ada@example.test'.chr(0), "ada@example.test \n", chr(0).' ada@example.test', "ada@example.test\u{00A0}".chr(0)] as $address) {
+        $signIn($address)->assertUnprocessable()->assertJsonPath('errors.email.0', EmailAddress::REFUSAL);
+    }
+
+    // The limit is on the address itself: 255 characters pass, 256 do not, with or without padding.
+    $longest = str_repeat('a', 255 - strlen('@example.test')).'@example.test';
+    expect(EmailAddress::refusal('  '.$longest.'  '))->toBeNull()
+        ->and(EmailAddress::refusal('a'.$longest))->toBe(EmailAddress::TOO_LONG);
+    $signIn('  a'.$longest)->assertUnprocessable()->assertJsonPath('errors.email.0', EmailAddress::TOO_LONG);
+
+    expect($spy->checks)->toBe(0)->and($owner->user->email)->toBe('ada@example.test');
+
+    // And for the routes that store an address, the same rule and the same limit.
+    call($owner->token, 'POST', "api/v1/workspaces/{$owner->workspace->id}/members", ['email' => " New@Example.test\u{00A0}", 'role' => 'viewer'])
+        ->assertCreated()->assertJsonPath('data.email', 'new@example.test');
+    call($owner->token, 'POST', "api/v1/workspaces/{$owner->workspace->id}/members", ['email' => 'a'.$longest, 'role' => 'viewer'])
+        ->assertUnprocessable()->assertJsonPath('errors.email.0', EmailAddress::TOO_LONG);
+});
+
 it('counts every spelling of one address against one budget', function () {
     config(['limits.auth.per_email' => 3, 'limits.auth.per_email_and_address' => 100]);
     actor(userAttributes: ['email' => 'ada@example.test']);

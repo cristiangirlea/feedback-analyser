@@ -6,6 +6,7 @@ use App\Models\ApiToken;
 use App\Models\Membership;
 use App\Models\User;
 use App\Support\Secret;
+use App\Support\WorkspaceLocks;
 use DateTimeInterface;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -19,12 +20,15 @@ final class ApiTokens
 {
     private const string SIGN_IN_TOKEN_NAME = 'sign-in';
 
+    public function __construct(private readonly WorkspaceLocks $locks) {}
+
     /**
      * Create a token for the user in the current workspace.
      *
-     * The membership is locked and re-read in the transaction that inserts the token, so a
-     * removal either sees the new token and revokes it, or commits first and stops this one.
-     * A caller that already holds that lock says so: no membership lock is taken after another kind.
+     * The workspace row and then the membership are locked in the transaction that inserts the
+     * token, as in every other write: a removal either sees the new token and revokes it, or
+     * commits first and stops this one, and the insert never waits on a workspace someone else
+     * holds while holding a membership. A caller that already holds those locks says so.
      */
     public function issue(User $user, string $name, ?DateTimeInterface $expiresAt = null, bool $membershipLocked = false): IssuedToken
     {
@@ -34,9 +38,12 @@ final class ApiTokens
 
             try {
                 $token = DB::transaction(function () use ($user, $name, $expiresAt, $secret, $membershipLocked): ApiToken {
-                    $membership = Membership::query()->where('user_id', $user->id);
+                    if (! $membershipLocked) {
+                        $this->locks->workspace();
+                        $this->locks->memberships([$user->id]);
+                    }
 
-                    if (! ($membershipLocked ? $membership : $membership->lockForUpdate())->exists()) {
+                    if (! Membership::query()->where('user_id', $user->id)->exists()) {
                         throw new AuthorizationException('This account is not a member of the workspace.');
                     }
 

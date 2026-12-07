@@ -44,7 +44,7 @@ final class MemberController extends Controller
         $body['email'] = EmailAddress::normalise($body['email'] ?? null) ?? ($body['email'] ?? null);
 
         $data = $this->validateBody($request, [
-            'email' => ['required', 'string', new UsableEmail, 'email', 'max:255', new NoSecret],
+            'email' => ['required', 'string', new UsableEmail, 'email', new NoSecret],
             'role' => ['required', Rule::enum(Role::class)],
         ], $body);
 

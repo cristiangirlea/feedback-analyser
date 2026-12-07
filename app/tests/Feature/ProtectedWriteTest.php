@@ -127,6 +127,25 @@ it('takes its locks in one order: memberships in a single query by id, then toke
     'remove a member', 'revoke an invitation', 'create a token', 'revoke a token',
 ]);
 
+it('keeps the same lock order when signing in, which only issues a token', function () {
+    $person = actor(userAttributes: ['email' => 'person@example.test']);
+
+    $statements = [];
+    DB::listen(function (QueryExecuted $query) use (&$statements): void {
+        if (preg_match('/^select .* from "(workspaces|memberships|api_tokens|invitations)".* for update$/', $query->sql, $match) === 1) {
+            $statements[] = 'lock '.$match[1];
+        } elseif (str_starts_with($query->sql, 'insert into "api_tokens"')) {
+            $statements[] = 'insert token';
+        }
+    });
+
+    call(null, 'POST', 'api/v1/login', ['email' => 'person@example.test', 'password' => UserFactory::PASSWORD])->assertOk();
+
+    // The workspace row before the membership, and both before the row that refers to the workspace.
+    expect($statements)->toBe(['lock workspaces', 'lock memberships', 'insert token'])
+        ->and($person->user->id)->toBeInt();
+});
+
 it('locks the person a write is about together with the owners, not afterwards', function () {
     [$owner, $writes] = writeFixture();
     $bindings = [];

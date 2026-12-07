@@ -68,7 +68,7 @@ final class InvitationController extends Controller
         $signedIn = $request->attributes->has(AuthenticateApiToken::TOKEN_ATTRIBUTE);
 
         $data = $this->validateBody($request, ['secret' => ['required', 'string', 'max:255']] + ($signedIn ? [] : [
-            'email' => ['required', 'string', 'max:255', new UsableEmail],
+            'email' => ['required', 'string', new UsableEmail],
             'password' => ['required', 'string', new PasswordBytes],
         ]));
 
