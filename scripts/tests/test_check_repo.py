@@ -200,6 +200,71 @@ class PlanInputs(unittest.TestCase):
         self.assertIn("denied", failures[0])
 
 
+GOOD_LOCK = "\n".join(
+    [
+        "# a comment",
+        "--extra-index-url https://example.invalid/whl",
+        "--only-binary :all:",
+        "",
+        "one-package==1.2.3 \\",
+        "    --hash=sha256:aaaa \\",
+        "    --hash=sha256:bbbb",
+        "other_package==2.0+cpu \\",
+        "    --hash=sha256:cccc",
+        "    # via one-package",
+        "",
+    ]
+)
+
+GOOD_INSTALL = "RUN pip install --require-hashes --only-binary :all: -r /tmp/lock.txt\n"
+
+
+class ThemesLocks(unittest.TestCase):
+    def test_pinned_and_hashed_passes(self):
+        self.assertEqual(check_repo.lock_failures("lock", GOOD_LOCK), [])
+
+    def test_a_package_without_a_hash_fails(self):
+        text = GOOD_LOCK.replace(" \\\n    --hash=sha256:cccc", "")
+        failures = check_repo.lock_failures("lock", text)
+        self.assertEqual(failures, ["lock: other_package==2.0+cpu has no sha256 hash"])
+
+    def test_a_version_range_fails(self):
+        text = GOOD_LOCK.replace("one-package==", "one-package>=")
+        failures = check_repo.lock_failures("lock", text)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("not pinned", failures[0])
+
+    def test_a_bare_name_fails(self):
+        failures = check_repo.lock_failures("lock", GOOD_LOCK + "third\n")
+        self.assertEqual(failures, ["lock: third is not pinned to one version with =="])
+
+    def test_source_builds_allowed_fails(self):
+        text = GOOD_LOCK.replace("--only-binary :all:\n", "")
+        failures = check_repo.lock_failures("lock", text)
+        self.assertEqual(failures, ["lock: no line --only-binary :all:"])
+
+    def test_an_empty_lock_fails(self):
+        failures = check_repo.lock_failures("lock", "--only-binary :all:\n# nothing\n")
+        self.assertEqual(failures, ["lock: no packages listed"])
+
+    def test_install_that_demands_hashes_passes(self):
+        self.assertEqual(check_repo.lock_install_failures("file", GOOD_INSTALL), [])
+
+    def test_install_without_require_hashes_fails(self):
+        text = GOOD_INSTALL.replace("--require-hashes ", "")
+        failures = check_repo.lock_install_failures("file", text)
+        self.assertEqual(failures, ["file: the requirements install lacks --require-hashes"])
+
+    def test_install_that_may_build_from_source_fails(self):
+        text = GOOD_INSTALL.replace("--only-binary :all: ", "")
+        failures = check_repo.lock_install_failures("file", text)
+        self.assertEqual(failures, ["file: the requirements install lacks --only-binary :all:"])
+
+    def test_no_requirements_install_fails(self):
+        failures = check_repo.lock_install_failures("file", "RUN pip install .\n")
+        self.assertEqual(failures, ["file: no pip install from a requirements file"])
+
+
 class WordingHits(unittest.TestCase):
     def test_clean_text_passes(self):
         self.assertEqual(check_repo.wording_hits("a.md", "Plain text.\nRun scripts/check.sh.\n"), [])
