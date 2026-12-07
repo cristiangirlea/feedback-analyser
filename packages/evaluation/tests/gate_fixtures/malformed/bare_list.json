@@ -1,0 +1,7 @@
+[
+  {
+    "measure": "accuracy",
+    "comparison": ">=",
+    "value": 0.8
+  }
+]
