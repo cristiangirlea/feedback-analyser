@@ -1,0 +1,16 @@
+# Nothing reaches the builder unless it is listed here.
+*
+!pyproject.toml
+!README.md
+!LICENSE
+!requirements-dev.txt
+!src/
+!tests/
+
+**/__pycache__/
+**/*.pyc
+**/*.local.*
+**/.mypy_cache/
+**/.pytest_cache/
+**/.ruff_cache/
+**/*.egg-info/

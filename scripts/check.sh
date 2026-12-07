@@ -59,4 +59,7 @@ fi
 echo "== retrieval package"
 bash scripts/check_retrieval.sh
 
+echo "== analyst"
+bash scripts/check_analyst.sh
+
 echo "check passed"
