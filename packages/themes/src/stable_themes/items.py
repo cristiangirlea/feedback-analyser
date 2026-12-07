@@ -18,7 +18,8 @@ def _holds_boolean(value: object) -> bool:
         return bool(value.dtype.kind == "b")
     if isinstance(value, bool | np.bool_):
         return True
-    if isinstance(value, list | tuple):
+    # Any container counts, not only lists; text is left for numpy to refuse.
+    if isinstance(value, Iterable) and not isinstance(value, str | bytes):
         return any(_holds_boolean(entry) for entry in value)
     return False
 

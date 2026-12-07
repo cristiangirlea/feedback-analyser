@@ -1,5 +1,7 @@
 """The stable layer: assignment within the bound, matching by centre, and what never moves."""
 
+from collections import deque
+from collections.abc import Iterator
 from typing import Any
 
 import numpy as np
@@ -275,3 +277,36 @@ def test_a_full_regrouping_obeys_the_rules() -> None:
     assert merged.member_count == 0
     assert history.theme_near not in after.assignments.values()
     after.validate()
+
+
+class Lazy:
+    """A row that is no list: read through its length, its indices or a generator."""
+
+    def __init__(self, values: list[object]) -> None:
+        self._values = values
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    def __getitem__(self, position: int) -> object:
+        return self._values[position]
+
+    def __iter__(self) -> Iterator[object]:
+        yield from self._values
+
+
+def test_a_boolean_is_refused_in_a_row_of_any_kind() -> None:
+    rows: list[Any] = [
+        deque([True, 0]),
+        deque([1.0, np.False_]),
+        Lazy([True, 0]),
+        Lazy([0, True]),
+        np.asarray([True, False]),
+    ]
+    for row in rows:
+        with pytest.raises(InputError, match="numbers"):
+            Items(["x"], [row])
+    # The same containers holding numbers are read as before.
+    assert Items(["x"], [deque([1.0, 0.0])]).vectors.tolist() == [[1.0, 0.0]]
+    lazy: Any = [Lazy([0, 1])]
+    assert Items(["x"], lazy).vectors.tolist() == [[0.0, 1.0]]

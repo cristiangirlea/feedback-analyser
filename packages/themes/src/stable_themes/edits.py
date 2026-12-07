@@ -11,7 +11,13 @@ from ._numeric import Matrix, single_thread
 from .errors import InputError, RuleConflictError
 from .items import Items
 from .rules import CannotLink, ItemsInTheme, MustLink, Rule, ThemesAreOne
-from .state import CENTRE_TOLERANCE, State, Theme, ThemeState, possible_sum, theme_id
+from .state import State, Theme, ThemeState, possible_sum, theme_id
+
+# How far rounding may have carried a stored sum from what its count says, as a share of
+# one. A sum keeps the rounding of every member it ever held, so this cannot follow the count.
+EDIT_TOLERANCE = 1e-6
+# One unit of rounding in a 64-bit sum; in one large edit it can grow with the square.
+ROUNDING_UNIT = 2.0**-52
 
 
 def _checked(state: State) -> None:
@@ -51,16 +57,26 @@ def _shifted(theme: Theme, added: Matrix | None, removed: Matrix | None) -> Them
         total = total - removed.sum(axis=0)
         count -= len(removed)
     vector_sum = tuple(float(value) for value in total)
-    # With no member left, only rounding may remain; it is cleared below.
-    fits = math.hypot(*vector_sum) <= CENTRE_TOLERANCE if not count else count > 0
-    if not fits or (count > 0 and not possible_sum(vector_sum, count)):
+    length = math.hypot(*vector_sum)
+    summed = theme.member_count + (len(added) if added is not None else 0)
+    slack = EDIT_TOLERANCE + ROUNDING_UNIT * summed * summed
+    # The count says what the sum must be; rounding within the slack is put right.
+    wanted: float | None = None
+    if count == 0 and length <= slack:
+        wanted = 0.0
+    elif count == 1 and abs(length - 1.0) <= slack:
+        wanted = 1.0
+    elif count > 1 and count < length <= count * (1.0 + slack):
+        wanted = float(count)
+    elif count < 0 or not possible_sum(vector_sum, count):
         raise InputError(
             f"the vectors given leave theme {theme.id!r} with a sum that {count} unit "
             "vectors cannot make; pass each item's own vector"
         )
-    if not count:
-        # What is left of an emptied theme is rounding, not a direction.
+    if wanted == 0.0:
         vector_sum = (0.0,) * len(vector_sum)
+    elif wanted is not None:
+        vector_sum = tuple(value / length * wanted for value in vector_sum)
     return replace(theme, vector_sum=vector_sum, member_count=count)
 
 

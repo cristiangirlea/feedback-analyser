@@ -142,7 +142,11 @@ A person's edit is stored as rules, and every later run obeys every rule.
 
 - `split_theme` and `move_items` take `Items`, because moving an item changes two sums and the
   package holds no vectors of its own. An edit whose vectors would leave a theme with a sum
-  its members cannot make is refused with `InputError`.
+  its members cannot make is refused with `InputError`. An edit allows for rounding of one
+  part in a million (`1e-6`, and for a very large edit `2**-52` times the square of the number
+  of vectors summed as well): within that, a theme left with no member gets a sum of exactly
+  zero, one left with one member has its sum rescaled to length one, and a sum longer than its
+  n members is rescaled to length n.
 - The parts of a split are numbered by their smallest id, so the same partition stores the
   same rules in whatever order the parts are given.
 - A merge keeps its items together. A later split or move that would part them is refused,

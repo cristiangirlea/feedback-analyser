@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from stable_themes import (
+    BertopicEngine,
     CannotLink,
     CannotLinkConstraint,
     Engine,
@@ -199,3 +200,6 @@ def test_the_seed_is_one_the_dependency_accepts() -> None:
     assert KMeansEngine(seed=largest).group(asked).groups == (("x",), ("y",))
     with pytest.raises(InputError, match="at most 4294967295"):
         KMeansEngine(seed=largest + 1)
+    # The standard engine checks its seed before it looks for the extra.
+    with pytest.raises(InputError, match="at most 4294967295"):
+        BertopicEngine(seed=largest + 1)

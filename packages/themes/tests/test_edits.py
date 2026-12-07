@@ -1,5 +1,7 @@
 """A person's merge, split and move hold through later runs with new data."""
 
+import math
+
 import pytest
 
 from scenario import History, first_items, later_items, play
@@ -378,3 +380,56 @@ def test_members_that_cancel_leave_a_theme_that_takes_nothing_by_distance() -> N
     assert back.theme("A").takes_items
     joined = run(back, Items(["x"], [[1.0, 0.0]]), LeavesOut(), Settings(0.15))
     assert joined.assigned == (("x", "A"),)
+
+
+CROWD = 10_000
+ALONG = [0.6, 0.8]
+ROOMY = Settings(bound=0.15, min_group_size=1)
+
+
+def crowded() -> tuple[State, list[str], str, str]:
+    """Ten thousand members on one point, gathered over two runs, and one theme beside it."""
+    ids = [f"p-{number:05d}" for number in range(CROWD)]
+    half = CROWD // 2
+    first = Items([*ids[:half], "q"], [*[ALONG] * half, [-0.8, 0.6]])
+    state = run(State(), first, KMeansEngine(), ROOMY, groups=2).state
+    state = run(state, Items(ids[half:], [ALONG] * half), KMeansEngine(), ROOMY, groups=2).state
+    return state, ids, state.assignments["p-00000"], state.assignments["q"]
+
+
+def crowd_items(ids: list[str]) -> Items:
+    return Items(ids, [ALONG] * len(ids))
+
+
+def settled(state: State) -> None:
+    """The state is one the package accepts, writes, reads and runs on."""
+    state.validate()
+    assert State.from_json(state.to_json()) == state
+    result = run(state, Items(["fresh"], [ALONG]), KMeansEngine(), ROOMY, groups=1)
+    assert len(result.assigned) == 1
+    result.state.validate()
+
+
+@pytest.mark.parametrize("moved", [CROWD - 1, CROWD])
+def test_rounding_in_a_large_sum_never_refuses_a_move(moved: int) -> None:
+    state, ids, crowd, other = crowded()
+    after = move_items(state, "move-1", theme=other, items=crowd_items(ids[:moved]))
+    left = after.theme(crowd)
+    assert left.member_count == CROWD - moved
+    # What the count says: nothing left is exactly zero, one member left is of length one.
+    assert math.hypot(*left.vector_sum) == pytest.approx(CROWD - moved, abs=1e-12)
+    if not left.member_count:
+        assert left.vector_sum == (0.0, 0.0)
+    assert after.theme(other).member_count == moved + 1
+    settled(after)
+
+
+@pytest.mark.parametrize("cut", [3_000, 9_990])
+def test_a_move_made_in_two_batches_gives_a_state_that_validates(cut: int) -> None:
+    state, ids, crowd, other = crowded()
+    one = move_items(state, "move-1", theme=other, items=crowd_items(ids[:cut]))
+    settled(one)
+    two = move_items(one, "move-2", theme=other, items=crowd_items(ids[cut : CROWD - 1]))
+    assert two.theme(crowd).member_count == 1
+    assert math.hypot(*two.theme(crowd).vector_sum) == pytest.approx(1.0, abs=1e-12)
+    settled(two)
