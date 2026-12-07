@@ -49,6 +49,11 @@ def _swap_measures(document: dict[str, Any]) -> None:
     measures[0], measures[1] = measures[1], measures[0]
 
 
+def _unnamed_system(document: dict[str, Any]) -> None:
+    _system(document)["name"] = ""
+    document["inputs"][1]["system"] = ""
+
+
 def _flip_correct(document: dict[str, Any]) -> None:
     item = _system(document)["items"][0]
     item["correct"] = not item["correct"]
@@ -200,6 +205,52 @@ EDITS: list[tuple[str, Edit, str]] = [
         lambda d: d["package"].update(name="other"),
         "package.name must be one of scorefiles",
     ),
+    (
+        "an empty item id",
+        lambda d: _system(d)["items"][0].update(id=""),
+        "systems[0].items[0].id must be a non-empty string",
+    ),
+    (
+        "an empty reference path",
+        lambda d: d["inputs"][0].update(path=""),
+        "inputs[0].path must be a non-empty string",
+    ),
+    (
+        "an empty predictions path",
+        lambda d: d["inputs"][1].update(path=""),
+        "inputs[1].path must be a non-empty string",
+    ),
+    (
+        "an empty design name",
+        lambda d: d["design"].update(name=""),
+        "design.name must be a non-empty string",
+    ),
+    (
+        "an empty design file name",
+        lambda d: d["design"].update(path=""),
+        "design.path must be a non-empty string",
+    ),
+    ("an empty system name", _unnamed_system, "systems[0].name must be a non-empty string"),
+    (
+        "an empty label",
+        lambda d: d["design"]["options"].update(labels=["neg", "neu", ""]),
+        "an entry of design.options.labels must be a non-empty string",
+    ),
+    (
+        "an empty predicted label",
+        lambda d: _system(d)["items"][2].update(predicted=""),
+        "systems[0].items[2].predicted must be a non-empty string",
+    ),
+    (
+        "an empty package version",
+        lambda d: d["package"].update(version=""),
+        "package.version must be a non-empty string",
+    ),
+    (
+        "a seed at the first value past the range",
+        lambda d: d["bootstrap"].update(seed=2**64),
+        "bootstrap.seed must be a whole number from 0 to 18446744073709551615",
+    ),
 ]
 
 
@@ -302,16 +353,19 @@ def _thresholds(folder: Path, text: str) -> Path:
     return path
 
 
-def test_the_same_bound_is_met_when_the_comparison_is_not_strict(tmp_path: Path) -> None:
+@pytest.mark.parametrize("launcher", LAUNCHERS)
+def test_the_same_bound_is_met_when_the_comparison_is_not_strict(
+    launcher: str, tmp_path: Path
+) -> None:
     entry = (
         '{"measure": "precision:neg", "comparison": ">=", "value": 0.7, '
         '"tolerance": 0.0333333333333334}'
     )
-    done = run_as("module", "gate", VALID, _thresholds(tmp_path, entry))
+    done = run_as(launcher, "gate", VALID, _thresholds(tmp_path, entry))
     assert done.returncode == 0
     # One digit more on the bound and the figure, as written, is below it.
     above = entry.replace("0.0333333333333334", "0.03333333333333339")
-    assert run_as("module", "gate", VALID, _thresholds(tmp_path, above)).returncode == 1
+    assert run_as(launcher, "gate", VALID, _thresholds(tmp_path, above)).returncode == 1
 
 
 def test_the_figure_is_printed_and_compared_as_it_is_written(tmp_path: Path) -> None:
@@ -494,6 +548,14 @@ def _retrieval_results(folder: Path) -> dict[str, Any]:
             "counts.predicted_groups is 2, and the predicted groups number 1",
         ),
         (
+            lambda d: _system(d)["items"][0].update(reference=""),
+            "items[0].reference must be a non-empty string",
+        ),
+        (
+            lambda d: _system(d)["items"][3].update(group=""),
+            "items[3].group must be a non-empty string",
+        ),
+        (
             lambda d: d["design"]["options"].update(unassigned="drop"),
             "design.options.unassigned must be one of one_group, singletons",
         ),
@@ -571,3 +633,73 @@ def test_every_system_must_hold_the_same_items_in_the_same_order(tmp_path: Path)
     results["systems"][1]["items"].reverse()
     with pytest.raises(InputError, match=r"systems\[1\]\.items are not the items of the first"):
         build_page(results)
+
+
+MAX_SEED = 2**64 - 1
+SEED = r'"seed": 7'
+
+
+def _seeded(folder: Path, seed: int) -> Path:
+    """The boundary fixture's experiment with another seed."""
+    boundary = GATE_FIXTURES / "boundary"
+    for name in ("reference.jsonl", "predictions.jsonl"):
+        (folder / name).write_bytes((boundary / name).read_bytes())
+    document = json.loads((boundary / "design.json").read_text(encoding="utf-8"))
+    document["bootstrap"]["seed"] = seed
+    return write_json(folder / "design.json", document)
+
+
+@pytest.mark.parametrize("launcher", LAUNCHERS)
+@pytest.mark.parametrize(
+    ("seed", "reason"),
+    [
+        (10**1100, "bootstrap seed has more than 1000 digits"),
+        (10**309, "bootstrap seed is out of range"),
+        (MAX_SEED + 1, f"bootstrap seed must be a whole number from 0 to {MAX_SEED}"),
+        (-1, f"bootstrap seed must be a whole number from 0 to {MAX_SEED}"),
+    ],
+    ids=["1 and 1100 zeros", "1 and 309 zeros", "one past the range", "negative"],
+)
+def test_a_design_with_a_seed_outside_the_range_writes_nothing(
+    launcher: str, tmp_path: Path, seed: int, reason: str
+) -> None:
+    results = tmp_path / "results.json"
+    done = run_as(launcher, "run", _seeded(tmp_path, seed), "--out", results)
+    assert done.returncode == 2
+    lines = done.stderr.splitlines()
+    assert len(lines) == 1, done.stderr
+    assert lines[0].startswith("error: design.json: ")
+    assert reason in lines[0]
+    assert not results.exists()
+
+
+@pytest.mark.parametrize("launcher", LAUNCHERS)
+def test_the_largest_seed_runs_and_its_results_are_read(launcher: str, tmp_path: Path) -> None:
+    results = tmp_path / "results.json"
+    ran = run_as(launcher, "run", _seeded(tmp_path, MAX_SEED), "--out", results)
+    assert ran.returncode == 0, ran.stderr
+    assert json.loads(results.read_text(encoding="utf-8"))["bootstrap"]["seed"] == MAX_SEED
+    thresholds = GATE_FIXTURES / "boundary" / "thresholds.json"
+    assert run_as(launcher, "gate", results, thresholds).returncode == 0
+    page = run_as(launcher, "page", results, "--out", tmp_path / "page.md")
+    assert page.returncode == 0, page.stderr
+    assert f"| Seed | {MAX_SEED} |" in (tmp_path / "page.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("launcher", LAUNCHERS)
+@pytest.mark.parametrize(
+    ("field", "written", "reason"),
+    [
+        (SEED, '"seed": 1' + "0" * 309, "bootstrap.seed is out of range"),
+        (SEED, '"seed": 1' + "0" * 1000, "bootstrap.seed has more than 1000 digits"),
+        (SEED, '"seed": 1' + "0" * 1100, "a number has more than 1100 characters"),
+        (r'"repeats": 200', '"repeats": 1' + "0" * 309, "bootstrap.repeats is out of range"),
+        (r'"records": 8', '"records": 1' + "0" * 309, "inputs[0].records is out of range"),
+        (r'"n": 8', '"n": 1' + "0" * 309, "systems[0].measures[0].n is out of range"),
+    ],
+    ids=["seed power", "seed digits", "seed characters", "repeats", "records", "item count"],
+)
+def test_a_whole_number_beyond_the_bounds_in_a_results_file_is_refused(
+    launcher: str, tmp_path: Path, field: str, written: str, reason: str
+) -> None:
+    _refused(launcher, _rewritten(tmp_path, field, written), tmp_path, reason)

@@ -325,8 +325,9 @@ def test_a_backslash_is_escaped_so_an_escape_cannot_be_forged() -> None:
     document = _valid()
     document["design"]["name"] = "a\\u000ab"
     assert build_page(document).startswith("# Results: `a\\u005cu000ab`\n")
+    # An empty string is refused before it reaches the renderer, which still shows a span.
     document["design"]["name"] = ""
-    assert build_page(document).startswith("# Results: ` `\n")
+    assert render(document).startswith("# Results: ` `\n")
 
 
 @pytest.mark.parametrize(

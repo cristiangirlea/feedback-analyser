@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from . import classification, grouping, retrieval
-from .checks import as_format, as_int, as_list, as_object, as_text, fail
+from .checks import as_format, as_int, as_list, as_object, as_seed, as_text, fail
 from .files import read_json, relative_input
 from .scoring import TaskKind
 
@@ -123,7 +123,7 @@ def load_design(path: Path) -> Design:
         reference=relative_input(reference, source, "reference"),
         systems=tuple(systems),
         measures=tuple(measures),
-        seed=as_int(bootstrap["seed"], source, "bootstrap seed", 0),
+        seed=as_seed(bootstrap["seed"], source, "bootstrap seed"),
         repeats=as_int(bootstrap["repeats"], source, "bootstrap repeats", 1),
         comparisons=tuple(comparisons),
         options=kind.options(data, source),

@@ -100,7 +100,7 @@ JSON. An unknown field anywhere in it is an error.
 | `reference`, `predictions` | Paths relative to the design file, with forward slashes. An absolute path or a `..` segment is an error, and so is a file that a symbolic link takes outside the design file's folder. |
 | `systems` | One or more named prediction files, all scored against the same reference file. |
 | `measures` | The measures to compute, from the task's list below. |
-| `bootstrap` | `seed` (0 or more) and `repeats` (1 or more) for the intervals. |
+| `bootstrap` | `seed` (a whole number from 0 to 18446744073709551615, which is 2^64 - 1) and `repeats` (1 or more) for the intervals. |
 | `comparisons` | Optional. Pairs of systems whose difference is computed, as `system` minus `baseline`. The same pair twice is an error. |
 | `labels` | Classification only, required: the label set, two or more labels. |
 | `unknown_label` | Classification only, optional: `error` (the default) or `wrong`. |
@@ -166,7 +166,11 @@ name is written by the runner. The same inputs give the same bytes.
 exits 2:
 
 - Every field above is present with its type, `format` is the whole number 1, and there is no other
-  field at any level. Numbers are within the bounds given for the thresholds file.
+  field at any level. Numbers, whole numbers among them, are within the bounds given for the
+  thresholds file, and the seed is in the range a design may use.
+- The strings that the design and record readers require to be non-empty are non-empty here too:
+  the design's name and file name, system names, labels, input paths, item ids, predicted labels,
+  group names and the package version.
 - The package name, the interval method, the level and the bit generator are the ones this package
   writes; hashes are 64 lower-case hexadecimal digits; option values are among those a design may
   use.
@@ -184,6 +188,11 @@ exits 2:
 - Each interval, compared as written, has its low end at or below its high end, and
   `interval_includes_zero` agrees with it. A figure is not required to lie inside its interval: a
   percentile interval does not guarantee that.
+
+The readers check the form of a results document and that it agrees with itself where a count
+states the size of a list; they do not score again. Per-item fields such as a predicted label or a
+hit flag are not checked against the figures or against the design's options: the figures are what
+`run` computed, and a document edited by hand can as easily change a figure.
 
 ## Measures
 

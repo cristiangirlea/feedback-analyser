@@ -16,6 +16,7 @@ MAX_EXPONENT = 308
 MAX_NUMBER_CHARACTERS = 1100
 # Up to this many zeros are written out when a number is shown; beyond it, an exponent.
 PLAIN_ZEROS = 6
+MAX_SEED = 2**64 - 1
 
 
 def fail(source: str, message: str) -> NoReturn:
@@ -48,8 +49,28 @@ def as_text(value: Any, source: str, what: str) -> str:
 
 
 def as_int(value: Any, source: str, what: str, minimum: int) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+    if isinstance(value, bool) or not isinstance(value, int):
         fail(source, f"{what} must be a whole number of at least {minimum}")
+    # A whole number is held to the same digits and power of ten as any other number.
+    as_decimal(value, source, what)
+    if value < minimum:
+        fail(source, f"{what} must be a whole number of at least {minimum}")
+    return value
+
+
+def as_seed(value: Any, source: str, what: str) -> int:
+    """A seed in the one range the design, the runner and the readers all accept."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        fail(source, f"{what} must be a whole number from 0 to {MAX_SEED}")
+    as_decimal(value, source, what)
+    if not 0 <= value <= MAX_SEED:
+        fail(source, f"{what} must be a whole number from 0 to {MAX_SEED}")
+    return value
+
+
+def as_filled(value: Any, source: str, what: str) -> str:
+    if not isinstance(value, str) or not value:
+        fail(source, f"{what} must be a non-empty string")
     return value
 
 

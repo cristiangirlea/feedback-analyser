@@ -10,11 +10,13 @@ from typing import Any
 from .checks import (
     as_choice,
     as_decimal,
+    as_filled,
     as_flag,
     as_format,
     as_int,
     as_list,
     as_object,
+    as_seed,
     as_string,
     fail,
 )
@@ -51,7 +53,7 @@ def _unique(names: list[str], name: str, what: str) -> None:
 
 
 def _strings(value: Any, name: str, what: str) -> list[str]:
-    return [as_string(entry, name, f"an entry of {what}") for entry in as_list(value, name, what)]
+    return [as_filled(entry, name, f"an entry of {what}") for entry in as_list(value, name, what)]
 
 
 def _hash(value: Any, name: str, what: str) -> None:
@@ -138,7 +140,7 @@ def _classification(
         here = f"{where}.items[{index}]"
         fields = as_object(entry, name, here, ("id", "reference", "predicted", "correct"))
         reference = as_choice(fields["reference"], name, f"{here}.reference", tuple(labels))
-        predicted = as_string(fields["predicted"], name, f"{here}.predicted")
+        predicted = as_filled(fields["predicted"], name, f"{here}.predicted")
         if as_flag(fields["correct"], name, f"{here}.correct") != (reference == predicted):
             fail(name, f"{here}.correct contradicts its two labels")
         tally[(reference, predicted if predicted in labels else None)] += 1
@@ -176,9 +178,9 @@ def _grouping(counts: dict[str, Any], items: list[Any], name: str, where: str) -
     for index, entry in enumerate(items):
         here = f"{where}.items[{index}]"
         fields = as_object(entry, name, here, ("id", "reference", "group"))
-        references.add(as_string(fields["reference"], name, f"{here}.reference"))
+        references.add(as_filled(fields["reference"], name, f"{here}.reference"))
         if fields["group"] is not None:
-            as_string(fields["group"], name, f"{here}.group")
+            as_filled(fields["group"], name, f"{here}.group")
         groups.append(fields["group"])
     assigned = {group for group in groups if group is not None}
     unassigned = sum(1 for group in groups if group is None)
@@ -227,7 +229,7 @@ def _system(
 ) -> tuple[str, list[Any], dict[str, int]]:
     """Check one system; return its name, what identifies its items, and each figure's size."""
     fields = as_object(entry, name, here, ("name", "measures", "counts", "items"))
-    system = as_string(fields["name"], name, f"{here}.name")
+    system = as_filled(fields["name"], name, f"{here}.name")
     confusion = ("confusion",) if task == "classification" else ()
     counts = as_object(fields["counts"], name, f"{here}.counts", (*_COUNTS[task], *confusion))
     for key in _COUNTS[task]:
@@ -241,7 +243,7 @@ def _system(
         _grouping(counts, items, name, here)
     else:
         _retrieval(counts, items, name, here)
-    ids = [as_string(item["id"], name, f"{here}.items[{i}].id") for i, item in enumerate(items)]
+    ids = [as_filled(item["id"], name, f"{here}.items[{i}].id") for i, item in enumerate(items)]
     _unique(ids, name, f"{here}: the item id")
     total = _COUNTS[task][0]
     _same(counts[total], len(items), name, f"{here}.counts.{total}", "its item entries")
@@ -269,7 +271,7 @@ def _inputs(value: Any, name: str, systems: list[str], items: int) -> None:
         as_choice(fields["role"], name, f"{here}.role", (role,))
         if index and as_string(fields["system"], name, f"{here}.system") != systems[index - 1]:
             fail(name, f"{here}.system is not the system at that place in systems")
-        as_string(fields["path"], name, f"{here}.path")
+        as_filled(fields["path"], name, f"{here}.path")
         _hash(fields["sha256"], name, f"{here}.sha256")
         as_int(fields["records"], name, f"{here}.records", 0)
         _same(fields["records"], items, name, f"{here}.records", "the items")
@@ -306,13 +308,13 @@ def validate_results(data: Any, name: str) -> dict[str, Any]:
     as_format(top["format"], name, RESULTS_FORMAT)
     package = as_object(top["package"], name, "package", ("name", "version"))
     as_choice(package["name"], name, "package.name", (PACKAGE,))
-    as_string(package["version"], name, "package.version")
+    as_filled(package["version"], name, "package.version")
 
     design = as_object(
         top["design"], name, "design", ("name", "path", "sha256", "task", "measures", "options")
     )
-    as_string(design["name"], name, "design.name")
-    as_string(design["path"], name, "design.path")
+    as_filled(design["name"], name, "design.name")
+    as_filled(design["path"], name, "design.path")
     _hash(design["sha256"], name, "design.sha256")
     task = as_choice(design["task"], name, "design.task", tuple(MEASURES))
     measures = _strings(design["measures"], name, "design.measures")
@@ -328,7 +330,7 @@ def validate_results(data: Any, name: str) -> dict[str, Any]:
     as_choice(boot["method"], name, "bootstrap.method", (METHOD,))
     if as_decimal(boot["level"], name, "bootstrap.level") != LEVEL:
         fail(name, f"bootstrap.level must be {LEVEL}")
-    as_int(boot["seed"], name, "bootstrap.seed", 0)
+    as_seed(boot["seed"], name, "bootstrap.seed")
     as_int(boot["repeats"], name, "bootstrap.repeats", 1)
     as_choice(boot["bit_generator"], name, "bootstrap.bit_generator", (BIT_GENERATOR,))
 
