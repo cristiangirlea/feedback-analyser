@@ -8,7 +8,7 @@ process="${HEALTHCHECK_PROCESS:-$(cat /proc/1/comm 2>/dev/null)}"
 case "$process" in
     php-fpm*)
         SCRIPT_NAME=/ping SCRIPT_FILENAME=/ping REQUEST_METHOD=GET \
-            cgi-fcgi -bind -connect 127.0.0.1:9000 | grep -q pong || exit 1
+            cgi-fcgi -bind -connect "${FPM_LISTEN:-127.0.0.1:9000}" | grep -q pong || exit 1
         ;;
     *)
         heartbeat="${QUEUE_HEARTBEAT_FILE:-/tmp/feedback-worker-heartbeat}"

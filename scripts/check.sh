@@ -75,4 +75,7 @@ bash scripts/check_analyst.sh
 echo "== web"
 bash scripts/check_web.sh
 
+echo "== deploy"
+bash scripts/check_deploy.sh
+
 echo "check passed"
