@@ -1,0 +1,121 @@
+<?php
+
+use Illuminate\Support\Facades\DB;
+
+/*
+ * Every migration up, every migration down, and up again, in a schema of its own so the tables
+ * the other tests use stay as they are. The schema must be empty in between and the same at
+ * both ends: tables, columns, indexes, constraints, policies, functions and grants.
+ */
+
+const ROUND_TRIP_SCHEMA = 'migration_round_trip';
+
+/**
+ * Everything the migrations made in the schema, as text that can be compared.
+ *
+ * @return array<string, list<string>>
+ */
+function schemaSnapshot(): array
+{
+    $list = fn (string $sql): array => array_column(DB::connection('round_trip')->select($sql, [ROUND_TRIP_SCHEMA]), 'line');
+
+    return [
+        'columns' => $list(<<<'SQL'
+            select c.relname || '.' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
+                || case when a.attnotnull then ' not null' else '' end
+                || coalesce(' default ' || pg_get_expr(d.adbin, d.adrelid), '') as line
+            from pg_class c
+            join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+            left join pg_attrdef d on d.adrelid = c.oid and d.adnum = a.attnum
+            where c.relkind = 'r' and c.relnamespace = ?::regnamespace and c.relname <> 'migrations'
+            order by c.relname, a.attnum
+            SQL),
+        'row security' => $list(<<<'SQL'
+            select c.relname || ' enabled=' || c.relrowsecurity || ' forced=' || c.relforcerowsecurity as line
+            from pg_class c
+            where c.relkind = 'r' and c.relnamespace = ?::regnamespace and c.relname <> 'migrations'
+            order by c.relname
+            SQL),
+        'indexes' => $list("select indexdef as line from pg_indexes where schemaname = ? and tablename <> 'migrations' order by indexname"),
+        'constraints' => $list(<<<'SQL'
+            select c.conrelid::regclass || ' ' || c.conname || ' ' || pg_get_constraintdef(c.oid) as line
+            from pg_constraint c
+            where c.connamespace = ?::regnamespace and c.conrelid::regclass::text not like '%migrations'
+            order by c.conrelid::regclass::text, c.conname
+            SQL),
+        'policies' => $list(<<<'SQL'
+            select tablename || ' ' || policyname || ' ' || cmd || ' ' || roles::text || ' using ' || coalesce(qual, '-') || ' check ' || coalesce(with_check, '-') as line
+            from pg_policies where schemaname = ?
+            order by tablename, policyname
+            SQL),
+        'functions' => $list("select pg_get_functiondef(p.oid) || coalesce(p.proacl::text, '') as line from pg_proc p where p.pronamespace = ?::regnamespace order by p.proname"),
+        'grants' => $list(<<<'SQL'
+            select table_name || ' ' || grantee || ' ' || string_agg(privilege_type, ',' order by privilege_type) as line
+            from information_schema.role_table_grants
+            where table_schema = ? and table_name <> 'migrations'
+            group by table_name, grantee
+            order by table_name, grantee
+            SQL),
+        'default privileges' => $list("select d.defaclobjtype::text || ' ' || d.defaclacl::text as line from pg_default_acl d where d.defaclnamespace = ?::regnamespace order by d.defaclobjtype"),
+        // What the schema grants to anyone but its owner; with nobody granted this is empty, however the list is stored.
+        'schema' => $list(<<<'SQL'
+            select a.grantee::regrole::text || ' ' || a.privilege_type as line
+            from pg_namespace n, aclexplode(n.nspacl) a
+            where n.nspname = ? and a.grantee <> n.nspowner
+            order by 1
+            SQL),
+    ];
+}
+
+beforeEach(function () {
+    // The schema comes first on the path, so the migrations build there; the vector type is found in the one after it.
+    config(['database.connections.round_trip' => ['search_path' => ROUND_TRIP_SCHEMA.',public'] + config('database.connections.migration')]);
+
+    asOwner()->statement('drop schema if exists '.ROUND_TRIP_SCHEMA.' cascade');
+    asOwner()->statement('create schema '.ROUND_TRIP_SCHEMA);
+});
+
+afterEach(function () {
+    DB::disconnect('round_trip');
+    asOwner()->statement('drop schema if exists '.ROUND_TRIP_SCHEMA.' cascade');
+});
+
+it('migrates up, down to empty and up again to the same schema', function () {
+    $empty = array_fill_keys(['columns', 'row security', 'indexes', 'constraints', 'policies', 'functions', 'grants', 'default privileges'], []);
+    // What the schema itself grants before any migration: down() must give exactly this back.
+    $untouched = schemaSnapshot()['schema'];
+
+    $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
+    $first = schemaSnapshot();
+
+    // The run really happened here, and not in the schema the other tests use.
+    expect(count($first['row security']))->toBeGreaterThanOrEqual(20)
+        ->and($first['policies'])->not->toBe([])
+        ->and($first['functions'])->toHaveCount(3)
+        ->and(implode("\n", $first['functions']))->toContain('"'.ROUND_TRIP_SCHEMA.'".api_tokens')->not->toContain('public');
+
+    $this->artisan('migrate:reset', ['--database' => 'round_trip'])->assertSuccessful();
+    $between = schemaSnapshot();
+
+    expect($between)->toBe($empty + ['schema' => $untouched])
+        ->and($first['schema'])->not->toBe($untouched)
+        ->and(DB::connection('round_trip')->scalar('select count(*) from migrations'))->toBe(0);
+
+    $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
+
+    expect(schemaSnapshot())->toBe($first);
+});
+
+it('says what is missing when the application role does not exist', function () {
+    config(['database.connections.pgsql.username' => 'no_such_role_test']);
+
+    expect(fn () => $this->artisan('migrate', ['--database' => 'round_trip'])->run())
+        ->toThrow(RuntimeException::class, 'The database role [no_such_role_test] of DB_USERNAME does not exist');
+});
+
+it('refuses to give the owning role the application\'s place', function () {
+    config(['database.connections.pgsql.username' => config('database.connections.migration.username')]);
+
+    expect(fn () => $this->artisan('migrate', ['--database' => 'round_trip'])->run())
+        ->toThrow(RuntimeException::class, 'The application needs a role of its own');
+});

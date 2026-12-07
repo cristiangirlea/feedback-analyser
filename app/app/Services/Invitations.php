@@ -52,7 +52,7 @@ final class Invitations
             return null;
         }
 
-        $invitation = Invitation::findByPrefix($prefix);
+        $invitation = Invitation::findBySecret($prefix, Secret::hash($plainText));
 
         return Secret::matches($invitation?->secret_hash, $plainText) ? $invitation : null;
     }

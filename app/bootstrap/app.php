@@ -4,6 +4,7 @@ use App\Http\Controllers\HealthController;
 use App\Http\Middleware\AuthenticateApiToken;
 use App\Http\Middleware\EnsureWorkspaceMatchesToken;
 use App\Http\Middleware\ThrottleByTokenOrCredentials;
+use App\Jobs\JobFailures;
 use App\Logging\SecretRedactor;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Database\DeadlockException;
@@ -45,6 +46,15 @@ return Application::configure(basePath: dirname(__DIR__))
         // Stripped of statement values and secrets before any logger sees it, so nothing depends
         // on which channel resolves: the framework's fallback logger gets the same safe record.
         $exceptions->report(function (Throwable $e): void {
+            $job = app(JobFailures::class)->jobOf($e);
+
+            // What comes out of a job is named and no more: its message, a statement or its values can hold what a customer wrote.
+            if ($job !== null) {
+                Log::error('A job failed.', ['job' => $job, 'exception' => $e::class]);
+
+                return;
+            }
+
             Log::error(SecretRedactor::message($e), ['exception' => SecretRedactor::flatten($e)]);
         })->stop();
 

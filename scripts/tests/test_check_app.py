@@ -5,6 +5,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -45,6 +46,16 @@ case "$1" in
         else
           printf 'Content-Type: application/json\r\n\r\n{"status":"ok"}'
         fi ;;
+      *"/proc/1/environ"*) echo "${STUB_KEPT-0}" ;;
+      *healthcheck.sh*) [ "${STUB_UNHEALTHY:-0}" = "1" ] && exit 1 ;;
+      *"from jobs"*)
+        # Slow: the last job is still in the queue the first time it is counted.
+        if [ "${STUB_JOBS_SLOW:-0}" = "1" ] && [ ! -e "$STUB_LOG.counted" ]; then
+          : > "$STUB_LOG.counted"
+          echo "1"
+        else
+          echo "${STUB_JOBS_LEFT:-0}"
+        fi ;;
       *"select count"*) echo "5" ;;
     esac
     exit 0 ;;
@@ -58,6 +69,13 @@ case "$1" in
     [ "$fail_cleanup" = "1" ] && exit 1
     exit 0 ;;
   logs)
+    # What a worker writes once it has run the two probe jobs.
+    if [ "${STUB_BAD_WORKER:-0}" = "1" ]; then
+      echo "production.INFO: workspace probe: workspace=none members=1 rows=1"
+    else
+      echo "production.INFO: workspace probe: workspace=1 members=1 rows=1"
+      echo "production.INFO: workspace probe: workspace=none members=0 rows=0"
+    fi
     exit 0 ;;
 esac
 exit 0
@@ -141,7 +159,7 @@ class CheckAppScriptTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("-- app: passed", done.stdout)
         created = self.created(calls)
-        self.assertEqual(len(created), 5, created)
+        self.assertEqual(len(created), 6, created)
         self.assertEqual(sorted(self.removed(calls)), sorted(created))
 
     def test_every_name_carries_one_random_suffix_that_differs_between_runs(self):
@@ -214,6 +232,112 @@ class CheckAppScriptTest(unittest.TestCase):
         self.assertTrue(any("REQUEST_URI=/readyz" in c for c in probes))
         self.assertTrue(any("REQUEST_URI=/healthz" in c for c in probes))
 
+    def test_the_app_never_connects_as_the_administrator_or_the_owning_role(self):
+        done, calls = self.run_script()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        database = [c for c in calls if c.startswith("run ") and "POSTGRES_USER=" in c]
+        self.assertEqual(len(database), 1)
+        self.assertIn("POSTGRES_USER=check_admin", database[0])
+        connecting = [c for c in calls if c.startswith("run ") and "DB_USERNAME=" in c]
+        self.assertEqual(len(connecting), 3, connecting)
+        for call in connecting:
+            self.assertIn("DB_USERNAME=feedback_test ", call)
+        roles = [c for c in calls if c.startswith("exec ") and "--file=-" in c]
+        self.assertEqual(len(roles), 1)
+        self.assertIn("--set=owner=feedback_owner_test", roles[0])
+        # The file reads the passwords from the environment; none is handed to psql as an argument.
+        self.assertNotIn("password=", roles[0].split(" psql ")[1])
+        self.assertIn("--set=app=feedback_test", roles[0])
+        self.assertIn("--username check_admin", roles[0])
+        # The roles exist before the tests, which migrate as the owning one.
+        self.assertLess(calls.index(roles[0]), next(i for i, c in enumerate(calls) if "vendor/bin/pest" in c))
+        pest = [c for c in calls if "vendor/bin/pest" in c][0]
+        self.assertIn("DB_MIGRATION_USERNAME=feedback_owner_test", pest)
+
+    def test_the_production_image_is_booted_once_more_as_a_queue_worker(self):
+        done, calls = self.run_script()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("queue worker: ran a job in its workspace, a job without one read no rows, health check passes", done.stdout)
+        self.assertTrue(any(c.startswith("exec ") and c.endswith("-worker sh docker/healthcheck.sh") for c in calls))
+        workers = [c for c in calls if c.startswith("run ") and "queue:work" in c]
+        self.assertEqual(len(workers), 1)
+        # Started as the README says to start one, stop grace included.
+        self.assertIn(" --stop-timeout 90 ", workers[0])
+        boot = [c for c in calls if c.startswith("run ") and "MIGRATE_ON_START=1" in c][0]
+        image = re.search(r"(fa-app-check-[0-9a-f]{12}:production)", boot).group(1)
+        self.assertTrue(workers[0].endswith(f"{image} php artisan queue:work --tries=3"), workers[0])
+        self.assertIn("APP_ENV=production", workers[0])
+        self.assertIn("DB_DATABASE=feedback_boot_test", workers[0])
+        # A worker gets no way to migrate: neither the switch nor the owning role.
+        self.assertNotIn("MIGRATE_ON_START", workers[0])
+        self.assertNotIn("DB_MIGRATION", workers[0])
+        probes = [c for c in calls if c.startswith("exec ") and "workspace:probe" in c]
+        self.assertEqual(len(probes), 2)
+        self.assertTrue(probes[0].endswith("php artisan workspace:probe --workspace=1"), probes[0])
+        self.assertTrue(probes[1].endswith("php artisan workspace:probe --workspace=1 --without-context"), probes[1])
+        self.assertLess(calls.index(workers[0]), calls.index(probes[0]))
+        self.assertTrue(any(c.startswith("logs ") and c.endswith("-worker") for c in calls))
+
+    def test_a_worker_that_reads_rows_without_a_workspace_fails_the_run(self):
+        done, calls = self.run_script(STUB_BAD_WORKER="1")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotIn("-- app: passed", done.stdout)
+        self.assertIn("did not run both jobs", done.stderr)
+        self.assertEqual(sorted(self.removed(calls)), sorted(self.created(calls)))
+
+    def test_the_queue_is_given_time_to_empty_after_the_last_log_line(self):
+        done, calls = self.run_script(STUB_JOBS_SLOW="1", CHECK_APP_WAIT_SECONDS="3")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(len([c for c in calls if "from jobs" in c]), 2)
+
+    def test_credentials_of_the_owning_role_kept_after_migrating_fail_the_run(self):
+        done, calls = self.run_script()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        boot = [c for c in calls if c.startswith("run ") and "MIGRATE_ON_START=1" in c][0]
+        owner_password = re.search(r"DB_MIGRATION_PASSWORD=(\S+)", boot).group(1)
+        self.assertNotEqual(owner_password, re.search(r"DB_PASSWORD=(\S+)", boot).group(1))
+        looked = [c for c in calls if c.startswith("exec ") and "/proc/1/environ" in c]
+        # Once after the first start and once after the same container was started again.
+        self.assertEqual(len(looked), 2)
+        for look in looked:
+            self.assertIn("bootstrap/cache/config.php", look)
+            # Each file is read once, into a variable, and a failed read is reported instead of counted.
+            self.assertIn('config="$(cat bootstrap/cache/config.php)" || { echo "cannot read the configuration cache"; exit 0; }', look)
+            self.assertIn('< /proc/1/environ)" || { echo "cannot read the environment of the server"; exit 0; }', look)
+            self.assertTrue(look.endswith(owner_password), look)
+        restarts = [c for c in calls if c.startswith("restart ")]
+        self.assertEqual(len(restarts), 1)
+        self.assertTrue(restarts[0].endswith("-app"), restarts[0])
+        first, second = [i for i, c in enumerate(calls) if c.startswith("exec ") and "/proc/1/environ" in c]
+        self.assertLess(first, calls.index(restarts[0]))
+        self.assertLess(calls.index(restarts[0]), second)
+        self.assertIn("owning role dropped, also after a restart", done.stdout)
+
+        # What cannot be read is not taken for clean.
+        done, calls = self.run_script(STUB_KEPT="cannot read the environment of the server")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("could not be looked for (first start): cannot read the environment of the server", done.stderr)
+        done, _ = self.run_script(STUB_KEPT="")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("no answer", done.stderr)
+
+        done, calls = self.run_script(STUB_KEPT="2")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("kept the owning role's credentials", done.stderr)
+        self.assertFalse(any("queue:work" in c for c in calls), "went on after the failure")
+
+    def test_a_running_worker_whose_health_check_fails_fails_the_run(self):
+        done, calls = self.run_script(STUB_UNHEALTHY="1")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("health check of a running queue worker failed", done.stderr)
+        self.assertEqual(sorted(self.removed(calls)), sorted(self.created(calls)))
+
+    def test_a_job_left_in_the_queue_fails_the_run(self):
+        done, calls = self.run_script(STUB_JOBS_LEFT="1")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("left 1 job(s) in the queue", done.stderr)
+        self.assertEqual(sorted(self.removed(calls)), sorted(self.created(calls)))
+
     def test_a_failed_clean_up_after_a_pass_is_reported_and_fails_the_run(self):
         done, _ = self.run_script(STUB_FAIL_CLEANUP="1")
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
@@ -256,8 +380,110 @@ class AppBuildFilesTest(unittest.TestCase):
     def test_the_database_image_is_the_pinned_one(self):
         self.assertIn('POSTGRES_IMAGE="pgvector/pgvector:0.8.7-pg16"', self.read("scripts", "check_app.sh"))
 
+    def test_the_roles_file_makes_two_roles_that_row_security_binds(self):
+        statements = [line for line in self.read("app", "database", "roles.sql").splitlines() if not line.startswith("--")]
+        attributes = [line for line in statements if line.startswith("alter role") and "password" not in line]
+        self.assertEqual(len(attributes), 2, attributes)
+        for line in attributes:
+            # Every attribute the application checks at the start of a session, set on every run.
+            for attribute in ("nosuperuser", "nobypassrls", "noreplication", "nocreatedb", "nocreaterole"):
+                self.assertIn(attribute, line)
+
+    def test_the_roles_file_gives_a_password_only_in_a_statement_that_cannot_fail_for_an_ordinary_reason(self):
+        statements = [line for line in self.read("app", "database", "roles.sql").splitlines() if not line.startswith("--")]
+        with_password = [line for line in statements if "_password'" in line]
+        self.assertEqual(with_password, [
+            "alter role :\"owner\" password :'owner_password';",
+            "alter role :\"app\" password :'app_password';",
+        ])
+        creating = [line for line in statements if "create role" in line]
+        self.assertEqual(len(creating), 2, creating)
+        for line in creating:
+            # Made only when missing, so running the file again fails nowhere.
+            self.assertIn("where not exists (select 1 from pg_roles", line)
+            self.assertNotIn("password", line)
+        # The roles exist, with their attributes, before either password is sent.
+        self.assertLess(statements.index(creating[1]), statements.index(with_password[0]))
+
+    def test_the_roles_file_takes_its_passwords_from_the_environment(self):
+        text = self.read("app", "database", "roles.sql")
+        self.assertIn(r"\getenv owner_password DB_MIGRATION_PASSWORD", text)
+        self.assertIn(r"\getenv app_password DB_PASSWORD", text)
+        self.assertNotIn("--set=owner_password", text)
+        self.assertNotIn("--set=app_password", text)
+
+    def test_the_entrypoint_drops_the_owning_role_before_it_caches_or_serves(self):
+        lines = [line.strip() for line in self.read("app", "docker", "entrypoint.sh").splitlines()]
+        migrate = lines.index("php artisan migrate --database=migration --force")
+        drop = lines.index("unset DB_MIGRATION_URL DB_MIGRATION_USERNAME DB_MIGRATION_PASSWORD")
+        cache = lines.index("php artisan config:cache")
+        serve = lines.index('exec "$@"')
+        self.assertLess(migrate, drop)
+        self.assertLess(drop, cache)
+        self.assertLess(cache, serve)
+        # A cache from an earlier start of the container is gone before the migration reads its settings.
+        # At the path the framework will read: a setting can move each cache.
+        clear = next(i for i, line in enumerate(lines) if line.startswith('rm -f "${APP_CONFIG_CACHE:-bootstrap/cache/config.php}"'))
+        self.assertIn('"${APP_ROUTES_CACHE:-bootstrap/cache/routes-v7.php}"', lines[clear])
+        self.assertIn('"${APP_EVENTS_CACHE:-bootstrap/cache/events.php}"', lines[clear])
+        self.assertLess(clear, lines.index('if [ "${MIGRATE_ON_START:-0}" = "1" ]; then'))
+        # So is a heartbeat from a worker that ran here before.
+        stale = lines.index('rm -f "${QUEUE_HEARTBEAT_FILE:-/tmp/feedback-worker-heartbeat}"')
+        self.assertLess(stale, serve)
+
+    def test_the_check_cleans_up_when_its_terminal_goes_away(self):
+        script = self.read("scripts", "check_app.sh")
+        self.assertIn("trap 'exit 129' HUP", script)
+        self.assertIn("trap - EXIT HUP INT TERM", script)
+
+    def test_the_image_migrates_as_the_owning_role_and_checks_its_health_by_what_it_runs(self):
+        self.assertIn("php artisan migrate --database=migration --force", self.read("app", "docker", "entrypoint.sh"))
+        self.assertIn('CMD ["sh", "docker/healthcheck.sh"]', self.read("app", "Dockerfile"))
+        self.assertIn("php-fpm*)", self.read("app", "docker", "healthcheck.sh"))
+
     def test_the_manifest_requires_a_php_the_lock_file_can_install(self):
         self.assertIn('"php": "^8.4.1"', self.read("app", "composer.json"))
+
+
+@unittest.skipIf(BASH is None, "no bash that can run the script here")
+class WorkerHealthCheckTest(unittest.TestCase):
+    """The worker branch of the image's health check: the age of the heartbeat file decides."""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp(prefix="healthcheck-test-")
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.heartbeat = os.path.join(self.folder, "heartbeat")
+
+    def check(self, max_age="120"):
+        env = dict(os.environ)
+        env.update(HEALTHCHECK_PROCESS="php", QUEUE_HEARTBEAT_FILE=self.heartbeat.replace(os.sep, "/"), QUEUE_HEARTBEAT_MAX_AGE=max_age)
+        script = os.path.join(ROOT, "app", "docker", "healthcheck.sh")
+        return subprocess.run([BASH, script], env=env, capture_output=True, text=True, timeout=60).returncode
+
+    def touch(self, seconds_ago):
+        with open(self.heartbeat, "w", encoding="utf-8"):
+            pass
+        then = time.time() - seconds_ago
+        os.utime(self.heartbeat, (then, then))
+
+    def test_a_worker_that_has_not_looped_yet_is_unhealthy(self):
+        self.assertEqual(self.check(), 1)
+
+    def test_a_fresh_heartbeat_is_healthy(self):
+        self.touch(5)
+        self.assertEqual(self.check(), 0)
+
+    def test_a_heartbeat_older_than_the_stated_age_is_unhealthy(self):
+        self.touch(300)
+        self.assertEqual(self.check(), 1)
+        self.assertEqual(self.check(max_age="600"), 0)
+        self.touch(60)
+        self.assertEqual(self.check(max_age="30"), 1)
+
+    def test_a_heartbeat_from_the_future_is_unhealthy(self):
+        # As after the clock was set back: such a file says nothing about the worker now.
+        self.touch(-3600)
+        self.assertEqual(self.check(), 1)
 
 
 if __name__ == "__main__":

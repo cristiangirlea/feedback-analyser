@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\DB;
  */
 
 beforeEach(function () {
-    $this->artisan('migrate')->assertSuccessful();
+    $this->artisan('migrate', ['--database' => 'migration'])->assertSuccessful();
     // Long enough to wait for the other side; a deadlock is detected well before it.
     DB::statement("set lock_timeout = '10s'");
 
@@ -49,7 +49,7 @@ afterEach(function () {
         proc_close($this->worker);
     }
 
-    DB::statement('truncate table users, workspaces restart identity cascade');
+    asOwner()->statement('truncate table users, workspaces restart identity cascade');
 });
 
 it('answers both when the sign-out holds its locks first: the sign-in waits, then succeeds', function () {
@@ -64,8 +64,8 @@ it('answers both when the sign-out holds its locks first: the sign-in waits, the
 
     // It really waited for the sign-out, and both took effect: the old token is revoked, a new one works.
     expect($waited)->toBeGreaterThan(0.3)
-        ->and(DB::table('api_tokens')->where('id', $this->person->tokenId)->value('revoked_at'))->not->toBeNull()
-        ->and(DB::table('api_tokens')->where('user_id', $this->person->user->id)->whereNull('revoked_at')->count())->toBe(1);
+        ->and(everywhere('api_tokens')->where('id', $this->person->tokenId)->value('revoked_at'))->not->toBeNull()
+        ->and(everywhere('api_tokens')->where('user_id', $this->person->user->id)->whereNull('revoked_at')->count())->toBe(1);
 });
 
 it('answers both when the sign-in holds its first lock as the sign-out starts', function () {
@@ -86,6 +86,6 @@ it('answers both when the sign-in holds its first lock as the sign-out starts', 
 
     ($this->waitFor)('done');
 
-    expect(DB::table('api_tokens')->where('id', $this->person->tokenId)->value('revoked_at'))->not->toBeNull()
-        ->and(DB::table('api_tokens')->where('user_id', $this->person->user->id)->whereNull('revoked_at')->count())->toBe(1);
+    expect(everywhere('api_tokens')->where('id', $this->person->tokenId)->value('revoked_at'))->not->toBeNull()
+        ->and(everywhere('api_tokens')->where('user_id', $this->person->user->id)->whereNull('revoked_at')->count())->toBe(1);
 });

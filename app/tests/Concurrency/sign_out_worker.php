@@ -24,6 +24,9 @@ try {
         [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION],
     );
 
+    // As the application does: without the setting the database shows this role no row.
+    $db->prepare("select set_config('app.workspace_id', ?, false)")->execute([(string) $workspace]);
+
     $db->beginTransaction();
     $step('started');
 

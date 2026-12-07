@@ -38,6 +38,49 @@ final class BootChecks
     }
 
     /**
+     * Nothing that serves may be pointed at the connection of the role that owns the tables:
+     * not the default connection, and not the cache, the rate limiter that counts in it, the
+     * session or the queue.
+     *
+     * @param  array<string, mixed>  $settings  the configuration groups to look through, by name
+     */
+    public static function keepMigrationConnectionApart(array $settings): void
+    {
+        foreach ($settings as $group => $value) {
+            $found = self::pointsAtMigrationConnection($group, $value);
+
+            if ($found !== null) {
+                throw new RuntimeException("The setting [{$found}] names the database connection [".MigrationConnection::NAME.'], which is for the migrations only.');
+            }
+        }
+    }
+
+    // The path of the first setting under the value that names a database connection as the migration one.
+    private static function pointsAtMigrationConnection(string $path, mixed $value): ?string
+    {
+        if (! is_array($value)) {
+            return null;
+        }
+
+        foreach ($value as $key => $inner) {
+            $names = in_array($key, ['default_connection', 'connection', 'lock_connection', 'database'], true);
+
+            // With or without a suffix such as `::read`.
+            if ($names && ConnectionName::is($inner, MigrationConnection::NAME)) {
+                return "{$path}.{$key}";
+            }
+
+            $found = self::pointsAtMigrationConnection("{$path}.{$key}", $inner);
+
+            if ($found !== null) {
+                return $found;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * @param  array<array-key, mixed>  $channels
      */
     private static function requireChannel(mixed $name, array $channels): void

@@ -60,8 +60,8 @@ it('cannot be used to guess past the per-email limit by adding a NUL byte and mo
 
     // The account's password was never checked, and nothing was joined or issued.
     expect($spy->checks)->toBe(0)
-        ->and(DB::table('memberships')->where('user_id', $person->user->id)->count())->toBe(1)
-        ->and(DB::table('api_tokens')->where('user_id', $person->user->id)->count())->toBe(1);
+        ->and(everywhere('memberships')->where('user_id', $person->user->id)->count())->toBe(1)
+        ->and(everywhere('api_tokens')->where('user_id', $person->user->id)->count())->toBe(1);
 });
 
 it('refuses an unusable address with a field error on every route that takes one, before any password work', function (string $address) {
@@ -85,7 +85,7 @@ it('refuses an unusable address with a field error on every route that takes one
 
     expect($spy->checks)->toBe(0)
         ->and(DB::table('users')->count())->toBe($users)
-        ->and(DB::table('invitations')->count())->toBe(1);
+        ->and(everywhere('invitations')->count())->toBe(1);
 })->with(unusableAddresses());
 
 it('refuses an address that is not valid UTF-8, which only a form body can carry', function () {
@@ -108,7 +108,7 @@ it('signs in and accepts with white space around the address, however much of it
     call(null, 'POST', 'api/v1/invitations/accept', ['email' => $padded, 'password' => UserFactory::PASSWORD, 'secret' => $secret])
         ->assertOk()->assertJsonPath('data.workspace.id', $owner->workspace->id);
 
-    expect(DB::table('memberships')->where('user_id', $person->user->id)->count())->toBe(2);
+    expect(everywhere('memberships')->where('user_id', $person->user->id)->count())->toBe(2);
 })->with([
     'a trailing non-breaking space' => ["ada@example.test\u{00A0}"],
     'a leading non-breaking space and a zero-width space' => ["\u{00A0}\u{200B}Ada@example.test"],

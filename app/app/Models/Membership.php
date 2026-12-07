@@ -37,15 +37,41 @@ class Membership extends Model
     }
 
     /**
-     * One person's memberships in every workspace. Sign-in and the list of a
-     * person's own workspaces need it before, or across, a workspace; it is
-     * keyed on the person, so it can never return someone else's rows.
+     * One person's memberships in every workspace, each with its workspace already loaded.
+     * Sign-in and the list of a person's own workspaces need it before, or across, a workspace.
+     * It reads a database function keyed on the person, which returns the workspace id, the
+     * role and the workspace name and nothing of anyone else.
      *
      * @return Builder<self>
      */
     public static function acrossWorkspacesFor(int $userId): Builder
     {
-        return self::query()->withoutGlobalScope(WorkspaceScope::class)->where('user_id', $userId);
+        return self::query()
+            ->withoutGlobalScope(WorkspaceScope::class)
+            ->fromRaw('app_memberships_of(?) as memberships', [$userId]);
+    }
+
+    /**
+     * A row of that function carries the workspace name, which becomes the loaded workspace:
+     * the workspaces table itself shows only the current one.
+     *
+     * @param  array<string, mixed>|object  $attributes
+     * @param  string|null  $connection
+     */
+    public function newFromBuilder($attributes = [], $connection = null): static
+    {
+        $attributes = (array) $attributes;
+        $name = $attributes['workspace_name'] ?? null;
+        unset($attributes['workspace_name']);
+
+        $membership = parent::newFromBuilder($attributes, $connection);
+
+        if (is_string($name)) {
+            $workspace = (new Workspace)->newFromBuilder(['id' => $membership->workspace_id, 'name' => $name], $connection);
+            $membership->setRelation('workspace', $workspace);
+        }
+
+        return $membership;
     }
 
     /**

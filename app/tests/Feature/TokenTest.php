@@ -3,7 +3,6 @@
 use App\Enums\Role;
 use App\Models\Workspace;
 use App\Services\ApiTokens;
-use Illuminate\Support\Facades\DB;
 
 it('shows a new token once and stores only its hash', function () {
     $actor = actor();
@@ -14,7 +13,7 @@ it('shows a new token once and stores only its hash', function () {
         ->assertJsonPath('data.user_id', $actor->user->id);
 
     $plain = $response->json('data.token');
-    $row = DB::table('api_tokens')->where('id', $response->json('data.id'))->first();
+    $row = everywhere('api_tokens')->where('id', $response->json('data.id'))->first();
 
     expect($plain)->toMatch('/\Afba_[a-z0-9]{12}_[A-Za-z0-9]{48}\z/')
         ->and($row->token_hash)->toBe(hash('sha256', $plain))
@@ -43,7 +42,7 @@ it('refuses a token that is malformed, unknown or has a wrong secret', function 
 
 it('refuses a revoked token', function () {
     $actor = actor();
-    DB::table('api_tokens')->where('id', $actor->tokenId)->update(['revoked_at' => now()]);
+    everywhere('api_tokens')->where('id', $actor->tokenId)->update(['revoked_at' => now()]);
 
     call($actor->token, 'GET', 'api/v1/me')->assertUnauthorized();
 });
@@ -52,7 +51,7 @@ it('refuses an expired token and accepts one that has not expired yet', function
     $actor = actor();
     $live = tokenFor($actor->workspace, $actor->user, 'live', now()->addMinute());
     $expired = tokenFor($actor->workspace, $actor->user, 'expired', now()->addMinute());
-    DB::table('api_tokens')->where('id', $expired->token->id)->update(['expires_at' => now()->subSecond()]);
+    everywhere('api_tokens')->where('id', $expired->token->id)->update(['expires_at' => now()->subSecond()]);
 
     call($live->plainText, 'GET', 'api/v1/me')->assertOk();
     call($expired->plainText, 'GET', 'api/v1/me')->assertUnauthorized();
@@ -67,7 +66,7 @@ it('gives a sign-in token an expiry from configuration', function () {
         'password' => 'a-long-enough-password', 'workspace_name' => 'Ada and Company',
     ])->assertCreated();
 
-    $expiresAt = DB::table('api_tokens')->where('workspace_id', $response->json('data.workspace.id'))->value('expires_at');
+    $expiresAt = everywhere('api_tokens')->where('workspace_id', $response->json('data.workspace.id'))->value('expires_at');
     expect($expiresAt)->toBe(now()->addMinutes(10)->format('Y-m-d H:i:s'));
 });
 
@@ -87,7 +86,7 @@ it('kills the token of a person who lost the membership, and revives nothing whe
 it('refuses a token whose membership row is gone even if the token was not revoked', function () {
     $owner = actor();
     $member = actor(Role::Editor, $owner->workspace);
-    DB::table('memberships')->where('user_id', $member->user->id)->delete();
+    everywhere('memberships')->where('user_id', $member->user->id)->delete();
 
     call($member->token, 'GET', 'api/v1/me')->assertUnauthorized();
     call($member->token, 'GET', "api/v1/workspaces/{$owner->workspace->id}")->assertUnauthorized();
@@ -119,7 +118,7 @@ it('binds a token to one workspace even when its person belongs to another too',
 
 it('records when a token was last used, at most once per interval', function () {
     $actor = actor();
-    $lastUsed = fn () => DB::table('api_tokens')->where('id', $actor->tokenId)->value('last_used_at');
+    $lastUsed = fn () => everywhere('api_tokens')->where('id', $actor->tokenId)->value('last_used_at');
     expect($lastUsed())->toBeNull();
 
     $this->travelTo(now()->startOfSecond());
@@ -159,10 +158,10 @@ it('lets a member revoke their own token and an owner revoke anyone\'s, once', f
     call($member->token, 'GET', 'api/v1/me')->assertUnauthorized();
 
     // Revoking again changes nothing, and a missing id is simply missing.
-    $revokedAt = DB::table('api_tokens')->where('id', $member->tokenId)->value('revoked_at');
+    $revokedAt = everywhere('api_tokens')->where('id', $member->tokenId)->value('revoked_at');
     $this->travel(5)->minutes();
     call($owner->token, 'DELETE', "{$base}/{$member->tokenId}")->assertNoContent();
-    expect(DB::table('api_tokens')->where('id', $member->tokenId)->value('revoked_at'))->toBe($revokedAt);
+    expect(everywhere('api_tokens')->where('id', $member->tokenId)->value('revoked_at'))->toBe($revokedAt);
     call($owner->token, 'DELETE', "{$base}/999999")->assertNotFound();
     call($owner->token, 'DELETE', "{$base}/".str_repeat('9', 30))->assertNotFound();
 });
