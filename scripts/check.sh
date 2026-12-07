@@ -63,4 +63,10 @@ bash scripts/check_app.sh
 echo "== retrieval package"
 bash scripts/check_retrieval.sh
 
+echo "== themes package"
+bash scripts/check_themes.sh
+
+echo "== evaluation package"
+bash scripts/check_evaluation.sh
+
 echo "check passed"

@@ -1,0 +1,243 @@
+{
+  "format": 1,
+  "package": {
+    "name": "scorefiles",
+    "version": "0.1.0"
+  },
+  "design": {
+    "name": "passes",
+    "path": "design.json",
+    "sha256": "0c52ec37d19355f320061302c54dd24c56d6242a9cbdabeb793046f3e74f236c",
+    "task": "classification",
+    "measures": [
+      "accuracy",
+      "macro_f1",
+      "precision",
+      "recall"
+    ],
+    "options": {
+      "labels": [
+        "neg",
+        "neu",
+        "pos"
+      ],
+      "unknown_label": "error"
+    }
+  },
+  "bootstrap": {
+    "method": "percentile",
+    "level": 0.95,
+    "seed": 7,
+    "repeats": 200,
+    "bit_generator": "PCG64"
+  },
+  "inputs": [
+    {
+      "role": "reference",
+      "path": "reference.jsonl",
+      "sha256": "5a3080d265f491f4496ee3b81f7ce200c5ef915c0ed633b303a284fed03c82df",
+      "records": 8
+    },
+    {
+      "role": "predictions",
+      "system": "candidate",
+      "path": "predictions.jsonl",
+      "sha256": "3caaa8770aadd74eb332bc9a7c350e2c3b7016beed35bf3dfd6e095c2ffa55b5",
+      "records": 8
+    }
+  ],
+  "counts": {
+    "items": 8,
+    "systems": 1
+  },
+  "systems": [
+    {
+      "name": "candidate",
+      "measures": [
+        {
+          "name": "accuracy",
+          "value": 0.875,
+          "interval": {
+            "low": 0.625,
+            "high": 1.0
+          },
+          "n": 8,
+          "status": "measured"
+        },
+        {
+          "name": "macro_f1",
+          "value": 0.8666666666666667,
+          "interval": {
+            "low": 0.5,
+            "high": 1.0
+          },
+          "n": 8,
+          "status": "measured"
+        },
+        {
+          "name": "precision:neg",
+          "value": 0.6666666666666666,
+          "interval": {
+            "low": 0.0,
+            "high": 1.0
+          },
+          "n": 8,
+          "status": "measured"
+        },
+        {
+          "name": "precision:neu",
+          "value": 1.0,
+          "interval": {
+            "low": 1.0,
+            "high": 1.0
+          },
+          "n": 8,
+          "status": "measured"
+        },
+        {
+          "name": "precision:pos",
+          "value": 1.0,
+          "interval": {
+            "low": 0.0,
+            "high": 1.0
+          },
+          "n": 8,
+          "status": "measured"
+        },
+        {
+          "name": "recall:neg",
+          "value": 1.0,
+          "interval": {
+            "low": 0.0,
+            "high": 1.0
+          },
+          "n": 8,
+          "status": "measured"
+        },
+        {
+          "name": "recall:neu",
+          "value": 1.0,
+          "interval": {
+            "low": 1.0,
+            "high": 1.0
+          },
+          "n": 8,
+          "status": "measured"
+        },
+        {
+          "name": "recall:pos",
+          "value": 0.6666666666666666,
+          "interval": {
+            "low": 0.0,
+            "high": 1.0
+          },
+          "n": 8,
+          "status": "measured"
+        }
+      ],
+      "counts": {
+        "items": 8,
+        "correct": 7,
+        "outside_label_set": 0,
+        "confusion": [
+          {
+            "reference": "neg",
+            "predicted": "neg",
+            "count": 2
+          },
+          {
+            "reference": "neg",
+            "predicted": "neu",
+            "count": 0
+          },
+          {
+            "reference": "neg",
+            "predicted": "pos",
+            "count": 0
+          },
+          {
+            "reference": "neu",
+            "predicted": "neg",
+            "count": 0
+          },
+          {
+            "reference": "neu",
+            "predicted": "neu",
+            "count": 3
+          },
+          {
+            "reference": "neu",
+            "predicted": "pos",
+            "count": 0
+          },
+          {
+            "reference": "pos",
+            "predicted": "neg",
+            "count": 1
+          },
+          {
+            "reference": "pos",
+            "predicted": "neu",
+            "count": 0
+          },
+          {
+            "reference": "pos",
+            "predicted": "pos",
+            "count": 2
+          }
+        ]
+      },
+      "items": [
+        {
+          "id": "item-1",
+          "reference": "pos",
+          "predicted": "pos",
+          "correct": true
+        },
+        {
+          "id": "item-2",
+          "reference": "pos",
+          "predicted": "pos",
+          "correct": true
+        },
+        {
+          "id": "item-3",
+          "reference": "pos",
+          "predicted": "neg",
+          "correct": false
+        },
+        {
+          "id": "item-4",
+          "reference": "neg",
+          "predicted": "neg",
+          "correct": true
+        },
+        {
+          "id": "item-5",
+          "reference": "neg",
+          "predicted": "neg",
+          "correct": true
+        },
+        {
+          "id": "item-6",
+          "reference": "neu",
+          "predicted": "neu",
+          "correct": true
+        },
+        {
+          "id": "item-7",
+          "reference": "neu",
+          "predicted": "neu",
+          "correct": true
+        },
+        {
+          "id": "item-8",
+          "reference": "neu",
+          "predicted": "neu",
+          "correct": true
+        }
+      ]
+    }
+  ],
+  "comparisons": []
+}
