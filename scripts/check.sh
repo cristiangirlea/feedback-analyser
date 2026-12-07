@@ -56,4 +56,7 @@ else
   echo "skipped: docker not found"
 fi
 
+echo "== themes package"
+bash scripts/check_themes.sh
+
 echo "check passed"
