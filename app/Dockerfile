@@ -1,0 +1,58 @@
+# syntax=docker/dockerfile:1
+#
+# Two targets. `check` is a CLI image with the development dependencies; the
+# repository check runs the linters and the tests in it. The default target is
+# the production image: php-fpm on port 9000, behind a front proxy that speaks
+# FastCGI. Configuration comes from the environment; see .env.example.
+
+FROM composer:2.11.3 AS composer
+
+# The CLI base, shared by the check image and the dependency build.
+FROM php:8.4.28-cli-alpine3.24 AS cli
+RUN apk add --no-cache libpq \
+    && apk add --no-cache --virtual .build-deps $PHPIZE_DEPS postgresql-dev \
+    && docker-php-ext-install pdo_pgsql \
+    && apk del .build-deps
+COPY --from=composer /usr/bin/composer /usr/local/bin/composer
+ENV COMPOSER_ALLOW_SUPERUSER=1
+WORKDIR /srv/app
+
+FROM cli AS check
+COPY composer.json composer.lock ./
+RUN composer install --no-scripts --no-autoloader --prefer-dist --no-interaction --no-progress \
+    && composer clear-cache
+COPY . .
+RUN composer dump-autoload --optimize --no-interaction
+
+# Production dependencies only, resolved with the same extensions as they run with.
+FROM cli AS build
+COPY composer.json composer.lock ./
+RUN composer install --no-dev --no-scripts --no-autoloader --prefer-dist --no-interaction --no-progress
+COPY . .
+RUN rm -rf tests phpunit.xml phpstan.neon pint.json \
+    && composer dump-autoload --no-dev --optimize --classmap-authoritative --no-interaction \
+    && composer check-platform-reqs --no-dev
+
+FROM php:8.4.28-fpm-alpine3.24
+# fcgi: cgi-fcgi, which the health check uses to ping php-fpm directly.
+RUN apk add --no-cache libpq fcgi \
+    && apk add --no-cache --virtual .build-deps $PHPIZE_DEPS postgresql-dev \
+    && docker-php-ext-install pdo_pgsql opcache \
+    && apk del .build-deps \
+    && cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
+COPY docker/php.ini "$PHP_INI_DIR/conf.d/zz-app.ini"
+COPY docker/php-fpm.conf /usr/local/etc/php-fpm.d/zz-app.conf
+WORKDIR /srv/app
+COPY --from=build /srv/app /srv/app
+# Only what the framework writes at runtime belongs to the worker user.
+RUN chown -R www-data:www-data storage bootstrap/cache
+
+USER www-data
+EXPOSE 9000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD SCRIPT_NAME=/ping SCRIPT_FILENAME=/ping REQUEST_METHOD=GET \
+        cgi-fcgi -bind -connect 127.0.0.1:9000 | grep -q pong || exit 1
+
+ENTRYPOINT ["sh", "docker/entrypoint.sh"]
+CMD ["php-fpm"]

@@ -1,0 +1,80 @@
+<?php
+
+use App\Http\Controllers\HealthController;
+use App\Http\Middleware\AuthenticateApiToken;
+use App\Http\Middleware\EnsureWorkspaceMatchesToken;
+use App\Http\Middleware\ThrottleByTokenOrCredentials;
+use App\Logging\SecretRedactor;
+use Illuminate\Auth\AuthenticationException;
+use Illuminate\Database\DeadlockException;
+use Illuminate\Foundation\Application;
+use Illuminate\Foundation\Configuration\Exceptions;
+use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Http\Exceptions\HttpResponseException;
+use Illuminate\Routing\Middleware\ThrottleRequests;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Route;
+use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+
+return Application::configure(basePath: dirname(__DIR__))
+    ->withRouting(
+        api: __DIR__.'/../routes/api.php',
+        apiPrefix: 'api/v1',
+        then: function (): void {
+            // Outside the API prefix and its middleware, so a probe is never throttled.
+            Route::get('/healthz', [HealthController::class, 'live'])->name('health.live');
+            Route::get('/readyz', [HealthController::class, 'ready'])->name('health.ready');
+        },
+    )
+    ->withMiddleware(function (Middleware $middleware): void {
+        // The token is read before the limiter, which counts per token and per person.
+        $middleware->prependToPriorityList(before: ThrottleRequests::class, prepend: AuthenticateApiToken::class);
+        // An address reaches its one normaliser as it was sent, so a control character at either end is refused, not dropped.
+        $middleware->trimStrings(except: ['email']);
+        $middleware->alias([
+            'auth.token' => AuthenticateApiToken::class,
+            'throttle.either' => ThrottleByTokenOrCredentials::class,
+            'workspace.match' => EnsureWorkspaceMatchesToken::class,
+        ]);
+    })
+    ->withExceptions(function (Exceptions $exceptions): void {
+        // The application has no pages: every error is JSON.
+        $exceptions->shouldRenderJsonWhen(fn (): bool => true);
+
+        // Stripped of statement values and secrets before any logger sees it, so nothing depends
+        // on which channel resolves: the framework's fallback logger gets the same safe record.
+        $exceptions->report(function (Throwable $e): void {
+            Log::error(SecretRedactor::message($e), ['exception' => SecretRedactor::flatten($e)]);
+        })->stop();
+
+        // Every other error is rendered here, so the answer never carries debug detail, whatever APP_DEBUG says.
+        $exceptions->render(function (Throwable $e) {
+            if ($e instanceof ValidationException || $e instanceof AuthenticationException || $e instanceof HttpResponseException) {
+                return null;
+            }
+
+            // Two writes that collide (a deadlock, a lock that could not be had) are worth a retry, not a 500.
+            for ($cause = $e; $cause !== null; $cause = $cause->getPrevious()) {
+                $collided = $cause instanceof DeadlockException
+                    || ($cause instanceof PDOException && in_array((string) $cause->getCode(), ['40P01', '40001', '55P03'], true));
+
+                if ($collided) {
+                    return response()->json(['message' => 'The request collided with another one. Try again.'], 503, ['Retry-After' => '1']);
+                }
+            }
+
+            $status = $e instanceof HttpExceptionInterface ? $e->getStatusCode() : 500;
+            $headers = $e instanceof HttpExceptionInterface ? $e->getHeaders() : [];
+
+            // One answer for every missing thing, so a model name or an id never leaks.
+            $message = match (true) {
+                $status === 404 => 'Not found.',
+                $status >= 500 => 'Server Error',
+                default => $e->getMessage() !== '' ? $e->getMessage() : 'The request was refused.',
+            };
+
+            return response()->json(['message' => $message], $status, $headers);
+        });
+    })
+    ->create();
