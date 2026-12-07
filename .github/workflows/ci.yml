@@ -18,7 +18,8 @@ jobs:
     # Runs only once the repository is public, so no hosted minutes are spent while it is private.
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The app step builds an image and runs a test suite against PostgreSQL.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

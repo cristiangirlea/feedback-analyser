@@ -1,0 +1,244 @@
+<?php
+
+use App\Enums\Role;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Two workspaces, each with one planted, recognisable value per field a response could carry.
+ *
+ * @return object{owner: object, member: object, invitation: array, values: list<string>, ids: array<string, int>}
+ */
+function plantWorkspace(string $tag): object
+{
+    $owner = actor(Role::Owner, null, ['name' => "Owner Of {$tag}", 'email' => "owner.{$tag}@example.test"], "owner-token-{$tag}");
+    $owner->workspace->update(['name' => "Workspace {$tag} Holdings"]);
+    $member = actor(Role::Editor, $owner->workspace, ['name' => "Member Of {$tag}", 'email' => "member.{$tag}@example.test"], "member-token-{$tag}");
+    $invitation = inviteTo($owner->workspace, "invited.{$tag}@example.test");
+
+    return (object) [
+        'owner' => $owner,
+        'member' => $member,
+        'invitation' => $invitation,
+        'values' => [
+            "Workspace {$tag} Holdings", "Owner Of {$tag}", "owner.{$tag}@example.test", "Member Of {$tag}", "member.{$tag}@example.test",
+            "owner-token-{$tag}", "member-token-{$tag}", $owner->prefix, $member->prefix,
+            "invited.{$tag}@example.test", $invitation['invitation']->prefix,
+        ],
+        'ids' => [
+            '{workspace}' => $owner->workspace->id,
+            '{user}' => $member->user->id,
+            '{token}' => $member->tokenId,
+            '{invitation}' => $invitation['invitation']->id,
+        ],
+    ];
+}
+
+/**
+ * Everything of a workspace that the sweep must leave untouched.
+ *
+ * @return array<string, mixed>
+ */
+function sweepSnapshot(int $workspaceId): array
+{
+    $rows = fn (string $table, array $columns) => DB::table($table)->where('workspace_id', $workspaceId)->orderBy('id')->get($columns)->map(fn ($row) => (array) $row)->all();
+
+    return [
+        'name' => DB::table('workspaces')->where('id', $workspaceId)->value('name'),
+        'members' => $rows('memberships', ['user_id', 'role']),
+        'tokens' => $rows('api_tokens', ['id', 'name', 'revoked_at']),
+        'invitations' => $rows('invitations', ['id', 'email', 'accepted_at', 'revoked_at']),
+    ];
+}
+
+/**
+ * The sweep over every registered route. The list comes from the router, so a new route with
+ * no entry below fails the test. Each protected route is called without a token, and by an
+ * owner of another workspace with the first workspace's ids; nothing of the first may come back.
+ */
+it('refuses every route to a request without a token and to another workspace', function () {
+    $victim = plantWorkspace('Zeta');
+    // An owner elsewhere, so a refusal is never explained by a low role.
+    $intruder = actor(Role::Owner, null, ['name' => 'Ingrid Intruder', 'email' => 'ingrid@example.test']);
+
+    $theirs = $victim->ids;
+    $mixed = ['{workspace}' => $intruder->workspace->id] + $theirs;
+    $theirSecret = $victim->invitation['plainText'];
+
+    // Per route: attempts as [ids for the address, body, statuses allowed].
+    // A route with no id acts in the caller's own workspace, so it succeeds; the data check still applies.
+    $attempts = [
+        'POST api/v1/logout' => [[[], [], [204]]],
+        'GET api/v1/me' => [[[], [], [200]]],
+        'GET api/v1/workspaces' => [[[], [], [200]]],
+        'POST api/v1/workspaces' => [[[], ['name' => 'Fresh Start'], [201]]],
+        // A real secret of the other workspace, held by someone it was not addressed to.
+        'POST api/v1/invitations/accept' => [[[], ['secret' => $theirSecret], [422], 422]],
+        'GET api/v1/workspaces/{workspace}' => [[$theirs, [], [404]]],
+        'PATCH api/v1/workspaces/{workspace}' => [[$theirs, ['name' => 'Taken Over'], [404]]],
+        'GET api/v1/workspaces/{workspace}/members' => [[$theirs, [], [404]]],
+        'POST api/v1/workspaces/{workspace}/members' => [[$theirs, ['email' => 'ingrid@example.test', 'role' => 'owner'], [404]]],
+        'PATCH api/v1/workspaces/{workspace}/members/{user}' => [[$theirs, ['role' => 'viewer'], [404]], [$mixed, ['role' => 'viewer'], [404]]],
+        'DELETE api/v1/workspaces/{workspace}/members/{user}' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'GET api/v1/workspaces/{workspace}/invitations' => [[$theirs, [], [404]]],
+        'DELETE api/v1/workspaces/{workspace}/invitations/{invitation}' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'GET api/v1/workspaces/{workspace}/tokens' => [[$theirs, [], [404]]],
+        'POST api/v1/workspaces/{workspace}/tokens' => [[$theirs, ['name' => 'planted'], [404]]],
+        'DELETE api/v1/workspaces/{workspace}/tokens/{token}' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+    ];
+
+    // The public routes are swept too: reachable without a token, and still showing nothing.
+    $public = [
+        'GET healthz' => [[], [200]],
+        'GET readyz' => [[], [200]],
+        'POST api/v1/register' => [['name' => 'N', 'email' => 'owner.Zeta@example.test', 'password' => 'a-long-enough-password', 'workspace_name' => 'W'], [403]],
+        'POST api/v1/login' => [['email' => 'owner.Zeta@example.test', 'password' => 'not-the-password'], [401]],
+    ];
+
+    $routes = registeredRoutes();
+    $known = array_merge(array_keys($public), array_keys($attempts));
+    sort($known);
+
+    expect([...array_keys($public), 'POST api/v1/invitations/accept'])->toBe(PUBLIC_ROUTES)
+        ->and($routes)->not->toBeEmpty()
+        ->and(array_values(array_diff($routes, $known)))->toBe([], 'a registered route has no entry in the sweep')
+        ->and(array_values(array_diff($known, $routes)))->toBe([], 'the sweep names a route that is not registered');
+
+    // The address an attempt was sent with is not a leak when it comes back.
+    $secrets = array_values(array_diff($victim->values, ['owner.Zeta@example.test']));
+    $before = sweepSnapshot($victim->owner->workspace->id);
+    $calls = 0;
+
+    foreach ($public as $route => [$body, $allowed]) {
+        [$method, $uri] = explode(' ', $route);
+        $response = call(null, $method, $uri, $body);
+        expect(in_array($response->status(), $allowed, true))->toBeTrue("{$route} answered {$response->status()}");
+        expect($response->getContent())->not->toContain(...$secrets);
+        $calls++;
+    }
+
+    foreach ($attempts as $route => $list) {
+        [$method, $template] = explode(' ', $route);
+
+        foreach ($list as $attempt) {
+            [$ids, $body, $allowed] = $attempt;
+            // 401 everywhere, except the one route that then asks for a password instead.
+            $withoutToken = $attempt[3] ?? 401;
+            $response = call(null, $method, strtr($template, array_map(strval(...), $theirs)), $body);
+            expect($response->status())->toBe($withoutToken, "{$route} without a token");
+            expect($response->getContent())->not->toContain(...$victim->values);
+
+            // A fresh token each time, since one attempt signs the intruder out.
+            $token = tokenFor($intruder->workspace, $intruder->user)->plainText;
+            $response = call($token, $method, strtr($template, array_map(strval(...), $ids)), $body);
+            expect(in_array($response->status(), $allowed, true))->toBeTrue("{$route} as another workspace answered {$response->status()}");
+            expect($response->getContent())->not->toContain(...$victim->values);
+            $calls += 2;
+        }
+    }
+
+    expect($calls)->toBeGreaterThanOrEqual(2 * count($attempts) + count($public))
+        ->and(sweepSnapshot($victim->owner->workspace->id))->toBe($before);
+});
+
+/**
+ * The successful paths: a refusal proves little if the list that does answer is not filtered.
+ * With rows in two workspaces, every list and show route answers a valid token of one with
+ * its own rows and nothing of the other's.
+ */
+it('returns only the caller\'s workspace from every list and show route', function () {
+    $a = plantWorkspace('Alpha');
+    $b = plantWorkspace('Beta');
+
+    $reads = collect(registeredRoutes())->filter(fn (string $route): bool => str_starts_with($route, 'GET api/'))->values()->all();
+
+    // Per read route: the planted values of the caller's own workspace it must show (proof the query ran).
+    $shows = [
+        'GET api/v1/me' => ['Owner Of Alpha', 'Workspace Alpha Holdings'],
+        'GET api/v1/workspaces' => ['Workspace Alpha Holdings'],
+        'GET api/v1/workspaces/{workspace}' => ['Workspace Alpha Holdings'],
+        'GET api/v1/workspaces/{workspace}/members' => ['Owner Of Alpha', 'owner.Alpha@example.test', 'Member Of Alpha', 'member.Alpha@example.test'],
+        'GET api/v1/workspaces/{workspace}/invitations' => ['invited.Alpha@example.test'],
+        'GET api/v1/workspaces/{workspace}/tokens' => ['owner-token-Alpha', 'member-token-Alpha', $a->owner->prefix, $a->member->prefix],
+    ];
+
+    expect(array_keys($shows))->toEqualCanonicalizing($reads);
+
+    $foreignIds = fn (array $json, object $other): array => array_values(array_intersect(
+        collect($json)->dot()->filter(fn ($value, $key) => preg_match('/(^|\.)user_id$|^data\.user\.id$/', (string) $key) === 1)->values()->all(),
+        [$other->owner->user->id, $other->member->user->id],
+    ));
+
+    foreach ($shows as $route => $own) {
+        $uri = strtr(substr($route, 4), array_map(strval(...), $a->ids));
+        $response = call($a->owner->token, 'GET', $uri)->assertOk();
+
+        expect($response->getContent())->toContain(...$own)->not->toContain(...$b->values);
+        // Ids are small numbers, so they are compared as values of id fields, not as text.
+        expect(collect($response->json())->dot()->filter(fn ($value, $key) => str_ends_with((string) $key, 'workspace_id') || $key === 'data.id')->contains($b->owner->workspace->id))->toBeFalse();
+        expect($foreignIds($response->json(), $b))->toBe([], "{$route} carries a person of the other workspace");
+    }
+
+    // The same holds the other way round, so neither workspace is special.
+    foreach (array_keys($shows) as $route) {
+        $uri = strtr(substr($route, 4), array_map(strval(...), $b->ids));
+        expect(call($b->owner->token, 'GET', $uri)->assertOk()->getContent())->not->toContain(...$a->values);
+    }
+});
+
+/**
+ * Kept by design: two routes list the signed-in person's own memberships across workspaces,
+ * because switching workspace needs them. This is the whole allow list, and what it allows.
+ */
+it('shows a person of two workspaces their own memberships on two routes only, as id, name and role', function () {
+    $ownMembershipRoutes = [
+        'GET api/v1/me' => 'data.workspaces',
+        'GET api/v1/workspaces' => 'data',
+    ];
+
+    $a = plantWorkspace('Alpha');
+    $b = plantWorkspace('Beta');
+    joinWorkspace($b->owner->workspace, $a->owner->user, Role::Viewer);
+
+    $allowed = ['id' => $b->owner->workspace->id, 'name' => 'Workspace Beta Holdings', 'role' => 'viewer'];
+    $otherValuesOfB = array_values(array_diff($b->values, ['Workspace Beta Holdings']));
+    $reads = collect(registeredRoutes())->filter(fn (string $route): bool => str_starts_with($route, 'GET api/'));
+
+    foreach ($reads as $route) {
+        $uri = strtr(substr($route, 4), array_map(strval(...), $a->ids));
+        $response = call($a->owner->token, 'GET', $uri)->assertOk();
+
+        // Nothing else of the second workspace appears anywhere: no member, token or invitation.
+        expect($response->getContent())->not->toContain(...$otherValuesOfB);
+
+        if (! array_key_exists($route, $ownMembershipRoutes)) {
+            expect($response->getContent())->not->toContain('Workspace Beta Holdings');
+
+            continue;
+        }
+
+        $listed = collect($response->json($ownMembershipRoutes[$route]));
+        expect($listed->firstWhere('id', $b->owner->workspace->id))->toBe($allowed);
+        $listed->each(fn (array $workspace) => expect(array_keys($workspace))->toBe(['id', 'name', 'role']));
+    }
+
+    // A token of the first workspace still cannot act in the second, member of both or not.
+    call($a->owner->token, 'GET', "api/v1/workspaces/{$b->owner->workspace->id}/members")->assertNotFound();
+});
+
+it('keeps the allow list of public routes short and exact', function () {
+    expect(PUBLIC_ROUTES)->toBe(['GET healthz', 'GET readyz', 'POST api/v1/register', 'POST api/v1/login', 'POST api/v1/invitations/accept']);
+
+    // Without a token the accept route wants a password, and says nothing until it has a right one.
+    call(null, 'POST', 'api/v1/invitations/accept', [])->assertUnprocessable()->assertJsonValidationErrors(['secret', 'email', 'password']);
+
+    // Public means reachable without a token, not that it shows anything.
+    call(null, 'POST', 'api/v1/login', [])->assertUnprocessable();
+});
+
+it('counts a route that answers HEAD alone, and a second method of one route', function () {
+    Route::match(['HEAD'], 'api/v1/probe-head', fn () => response()->noContent());
+    Route::match(['GET', 'DELETE'], 'api/v1/probe-two', fn () => response()->noContent());
+
+    expect(registeredRoutes())->toContain('HEAD api/v1/probe-head', 'GET api/v1/probe-two', 'DELETE api/v1/probe-two')
+        ->and(registeredRoutes())->not->toContain('HEAD api/v1/probe-two', 'HEAD api/v1/me');
+});

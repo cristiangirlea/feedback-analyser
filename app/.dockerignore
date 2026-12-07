@@ -1,0 +1,12 @@
+# Keep secrets, dependencies and runtime files out of the build context.
+.env*
+!.env.example
+vendor
+.phpunit.cache
+.phpunit.result.cache
+# Nothing a checkout has written under storage reaches an image; only the tracked placeholders do.
+storage/**
+!storage/**/.gitignore
+bootstrap/cache/*.php
+Dockerfile
+.dockerignore
