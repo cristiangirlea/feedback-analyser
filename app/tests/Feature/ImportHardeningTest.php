@@ -107,8 +107,8 @@ it('does not keep, show or log the name a client gave its file', function () {
     }
 
     // The report says when, what kind and how large instead.
-    expect(array_keys($answers[1]->json('data')))->toBe(['id', 'source_id', 'format', 'size_bytes', 'has_header', 'status', 'failure', 'rows', 'created_at', 'finished_at'])
-        ->and($answers[2]->json('data.0'))->toBe(['line' => 3, 'status' => 'quarantined', 'reason' => 'missing_text'])
+    expect(array_keys($answers[1]->json('data')))->toBe(['id', 'source_id', 'format', 'size_bytes', 'has_header', 'status', 'failure', 'held', 'rows', 'created_at', 'finished_at'])
+        ->and($answers[2]->json('data.0'))->toBe(['line' => 3, 'status' => 'quarantined', 'reason' => 'missing_text', 'skipped' => false])
         ->and(json_encode(everywhere('imports')->get()))->not->toContain('parcel')
         ->and(array_keys((array) everywhere('imports')->first()))->not->toContain('file_name');
 });

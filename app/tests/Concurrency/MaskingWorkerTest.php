@@ -265,11 +265,17 @@ it('keeps the marker out of every table, every payload pushed, and the worker\'s
         'timed_out',                // line 4: its third
         // The fourth run.
         'ok',                       // line 11: stored
-        'timed_out',                // line 4: past the retries, it waits for the probe
-        // The fifth run, at once: the probe goes first and is masked, so line 4 is quarantined.
+        'timed_out',                // line 4: past the retries, it holds the import
+        // A person skips line 4, and the fifth run, queued by the skip, ends the import.
     ]);
     $import = ($this->upload)(10);
 
+    ($this->workUntilEnded)($import, 4);
+
+    expect(importOf($this->editor, $import)->mask_held_line)->toBe(4)
+        ->and(importOf($this->editor, $import)->status->value)->toBe('parsed');
+
+    call($this->editor->token, 'POST', "api/v1/workspaces/{$this->editor->workspace->id}/imports/{$import}/skip")->assertOk();
     ($this->workUntilEnded)($import);
 
     expect(rowsOf($import))->toBe([
@@ -282,10 +288,10 @@ it('keeps the marker out of every table, every payload pushed, and the worker\'s
         ->and(Storage::disk('uploads')->allFiles())->toBe([])
         ->and(implode("\n", $this->outputs))->toContain('bridge_unavailable')
         ->and(DB::table('failed_jobs')->count())->toBe(0)
-        // The first run, the delayed one after the pause, and the three queued at once after it.
+        // The first run, the delayed one after the pause, the two queued at once after it, and the one the skip queued.
         ->and(asOwner()->table('test_pushed_jobs')->where('payload', 'like', '%MaskImportJob%')->count())->toBe(5)
-        // One job per key and the probe's: refusals made none, the lost answer's retry found its job, and each ending without an answer gave the row a new key.
-        ->and($this->bridge->made())->toBe(16)
+        // One job per key: refusals made none, the lost answer's retry found its job, and each ending without an answer gave the row a new key.
+        ->and($this->bridge->made())->toBe(15)
         // The stub printed its request lines, which the search below reads.
         ->and(($this->bridgeOutput)())->toContain('/v1/jobs');
 

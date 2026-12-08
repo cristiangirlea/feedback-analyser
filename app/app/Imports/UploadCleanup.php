@@ -124,6 +124,11 @@ final class UploadCleanup
                 return true;
             }
 
+            // A held import waits for a person: it fails only once its hold has run out.
+            if ($import->status === ImportStatus::Parsed && $import->isHeld()) {
+                return $this->lifecycle->failIfHoldRanOut($import);
+            }
+
             // Never given its columns, or its turn has come, or its rows wait for masking, and
             // nothing has moved in all that time: it fails, with the reason. An import that waits
             // behind another has not stalled; its hours begin when it becomes the one whose turn it is.

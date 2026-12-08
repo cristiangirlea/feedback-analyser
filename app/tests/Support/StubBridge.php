@@ -25,6 +25,8 @@ use RuntimeException;
  * - not_found: 404, as from something at that address that is not a bridge; html: a 200 page;
  * - vanish: the job is made, and gone (404) when it is read;
  * - slow: the job is made and stays running until finishSlow() or restart().
+ * A submission whose texts hold a marker given to byText() meets that marker's step instead, and
+ * one the script has no step for meets the step given to otherwise() (`ok` unless set).
  * A text of white space alone, as Python's strip() sees it, is refused, as the bridge does.
  */
 final class StubBridge
@@ -52,6 +54,30 @@ final class StubBridge
     {
         $this->change(function (array $state) use ($steps): array {
             $state['script'] = $steps;
+
+            return $state;
+        });
+    }
+
+    // What a submission meets once the script has run out.
+    public function otherwise(string $step): void
+    {
+        $this->change(function (array $state) use ($step): array {
+            $state['default'] = $step;
+
+            return $state;
+        });
+    }
+
+    /**
+     * Steps for submissions whose texts hold a marker, whatever the script says.
+     *
+     * @param  array<string, string>  $steps  step by marker
+     */
+    public function byText(array $steps): void
+    {
+        $this->change(function (array $state) use ($steps): array {
+            $state['by_text'] = $steps;
 
             return $state;
         });
@@ -143,7 +169,7 @@ final class StubBridge
     private function answer(array &$state, string $method, string $path, ?string $authorization, ?string $body): array
     {
         if ($method === 'POST' && $path === '/v1/jobs') {
-            $step = array_shift($state['script']) ?? 'ok';
+            $step = self::stepByText($state['by_text'] ?? [], (string) $body) ?? array_shift($state['script']) ?? ($state['default'] ?? 'ok');
 
             if ($step === 'unreachable') {
                 return self::reply(0, [], 'unreachable');
@@ -281,6 +307,20 @@ final class StubBridge
             'bad_span' => ['text' => '[EMAIL]', 'spans' => [['start' => 0, 'end' => mb_strlen($text, 'UTF-8') + 5, 'label' => 'EMAIL', 'source' => 'rule:email', 'score' => 1.0]]],
             default => ['text' => self::masked($text, $spans), 'spans' => $spans],
         };
+    }
+
+    /**
+     * @param  array<string, string>  $steps
+     */
+    private static function stepByText(array $steps, string $body): ?string
+    {
+        foreach ($steps as $marker => $step) {
+            if (str_contains($body, $marker)) {
+                return $step;
+            }
+        }
+
+        return null;
     }
 
     // White space alone, as Python's strip() sees it.

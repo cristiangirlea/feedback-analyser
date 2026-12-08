@@ -28,9 +28,6 @@ final class Masker
     // White space as the bridge strips it (Unicode spaces, separators and the C0 and C1 ones), which PHP's trim() does not.
     private const string BLANK = '[\s\p{Z}\x{1C}-\x{1F}\x{85}]';
 
-    // The text of a probe: short, and nothing in it is personal.
-    public const string PROBE_TEXT = 'The parcel arrived on time and the box was intact.';
-
     public function __construct(private readonly Container $container, private readonly MaskingClock $clock) {}
 
     /**
@@ -109,39 +106,6 @@ final class Masker
         }
 
         return MaskOutcome::masked(self::rebuild($text, $merged), $merged, $extrasOut);
-    }
-
-    /**
-     * Whether the bridge masks a text of the app's own now, as its own job under the given key,
-     * which the caller keeps until this has an outcome. Null when it does; later when the run's
-     * time ran out first; otherwise the pause to take, as the bridge and not a row is then at fault.
-     */
-    public function probe(string $key, float $deadline): ?MaskOutcome
-    {
-        $settings = self::settings();
-
-        if ($settings === null) {
-            return MaskOutcome::paused(MaskOutcome::BRIDGE_NOT_CONFIGURED, Config::integer('masking.pause_seconds'));
-        }
-
-        $client = $this->client();
-
-        if ($client === null) {
-            return MaskOutcome::paused(MaskOutcome::BRIDGE_NOT_CONFIGURED, Config::integer('masking.pause_seconds'));
-        }
-
-        $answer = $this->job($client, [self::PROBE_TEXT], 'fa-probe-'.$key, 0, $deadline, $settings);
-
-        if (is_array($answer)) {
-            return null;
-        }
-
-        // The run's time ran out: the caller keeps the key, so the next run reads the same job.
-        if ($answer->kind === MaskOutcome::LATER || $answer->kind === MaskOutcome::PAUSED) {
-            return $answer;
-        }
-
-        return MaskOutcome::paused(MaskOutcome::BRIDGE_FAILING, Config::integer('masking.pause_seconds'));
     }
 
     // Milliseconds one request to the bridge may take.

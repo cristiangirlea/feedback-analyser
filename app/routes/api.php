@@ -61,6 +61,8 @@ Route::middleware(['auth.token', 'throttle:api'])->group(function (): void {
             Route::get('/imports/{import}', [ImportController::class, 'show'])->name('imports.show');
             Route::get('/imports/{import}/preview', [ImportController::class, 'preview'])->name('imports.preview');
             Route::post('/imports/{import}/start', [ImportController::class, 'start'])->name('imports.start');
+            Route::post('/imports/{import}/skip', [ImportController::class, 'skip'])->name('imports.skip');
+            Route::post('/imports/{import}/resume', [ImportController::class, 'resume'])->name('imports.resume');
             Route::get('/imports/{import}/rows', [ImportController::class, 'rows'])->name('imports.rows');
         });
 });

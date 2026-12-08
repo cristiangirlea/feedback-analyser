@@ -112,6 +112,8 @@ final class Present
             'has_header' => $import->has_header,
             'status' => $import->status->value,
             'failure' => is_string($reason) ? $reason : null,
+            // The row masking waits on a person for, or the one it waited on when the hold ran out: line and code only.
+            'held' => self::held($import),
             'rows' => [
                 'read' => $import->rows_read,
                 'new' => $import->rows_new,
@@ -121,5 +123,21 @@ final class Present
             'created_at' => $import->created_at?->toIso8601ZuluString(),
             'finished_at' => $import->finished_at?->toIso8601ZuluString(),
         ];
+    }
+
+    /**
+     * @return array{line: int, reason: string, since: string|null}|null
+     */
+    private static function held(Import $import): ?array
+    {
+        if ($import->isHeld()) {
+            return ['line' => (int) $import->mask_held_line, 'reason' => (string) $import->mask_held_reason, 'since' => $import->mask_held_at?->toIso8601ZuluString()];
+        }
+
+        $held = $import->report['held'] ?? null;
+
+        return is_array($held) && is_int($held['line'] ?? null) && is_string($held['reason'] ?? null)
+            ? ['line' => $held['line'], 'reason' => $held['reason'], 'since' => null]
+            : null;
     }
 }

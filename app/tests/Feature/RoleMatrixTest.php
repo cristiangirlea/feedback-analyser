@@ -38,6 +38,9 @@ function roleMatrix(): array
         'show an import' => ['GET api/v1/workspaces/{workspace}/imports/{import}', [], [200, 200, 200]],
         'preview an upload' => ['GET api/v1/workspaces/{workspace}/imports/{import}/preview', [], [200, 200, 403]],
         'start an import' => ['POST api/v1/workspaces/{workspace}/imports/{import}/start', ['column_mapping' => ['text' => 'comment']], [202, 202, 403]],
+        // Nothing holds this import: one who may manage sources is told so, a viewer is refused first.
+        'skip a held row' => ['POST api/v1/workspaces/{workspace}/imports/{import}/skip', [], [409, 409, 403]],
+        'resume a held import' => ['POST api/v1/workspaces/{workspace}/imports/{import}/resume', [], [409, 409, 403]],
         'list bad rows' => ['GET api/v1/workspaces/{workspace}/imports/{import}/rows', [], [200, 200, 200]],
     ];
 }

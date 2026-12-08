@@ -20,11 +20,14 @@ export type Import = {
   sizeBytes: number | null;
   status: string;
   failure: string | null;
+  // The row masking waits on a person for, or waited on when the import failed: its line and a reason code.
+  held: Held | null;
   rows: Counts;
 };
+export type Held = { line: number; reason: string };
 export type Column = { name: string; personal: boolean; freeText: boolean };
 export type Preview = { columns: Column[]; hasHeader: boolean; recordsRead: number };
-export type Row = { line: number; status: string; reason: string | null };
+export type Row = { line: number; status: string; reason: string | null; skipped: boolean };
 
 export const MAX_LABELS = 5;
 // The counts of a report, which are also the lists a person can open.
@@ -98,8 +101,16 @@ export function publicImport(value: unknown): Import | null {
     sizeBytes: count(raw.size_bytes),
     status,
     failure: code(raw.failure),
+    held: publicHeld(raw.held),
     rows: counts as Counts,
   };
+}
+
+export function publicHeld(value: unknown): Held | null {
+  const raw = record(value);
+  const line = positiveInteger(raw?.line);
+  const reason = code(raw?.reason);
+  return line === null || reason === null ? null : { line, reason };
 }
 
 // Only the columns: the kinds and lengths of the first rows are not shown, and no value was ever sent.
@@ -121,7 +132,7 @@ export function publicRow(value: unknown): Row | null {
   const line = positiveInteger(raw?.line);
   const status = code(raw?.status);
   if (!raw || line === null || status === null) return null;
-  return { line, status, reason: code(raw.reason) };
+  return { line, status, reason: code(raw.reason), skipped: raw.skipped === true };
 }
 
 // A list with one entry that cannot be read is not a list to show part of.

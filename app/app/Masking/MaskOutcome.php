@@ -8,8 +8,8 @@ use App\Enums\RowReason;
  * What became of one row's texts at the bridge. Masked: the masked comment and its spans, with
  * offsets in characters of the whole original, and each extra text masked with whether anything
  * was found in it. Quarantined: a reason code for the row. Faulted: the bridge's job ended in a
- * way that may say nothing about the text (a crash, a restart, its deadline); the caller decides
- * whether it was the text. Paused: the bridge as a whole is out of reach, full or failing, so
+ * way that may say nothing about the text (a crash, a restart, its deadline); the caller counts
+ * it toward the retries, past which a person decides. Paused: the bridge as a whole is out of reach, full or failing, so
  * the import waits. Later: the run's time is up before an answer came; the next run asks again
  * with the same keys. Never the original text.
  */
@@ -68,7 +68,7 @@ final readonly class MaskOutcome
         return new self(self::QUARANTINED, reason: $reason);
     }
 
-    // The reason the row would be quarantined for if this turns out to be the text's fault.
+    // The reason the import is held for, and the row quarantined for if a person skips it.
     public static function faulted(RowReason $reason): self
     {
         return new self(self::FAULTED, reason: $reason);

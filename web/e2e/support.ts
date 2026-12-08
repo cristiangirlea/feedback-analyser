@@ -16,6 +16,8 @@ export const TOKEN_TTL_MINUTES = Number(required('TOKEN_TTL_MINUTES'));
 export const LIST_PAGE_SIZE = Number(required('LIST_PAGE_SIZE'));
 // An address no part of the stack has; the check script looks for it in the API proxy's log.
 export const CLAIMED_ADDRESS = required('CLAIMED_ADDRESS');
+// A text holding it runs out of time at the stack's stub bridge, every time.
+export const HOLD_MARKER = required('HOLD_MARKER');
 export const SESSION_COOKIE = 'fa_session';
 // Visibly fake; the API wants 12 characters or more.
 export const PASSWORD = 'not-a-real-password-1';

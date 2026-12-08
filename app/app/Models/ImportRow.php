@@ -19,8 +19,8 @@ use Illuminate\Database\Eloquent\Model;
  * @property RowReason|null $reason
  * @property int $mask_faults masking jobs of the row that ended without an answer
  * @property string|null $mask_fault_at when the last of them ended
- * @property string|null $mask_diagnosis the reason it is quarantined for if the probe is masked
- * @property bool $mask_probe_failed a probe failed while the diagnosis waited
+ * @property int $mask_retry_from the count of those at which the retries begin again after a resume
+ * @property bool $mask_skipped quarantined by a maintainer while it held its import
  */
 class ImportRow extends Model
 {
@@ -28,13 +28,13 @@ class ImportRow extends Model
 
     public $timestamps = false;
 
-    protected $fillable = ['import_id', 'line_number', 'dedup_key', 'status', 'reason', 'mask_faults', 'mask_fault_at', 'mask_diagnosis', 'mask_probe_failed'];
+    protected $fillable = ['import_id', 'line_number', 'dedup_key', 'status', 'reason', 'mask_faults', 'mask_fault_at', 'mask_retry_from', 'mask_skipped'];
 
     /**
      * @return array<string, string>
      */
     protected function casts(): array
     {
-        return ['status' => RowStatus::class, 'reason' => RowReason::class, 'mask_faults' => 'integer', 'mask_probe_failed' => 'boolean'];
+        return ['status' => RowStatus::class, 'reason' => RowReason::class, 'mask_faults' => 'integer', 'mask_retry_from' => 'integer', 'mask_skipped' => 'boolean'];
     }
 }

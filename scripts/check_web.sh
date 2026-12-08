@@ -3,8 +3,8 @@
 # lint, type check, unit tests and the production build with no network; the production image
 # built with environment files planted in its context, which must not reach it; the settings
 # the server refuses to start with; then the end-to-end suite against the app's production image
-# with its PostgreSQL and its queue worker, the web image, and a Playwright runner on the same
-# private network, and once more with the API stopped.
+# with its PostgreSQL and its queue worker, a stub bridge served from the app's check image, the
+# web image, and a Playwright runner on the same private network, and once more with the API stopped.
 # Called by scripts/check.sh. CHECK_REQUIRE_DOCKER=1 makes a missing docker a failure.
 set -euo pipefail
 
@@ -38,10 +38,13 @@ check_image="$run:check"
 web_image="$run:web"
 e2e_image="$run:e2e"
 app_image="$run:app"
+bridge_image="$run:bridge"
 network="$run-net"
 database="$run-db"
 app="$run-app"
 worker="$run-worker"
+bridge="$run-bridge"
+manifests="$run-manifests"
 front="$run-front"
 web="$run-web"
 web_down="$run-web-down"
@@ -63,10 +66,15 @@ db_app="feedback_test"
 db_owner_password="check-only-owner-not-a-secret"
 # Visibly fake; the API and its worker make the dedup keys of the uploads with it.
 dedup_key="check-only-not-a-secret-dedup-key-0123456789"
+# The stub bridge's own fake token. It answers every job with a server error, so masking pauses,
+# except one whose text holds the marker, which runs out of time; with no retries that holds the import.
+bridge_token="stub-bridge-token-not-a-secret-0123456789"
+hold_marker="stub-hold-marker"
 
 created_containers=()
 created_networks=()
 created_images=()
+created_volumes=()
 
 cleanup() {
   status=$?
@@ -85,6 +93,9 @@ cleanup() {
   for name in ${created_images[@]+"${created_images[@]}"}; do
     docker image rm -f "$name" >/dev/null 2>&1
   done
+  for name in ${created_volumes[@]+"${created_volumes[@]}"}; do
+    docker volume rm -f "$name" >/dev/null 2>&1
+  done
   if [ -n "$scratch" ]; then
     rm -rf "$scratch"
   fi
@@ -101,6 +112,11 @@ cleanup() {
   elif [ -n "$networks" ]; then
     left="$left networks: $(echo "$networks" | tr '\n' ' ')"
   fi
+  if ! volumes="$(docker volume ls -q --filter "label=$label" 2>&1)"; then
+    left="$left volumes (could not be listed)"
+  elif [ -n "$volumes" ]; then
+    left="$left volumes: $(echo "$volumes" | tr '\n' ' ')"
+  fi
   if ! images="$(docker images -q --filter "label=$label" 2>&1)"; then
     left="$left images (could not be listed)"
   elif [ -n "$images" ]; then
@@ -109,7 +125,7 @@ cleanup() {
 
   if [ -n "$left" ]; then
     echo "clean-up of $run left behind:$left" >&2
-    echo "remove them with: docker rm -f -v, docker network rm, docker image rm (filter label=$label)" >&2
+    echo "remove them with: docker rm -f -v, docker network rm, docker volume rm, docker image rm (filter label=$label)" >&2
     if [ "$status" -eq 0 ]; then
       status=1
     fi
@@ -121,7 +137,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 dump_logs() {
-  for name in "$front" "$app" "$worker" "$web"; do
+  for name in "$front" "$app" "$worker" "$bridge" "$web"; do
     echo "--- last log lines of $name" >&2
     docker logs --tail 30 "$name" >&2 2>&1 || true
   done
@@ -153,8 +169,9 @@ docker run --rm --label "$label" --network none --env NEXT_TELEMETRY_DISABLED=1 
   sh -c 'npm run lint && npm run typecheck && npm run unit && npm run build && node entry/smoke.mjs'
 
 echo "-- web: build the images"
-created_images+=("$app_image" "$web_image" "$e2e_image")
+created_images+=("$app_image" "$bridge_image" "$web_image" "$e2e_image")
 docker build --quiet --label "$label" --tag "$app_image" app >/dev/null
+docker build --quiet --label "$label" --target check --tag "$bridge_image" app >/dev/null
 docker build --quiet --label "$label" --target e2e --tag "$e2e_image" web >/dev/null
 
 # The production image is built from a copy of the context with environment files planted in it,
@@ -278,8 +295,21 @@ docker run --detach --name "$front" --label "$label" --network "$network" \
   -c 'printf "%s\n" "$NGINX_CONF" > /etc/nginx/conf.d/default.conf && exec nginx -g "daemon off;"' >/dev/null
 wait_for "the API" sh -c "docker exec '$front' wget -qO- http://127.0.0.1:8080/readyz | grep -q '\"status\":\"ok\"'"
 
+# The stub bridge, and the fake model manifests it writes into a volume the worker reads.
+created_volumes+=("$manifests")
+docker volume create --label "$label" "$manifests" >/dev/null
+created_containers+=("$bridge")
+docker run --detach --name "$bridge" --label "$label" --network "$network" \
+  --volume "$manifests:/srv/manifests" \
+  --env STUB_BRIDGE_STATE=/tmp/stub-bridge-state \
+  --env HOLD_MARKER="$hold_marker" \
+  "$bridge_image" \
+  sh -c 'php tests/Support/stub_bridge_stack.php /tmp/stub-bridge-state /srv/manifests error "$HOLD_MARKER" timed_out && exec php -S 0.0.0.0:8090 tests/Support/stub_bridge_server.php' >/dev/null
+wait_for "the stub bridge" docker exec "$bridge" php -r 'exit(@fsockopen("127.0.0.1", 8090) === false ? 1 : 0);'
+
 # The queue worker reads the uploads: the same image, started once the API has migrated, as the
-# application role only, with the API's upload volume, so both see the same private disk.
+# application role only, with the API's upload volume, so both see the same private disk. It masks
+# through the stub bridge with no retries, so the one row that runs out of time holds its import.
 created_containers+=("$worker")
 docker run --detach --name "$worker" --label "$label" --network "$network" --stop-timeout 90 \
   --env APP_ENV=production \
@@ -289,7 +319,12 @@ docker run --detach --name "$worker" --label "$label" --network "$network" --sto
   --env DB_USERNAME="$db_app" \
   --env DB_PASSWORD="$db_password" \
   --env IMPORT_DEDUP_KEY="$dedup_key" \
+  --env BRIDGE_URL="http://$bridge:8090" \
+  --env BRIDGE_TOKEN="$bridge_token" \
+  --env MASK_MODEL_MANIFEST_DIR=/srv/manifests \
+  --env MASK_RETRIES=0 \
   --volumes-from "$app" \
+  --volume "$manifests:/srv/manifests:ro" \
   "$app_image" php artisan queue:work --tries=3 --sleep=1 >/dev/null
 wait_for "the queue worker" docker exec "$worker" test -f /tmp/feedback-worker-heartbeat
 
@@ -323,6 +358,7 @@ docker run --detach --name "$runner" --label "$label" --network "container:$web"
   --env TOKEN_TTL_MINUTES="$token_ttl_minutes" \
   --env LIST_PAGE_SIZE="$list_page_size" \
   --env CLAIMED_ADDRESS="$claimed_address" \
+  --env HOLD_MARKER="$hold_marker" \
   "$e2e_image" sleep infinity >/dev/null
 
 echo "-- web: end-to-end tests"

@@ -14,9 +14,9 @@ enum RowReason: string
     case LineTooLong = 'line_too_long';
     // Two properties of one JSON object that come to the same column name.
     case DuplicateColumn = 'duplicate_column';
-    // The bridge's job for the text failed in its task, or crashed again and again while other rows were masked.
+    // The bridge's job for the text failed in its task, or crashed past the retries and a person skipped the row.
     case MaskFailed = 'mask_failed';
-    // The bridge's job for the text ran out of time again and again while other rows were masked.
+    // The bridge's job for the text ran out of time past the retries and a person skipped the row.
     case MaskTimedOut = 'mask_timed_out';
     // The bridge refused the text as a request it cannot take.
     case MaskRefused = 'mask_refused';

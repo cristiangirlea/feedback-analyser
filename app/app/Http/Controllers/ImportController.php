@@ -10,6 +10,8 @@ use App\Imports\ColumnMapping;
 use App\Imports\DedupKeys;
 use App\Imports\FileFingerprint;
 use App\Imports\ImportFile;
+use App\Imports\ImportHold;
+use App\Imports\ImportNotHeld;
 use App\Imports\Preview;
 use App\Imports\Uploads;
 use App\Imports\UploadUnavailable;
@@ -18,6 +20,7 @@ use App\Models\Import;
 use App\Models\ImportRow;
 use App\Models\Source;
 use App\Support\Audit;
+use Closure;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -245,6 +248,44 @@ final class ImportController extends Controller
         return response()->json(['data' => Present::import($started->refresh())], 202);
     }
 
+    // Quarantines the row that holds the import's masking, which then goes on with the next rows.
+    public function skip(Request $request, ImportHold $hold, string $workspace, string $import): JsonResponse
+    {
+        return $this->actOnHold($request, $import, fn (int $id, int $userId): ?Import => $hold->skip($id, $userId));
+    }
+
+    // Tries the row that holds the import's masking again, with a fresh count of retries.
+    public function resume(Request $request, ImportHold $hold, string $workspace, string $import): JsonResponse
+    {
+        return $this->actOnHold($request, $import, fn (int $id, int $userId): ?Import => $hold->resume($id, $userId));
+    }
+
+    /**
+     * @param  Closure(int, int): ?Import  $act
+     */
+    private function actOnHold(Request $request, string $import, Closure $act): JsonResponse
+    {
+        $found = $this->find($import);
+        Gate::authorize('manageSources', $this->currentWorkspace());
+
+        try {
+            $acted = DB::transaction(function () use ($request, $found, $act): ?Import {
+                $this->lockForWrite($request);
+                Gate::authorize('manageSources', $this->currentWorkspace());
+
+                return $act($found->id, $this->user($request)->id);
+            });
+        } catch (ImportNotHeld) {
+            throw new HttpResponseException(response()->json(['message' => 'Masking does not hold this import.', 'reason' => ImportNotHeld::CODE], 409));
+        }
+
+        if ($acted === null) {
+            throw new NotFoundHttpException;
+        }
+
+        return response()->json(['data' => Present::import($acted->refresh())]);
+    }
+
     /**
      * The rows behind one count of the report, the bad rows unless another is asked for, as
      * line, status and reason code. The total and the list come from one filter and one statement.
@@ -269,7 +310,7 @@ final class ImportController extends Controller
             $request,
             $rows(),
             'line_number',
-            fn (ImportRow $row): array => ['line' => $row->line_number, 'status' => $row->status->value, 'reason' => $row->reason?->value],
+            fn (ImportRow $row): array => ['line' => $row->line_number, 'status' => $row->status->value, 'reason' => $row->reason?->value, 'skipped' => $row->mask_skipped],
             counted: $rows(),
         );
     }

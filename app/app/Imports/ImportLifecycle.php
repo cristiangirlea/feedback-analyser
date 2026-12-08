@@ -27,6 +27,9 @@ final readonly class ImportLifecycle
 
     public const string NOT_STARTED = 'not_started';
 
+    // Held for a row that kept ending without an answer, and nobody skipped or resumed it in time.
+    public const string HELD_UNRESOLVED = 'held_unresolved';
+
     public function __construct(private Uploads $uploads, private WorkspaceLocks $locks) {}
 
     // The import under its three locks, or null when it or its source is gone. Call inside a transaction.
@@ -78,7 +81,8 @@ final readonly class ImportLifecycle
                 MaskingLease::hold($import, $lease);
             }
 
-            if ($import === null || $import->status !== ImportStatus::Parsed || ($import->updated_at !== null && $import->updated_at->gt($since))) {
+            // A held import waits for a person, not for the bridge; its hold has its own end.
+            if ($import === null || $import->status !== ImportStatus::Parsed || $import->isHeld() || ($import->updated_at !== null && $import->updated_at->gt($since))) {
                 return false;
             }
 
@@ -87,6 +91,23 @@ final readonly class ImportLifecycle
 
             return true;
         });
+    }
+
+    /**
+     * A locked, parsed import whose hold has lasted the hours an upload is kept after a failure
+     * fails, its upload deleted at once, and its report names the held row by line and reason.
+     * True when it failed.
+     */
+    public function failIfHoldRanOut(Import $locked): bool
+    {
+        if ($locked->status !== ImportStatus::Parsed || ! $locked->holdRanOut()) {
+            return false;
+        }
+
+        $this->end($locked, ImportStatus::Failed, self::HELD_UNRESOLVED, ['held' => ['line' => $locked->mask_held_line, 'reason' => $locked->mask_held_reason]]);
+        $this->release($locked);
+
+        return true;
     }
 
     /**
@@ -133,13 +154,16 @@ final readonly class ImportLifecycle
      * a failure it waits for the clean-up. An import that leaves the queue of its source makes
      * room for the one that was started next, which is woken here, with the same transaction.
      */
-    public function end(Import $import, ImportStatus $status, ?string $reason = null): void
+    /**
+     * @param  array<string, mixed>  $detail  codes and line numbers kept in the report beside the reason
+     */
+    public function end(Import $import, ImportStatus $status, ?string $reason = null, array $detail = []): void
     {
         $hadItsPlace = in_array($import->status, [ImportStatus::Queued, ImportStatus::Running], true);
 
         $import->update([
             'status' => $status,
-            'report' => $reason === null ? null : ['reason' => $reason],
+            'report' => $reason === null ? null : ['reason' => $reason] + $detail,
             'finished_at' => $status->hasEnded() ? now()->utc() : null,
         ]);
 

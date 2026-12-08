@@ -33,6 +33,8 @@ function protectedWrites(object $owner, object $target, int $invitationId, strin
         'delete a source' => ['DELETE', "{$base}/sources/{$sourceId}", []],
         'upload a file' => ['POST', "{$base}/sources/{$sourceId}/imports", ['file' => uploadOf("comment\nA new file\n")]],
         'start an import' => ['POST', "{$base}/imports/{$importId}/start", ['column_mapping' => ['text' => 'comment']]],
+        'skip a held row' => ['POST', "{$base}/imports/{$importId}/skip", []],
+        'resume a held import' => ['POST', "{$base}/imports/{$importId}/resume", []],
     ];
 }
 
@@ -96,6 +98,7 @@ it('writes nothing when the bearer token was revoked after the request was authe
     'sign out', 'create a workspace', 'accept an invitation', 'rename', 'invite', 'change a role',
     'remove a member', 'revoke an invitation', 'create a token', 'revoke a token',
     'create a source', 'rename a source', 'delete a source', 'upload a file', 'start an import',
+    'skip a held row', 'resume a held import',
 ])->with(['revoked', 'expired']);
 
 it('has a case above for every route that writes with a token', function () {
@@ -116,6 +119,11 @@ it('takes its locks in one order: memberships in a single query by id, then toke
     // The locks of the request are the ones under test: a job it queues runs in a worker, not here.
     config(['queue.default' => 'database']);
     [$method, $uri, $body] = $writes[$write];
+
+    // A skip or a resume needs an import that masking holds.
+    if (preg_match('#/imports/(\d+)/(skip|resume)$#', $uri, $held) === 1) {
+        everywhere('imports')->where('id', (int) $held[1])->update(['status' => 'parsed', 'mask_held_line' => 2, 'mask_held_reason' => 'mask_timed_out', 'mask_held_at' => now()->utc()]);
+    }
 
     $locks = [];
     DB::listen(function (QueryExecuted $query) use (&$locks): void {
@@ -143,6 +151,7 @@ it('takes its locks in one order: memberships in a single query by id, then toke
     'sign out', 'create a workspace', 'accept an invitation', 'rename', 'invite', 'change a role',
     'remove a member', 'revoke an invitation', 'create a token', 'revoke a token',
     'create a source', 'rename a source', 'delete a source', 'upload a file', 'start an import',
+    'skip a held row', 'resume a held import',
 ]);
 
 it('keeps the same lock order when signing in, which only issues a token', function () {

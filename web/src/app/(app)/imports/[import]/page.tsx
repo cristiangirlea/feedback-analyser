@@ -1,14 +1,27 @@
 import Link from 'next/link';
-import { Alert, Info, LINK } from '@/components/Notice';
+import { Alert, BUTTON, Info, LINK } from '@/components/Notice';
+import { HOLD_NOTICES, holdView } from '@/lib/hold';
 import { SHOWN, code, sizeText, type Shown } from '@/lib/import-shapes';
 import { NO_SUCH, readImport, readRows } from '@/lib/imports';
-import { ROW_REASONS, ROW_STATUS, SHOWN_TEXT, importFailureText, importStatusText, rowReasonText } from '@/lib/messages';
+import {
+  HOLD_PROBLEMS,
+  ROW_REASONS,
+  ROW_STATUS,
+  SHOWN_TEXT,
+  SKIPPED_TEXT,
+  formProblem,
+  heldReasonText,
+  importFailureText,
+  importStatusText,
+  rowReasonText,
+} from '@/lib/messages';
 import { first, idOf, pageCaller, unavailableText, type Params } from '@/lib/page';
 
 const MISSING = 'This import does not exist.';
 const NOTICES: Record<string, string> = {
   'same-file': 'This file was uploaded to this source before. This is the import it made then; nothing was added.',
   started: 'This import was started before.',
+  ...HOLD_NOTICES,
 };
 // Statuses in which the job is still at work, so the figures can still change.
 const UNFINISHED = ['queued', 'running'];
@@ -44,6 +57,9 @@ export default async function ImportReportPage({ params, searchParams }: { param
   const reason = show === 'rejected' && askedReason !== null && Object.hasOwn(ROW_REASONS, askedReason) ? askedReason : null;
   const cursor = first(query.cursor) ?? null;
   const notice = NOTICES[first(query.notice) ?? ''];
+  const problem = formProblem(HOLD_PROBLEMS, first(query.error), first(query.wait));
+  const held = report.held;
+  const holdShown = holdView(report.status, held, page.canEdit);
 
   const list = await readRows(page.caller, report.id, { show, reason, cursor });
 
@@ -61,10 +77,40 @@ export default async function ImportReportPage({ params, searchParams }: { param
           .join(', ')}
       </p>
       {notice ? <Info>{notice}</Info> : null}
+      {problem ? <Alert testId="hold-problem">{problem}</Alert> : null}
       <p className="mt-4">
         Status: <span data-testid="import-status" data-status={report.status} className="font-medium">{importStatusText(report.status)}</span>
       </p>
-      {report.status === 'failed' ? <Alert testId="import-failure">{importFailureText(report.failure)}</Alert> : null}
+      {report.status === 'failed' ? (
+        <Alert testId="import-failure">
+          {importFailureText(report.failure)}
+          {held ? ` The row it was held at is line ${held.line}: ${heldReasonText(held.reason)}.` : null}
+        </Alert>
+      ) : null}
+      {holdShown !== 'none' && held ? (
+        <section aria-label="Masking is held" className="mt-4 max-w-xl">
+          <Alert testId="import-held">
+            Masking is held at line <span data-testid="held-line">{held.line}</span>: {heldReasonText(held.reason)}. No more rows are masked until
+            someone who may manage sources skips this row or tries it again. If nobody does within a day, the import fails and its upload is deleted.
+          </Alert>
+          {holdShown === 'hold-and-actions' ? (
+            <div className="mt-3 flex flex-wrap gap-3">
+              <form method="post" action={`/actions/imports/${report.id}/skip`}>
+                <input type="hidden" name="confirm" value="1" />
+                <button type="submit" data-testid="hold-skip" className={BUTTON}>
+                  Skip this row
+                </button>
+              </form>
+              <form method="post" action={`/actions/imports/${report.id}/resume`}>
+                <input type="hidden" name="confirm" value="1" />
+                <button type="submit" data-testid="hold-resume" className={BUTTON}>
+                  Try this row again
+                </button>
+              </form>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
       {report.status === 'uploaded' && page.canEdit ? (
         <p className="mt-2">
           <Link href={`/imports/${report.id}/mapping`} prefetch={false} className={LINK}>
@@ -144,7 +190,7 @@ export default async function ImportReportPage({ params, searchParams }: { param
                 {list.value.rows.map((row) => (
                   <tr key={row.line} data-line={row.line} className="border-b border-slate-300">
                     <td className="py-2 pr-4">{row.line}</td>
-                    <td className="py-2 pr-4">{ROW_STATUS[row.status] ?? 'Unknown'}</td>
+                    <td className="py-2 pr-4">{row.skipped ? SKIPPED_TEXT : (ROW_STATUS[row.status] ?? 'Unknown')}</td>
                     <td className="py-2">
                       {row.reason ? (
                         <Link href={address(report.id, 'rejected', row.reason)} prefetch={false} data-reason={row.reason} className={LINK}>

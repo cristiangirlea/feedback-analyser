@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { listOf, mappingFromForm, moment, placeOf, publicImport, publicPreview, publicRow, publicSource, sizeText, type Column } from './import-shapes.ts';
+import { listOf, mappingFromForm, moment, placeOf, publicHeld, publicImport, publicPreview, publicRow, publicSource, sizeText, type Column } from './import-shapes.ts';
 
 const COLUMNS: Column[] = [
   { name: 'ticket', personal: false, freeText: false },
@@ -48,8 +48,18 @@ test('an import keeps its named fields; the name of the file, the fingerprint an
     sizeBytes: 2048,
     status: 'parsed',
     failure: null,
+    held: null,
     rows: { read: 4, new: 2, duplicate: 1, rejected: 1 },
   });
+});
+
+test('a hold keeps its line and reason code, and nothing else of the row', () => {
+  const good = { id: 5, source_id: 3, status: 'parsed', rows: { read: 2, new: 2, duplicate: 0, rejected: 0 } };
+  assert.deepEqual(publicImport({ ...good, held: { line: 4, reason: 'mask_timed_out', since: '2026-12-07T11:29:27Z', text: 'x' } })?.held, { line: 4, reason: 'mask_timed_out' });
+  for (const held of [null, { line: 0, reason: 'mask_failed' }, { line: 4, reason: 'Masking <b>failed</b>' }, { line: '4', reason: 'mask_failed' }, 'line 4']) {
+    assert.equal(publicImport({ ...good, held })?.held, null, JSON.stringify(held));
+  }
+  assert.deepEqual(publicHeld({ line: 2, reason: 'mask_failed' }), { line: 2, reason: 'mask_failed' });
 });
 
 test('an import whose status or counts are not what they should be is dropped', () => {
@@ -81,8 +91,10 @@ test('a preview keeps the columns only', () => {
 });
 
 test('a row is a line, a status code and a reason code', () => {
-  assert.deepEqual(publicRow({ file_name: 'a.csv', line: 4, status: 'quarantined', reason: 'missing_text', text: 'x' }), { line: 4, status: 'quarantined', reason: 'missing_text' });
-  assert.deepEqual(publicRow({ line: 4, status: 'pending', reason: null }), { line: 4, status: 'pending', reason: null });
+  assert.deepEqual(publicRow({ file_name: 'a.csv', line: 4, status: 'quarantined', reason: 'missing_text', text: 'x' }), { line: 4, status: 'quarantined', reason: 'missing_text', skipped: false });
+  assert.deepEqual(publicRow({ line: 4, status: 'quarantined', reason: 'mask_timed_out', skipped: true }), { line: 4, status: 'quarantined', reason: 'mask_timed_out', skipped: true });
+  assert.equal(publicRow({ line: 4, status: 'quarantined', reason: 'mask_failed', skipped: 'yes' })?.skipped, false);
+  assert.deepEqual(publicRow({ line: 4, status: 'pending', reason: null }), { line: 4, status: 'pending', reason: null, skipped: false });
   assert.equal(publicRow({ line: 0, status: 'pending' }), null);
   assert.equal(listOf([{ line: 1, status: 'pending' }, { line: 'two' }], publicRow), null);
   assert.deepEqual(listOf([], publicRow), []);

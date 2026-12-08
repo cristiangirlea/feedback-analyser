@@ -321,7 +321,7 @@ it('gives the design\'s tables the types it names', function () {
         ->and($type('comments', 'search_vector'))->toBe('tsvector')
         // Neither table has a column that could hold a comment: ids, numbers, short codes and a hash.
         ->and($columns('audit_log'))->toBe(['id', 'workspace_id', 'user_id', 'action', 'subject_type', 'subject_id', 'created_at'])
-        ->and($columns('import_rows'))->toBe(['id', 'workspace_id', 'import_id', 'line_number', 'dedup_key', 'status', 'reason', 'mask_faults', 'mask_fault_at', 'mask_diagnosis', 'mask_probe_failed']);
+        ->and($columns('import_rows'))->toBe(['id', 'workspace_id', 'import_id', 'line_number', 'dedup_key', 'status', 'reason', 'mask_faults', 'mask_fault_at', 'mask_retry_from', 'mask_skipped']);
 
     foreach (['audit_log', 'import_rows'] as $table) {
         $wide = DB::select("select attname from pg_attribute where attrelid = ?::regclass and attnum > 0 and not attisdropped and format_type(atttypid, atttypmod) in ('text', 'character varying', 'json', 'jsonb')", [$table]);

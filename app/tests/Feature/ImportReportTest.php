@@ -32,7 +32,7 @@ it('reports an import with its status and counts, and its bad rows as line and r
 
     $report = call($viewer->token, 'GET', "{$this->base}/imports/{$import}")->assertOk();
 
-    expect(array_keys($report->json('data')))->toBe(['id', 'source_id', 'format', 'size_bytes', 'has_header', 'status', 'failure', 'rows', 'created_at', 'finished_at'])
+    expect(array_keys($report->json('data')))->toBe(['id', 'source_id', 'format', 'size_bytes', 'has_header', 'status', 'failure', 'held', 'rows', 'created_at', 'finished_at'])
         ->and($report->json('data.format'))->toBe('csv')
         ->and($report->json('data.size_bytes'))->toBe(strlen($content))
         ->and($report->json('data.created_at'))->not->toBeNull()
@@ -42,8 +42,8 @@ it('reports an import with its status and counts, and its bad rows as line and r
 
     call($viewer->token, 'GET', "{$this->base}/imports/{$import}/rows")->assertOk()->assertExactJson([
         'data' => [
-            ['line' => 3, 'status' => 'quarantined', 'reason' => 'missing_text'],
-            ['line' => 4, 'status' => 'quarantined', 'reason' => 'invalid_rating'],
+            ['line' => 3, 'status' => 'quarantined', 'reason' => 'missing_text', 'skipped' => false],
+            ['line' => 4, 'status' => 'quarantined', 'reason' => 'invalid_rating', 'skipped' => false],
         ],
         'meta' => ['total' => 2, 'per_page' => 50, 'next_cursor' => null],
     ]);

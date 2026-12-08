@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { SESSION_COOKIE, WEB_ORIGIN, createPerson, loadFirstAccount, rawRequest, type Admin, type Person } from './support';
+import { HOLD_MARKER, SESSION_COOKIE, WEB_ORIGIN, createPerson, loadFirstAccount, rawRequest, type Admin, type Person } from './support';
 
 /*
  * Sources, uploads and the import report, through the site and against the real API with its
@@ -592,4 +592,55 @@ test('a file with no rows is started with the columns saved for its source, and 
   expect(await counts(page)).toEqual({ read: '0', new: '0', duplicate: '0', rejected: '0' });
   const report = await api<{ data: ApiImport }>(editor, `/imports/${importId}`);
   expect([report.data.status, report.data.rows.read]).toEqual(['finished', 0]);
+});
+
+test('a row whose masking keeps running out of time holds its import until an editor skips it, and the import then finishes with that row skipped', async ({ page, browser }) => {
+  const editor = await createPerson(admin, 'editor');
+  const viewer = await createPerson(admin, 'viewer');
+  await signedIn(page, editor);
+  const sourceId = await createSource(page, unique('Held'));
+  await uploadFile(page, sourceId, 'held.csv', ['comment', `"${WRITTEN} ${HOLD_MARKER}"`, ''].join('\n'));
+  const importId = await startAndWait(page);
+
+  // The worker masks it through the stub bridge, where its job runs out of time; with no retries left the import is held.
+  await expect(async () => {
+    await page.reload();
+    await expect(page.getByTestId('import-held')).toBeVisible();
+  }).toPass({ timeout: 30_000, intervals: [1000, 2000, 4000] });
+  await expect(page.getByTestId('import-status')).toHaveAttribute('data-status', 'parsed');
+  await expect(page.getByTestId('held-line')).toHaveText('2');
+  await expect(page.getByTestId('import-held')).toContainText('masking it kept running out of time');
+  expect(await page.content()).not.toContain('Lovelace');
+
+  // A viewer sees the hold without the buttons, and the handler refuses one.
+  const viewerContext = await browser.newContext();
+  const viewerPage = await viewerContext.newPage();
+  await signedIn(viewerPage, viewer);
+  await viewerPage.goto(`/imports/${importId}`);
+  await expect(viewerPage.getByTestId('held-line')).toHaveText('2');
+  await expect(viewerPage.getByTestId('hold-skip')).toHaveCount(0);
+  await expect(viewerPage.getByTestId('hold-resume')).toHaveCount(0);
+  const byViewer = await viewerPage.request.post(`/actions/imports/${importId}/skip`, { headers: { Origin: WEB_ORIGIN }, maxRedirects: 0, form: { confirm: '1' } });
+  expect(byViewer.headers().location).toBe(`/imports/${importId}?error=forbidden`);
+  await viewerContext.close();
+
+  // The editor skips it; the run that queues finds nothing more to mask and finishes the import.
+  await expect(page.getByTestId('hold-resume')).toBeVisible();
+  await page.getByTestId('hold-skip').click();
+  await expect(page).toHaveURL(new RegExp(`/imports/${importId}\\?notice=skip$`));
+  await expect(page.getByTestId('page-notice')).toHaveText('The row was skipped: it is listed as a bad row, and masking goes on with the next rows.');
+  await expect(async () => {
+    await page.reload();
+    await expect(page.getByTestId('import-status')).toHaveAttribute('data-status', 'finished');
+  }).toPass({ timeout: 30_000, intervals: [1000, 2000, 4000] });
+  await expect(page.getByTestId('import-held')).toHaveCount(0);
+  expect(await counts(page)).toEqual({ read: '1', new: '0', duplicate: '0', rejected: '1' });
+  await expect(page.getByTestId('rows').locator('tbody tr')).toHaveText([/^\s*2\s*Bad row; skipped by a maintainer\s*Masking the text kept running out of time/]);
+
+  // Pressed again from a page loaded before: the hold is over, and the page says so.
+  const again = await page.request.post(`/actions/imports/${importId}/skip`, { headers: { Origin: WEB_ORIGIN }, maxRedirects: 0, form: { confirm: '1' } });
+  expect(again.headers().location).toBe(`/imports/${importId}?error=not-held`);
+
+  const report = await api<{ data: { status: string; held: unknown; rows: { rejected: number } } }>(editor, `/imports/${importId}`);
+  expect([report.data.status, report.data.held, report.data.rows.rejected]).toEqual(['finished', null, 1]);
 });
