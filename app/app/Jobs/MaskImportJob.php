@@ -2,21 +2,21 @@
 
 namespace App\Jobs;
 
-use App\Imports\ImportLifecycle;
-use App\Imports\ImportProcessor;
+use App\Masking\MaskingClock;
 use App\Masking\MaskingLease;
 use App\Masking\MaskingProcessor;
 use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
 use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Support\Facades\Config;
-use Throwable;
 
 /**
  * Masks the pending rows of one parsed import. The payload is two ids: the rows are read from
  * the upload by line number. One run works for a bounded time and queues the next; when the
  * bridge is out of reach, full or failing, the next run is queued with a delay instead. At most
  * one run of an import waits in the queue and one works on it (MaskingLease); the scheduled
- * resume queues one when none does.
+ * resume queues one when none does. A run that fails for good fails the import itself, under the
+ * lease; the queue's failure hook holds no lease and writes nothing, and a run that died without
+ * a word is taken up by the resume and, in the end, the stall rule.
  */
 final class MaskImportJob extends WorkspaceJob implements ShouldBeUniqueUntilProcessing
 {
@@ -51,12 +51,13 @@ final class MaskImportJob extends WorkspaceJob implements ShouldBeUniqueUntilPro
 
     public function handle(MaskingProcessor $processor): void
     {
-        $started = microtime(true);
+        $started = app(MaskingClock::class)->now();
         // Every wait for the bridge ends a few seconds before the worker would end the run.
         [$outcome, $delay] = $processor->run(
             $this->importId,
             $started + Config::integer('masking.job_seconds'),
             $started + max(1, $this->timeout - 3),
+            $this->attempts() >= $this->tries,
         );
 
         // The synchronous queue would run the next one inside this one, at once and without end; there the scheduled resume goes on.
@@ -69,10 +70,5 @@ final class MaskImportJob extends WorkspaceJob implements ShouldBeUniqueUntilPro
         } elseif ($outcome === MaskingProcessor::PAUSED) {
             self::dispatch($this->workspaceId, $this->importId)->delay(max(1, $delay));
         }
-    }
-
-    protected function whenFailed(Throwable $e): void
-    {
-        app(ImportLifecycle::class)->fail($this->importId, ImportProcessor::JOB_FAILED);
     }
 }

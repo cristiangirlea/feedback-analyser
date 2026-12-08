@@ -77,11 +77,7 @@ abstract class TestCase extends BaseTestCase
     {
         $app = require Application::inferBasePath().'/bootstrap/app.php';
 
-        // Tests read phpunit.xml and the process environment only, never a local settings file.
-        $app->bind(LoadEnvironmentVariables::class, fn () => new class extends LoadEnvironmentVariables
-        {
-            public function bootstrap(ApplicationContract $app): void {}
-        });
+        self::readNoSettingsFile($app);
 
         // As the artisan binary does: a command run by a test announces its start and its end,
         // which is what lets a migrate command, and no other, use the owning role's connection.
@@ -113,20 +109,39 @@ abstract class TestCase extends BaseTestCase
         $app->make('config')->set('database.connections.'.self::OWNER_CONNECTION, $app->make('config')->get('database.connections.migration'));
         $app->make('db')->purge(self::OWNER_CONNECTION);
 
-        $where = fn (?string $connection): array => (array) $app->make('db')->connection($connection)->selectOne(
-            "select current_database() as name, coalesce(host(inet_server_addr()), 'socket') as host, coalesce(inet_server_port(), 0) as port",
-            [],
-            false,
-        );
-
-        $default = $where(null);
-        $owner = $where(self::OWNER_CONNECTION);
+        $default = self::serverOf($app);
+        $owner = self::serverOf($app, self::OWNER_CONNECTION);
 
         self::assertTestDatabase($default['name']);
 
         if ($default !== $owner) {
             throw new RuntimeException("Refusing to run: the tests would migrate [{$owner['name']}] on [{$owner['host']}:{$owner['port']}] and run against [{$default['name']}] on [{$default['host']}:{$default['port']}], which is not the same database. DB_MIGRATION_* must name the database DB_* names.");
         }
+    }
+
+    /**
+     * The database a connection lands in, as the server says: its name, address and port.
+     *
+     * @return array{name: string, host: string, port: int}
+     */
+    public static function serverOf(ApplicationContract $app, ?string $connection = null): array
+    {
+        $where = (array) $app->make('db')->connection($connection)->selectOne(
+            "select current_database() as name, coalesce(host(inet_server_addr()), 'socket') as host, coalesce(inet_server_port(), 0) as port",
+            [],
+            false,
+        );
+
+        return ['name' => (string) $where['name'], 'host' => (string) $where['host'], 'port' => (int) $where['port']];
+    }
+
+    // Tests read phpunit.xml and the process environment only, never a local settings file.
+    public static function readNoSettingsFile(ApplicationContract $app): void
+    {
+        $app->bind(LoadEnvironmentVariables::class, fn () => new class extends LoadEnvironmentVariables
+        {
+            public function bootstrap(ApplicationContract $app): void {}
+        });
     }
 
     public static function assertTestDatabase(string $name): void

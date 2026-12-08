@@ -11,17 +11,27 @@ use PhpAiBridge\TransportTimeout;
 /**
  * Carries the bridge client's requests to the stub bridge in the same process, failing as the
  * cURL transport fails: a timeout after the bridge acted, or no answer at all. A test can hang
- * one step on the first submission (`afterFirstSubmission`), run once after the bridge made it.
+ * one step on the first submission (`afterFirstSubmission`), run once after the bridge made it,
+ * and one on every submission (`afterEachSubmission`), given the submission's number from one.
  */
 final class StubTransport implements Transport
 {
     private ?Closure $afterFirstSubmission = null;
+
+    private ?Closure $afterEachSubmission = null;
+
+    private int $submitted = 0;
 
     public function __construct(private readonly StubBridge $bridge) {}
 
     public function afterFirstSubmission(Closure $step): void
     {
         $this->afterFirstSubmission = $step;
+    }
+
+    public function afterEachSubmission(Closure $step): void
+    {
+        $this->afterEachSubmission = $step;
     }
 
     public function send(string $method, string $url, #[\SensitiveParameter] array $headers, ?string $body, int $timeoutMs): TransportResponse
@@ -33,6 +43,10 @@ final class StubTransport implements Transport
             $step = $this->afterFirstSubmission;
             $this->afterFirstSubmission = null;
             $step();
+        }
+
+        if ($method === 'POST' && $path === '/v1/jobs' && $this->afterEachSubmission !== null) {
+            ($this->afterEachSubmission)(++$this->submitted);
         }
 
         if ($answer['fault'] === 'timeout') {

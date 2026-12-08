@@ -302,8 +302,11 @@ def with_model_server(config=None):
     services["worker"] = service(
         command=["sh", "-c", "sh docker/settings-guard.sh || exit 1\nexec php artisan queue:work"],
         networks={"data": None, "llm_net": None},
-        environment={"LLM_API_KEY": "key", "UPLOAD_ROOT": "/srv/uploads"},
-        volumes=[{"type": "volume", "source": "uploads", "target": "/srv/uploads"}],
+        environment={"LLM_API_KEY": "key", "UPLOAD_ROOT": "/srv/uploads", "MASK_MODEL_MANIFEST_DIR": "/srv/bridge-models/models"},
+        volumes=[
+            {"type": "volume", "source": "uploads", "target": "/srv/uploads"},
+            {"type": "volume", "source": "bridge_models", "target": "/srv/bridge-models", "read_only": True},
+        ],
     )
     services["analyst"] = service(networks={"analyst_net": None, "llm_net": None}, environment={"LLM_API_KEY": "key"})
     digest = "ghcr.io/example/server@sha256:" + "a" * 64

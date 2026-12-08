@@ -16,8 +16,8 @@ use Illuminate\Support\Str;
  * after the worker would end the run, so a run the worker killed holds the next back only that
  * long. A pause is kept on the import, so a run queued before it began waits it out too. Neither
  * write moves the import's timestamp, which the stall rule reads. Every write of a run checks,
- * under the import's lock, that the run still holds the lease, so a run that outlived it writes
- * nothing.
+ * under the import's lock, that the run still holds a lease that has not run out, so a run that
+ * outlived it writes nothing.
  */
 final class MaskingLease
 {
@@ -44,25 +44,29 @@ final class MaskingLease
         Import::withoutTimestamps(fn (): int => Import::query()->whereKey($importId)->where('mask_lease', $token)->update(['mask_lease' => null, 'mask_lease_until' => null]));
     }
 
-    // One conditional statement, which takes the import's row lock: a run whose lease has passed to another pauses nothing.
-    public function pause(int $importId, string $token, int $seconds): void
+    /**
+     * On the import the run has locked: a pause from now, for a run that still holds the lease.
+     *
+     * @throws LeaseLost
+     */
+    public function pause(Import $locked, string $token, int $seconds): void
     {
-        $paused = Import::withoutTimestamps(fn (): int => Import::query()->whereKey($importId)->where('mask_lease', $token)->update(['mask_paused_until' => now()->utc()->addSeconds(max(1, $seconds))]));
-
-        if ($paused !== 1) {
-            throw new LeaseLost;
-        }
+        self::hold($locked, $token);
+        Import::withoutTimestamps(fn (): int => Import::query()->whereKey($locked->id)->update(['mask_paused_until' => now()->utc()->addSeconds(max(1, $seconds))]));
     }
 
     /**
-     * For a write of a run, on the import it has locked: the run must still hold the lease. Under
-     * that lock no other run can take it before the write commits.
+     * For a write of a run, on the import it has locked: the run must still hold the lease, and
+     * the lease must not have run out, since from then another run may take it. Under that lock
+     * no other run can take it before the write commits.
      *
      * @throws LeaseLost
      */
     public static function hold(Import $locked, string $token): void
     {
-        if ($locked->mask_lease !== $token) {
+        $until = $locked->mask_lease_until;
+
+        if ($locked->mask_lease !== $token || ! is_string($until) || Carbon::parse($until, 'UTC')->lte(now()->utc())) {
             throw new LeaseLost;
         }
     }

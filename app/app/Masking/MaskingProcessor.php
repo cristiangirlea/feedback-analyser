@@ -19,6 +19,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Throwable;
 
 /**
  * The work of the masking job for one parsed import. A run reads a batch of pending rows from
@@ -42,19 +43,21 @@ final readonly class MaskingProcessor
 
     private const string LABEL = 'label:';
 
-    public function __construct(private ImportFile $file, private ImportLifecycle $lifecycle, private Masker $masker, private MaskingLease $lease) {}
+    public function __construct(private ImportFile $file, private ImportLifecycle $lifecycle, private Masker $masker, private MaskingLease $lease, private MaskingClock $clock) {}
 
     /**
      * One run under the import's lease. A run that finds a pause in force or another run's lease
      * touches nothing and ends at once, to be queued again for when that is over: a run killed at
      * its timeout leaves its lease behind until then. A run whose lease passed to another while it
-     * worked writes nothing more and ends; the other queues what comes next.
+     * worked writes nothing more and ends; the other queues what comes next. A run that fails on
+     * the job's last attempt fails the import while it still holds the lease.
      *
      * @param  float  $until  clock time after which no new row is started
      * @param  float  $deadline  clock time by which every wait for the bridge has ended
+     * @param  bool  $lastAttempt  whether the queue gives up on the job when this run fails
      * @return array{string, int} the outcome, and for a pause the seconds to wait
      */
-    public function run(int $importId, float $until, float $deadline): array
+    public function run(int $importId, float $until, float $deadline, bool $lastAttempt = false): array
     {
         $import = Import::query()->find($importId);
 
@@ -74,8 +77,24 @@ final readonly class MaskingProcessor
             return $this->work($import, $token, $until, $deadline);
         } catch (LeaseLost) {
             return [self::DONE, 0];
+        } catch (Throwable $e) {
+            if ($lastAttempt) {
+                $this->failOwned($import->id, $token);
+            }
+
+            throw $e;
         } finally {
             $this->lease->release($import->id, $token);
+        }
+    }
+
+    // The queue's own failure hook runs without the lease, so the run records its last failure itself.
+    private function failOwned(int $importId, string $token): void
+    {
+        try {
+            $this->lifecycle->fail($importId, ImportProcessor::JOB_FAILED, $token);
+        } catch (LeaseLost) {
+            // Another run holds the import now and goes on from where this one stopped.
         }
     }
 
@@ -117,9 +136,11 @@ final readonly class MaskingProcessor
         $stored = 0;
         $faulted = false;
         $stop = null;
+        $retries = max(0, Config::integer('masking.retries'));
+        $started = 0;
 
         foreach ($pending as $row) {
-            if (microtime(true) >= $until) {
+            if ($this->clock->now() >= $until) {
                 $stop = MaskOutcome::later();
                 break;
             }
@@ -132,6 +153,18 @@ final readonly class MaskingProcessor
 
                 continue;
             }
+
+            // A row whose next fault calls for the probe starts only with time for both; a run's first row has all the run has.
+            if ($started > 0 && $row->mask_faults >= $retries) {
+                $needs = $this->masker->rowSeconds($mapped->text, self::extras($mapped));
+
+                if ($needs !== null && $deadline - $this->clock->now() < $needs) {
+                    $stop = MaskOutcome::later();
+                    break;
+                }
+            }
+
+            $started++;
 
             $outcome = $this->masker->mask($mapped->text, self::extras($mapped), self::keyOf($row), $row->mask_faults, $deadline);
 
@@ -147,13 +180,19 @@ final readonly class MaskingProcessor
                 $bridgeDown = null;
 
                 // Past the retries, the bridge's answer to a text of the app's own tells a text it cannot get through from a bridge that is down.
-                if ($faults > max(0, Config::integer('masking.retries'))) {
+                if ($faults > $retries) {
                     $bridgeDown = $this->masker->probe($deadline);
 
                     if ($bridgeDown === null) {
                         $moved = $this->quarantine($import->id, $token, $row->id, $outcome->reason ?? RowReason::MaskFailed, $faults) || $moved;
 
                         continue;
+                    }
+
+                    // No time was left for the probe: uncounted, so the next run asks under the same keys and meets the fault at once.
+                    if ($bridgeDown->kind === MaskOutcome::LATER) {
+                        $stop = $bridgeDown;
+                        break;
                     }
                 }
 
@@ -210,7 +249,15 @@ final readonly class MaskingProcessor
             return [self::MORE, 0];
         }
 
-        $this->lease->pause($import->id, $token, $outcome->delaySeconds);
+        DB::transaction(function () use ($import, $token, $outcome): void {
+            $current = $this->lifecycle->lock($import->id);
+
+            if ($current === null) {
+                throw new LeaseLost;
+            }
+
+            $this->lease->pause($current, $token, $outcome->delaySeconds);
+        });
         Log::warning('Masking paused.', ['import' => $import->id, 'reason' => $outcome->pauseReason, 'seconds' => $outcome->delaySeconds]);
 
         return [self::PAUSED, $outcome->delaySeconds];
@@ -266,20 +313,6 @@ final readonly class MaskingProcessor
      */
     private function store(Import $import, string $token, int $rowId, MappedRow $mapped, MaskOutcome $outcome, array $provenance): bool
     {
-        $models = [];
-
-        // The registry sits above a workspace and is written outside the row's transaction.
-        foreach ($outcome->spans as $span) {
-            if (str_starts_with($span['source'], 'model:') && ! isset($models[$span['model']])) {
-                $models[$span['model']] = RegisteredModel::query()->createOrFirst([
-                    'task' => 'redact',
-                    'name' => $span['model'],
-                    'revision' => $provenance['revision'],
-                    'file_hash' => $provenance['file_hash'],
-                ])->id;
-            }
-        }
-
         $labels = [];
 
         foreach ($mapped->labels as $name => $value) {
@@ -289,7 +322,7 @@ final readonly class MaskingProcessor
         // An id in which the bridge found anything is not kept; the dedup key was made before and stays.
         $externalId = ($outcome->extras[self::EXTERNAL_ID]['found'] ?? false) ? null : $mapped->externalId;
 
-        return DB::transaction(function () use ($import, $token, $rowId, $mapped, $outcome, $models, $labels, $externalId): bool {
+        return DB::transaction(function () use ($import, $token, $rowId, $mapped, $outcome, $provenance, $labels, $externalId): bool {
             $current = $this->locked($import->id, $token);
             $row = $current === null ? null : ImportRow::query()->lockForUpdate()->find($rowId);
 
@@ -304,6 +337,20 @@ final readonly class MaskingProcessor
                 $current->touch();
 
                 return true;
+            }
+
+            // Registered only by a run that may store the row; the registry sits above a workspace.
+            $models = [];
+
+            foreach ($outcome->spans as $span) {
+                if (str_starts_with($span['source'], 'model:') && ! isset($models[$span['model']])) {
+                    $models[$span['model']] = RegisteredModel::query()->createOrFirst([
+                        'task' => 'redact',
+                        'name' => $span['model'],
+                        'revision' => $provenance['revision'],
+                        'file_hash' => $provenance['file_hash'],
+                    ])->id;
+                }
             }
 
             $comment = Comment::query()->create([

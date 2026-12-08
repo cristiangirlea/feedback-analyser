@@ -32,7 +32,7 @@ final class Masker
     // The text of a probe: short, and nothing in it is personal.
     public const string PROBE_TEXT = 'The parcel arrived on time and the box was intact.';
 
-    public function __construct(private readonly Container $container) {}
+    public function __construct(private readonly Container $container, private readonly MaskingClock $clock) {}
 
     /**
      * @param  array<string, string>  $extras  short texts stored beside the comment, by name
@@ -114,8 +114,8 @@ final class Masker
 
     /**
      * Whether the bridge masks a text of the app's own now, as its own job under a fresh key, so no
-     * earlier answer stands in for it. Null when it does; otherwise the pause to take, as the bridge
-     * and not the row is then at fault.
+     * earlier answer stands in for it. Null when it does; later when the run's time ran out first;
+     * otherwise the pause to take, as the bridge and not the row is then at fault.
      */
     public function probe(float $deadline): ?MaskOutcome
     {
@@ -137,7 +137,47 @@ final class Masker
             return null;
         }
 
-        return $answer->kind === MaskOutcome::PAUSED ? $answer : MaskOutcome::paused(MaskOutcome::BRIDGE_FAILING, Config::integer('masking.pause_seconds'));
+        // The run's time ran out, which says nothing of the bridge.
+        if ($answer->kind === MaskOutcome::LATER || $answer->kind === MaskOutcome::PAUSED) {
+            return $answer;
+        }
+
+        return MaskOutcome::paused(MaskOutcome::BRIDGE_FAILING, Config::integer('masking.pause_seconds'));
+    }
+
+    /**
+     * The longest a row's jobs and a probe after them can take, in seconds: per job a submission
+     * and a wait to the bridge's deadline. Null when the row would not reach the bridge at all.
+     *
+     * @param  array<string, string>  $extras
+     */
+    public function rowSeconds(string $text, array $extras): ?float
+    {
+        $settings = self::settings();
+
+        if ($settings === null) {
+            return null;
+        }
+
+        $splitter = new SentenceSplitter($settings['limit']);
+
+        try {
+            $jobs = count(self::jobs(self::texts($text, $splitter->split($text), $splitter, $extras), $settings['limit']));
+        } catch (UnsplittableText) {
+            return null;
+        }
+
+        $requestTimeout = self::requestTimeout();
+
+        return ($jobs + 1) * ($requestTimeout + 100 + $settings['timeout'] + 2000) / 1000 + self::MARGIN;
+    }
+
+    // Milliseconds one request to the bridge may take.
+    private static function requestTimeout(): int
+    {
+        $timeout = Config::get('ai_bridge.request_timeout_ms');
+
+        return is_numeric($timeout) ? (int) $timeout : 2000;
     }
 
     // The bridge's client, or null when the provider refuses a missing or malformed BRIDGE_* setting; its message names the setting, and the code says enough.
@@ -275,13 +315,12 @@ final class Masker
     private function job(Client $client, array $texts, string $key, int $attempt, float $deadline, array $settings): array|MaskOutcome
     {
         $retries = max(0, Config::integer('masking.retries'));
-        $requestTimeout = Config::get('ai_bridge.request_timeout_ms');
-        $requestTimeout = is_numeric($requestTimeout) ? (int) $requestTimeout : 2000;
+        $requestTimeout = self::requestTimeout();
         $transient = 0;
         $lost = 0;
 
         while (true) {
-            $budget = (int) floor(($deadline - self::MARGIN - microtime(true)) * 1000);
+            $budget = (int) floor(($deadline - self::MARGIN - $this->clock->now()) * 1000);
 
             // A submission may take the whole request timeout, and must end inside the run too.
             if ($budget < $requestTimeout + 100) {
@@ -312,7 +351,7 @@ final class Masker
             }
 
             if (! $job->isTerminal()) {
-                $budget = (int) floor(($deadline - self::MARGIN - microtime(true)) * 1000);
+                $budget = (int) floor(($deadline - self::MARGIN - $this->clock->now()) * 1000);
                 $cappedByRun = $budget < $settings['timeout'] + 2000;
 
                 try {
@@ -565,11 +604,11 @@ final class Masker
             $ms = max($ms, $retryAfter * 1000);
         }
 
-        if (microtime(true) + $ms / 1000 + self::MARGIN >= $deadline) {
+        if ($this->clock->now() + $ms / 1000 + self::MARGIN >= $deadline) {
             return false;
         }
 
-        usleep($ms * 1000);
+        $this->clock->sleep($ms);
 
         return true;
     }

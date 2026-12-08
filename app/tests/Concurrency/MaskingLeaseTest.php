@@ -27,9 +27,10 @@ beforeEach(function () {
     $this->workspace = $this->owner->workspace->id;
     $this->import = importFile($this->owner, sourceIn($this->owner->workspace), "comment\none\n");
 
-    // A run in a process of its own; its output pipe is kept to read its steps.
-    $this->startTaker = function (): mixed {
-        $command = [PHP_BINARY, __DIR__.'/lease_taker.php', (string) $this->workspace, (string) $this->import];
+    // A run in a process of its own, told which database the test runs against; its output pipe is kept to read its steps.
+    $this->startTaker = function (?array $server = null): mixed {
+        $server ??= TestCase::serverOf($this->app);
+        $command = [PHP_BINARY, __DIR__.'/lease_taker.php', (string) $this->workspace, (string) $this->import, $server['name'], $server['host'], (string) $server['port']];
         $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, base_path(), getenv());
         stream_set_timeout($pipes[1], 30);
         $this->takers[] = [$process, $pipes[1], $pipes[2]];
@@ -62,6 +63,18 @@ afterEach(function () {
     asOwner()->statement('truncate table users, workspaces restart identity cascade');
     DB::disconnect('second');
 });
+
+it('refuses to take a lease in a database other than the test\'s, by name, address or port', function (string $part, mixed $value) {
+    $server = TestCase::serverOf($this->app);
+    $output = ($this->startTaker)([$part => $value] + $server);
+
+    expect(($this->nextStep)($output))->toBe('wrong-database')
+        ->and(everywhere('imports')->where('id', $this->import)->value('mask_lease'))->toBeNull();
+})->with([
+    'another name' => ['name', 'feedback_other_test'],
+    'another address' => ['host', '192.0.2.10'],
+    'another port' => ['port', 1],
+]);
 
 it('lets one of two runs that try at the same moment take the lease, for the job timeout plus its margin exactly', function () {
     expect(everywhere('imports')->where('id', $this->import)->value('status'))->toBe('parsed');

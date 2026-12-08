@@ -597,8 +597,10 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   without an answer comes after every row that has had none, and after other such rows tried less
   recently, so one such row never holds healthy rows back. It starts no new row after
   `MASK_JOB_SECONDS`, every wait for the bridge ends before `MASK_JOB_TIMEOUT`, and then it queues
-  the next run. The job is tried three times (fixed in the job class); then the import is
-  `failed` with `job_failed`. At most one run of an import waits in the queue: a unique job, by
+  the next run. The job is tried three times (fixed in the job class); a run that fails on the
+  third marks the import `failed` with `job_failed` itself, while it holds the lease. The queue's
+  failure hook holds no lease and writes nothing: a run that died without a word (killed at its
+  timeout) leaves the import to the resume and, in the end, the stall rule. At most one run of an import waits in the queue: a unique job, by
   import id, until it starts. Its lock is taken only once the transaction that parsed the import
   commits, and lasts a little over a run and the longest pause (`MASK_JOB_TIMEOUT`, plus
   `MASK_PAUSE_SECONDS` or the 300 seconds a `Retry-After` may ask, plus 5 seconds), since the
@@ -607,9 +609,9 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   `mask_lease_until`: `MASK_JOB_TIMEOUT` plus 5 seconds) for its whole length and gives it back at
   the end. A run that finds the lease held ends at once without touching a row or a count, and
   queues itself for when the lease ends. Every write of a run (a store, a fault, a quarantine, a
-  pause, the end of the import) checks in its transaction, under the import's lock, that the run
-  still holds the lease by its token: a run that outlived its lease and lost it to another writes
-  nothing and ends.
+  pause, the end of the import, the model registry) checks in its transaction, under the import's
+  lock, that the run still holds the lease by its token and that the lease has not run out: a run
+  that outlived its lease writes nothing and ends, whether or not another has taken it.
 - **What is sent.** A row's texts go to the bridge several to a job (`redact` with `texts`, up to
   32, at most `MASK_MAX_TEXT_CHARS` characters to a job, a longer text alone): the comment, in
   pieces when it is long; a window around every cut inside a sentence; the value of each mapped
@@ -670,7 +672,11 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   is a text the bridge cannot get through and is quarantined. If the probe fails in any way, the
   bridge is at fault: the row stays pending, nothing is quarantined, and the import pauses
   (`bridge_failing`, or the probe's own pause code). A run in which jobs ended so and no row was
-  stored pauses the import too.
+  stored pauses the import too. The probe has time of its own: a row whose next such ending would
+  call for it starts, unless it is the run's first, only when what is left of the run holds every
+  job of the row and the probe; otherwise the run ends there and the next one starts it. Running
+  out of time is never counted as such an ending: when the probe cannot be sent in time, the count
+  stays, so the next run asks under the same keys, meets the ending at once and sends the probe.
 - **Pause.** Whatever says nothing about the text pauses the import rather than quarantining its
   rows: a bridge that stays busy or out of reach past the retries or asks to wait longer than
   `MASK_RETRY_MAX_MS`; a submission answered with a server error, 401, 404, 431 (a header the
