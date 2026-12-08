@@ -32,6 +32,7 @@ use Illuminate\Support\Carbon;
  * @property string|null $mask_lease the token of the masking run that holds the import
  * @property string|null $mask_lease_until
  * @property string|null $mask_paused_until
+ * @property string|null $mask_probe_key the key of the probe that has no outcome yet
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  */

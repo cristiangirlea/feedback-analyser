@@ -21,8 +21,15 @@ return new class extends Migration
         DB::statement('alter table import_rows add column mask_faults smallint not null default 0, add column mask_fault_at timestamp(6)');
         DB::statement('alter table import_rows add constraint import_rows_mask_faults_check check (mask_faults >= 0)');
 
+        // A row past the retries waits for the probe: the reason it would be quarantined for, and whether a probe failed meanwhile.
+        DB::statement('alter table import_rows add column mask_diagnosis varchar(32), add column mask_probe_failed boolean not null default false');
+        DB::statement("alter table import_rows add constraint import_rows_mask_diagnosis_check check (mask_diagnosis in ('mask_failed', 'mask_timed_out'))");
+
         // The one masking run that may work on an import until its lease ends, and a pause no run goes past.
         DB::statement('alter table imports add column mask_lease uuid, add column mask_lease_until timestamp(0), add column mask_paused_until timestamp(0)');
+
+        // The probe's key until it has an outcome, so a slow answer is read by the next run.
+        DB::statement('alter table imports add column mask_probe_key uuid');
 
         // The SHA-256 of every model file behind a span, by file.
         DB::statement('alter table models alter column file_hash type varchar(1024)');
@@ -33,7 +40,10 @@ return new class extends Migration
         // A longer list of hashes is kept as the hash of that list, which still tells models apart.
         DB::statement("update models set file_hash = encode(sha256(convert_to(file_hash, 'UTF8')), 'hex') where length(file_hash) > 128");
         DB::statement('alter table models alter column file_hash type varchar(128)');
+        DB::statement('alter table imports drop column mask_probe_key');
         DB::statement('alter table imports drop column mask_paused_until, drop column mask_lease_until, drop column mask_lease');
+        DB::statement('alter table import_rows drop constraint import_rows_mask_diagnosis_check');
+        DB::statement('alter table import_rows drop column mask_probe_failed, drop column mask_diagnosis');
         DB::statement('alter table import_rows drop constraint import_rows_mask_faults_check');
         DB::statement('alter table import_rows drop column mask_fault_at, drop column mask_faults');
 

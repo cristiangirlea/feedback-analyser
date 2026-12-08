@@ -598,8 +598,8 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   recently, so one such row never holds healthy rows back. It starts no new row after
   `MASK_JOB_SECONDS`, every wait for the bridge ends before `MASK_JOB_TIMEOUT`, and then it queues
   the next run. The job is tried three times (fixed in the job class); a run that fails on the
-  third marks the import `failed` with `job_failed` itself, while it holds the lease. The queue's
-  failure hook holds no lease and writes nothing: a run that died without a word (killed at its
+  third, or on its one attempt on the synchronous queue, which never tries a job again, marks the
+  import `failed` with `job_failed` itself, while it holds the lease. The queue's failure hook holds no lease and writes nothing: a run that died without a word (killed at its
   timeout) leaves the import to the resume and, in the end, the stall rule. At most one run of an import waits in the queue: a unique job, by
   import id, until it starts. Its lock is taken only once the transaction that parsed the import
   commits, and lasts a little over a run and the longest pause (`MASK_JOB_TIMEOUT`, plus
@@ -608,10 +608,11 @@ the names in hard social-media text. It is not anonymisation and not a complianc
 - **One run at a time.** A run takes the import's lease (`imports.mask_lease`, until
   `mask_lease_until`: `MASK_JOB_TIMEOUT` plus 5 seconds) for its whole length and gives it back at
   the end. A run that finds the lease held ends at once without touching a row or a count, and
-  queues itself for when the lease ends. Every write of a run (a store, a fault, a quarantine, a
-  pause, the end of the import, the model registry) checks in its transaction, under the import's
-  lock, that the run still holds the lease by its token and that the lease has not run out: a run
-  that outlived its lease writes nothing and ends, whether or not another has taken it.
+  queues itself for when the lease ends. Every write of a run (a store, a fault, a diagnosis, the
+  probe's key, a quarantine, a pause, the end of the import, the model registry) checks in its
+  transaction, under the import's lock, that the run still holds the lease by its token and that
+  the lease has not run out: a run that outlived its lease writes nothing and ends, whether or not
+  another has taken it.
 - **What is sent.** A row's texts go to the bridge several to a job (`redact` with `texts`, up to
   32, at most `MASK_MAX_TEXT_CHARS` characters to a job, a longer text alone): the comment, in
   pieces when it is long; a window around every cut inside a sentence; the value of each mapped
@@ -667,16 +668,22 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   restarted under it) may say nothing about the text. The row stays pending, its count of such
   endings goes up (`import_rows.mask_faults`, which also gives its next job a new key, with
   `mask_fault_at`), and the run goes on to the next row. Once that count would be above
-  `MASK_RETRIES`, the run sends the bridge a probe: a short fixed text of the app's own with
-  nothing personal in it, as a job of its own under a fresh key. If the bridge masks it, the row
-  is a text the bridge cannot get through and is quarantined. If the probe fails in any way, the
-  bridge is at fault: the row stays pending, nothing is quarantined, and the import pauses
-  (`bridge_failing`, or the probe's own pause code). A run in which jobs ended so and no row was
-  stored pauses the import too. The probe has time of its own: a row whose next such ending would
-  call for it starts, unless it is the run's first, only when what is left of the run holds every
-  job of the row and the probe; otherwise the run ends there and the next one starts it. Running
-  out of time is never counted as such an ending: when the probe cannot be sent in time, the count
-  stays, so the next run asks under the same keys, meets the ending at once and sends the probe.
+  `MASK_RETRIES`, the row waits for a probe instead: the run records a pending diagnosis on it
+  (`import_rows.mask_diagnosis`, the reason it would be quarantined for), counts nothing, and goes
+  on to the next row. The next run of an import with a pending diagnosis sends the probe before any
+  row, with all of the run's time: a short fixed text of the app's own with nothing personal in it,
+  as a job of its own under a key kept on the import (`imports.mask_probe_key`) until the probe has
+  an outcome, so an answer that comes after a run stopped waiting is read by the next run, not
+  asked for again. If the bridge masks the probe, each waiting row is a text the bridge cannot get
+  through and is quarantined. If the probe fails in any way, or the run's time runs out before its
+  answer, the bridge is at fault: nothing is quarantined, the import pauses (`bridge_failing`, or
+  the probe's own pause code), and the rows go on waiting, so the run after the pause sends the
+  probe first again, under the same key when the time ran out and a new one after a failure. A
+  failed probe counts each waiting row's fault as the bridge's (`import_rows.mask_probe_failed`):
+  once a probe is masked, such a row goes back to the rows under its next key rather than being
+  quarantined. A row waiting for the probe is never sent again
+  before it. A run in which jobs ended so, no row was stored and none waits for the probe pauses
+  the import too.
 - **Pause.** Whatever says nothing about the text pauses the import rather than quarantining its
   rows: a bridge that stays busy or out of reach past the retries or asks to wait longer than
   `MASK_RETRY_MAX_MS`; a submission answered with a server error, 401, 404, 431 (a header the

@@ -15,10 +15,12 @@ use App\Models\Import;
 use App\Models\ImportRow;
 use App\Models\MaskSpan;
 use App\Models\RegisteredModel;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use Throwable;
 
 /**
@@ -103,10 +105,17 @@ final readonly class MaskingProcessor
      */
     private function work(Import $import, string $token, float $until, float $deadline): array
     {
+        [$diagnosis, $moved] = $this->diagnose($import->id, $token, $deadline);
+
+        if ($diagnosis !== null) {
+            return $this->stop($import, $token, $diagnosis, false);
+        }
+
         // Rows whose jobs ended without an answer come last, the least recently tried first, so one never holds the others back.
         $pending = ImportRow::query()
             ->where('import_id', $import->id)
             ->where('status', RowStatus::Pending)
+            ->whereNull('mask_diagnosis')
             ->orderByRaw('mask_fault_at asc nulls first')
             ->orderBy('line_number')
             ->limit(max(1, Config::integer('masking.batch_rows')))
@@ -132,12 +141,11 @@ final readonly class MaskingProcessor
             return [self::DONE, 0];
         }
 
-        $moved = false;
         $stored = 0;
         $faulted = false;
+        $diagnosed = false;
         $stop = null;
         $retries = max(0, Config::integer('masking.retries'));
-        $started = 0;
 
         foreach ($pending as $row) {
             if ($this->clock->now() >= $until) {
@@ -154,18 +162,6 @@ final readonly class MaskingProcessor
                 continue;
             }
 
-            // A row whose next fault calls for the probe starts only with time for both; a run's first row has all the run has.
-            if ($started > 0 && $row->mask_faults >= $retries) {
-                $needs = $this->masker->rowSeconds($mapped->text, self::extras($mapped));
-
-                if ($needs !== null && $deadline - $this->clock->now() < $needs) {
-                    $stop = MaskOutcome::later();
-                    break;
-                }
-            }
-
-            $started++;
-
             $outcome = $this->masker->mask($mapped->text, self::extras($mapped), self::keyOf($row), $row->mask_faults, $deadline);
 
             if ($outcome->kind === MaskOutcome::MASKED) {
@@ -176,34 +172,16 @@ final readonly class MaskingProcessor
             } elseif ($outcome->kind === MaskOutcome::QUARANTINED) {
                 $moved = $this->quarantine($import->id, $token, $row->id, $outcome->reason ?? RowReason::MaskFailed) || $moved;
             } elseif ($outcome->kind === MaskOutcome::FAULTED) {
-                $faults = $row->mask_faults + 1;
-                $bridgeDown = null;
+                // Past the retries the probe decides, as the first step of the next run with all of its time.
+                if ($row->mask_faults + 1 > $retries) {
+                    $diagnosed = $this->awaitProbe($import->id, $token, $row->id, $outcome->reason ?? RowReason::MaskFailed) || $diagnosed;
 
-                // Past the retries, the bridge's answer to a text of the app's own tells a text it cannot get through from a bridge that is down.
-                if ($faults > $retries) {
-                    $bridgeDown = $this->masker->probe($deadline);
-
-                    if ($bridgeDown === null) {
-                        $moved = $this->quarantine($import->id, $token, $row->id, $outcome->reason ?? RowReason::MaskFailed, $faults) || $moved;
-
-                        continue;
-                    }
-
-                    // No time was left for the probe: uncounted, so the next run asks under the same keys and meets the fault at once.
-                    if ($bridgeDown->kind === MaskOutcome::LATER) {
-                        $stop = $bridgeDown;
-                        break;
-                    }
+                    continue;
                 }
 
                 // Left pending, counted, for a later run under the next key.
                 $this->fault($import->id, $token, $row->id);
                 $faulted = true;
-
-                if ($bridgeDown !== null) {
-                    $stop = $bridgeDown;
-                    break;
-                }
             } else {
                 $stop = $outcome;
                 break;
@@ -219,8 +197,8 @@ final readonly class MaskingProcessor
                 return [self::DONE, 0];
             }
 
-            // Jobs ended without an answer and no row was masked: the bridge, not a text, is the likelier fault.
-            $stop = $faulted && $stored === 0
+            // Jobs ended without an answer and no row was masked: the bridge, not a text, is the likelier fault, unless the probe is to tell.
+            $stop = $faulted && $stored === 0 && ! $diagnosed
                 ? MaskOutcome::paused(MaskOutcome::BRIDGE_FAILING, Config::integer('masking.pause_seconds'))
                 : MaskOutcome::later();
         }
@@ -287,6 +265,121 @@ final readonly class MaskingProcessor
     private static function keyOf(ImportRow $row): string
     {
         return 'fa-mask-'.$row->id.'-'.substr((string) $row->dedup_key, 0, 16);
+    }
+
+    /**
+     * The probe, before any row, for the rows past the retries that wait for it. Masked: each
+     * such row is quarantined, but one whose fault came while a probe failed goes back to the
+     * rows, counted. Failed, or out of the run's time: the bridge is failing, the import pauses,
+     * and the rows go on waiting; the time running out keeps the probe's key for the next run.
+     *
+     * @return array{MaskOutcome|null, bool} the pause, or null to go on; whether a row moved
+     */
+    private function diagnose(int $importId, string $token, float $deadline): array
+    {
+        if (! self::waiting($importId)->exists()) {
+            return [null, false];
+        }
+
+        $outcome = $this->masker->probe($this->probeKey($importId, $token), $deadline);
+
+        if ($outcome !== null && $outcome->kind === MaskOutcome::LATER) {
+            return [MaskOutcome::paused(MaskOutcome::BRIDGE_FAILING, Config::integer('masking.pause_seconds')), false];
+        }
+
+        $moved = $this->settle($importId, $token, $outcome === null);
+
+        return [$outcome, $moved];
+    }
+
+    /**
+     * The import's rows that wait for the probe.
+     *
+     * @return Builder<ImportRow>
+     */
+    private static function waiting(int $importId): Builder
+    {
+        return ImportRow::query()->where('import_id', $importId)->where('status', RowStatus::Pending)->whereNotNull('mask_diagnosis');
+    }
+
+    // The probe's key, kept on the import until the probe has an outcome, so a slow answer is read and not asked for again.
+    private function probeKey(int $importId, string $token): string
+    {
+        return DB::transaction(function () use ($importId, $token): string {
+            $current = $this->locked($importId, $token);
+
+            if ($current === null || $current->status !== ImportStatus::Parsed) {
+                throw new LeaseLost;
+            }
+
+            if (is_string($current->mask_probe_key)) {
+                return $current->mask_probe_key;
+            }
+
+            $key = (string) Str::uuid();
+            Import::withoutTimestamps(fn (): int => Import::query()->whereKey($importId)->update(['mask_probe_key' => $key]));
+
+            return $key;
+        });
+    }
+
+    // The probe's outcome on the rows that waited for it; true when a row was quarantined.
+    private function settle(int $importId, string $token, bool $masked): bool
+    {
+        return DB::transaction(function () use ($importId, $token, $masked): bool {
+            $current = $this->locked($importId, $token);
+
+            if ($current === null || $current->status !== ImportStatus::Parsed) {
+                return false;
+            }
+
+            Import::withoutTimestamps(fn (): int => Import::query()->whereKey($importId)->update(['mask_probe_key' => null]));
+
+            if (! $masked) {
+                // The bridge failed too, so the fault is counted as the bridge's, and the row's next job has a new key.
+                self::waiting($importId)->where('mask_probe_failed', false)->update([
+                    'mask_faults' => DB::raw('mask_faults + 1'),
+                    'mask_fault_at' => now()->utc()->format('Y-m-d H:i:s.u'),
+                    'mask_probe_failed' => true,
+                ]);
+
+                return false;
+            }
+
+            self::waiting($importId)->where('mask_probe_failed', true)->update(['mask_diagnosis' => null, 'mask_probe_failed' => false]);
+            $quarantined = self::waiting($importId)->where('mask_probe_failed', false)->update([
+                'status' => RowStatus::Quarantined->value,
+                'reason' => DB::raw('mask_diagnosis'),
+                'mask_faults' => DB::raw('mask_faults + 1'),
+                'mask_diagnosis' => null,
+            ]);
+
+            if ($quarantined === 0) {
+                return false;
+            }
+
+            $current->update(ImportProcessor::counts($current->id));
+            $current->touch();
+
+            return true;
+        });
+    }
+
+    // A row past the retries: it waits, its fault not yet counted, for the probe to tell the text's fault from the bridge's.
+    private function awaitProbe(int $importId, string $token, int $rowId, RowReason $reason): bool
+    {
+        return DB::transaction(function () use ($importId, $token, $rowId, $reason): bool {
+            $current = $this->locked($importId, $token);
+            $row = $current === null ? null : ImportRow::query()->lockForUpdate()->find($rowId);
+
+            if ($current === null || $current->status !== ImportStatus::Parsed || $row === null || $row->status !== RowStatus::Pending) {
+                return false;
+            }
+
+            $row->update(['mask_diagnosis' => $reason->value, 'mask_probe_failed' => false]);
+
+            return true;
+        });
     }
 
     // A job of the row that ended without an answer: the row stays pending, counted, and its next attempt has a new key.

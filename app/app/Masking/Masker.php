@@ -5,7 +5,6 @@ namespace App\Masking;
 use App\Enums\RowReason;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Facades\Config;
-use Illuminate\Support\Str;
 use InvalidArgumentException;
 use JsonException;
 use PhpAiBridge\BridgeException;
@@ -113,11 +112,11 @@ final class Masker
     }
 
     /**
-     * Whether the bridge masks a text of the app's own now, as its own job under a fresh key, so no
-     * earlier answer stands in for it. Null when it does; later when the run's time ran out first;
-     * otherwise the pause to take, as the bridge and not the row is then at fault.
+     * Whether the bridge masks a text of the app's own now, as its own job under the given key,
+     * which the caller keeps until this has an outcome. Null when it does; later when the run's
+     * time ran out first; otherwise the pause to take, as the bridge and not a row is then at fault.
      */
-    public function probe(float $deadline): ?MaskOutcome
+    public function probe(string $key, float $deadline): ?MaskOutcome
     {
         $settings = self::settings();
 
@@ -131,45 +130,18 @@ final class Masker
             return MaskOutcome::paused(MaskOutcome::BRIDGE_NOT_CONFIGURED, Config::integer('masking.pause_seconds'));
         }
 
-        $answer = $this->job($client, [self::PROBE_TEXT], 'fa-probe-'.Str::uuid()->toString(), 0, $deadline, $settings);
+        $answer = $this->job($client, [self::PROBE_TEXT], 'fa-probe-'.$key, 0, $deadline, $settings);
 
         if (is_array($answer)) {
             return null;
         }
 
-        // The run's time ran out, which says nothing of the bridge.
+        // The run's time ran out: the caller keeps the key, so the next run reads the same job.
         if ($answer->kind === MaskOutcome::LATER || $answer->kind === MaskOutcome::PAUSED) {
             return $answer;
         }
 
         return MaskOutcome::paused(MaskOutcome::BRIDGE_FAILING, Config::integer('masking.pause_seconds'));
-    }
-
-    /**
-     * The longest a row's jobs and a probe after them can take, in seconds: per job a submission
-     * and a wait to the bridge's deadline. Null when the row would not reach the bridge at all.
-     *
-     * @param  array<string, string>  $extras
-     */
-    public function rowSeconds(string $text, array $extras): ?float
-    {
-        $settings = self::settings();
-
-        if ($settings === null) {
-            return null;
-        }
-
-        $splitter = new SentenceSplitter($settings['limit']);
-
-        try {
-            $jobs = count(self::jobs(self::texts($text, $splitter->split($text), $splitter, $extras), $settings['limit']));
-        } catch (UnsplittableText) {
-            return null;
-        }
-
-        $requestTimeout = self::requestTimeout();
-
-        return ($jobs + 1) * ($requestTimeout + 100 + $settings['timeout'] + 2000) / 1000 + self::MARGIN;
     }
 
     // Milliseconds one request to the bridge may take.

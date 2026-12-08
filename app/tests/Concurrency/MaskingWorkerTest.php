@@ -265,7 +265,8 @@ it('keeps the marker out of every table, every payload pushed, and the worker\'s
         'timed_out',                // line 4: its third
         // The fourth run.
         'ok',                       // line 11: stored
-        'timed_out',                // line 4: past the retries; the probe after it is masked, so line 4 is quarantined
+        'timed_out',                // line 4: past the retries, it waits for the probe
+        // The fifth run, at once: the probe goes first and is masked, so line 4 is quarantined.
     ]);
     $import = ($this->upload)(10);
 
@@ -281,8 +282,8 @@ it('keeps the marker out of every table, every payload pushed, and the worker\'s
         ->and(Storage::disk('uploads')->allFiles())->toBe([])
         ->and(implode("\n", $this->outputs))->toContain('bridge_unavailable')
         ->and(DB::table('failed_jobs')->count())->toBe(0)
-        // The first run, the delayed one after the pause, and the two queued at once after it.
-        ->and(asOwner()->table('test_pushed_jobs')->where('payload', 'like', '%MaskImportJob%')->count())->toBe(4)
+        // The first run, the delayed one after the pause, and the three queued at once after it.
+        ->and(asOwner()->table('test_pushed_jobs')->where('payload', 'like', '%MaskImportJob%')->count())->toBe(5)
         // One job per key and the probe's: refusals made none, the lost answer's retry found its job, and each ending without an answer gave the row a new key.
         ->and($this->bridge->made())->toBe(16)
         // The stub printed its request lines, which the search below reads.

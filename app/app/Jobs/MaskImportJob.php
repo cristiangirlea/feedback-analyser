@@ -49,6 +49,12 @@ final class MaskImportJob extends WorkspaceJob implements ShouldBeUniqueUntilPro
         return max(300, Config::integer('masking.pause_seconds'));
     }
 
+    // The synchronous queue never tries a job again, so its one attempt is the last.
+    private function lastAttempt(): bool
+    {
+        return $this->job instanceof SyncJob || $this->attempts() >= ($this->job?->maxTries() ?? $this->tries);
+    }
+
     public function handle(MaskingProcessor $processor): void
     {
         $started = app(MaskingClock::class)->now();
@@ -57,7 +63,7 @@ final class MaskImportJob extends WorkspaceJob implements ShouldBeUniqueUntilPro
             $this->importId,
             $started + Config::integer('masking.job_seconds'),
             $started + max(1, $this->timeout - 3),
-            $this->attempts() >= $this->tries,
+            $this->lastAttempt(),
         );
 
         // The synchronous queue would run the next one inside this one, at once and without end; there the scheduled resume goes on.

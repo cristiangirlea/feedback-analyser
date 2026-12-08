@@ -27,10 +27,14 @@ beforeEach(function () {
     $this->workspace = $this->owner->workspace->id;
     $this->import = importFile($this->owner, sourceIn($this->owner->workspace), "comment\none\n");
 
-    // A run in a process of its own, told which database the test runs against; its output pipe is kept to read its steps.
-    $this->startTaker = function (?array $server = null): mixed {
-        $server ??= TestCase::serverOf($this->app);
-        $command = [PHP_BINARY, __DIR__.'/lease_taker.php', (string) $this->workspace, (string) $this->import, $server['name'], $server['host'], (string) $server['port']];
+    // A lock on random keys in this session, which a run in another process sees only in this same live database.
+    $this->lock = [random_int(1, 2 ** 31 - 1), random_int(1, 2 ** 31 - 1)];
+    DB::select('select pg_advisory_lock(?, ?)', $this->lock);
+
+    // A run in a process of its own, given the keys of the lock to look for; its output pipe is kept to read its steps.
+    $this->startTaker = function (?array $lock = null): mixed {
+        [$high, $low] = $lock ?? $this->lock;
+        $command = [PHP_BINARY, __DIR__.'/lease_taker.php', (string) $this->workspace, (string) $this->import, (string) $high, (string) $low];
         $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, base_path(), getenv());
         stream_set_timeout($pipes[1], 30);
         $this->takers[] = [$process, $pipes[1], $pipes[2]];
@@ -51,6 +55,8 @@ beforeEach(function () {
 });
 
 afterEach(function () {
+    DB::select('select pg_advisory_unlock(?, ?)', $this->lock);
+
     while ($this->other->transactionLevel() > 0) {
         $this->other->rollBack();
     }
@@ -64,17 +70,14 @@ afterEach(function () {
     DB::disconnect('second');
 });
 
-it('refuses to take a lease in a database other than the test\'s, by name, address or port', function (string $part, mixed $value) {
-    $server = TestCase::serverOf($this->app);
-    $output = ($this->startTaker)([$part => $value] + $server);
+it('refuses to take a lease unless it sees the lock the test\'s own session holds', function () {
+    // Keys nobody holds: what a database other than the test's live one would show.
+    $output = ($this->startTaker)([$this->lock[0], $this->lock[1] === 1 ? 2 : $this->lock[1] - 1]);
 
     expect(($this->nextStep)($output))->toBe('wrong-database')
+        ->and(DB::scalar("select count(*) from pg_locks where locktype = 'advisory' and granted and pid = pg_backend_pid()"))->toBe(1)
         ->and(everywhere('imports')->where('id', $this->import)->value('mask_lease'))->toBeNull();
-})->with([
-    'another name' => ['name', 'feedback_other_test'],
-    'another address' => ['host', '192.0.2.10'],
-    'another port' => ['port', 1],
-]);
+});
 
 it('lets one of two runs that try at the same moment take the lease, for the job timeout plus its margin exactly', function () {
     expect(everywhere('imports')->where('id', $this->import)->value('status'))->toBe('parsed');

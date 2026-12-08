@@ -88,6 +88,17 @@ final class StubBridge
         });
     }
 
+    // As a bridge whose retention has passed: every job and every key is gone.
+    public function forget(): void
+    {
+        $this->change(function (array $state): array {
+            $state['jobs'] = [];
+            $state['keys'] = [];
+
+            return $state;
+        });
+    }
+
     // POST /v1/jobs answered, whatever the outcome.
     public function submissions(): int
     {
