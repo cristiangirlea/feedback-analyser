@@ -165,7 +165,8 @@ front end, so one origin serves both.
 | `data` | db, db-init, migrate, app, worker, scheduler, backup | No |
 | `bridge_net` | bridge, app, worker | No |
 | `analyst_net` | analyst, app, worker | No |
-| `fetch` | models (the one-off file fetch) | Yes |
+| `llm_net` | llm (profile `llm`), app, worker, analyst | No |
+| `fetch` | models, llm-model (the one-off file fetches) | Yes |
 
 - **The API listens on no network address.** PHP-FPM listens on a Unix socket in a memory-backed
   volume that only `app` and `proxy` mount, so no peer on any network can open a FastCGI
@@ -251,10 +252,132 @@ from the environment that is not there; the check fails if it does.
   hold it. Uploads answer 503 without it. Changing it later makes every row and file look new, and
   fails every import still waiting for its file: the file no longer matches its fingerprint.
   The check fails if another service holds it.
-- `LLM_BASE_URL` is empty and nothing calls a model server yet. `app`, `worker` and `analyst`
-  map `host.docker.internal` to the host (`extra_hosts: ["host.docker.internal:host-gateway"]`).
-  Reaching a model server on the host needs a network with a route out, which the stack does not
-  give by default.
+- `LLM_BASE_URL` is the base URL of a model server (an OpenAI-compatible chat API, with its
+  `/v1`). Empty, the calling services use the `llm` profile's server when that profile runs, and no
+  model server otherwise; a value set here always wins. Nothing calls a model server yet.
+  `app`, `worker` and `analyst` map `host.docker.internal` to the host
+  (`extra_hosts: ["host.docker.internal:host-gateway"]`), but reaching a server on the host needs a
+  network with a route out, which the stack does not give by default.
+- `LLM_API_KEY` is the bearer key of the `llm` profile's server. `llm`, `app`, `worker` and
+  `analyst` hold it and no other service does; the server refuses to start while it is empty,
+  `change-me`, shorter than 32 characters or holds a comma, and `generate-secrets.sh` fills it (and
+  adds it to a settings file that lacks it). `app` and `worker` refuse to start on such a key when
+  they are to use the profile's server. It reaches the server by its environment, never on a
+  command line.
+- `LLM_THREADS` and `LLM_CONTEXT` are the profile's server only: CPU threads (default 4) and the
+  context size in tokens (default 4096, from 1 to 8192; the server refuses a value outside that).
+  See "Model server" below.
+
+## Model server (profile `llm`)
+
+For an installation with no other model server. It is off unless asked for. On a new installation (the generator in the Start steps has already made the key):
+
+```sh
+docker compose --profile llm up -d
+```
+
+On a stack that is already running, whose settings file may predate the key, first run the
+generator, which adds `LLM_API_KEY` to a settings file that lacks it and leaves every value you
+chose. Then start the server and recreate the three services that call a model server, because each
+chooses its server only when it starts:
+
+```sh
+sh deploy/generate-secrets.sh
+docker compose --profile llm up -d llm
+docker compose --profile llm up -d --no-deps --force-recreate app worker analyst
+```
+
+Leave `LLM_BASE_URL` empty and `app`, `worker` and `analyst` use this server at
+`http://llm:8080/v1`. To use another server instead, set `LLM_BASE_URL` in `.env` and leave the
+profile off; a value set there wins even when the profile runs. With the profile off the three
+services still join `llm_net`, a network with no server on it, so they get no model server (and an
+empty `LLM_BASE_URL` stays empty). That network is internal and holds nothing else.
+
+What it starts:
+
+- `llm-model` fetches one file into the `llm_models` volume and ends. It is the only part of the
+  profile with a route out (the `fetch` network). It downloads from a fixed commit of the model's
+  repository, over HTTPS only (a redirect to anything else is refused), stops at a little over the
+  file's size, gives up on a transfer that stays under 1 KiB/s for a minute and tries again (three
+  times), and checks the size and the SHA-256 below. It works under a lock in the volume (a
+  second fetch waits, then finds the verified file), writes to a temporary name of its own, removes
+  that file on any failure or stop, and renames only the file it has checked into place. It does
+  nothing when the verified file is already there. A fetch that is killed outright cannot clean up;
+  the next one removes what it left.
+- `llm` is llama.cpp's server (image `ghcr.io/ggml-org/llama.cpp`, tag `server-b13043`, pinned by
+  digest in `compose.yaml`), CPU only, started once the fetch has succeeded. It mounts the volume
+  read-only, runs as a user that is not root, and sits on `llm_net` alone. It publishes no port. It
+  answers only a request that carries `LLM_API_KEY` as a bearer key, apart from `/health`.
+
+The model:
+
+| | |
+| --- | --- |
+| Name | Qwen3-4B-Instruct-2507, 4-bit (`Q4_K_M`) GGUF |
+| Revision | `a06e946bb6b655725eafa393f4a9745d460374c9` of `unsloth/Qwen3-4B-Instruct-2507-GGUF` |
+| File | `Qwen3-4B-Instruct-2507-Q4_K_M.gguf`, 2,497,281,120 bytes (2.33 GiB) |
+| SHA-256 | `3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597` |
+| Licence | Apache-2.0, which allows redistribution and commercial use: [the model's page](https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507) and [its licence](https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507/blob/main/LICENSE); the [GGUF file's page](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF) states the same |
+
+The model answers directly and has no thinking mode, so the `enable_thinking: false` that callers
+send is accepted and changes nothing. Keep sending it: a model that thinks first would take many
+times as long.
+
+Needs about 2.3 GiB of disk for the model and 1.2 GiB for the image, and 4 GiB of memory for the
+server, on top of the 6 GiB above. The first start downloads 2.5 GB.
+
+What bounds the server's memory (all in `compose.yaml`; the container limit is 4 GiB and 128
+processes):
+
+- One slot (`--parallel 1`), no prompt cache (`--cache-ram 0`; the build's default is 8 GiB), two
+  HTTP threads (`--threads-http 2`) and a 300 second timeout (`--timeout`).
+- `LLM_CONTEXT` from 1 to 8192 tokens; the server refuses 0 and anything above. At 4096 (the
+  default) the process held about 2.4 GiB after a request; at 8192 it held about 2.9 GiB, with a
+  6,300 token prompt answered and nothing killed. The rest of the container's use is the model
+  file's cache, which the kernel gives back.
+- The build has no flag for the size of a request body (the library's own cap is 100 MiB), so the
+  key and the internal network are what keep a stranger's request away.
+
+Routes. With a key the server answers `GET /v1/models` and `/models`, `GET /props` (which names
+the model file's path inside the container) and `GET /lora-adapters`, the chat, completion,
+`/apply-template`, `/tokenize`, `/detokenize`, `/infill` and `/v1/responses` routes, and 501 for
+the embedding routes. `/health` and `/v1/health` answer without a key. Switched off: `/slots` (and
+`/slots/*`), `/metrics`, writing to `/props`, the browser interface, and every tool, media path and
+saved-slot path (none is configured). The build offers no switch for `GET /props` or
+`/lora-adapters`. The check shows from a caller that `/slots` and `/metrics` are refused.
+
+Measured on a machine with 24 logical cores and no GPU, with the server held to 4 threads
+(`LLM_THREADS=4`, context 4096), one request at a time: the fetch took about 140 to 170 seconds on
+one fast connection; the server was healthy 9 to 15 seconds after its start; the check's request
+(three short masked comments, a JSON Schema, about 40 tokens out) took 3 to 5 seconds. These are
+single-machine figures. A long prompt takes far longer, because reading the prompt is the slow part
+on a CPU: a prompt of about 6,300 tokens took 112 seconds.
+
+`LLM_THREADS` (default 4) and `LLM_CONTEXT` (default 4096 tokens) are in `.env`. The defaults fit 4
+CPUs and the 4 GiB limit; the largest context fits the limit as measured above.
+
+Limits:
+
+- It is slow and small. Expect seconds for a short answer and minutes for a long prompt; the
+  model is not suited to long, open-ended answers.
+- It serves one request at a time (`--parallel 1`); others wait. The structured output follows the
+  JSON Schema of the request.
+- `llm_net` is internal, which keeps containers apart but not the host from them: on a native Linux
+  host a process on the host can reach the server's address on that network (see "What Compose
+  cannot close"); the key is what stands in the way, so keep it secret and the host trusted.
+- Nothing in the app, web front end or analyst calls a model server yet, so what the check proves is
+  the server and the request above, not theme naming.
+- A change of model changes the pins in `compose.yaml`; the old file stays in the volume until it
+  is removed.
+
+To remove the server and its model, remove the containers first (a stopped container still holds
+the volume) and then the volume alone; `down --volumes` would take the database with it. With the
+default project name:
+
+```sh
+docker compose --profile llm rm -sf llm llm-model
+docker volume rm feedback-analyser_llm_models
+```
 
 ## Hardening
 
@@ -264,7 +387,9 @@ process limit, a health check, `restart: unless-stopped` and a log size limit. T
 analyst, backup and proxy images run as a user that is not root; the database runs as the
 `postgres` user. The bridge image is pinned by digest and limited to 2048 MiB, the size its
 measurements call for with the sentiment model loaded (one worker child). One-off steps
-(`db-init`, `migrate`, `models`) have no health check because they end, and are not restarted.
+(`db-init`, `migrate`, `models`, `llm-model`) have no health check because they end, and are not
+restarted. Images that are not built here are pinned by digest, and the check fails on one that is
+not.
 
 Uploads live in the named volume `uploads`, mounted at `/srv/uploads` (`UPLOAD_ROOT`) by `app`,
 `worker` and `scheduler` only, and not in their memory-backed storage, which each container has to
@@ -274,7 +399,8 @@ the services that mount it run with all capabilities dropped and `no-new-privile
 runs a file from it.
 
 Memory limits: proxy 256 MiB, web 512, app 512, worker 512, scheduler 256, migrate 256, db 1024,
-bridge 2048, models 1024, analyst 512, backup 256, db-init 128.
+bridge 2048, models 1024, analyst 512, backup 256, db-init 128; with the `llm` profile, llm 4096 and
+llm-model 256.
 
 ## Development
 
@@ -305,7 +431,11 @@ second signal arrives during clean-up. The whole script has a deadline
 
 - validates both Compose files and fails on a service without a health check or a memory limit,
   one that publishes a port and is not the proxy, a secret held where it is not used, a network
-  shared by the bridge and the analyst, or trusted proxies that are not a network of the proxy;
+  shared by the bridge and the analyst, a service other than the proxy and the two model fetches
+  with a route out, an image not built here that is not pinned by digest, or trusted proxies that
+  are not a network of the proxy; the `llm` profile's configuration is held to these rules and to
+  its own (its services in that profile alone, its network internal and joined by the server and the
+  three callers only) in every run;
 - starts the unmodified settings template against the placeholder guard and expects a refusal;
 - starts the stack, proves the API's port is on no network, registers two accounts and signs in
   through the proxy;
@@ -330,6 +460,29 @@ second signal arrives during clean-up. The whole script has a deadline
 So the model fetch, the bridge's health check and the `bridge_models` volume are not covered by
 it. They were run by hand once, and no automated run repeats that. Nothing in the stack calls the
 bridge yet.
+
+**It starts the `llm` profile's server only when asked**, because that downloads 2.5 GB.
+`CHECK_LLM=1 bash scripts/check_deploy.sh` does it after the steps above, and `CHECK_LLM=only`
+does that step alone. It:
+
+- starts `app`, `worker` and `analyst` without the profile and shows each has no model server;
+  shows the server refuses a key that is still `change-me`;
+- shows a fetch held to a smaller size, a fetch that is stopped and a fetch that is killed leave
+  nothing but a temporary file the next fetch clears; runs two fetches against one volume and shows
+  one downloads while the other waits and finds the verified file; leaves the volume with the model
+  and the lock file only; shows a later fetch ends at once;
+- starts the server, waits for its health check, shows no process of it has the key on its command
+  line, that it answers on its own port and reaches nothing outside its network, and that a caller
+  with the key reads the model list while `/slots` and `/metrics` are refused;
+- runs the two documented commands that recreate the callers, and reads the model server each of
+  the three has from its own process: the profile's, then the one a set `LLM_BASE_URL` names;
+- from a container on `llm_net`, sends one chat request with a JSON Schema
+  (`deploy/llm_probe.py`: a name of at most six words and a one-sentence description for three
+  masked comments about late deliveries, thinking off, at most 200 tokens, a 180 second timeout):
+  without the key it must answer 401, with it 200 and an answer that parses, matches the schema and
+  is not empty. It prints the seconds the call took, and the server's peak memory and what the
+  process itself holds;
+- runs the documented removal (the containers, then the volume).
 
 ## Limits
 

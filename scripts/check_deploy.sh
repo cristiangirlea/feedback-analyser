@@ -8,12 +8,22 @@
 # body; the database logs no row; and a backup restores into a new
 # database volume (a truncated dump is refused and changes nothing), where the catalogue is the
 # source's and the account signs in again. The bridge and its model fetch are not started: they
-# download the model files, which is too much for every run.
+# download the model files, which is too much for every run. The `llm` profile's configuration is
+# validated every run; its model server is started only with CHECK_LLM=1 (after the steps above) or
+# CHECK_LLM=only (that step alone), because it downloads the model: it fetches and verifies the file,
+# starts the server, shows the calling services pick it up, and sends one structured chat request
+# from a container on the calling network (refused without the key, answered with it); it also
+# shows that fetches leave nothing behind when they fail or are stopped and do not trip over each other.
 # Called by scripts/check.sh. CHECK_REQUIRE_DOCKER=1 makes a missing docker a failure.
 # CHECK_DEPLOY_DEADLINE_SECONDS bounds the whole script, and every call has a timeout of its own.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+# The run's settings are its own: a model server named in the caller's environment would change what is proved.
+unset LLM_BASE_URL LLM_API_KEY LLM_THREADS LLM_CONTEXT
+# A profile named in the caller's environment would start the model server with the ordinary stack.
+unset COMPOSE_PROFILES
 
 if ! docker info >/dev/null 2>&1; then
   if [ "${CHECK_REQUIRE_DOCKER:-0}" = "1" ]; then
@@ -49,8 +59,20 @@ fi
 # Git Bash would rewrite the container paths below into Windows paths.
 export MSYS_NO_PATHCONV=1
 
+case "${CHECK_LLM:-0}" in
+  0 | 1 | only) ;;
+  *)
+    echo "CHECK_LLM must be 0, 1 or only" >&2
+    exit 1
+    ;;
+esac
 WAIT_SECONDS="${CHECK_DEPLOY_WAIT_SECONDS:-240}"
-DEADLINE_SECONDS="${CHECK_DEPLOY_DEADLINE_SECONDS:-540}"
+# The model step downloads the model, so it gets time of its own.
+if [ "${CHECK_LLM:-0}" = "0" ]; then
+  DEADLINE_SECONDS="${CHECK_DEPLOY_DEADLINE_SECONDS:-540}"
+else
+  DEADLINE_SECONDS="${CHECK_DEPLOY_DEADLINE_SECONDS:-1800}"
+fi
 started="$SECONDS"
 end=$((started + DEADLINE_SECONDS))
 
@@ -90,6 +112,7 @@ header_network="$project-headers"
 header_echo="$project-header-echo"
 header_proxy="$project-header-proxy"
 header_client="$project-header-client"
+llm_client="$project-llm-client"
 
 scratch="$(mktemp -d)"
 settings="$scratch/stack.vars"
@@ -116,9 +139,9 @@ cleanup() {
     kill "$watchdog" >/dev/null 2>&1
   fi
 
-  timeout -k 5 60 docker rm -f -v "$client_a" "$client_b" "$header_echo" "$header_proxy" "$header_client" >/dev/null 2>&1
+  timeout -k 5 60 docker rm -f -v "$client_a" "$client_b" "$header_echo" "$header_proxy" "$header_client" "$llm_client" >/dev/null 2>&1
   # The project's containers, networks and volumes, by Compose's own label, even if its client was killed.
-  timeout -k 5 120 docker compose --project-name "$project" --env-file "$settings_native" -f compose.yaml \
+  timeout -k 5 120 docker compose --project-name "$project" --env-file "$settings_native" -f compose.yaml --profile llm \
     down --volumes --remove-orphans --timeout 5 >/dev/null 2>&1
   for id in $(timeout -k 5 30 docker ps -aq --filter "label=$project_label" --filter "label=$label" 2>/dev/null) \
     $(timeout -k 5 30 docker ps -aq --filter "label=$project_label" 2>/dev/null) \
@@ -234,12 +257,234 @@ fi
 cap=30 compose config -q
 cap=30 compose -f compose.dev.yaml config -q
 cap=30 compose config --format json | "$PY" deploy/stack_rules.py rules --production
+# The model server's profile is held to the same rules, and to its own: its services and network.
+cap=30 compose --profile llm config -q
+cap=30 compose --profile llm config --format json | "$PY" deploy/stack_rules.py rules --production
 cap=30 compose -f compose.dev.yaml config --format json | "$PY" deploy/stack_rules.py rules
 # The development stack has a project of its own, so it cannot replace or reuse a production one.
 prod_name="$(bounded 30 docker compose --env-file "$settings_native" -f compose.yaml config --format json | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["name"])')"
 dev_name="$(bounded 30 docker compose --env-file "$settings_native" -f compose.yaml -f compose.dev.yaml config --format json | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["name"])')"
 if [ "$prod_name" = "$dev_name" ] || [ -z "$dev_name" ]; then
   fail "the development stack shares its project name with the production stack ($prod_name, $dev_name)"
+fi
+
+exec_in() {
+  local service="$1"
+  shift
+  bounded 30 docker exec "$(compose --profile llm ps -q "$service")" "$@"
+}
+
+now() {
+  "$PY" -c 'import time; print(f"{time.time():.3f}")'
+}
+seconds_since() {
+  "$PY" -c 'import sys; print(f"{float(sys.argv[2]) - float(sys.argv[1]):{sys.argv[3]}}")' "$1" "$(now)" "$2"
+}
+# The model server a service's own start-up chooses, read by running its real command with the final
+# exec swapped for an echo, on the networks the service is on. (php-fpm rewrites its own environment,
+# so the running process cannot be read back.)
+llm_url_of() {
+  local script
+  script="$(compose --profile llm config --format json | "$PY" -c 'import json, sys
+words = json.load(sys.stdin)["services"][sys.argv[1]]
+words = words.get("entrypoint") or words.get("command")
+lines = words[-1].replace("$$", "$").splitlines()
+text = "\n".join("echo \"LLM_BASE_URL=$LLM_BASE_URL\"" if line.startswith("exec ") else line for line in lines)
+sys.stdout.buffer.write(text.encode())' "$1")"
+  compose --profile llm run --rm --no-deps -T --entrypoint sh "$1" -c "$script" 2>/dev/null | tr -d '\r' | tail -n 1
+}
+# The ids of the containers of the services given.
+ids_of() {
+  local service
+  for service in "$@"; do
+    compose --profile llm ps -q "$service"
+  done | tr '\n' ' '
+}
+# What the model volume holds, on one line.
+models_listing() {
+  cap=60 compose --profile llm run --rm --no-deps -T --entrypoint ls llm-model -A /models | tr -d '\r' | LC_ALL=C sort | tr '\n' ' '
+}
+# Starts a fetch in the background, waits until its temporary file has bytes, then stops it the way given.
+interrupted_fetch() {
+  local how="$1" name size="" n=0
+  name="$(cap=60 compose --profile llm run -d --no-deps llm-model | tail -n 1 | tr -d '\r')"
+  while [ "$n" -lt 90 ]; do
+    size="$(bounded 20 docker exec "$name" sh -c 'cat /models/.fetch.?????? 2>/dev/null | wc -c' | tr -d '\r ' || true)"
+    [ "${size:-0}" -gt 1000000 ] && break
+    n=$((n + 1))
+    sleep 1
+  done
+  [ "${size:-0}" -gt 1000000 ] || fail "the model fetch wrote nothing to interrupt"
+  if [ "$how" = "term" ]; then
+    bounded 60 docker stop --time 30 "$name" >/dev/null
+  else
+    bounded 60 docker kill "$name" >/dev/null
+  fi
+  bounded 60 docker rm -f -v "$name" >/dev/null
+}
+# The status a caller gets for a path of the model server, using the key it holds.
+status_from_analyst() {
+  exec_in analyst python -c 'import os, sys, urllib.request as request, urllib.error as error
+asked = request.Request("http://llm:8080" + sys.argv[1], headers={"Authorization": "Bearer " + os.environ["LLM_API_KEY"]})
+try:
+    print(request.urlopen(asked, timeout=10).status)
+except error.HTTPError as refused:
+    print(refused.code)' "$1" | tr -d '\r'
+}
+# One chat request from a container on the calling network, with the key or without it: the answer is
+# written to the file given and its HTTP status is printed.
+llm_chat() {
+  local with_key="$1" out="$2" raw
+  local -a mount=() header=()
+  if [ "$with_key" = "key" ]; then
+    mount=(--volume "$(native "$scratch")/llm-auth.hdr:/llm-auth.hdr:ro")
+    header=(--header @/llm-auth.hdr)
+  fi
+  raw="$(bounded 200 docker run --rm -i --name "$llm_client" --label "$label" --network "${project}_llm_net" \
+    --cap-drop ALL --security-opt no-new-privileges --read-only --memory 64m --pids-limit 16 ${mount[@]+"${mount[@]}"} \
+    --entrypoint curl "$llm_image" --silent --show-error --max-time 180 --header 'Content-Type: application/json' \
+    ${header[@]+"${header[@]}"} --data-binary @- --output - --write-out '\n%{http_code}' \
+    http://llm:8080/v1/chat/completions <"$scratch/llm-request.json" 2>"$scratch/llm.log")" \
+    || fail "the chat request failed: $(tail -n 3 "$scratch/llm.log")"
+  printf '%s' "${raw%$'\n'*}" >"$out"
+  printf '%s' "${raw##*$'\n'}"
+}
+
+# The model server's profile: fetch and verify the model, start the server, show who takes it, ask it one question.
+llm_step() {
+  echo "-- deploy: the model server profile"
+  local log="$scratch/llm.log" callers="app worker analyst" before id began took answer peak anon limit llm_id llm_image key status service model_file
+  key="$(sed -n 's/^LLM_API_KEY=//p' "$settings" | tail -n 1)"
+  case "$key" in
+    '' | change-me*) fail "the settings made for this run hold no LLM_API_KEY" ;;
+  esac
+  model_file="$(sed -n 's/^  LLM_MODEL_FILE: //p' compose.yaml | head -n 1 | tr -d '\r')"
+  [ -n "$model_file" ] || fail "compose.yaml names no LLM_MODEL_FILE"
+
+  # Without the profile, and with no value set, a calling service has no model server.
+  # shellcheck disable=SC2086
+  cap=$((WAIT_SECONDS + 600)) compose up --detach --build --no-deps $callers >"$log" 2>&1 || fail "the calling services did not start: $(tail -n 8 "$log")"
+  for service in $callers; do
+    [ "$(llm_url_of "$service")" = "LLM_BASE_URL=" ] || fail "$service has a model server before the profile runs: $(llm_url_of "$service")"
+  done
+
+  # The server refuses a key that is still a placeholder.
+  if LLM_API_KEY=change-me cap=120 compose --profile llm run --rm --no-deps -T llm >"$log" 2>&1; then
+    fail "the model server started with LLM_API_KEY still change-me"
+  fi
+  grep -q 'still change-me' "$log" || fail "the model server refused a placeholder key without saying so: $(tail -n 3 "$log")"
+
+  # A fetch that is held to a smaller size than the file leaves nothing behind; neither does one that is stopped.
+  if cap=300 compose --profile llm run --rm --no-deps -T -e LLM_MODEL_BYTES=1000000 llm-model >"$log" 2>&1; then
+    fail "the model fetch ignored its size limit"
+  fi
+  [ "$(models_listing)" = ".fetch.lock " ] || fail "a fetch over its size limit left files: $(models_listing)"
+  interrupted_fetch term
+  [ "$(models_listing)" = ".fetch.lock " ] || fail "a stopped fetch left files: $(models_listing)"
+  # A fetch that is killed cannot clean up after itself; the next one clears it, under the lock.
+  interrupted_fetch kill
+  models_listing | grep -Eq '\.fetch\.[A-Za-z0-9]{6} ' || fail "the killed fetch left no temporary file to clear, so the check proves nothing: $(models_listing)"
+
+  # Two fetches against one volume: one downloads, the other waits and finds the verified file.
+  began="$(now)"
+  cap=1800 compose --profile llm run --rm --no-deps -T llm-model >"$scratch/fetch-a.log" 2>&1 &
+  local fetch_a=$!
+  cap=1800 compose --profile llm run --rm --no-deps -T llm-model >"$scratch/fetch-b.log" 2>&1 &
+  local fetch_b=$!
+  wait "$fetch_a" || fail "the first of two model fetches failed: $(tail -n 3 "$scratch/fetch-a.log")"
+  wait "$fetch_b" || fail "the second of two model fetches failed: $(tail -n 3 "$scratch/fetch-b.log")"
+  echo "deploy: model fetched and verified in $(seconds_since "$began" .0f)s by two fetches at once"
+  [ "$(cat "$scratch/fetch-a.log" "$scratch/fetch-b.log" | grep -c 'fetched and verified')" = "1" ] || fail "two fetches both downloaded the model"
+  [ "$(cat "$scratch/fetch-a.log" "$scratch/fetch-b.log" | grep -c 'is there and its checksum matches')" = "1" ] || fail "the second fetch did not wait for the first"
+  [ "$(models_listing)" = ".fetch.lock $model_file " ] || fail "the volume holds more than the model: $(models_listing)"
+  # A verified file is left as it is: another run must end at once and say so.
+  cap=60 compose --profile llm run --rm --no-deps -T llm-model >"$log" 2>&1 || fail "the model fetch failed once the file was there"
+  grep -q 'is there and its checksum matches' "$log" || fail "the model fetch did not find the verified file: $(tail -n 3 "$log")"
+
+  began="$(now)"
+  cap=$((WAIT_SECONDS + 60)) compose --profile llm up --detach --wait --wait-timeout "$WAIT_SECONDS" llm >"$log" 2>&1 \
+    || fail "the model server did not become healthy: $(tail -n 5 "$log")"
+  echo "deploy: model server healthy $(seconds_since "$began" .1f)s after the start"
+  llm_id="$(compose --profile llm ps -q llm)"
+  llm_image="$(bounded 30 docker inspect --format '{{.Config.Image}}' "$llm_id")"
+  # The key is in the environment only: no process of the server has it on its command line.
+  # The key is compared from a file, so it is on no command line of this host either.
+  (umask 077; printf '%s\n' "$key" >"$scratch/llm-key.txt")
+  if exec_in llm sh -c 'cat /proc/[0-9]*/cmdline' | tr '\0' ' ' | grep -q -F -f "$scratch/llm-key.txt"; then
+    rm -f "$scratch/llm-key.txt"
+    fail "the model server's key is on a command line"
+  fi
+  rm -f "$scratch/llm-key.txt"
+
+  # The server's own port answers, and nothing outside the network does.
+  exec_in llm curl --fail --silent --max-time 5 --output /dev/null http://127.0.0.1:8080/health \
+    || fail "control: the model server does not answer on its own port"
+  if exec_in llm curl --silent --max-time 5 --output /dev/null http://192.0.2.1/ >/dev/null 2>&1; then
+    fail "the model server reached an address outside its network"
+  fi
+  # A caller with its key reaches the model list; the slots and metrics routes are switched off.
+  [ "$(status_from_analyst /v1/models)" = "200" ] || fail "control: a caller with the key cannot read the model list"
+  for path in /slots /metrics; do
+    status="$(status_from_analyst "$path")"
+    case "$status" in
+      200) fail "the model server answers $path" ;;
+    esac
+  done
+
+  # The calling services take the profile's server unless a value is set, and a value set wins.
+  # The two commands are the documented ones.
+  # shellcheck disable=SC2086
+  before="$(ids_of $callers)"
+  # shellcheck disable=SC2086
+  cap=$((WAIT_SECONDS + 120)) compose --profile llm up -d --no-deps --force-recreate $callers >"$log" 2>&1 || fail "the calling services did not restart: $(tail -n 8 "$log")"
+  # shellcheck disable=SC2086
+  for id in $before; do
+    case " $(ids_of $callers) " in *" $id "*) fail "the documented command left a caller on its old container" ;; esac
+  done
+  for service in $callers; do
+    [ "$(llm_url_of "$service")" = "LLM_BASE_URL=http://llm:8080/v1" ] || fail "$service did not take the profile's server: $(llm_url_of "$service")"
+  done
+  # shellcheck disable=SC2086
+  LLM_BASE_URL=http://models.example.invalid/v1 cap=$((WAIT_SECONDS + 120)) compose --profile llm up -d --no-deps --force-recreate $callers >"$log" 2>&1 \
+    || fail "the calling services did not restart with a value set"
+  for service in $callers; do
+    [ "$(LLM_BASE_URL=http://models.example.invalid/v1 llm_url_of "$service")" = "LLM_BASE_URL=http://models.example.invalid/v1" ] \
+      || fail "a value set did not win in $service"
+    # And the container Compose recreated holds that value.
+    bounded 30 docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(compose --profile llm ps -q "$service")" \
+      | tr -d '\r' | grep -q -x 'LLM_BASE_URL=http://models.example.invalid/v1' || fail "the recreated $service does not hold the value set"
+  done
+
+  # One chat request with a JSON Schema, thinking off, a token cap and a timeout, from a container on the
+  # calling network: refused without the key, answered with it, and the answer must be what the schema asks.
+  "$PY" deploy/llm_probe.py request >"$scratch/llm-request.json"
+  status="$(llm_chat nokey "$scratch/llm-refused.json")"
+  [ "$status" = "401" ] || fail "a chat request without the key answered HTTP $status, not 401"
+  (umask 022; printf 'Authorization: Bearer %s\n' "$key" >"$scratch/llm-auth.hdr")
+  began="$(now)"
+  status="$(llm_chat key "$scratch/llm-answer.json")"
+  took="$(seconds_since "$began" .1f)"
+  rm -f "$scratch/llm-auth.hdr"
+  answer="$("$PY" deploy/llm_probe.py validate "$status" <"$scratch/llm-answer.json" 2>&1)" || fail "the chat answer is not what the schema asks for: $answer"
+  echo "deploy: model server answered in ${took}s: $answer"
+
+  # The highest the server's memory has been, files it has cached included, against its limit.
+  peak="$(exec_in llm sh -c 'cat /sys/fs/cgroup/memory.peak 2>/dev/null || cat /sys/fs/cgroup/memory/memory.max_usage_in_bytes' | tr -d '\r')"
+  limit="$(bounded 30 docker inspect --format '{{.HostConfig.Memory}}' "$llm_id")"
+  # What the process holds itself after the call, apart from the cached model file.
+  anon="$(exec_in llm sh -c "sed -n 's/^\(anon\|total_rss\) //p' /sys/fs/cgroup/memory.stat /sys/fs/cgroup/memory/memory.stat 2>/dev/null | head -n 1" | tr -d '\r')"
+  echo "deploy: model server peak memory $((peak / 1048576)) MiB of $((limit / 1048576)) MiB, $((${anon:-0} / 1048576)) MiB of it held by the process after the call"
+
+  # The documented removal: the containers first, then the volume.
+  cap=120 compose --profile llm rm -sf llm llm-model >"$log" 2>&1 || fail "the documented removal of the containers failed: $(tail -n 3 "$log")"
+  bounded 60 docker volume rm "${project}_llm_models" >/dev/null || fail "the model volume could not be removed after the containers"
+}
+
+if [ "${CHECK_LLM:-0}" = "only" ]; then
+  llm_step
+  echo "deploy: the whole step took $((SECONDS - started))s"
+  echo "-- deploy: passed"
+  exit 0
 fi
 
 echo "-- deploy: the placeholder guard refuses the unmodified template"
@@ -280,11 +525,6 @@ fi
 echo "-- deploy: the API's FastCGI listener is on no network"
 probe_python="import socket,sys; socket.create_connection((sys.argv[1], int(sys.argv[2])), 3)"
 probe_php='exit(@fsockopen($argv[1], (int) $argv[2], $e, $s, 3) ? 0 : 1);'
-exec_in() {
-  local service="$1"
-  shift
-  bounded 30 docker exec "$(compose ps -q "$service")" "$@"
-}
 exec_in analyst python -c "$probe_python" 127.0.0.1 8080 || fail "control: the analyst cannot reach its own port"
 if exec_in analyst python -c "$probe_python" app 9000 >/dev/null 2>&1; then
   fail "the analyst reached the API's FastCGI port"
@@ -629,7 +869,9 @@ echo "deploy: 20 MiB uploads pass to the API and the web handler; 21 MiB and lar
 echo "-- deploy: forwarded headers a client writes are overwritten"
 # The real Caddyfile in front of an upstream that echoes what it received, on a network of its own.
 proxy_image="$IMAGE_PREFIX/proxy:local"
-bounded 60 docker network create --internal --label "$label" "$header_network" >/dev/null
+# A range of its own, so the network takes nothing from Docker's default address pools, which a busy machine can run out of.
+header_subnet="$(printf '%s\n' "$used_subnets $subnet" | "$PY" deploy/stack_rules.py subnet)"
+bounded 60 docker network create --internal --subnet "$header_subnet" --label "$label" "$header_network" >/dev/null
 echo_config='{
 	admin off
 	auto_https off
@@ -866,6 +1108,10 @@ if ! cap=$((WAIT_SECONDS + 120)) compose up --detach --wait --wait-timeout "$WAI
 fi
 sign_in
 echo "deploy: restored on a new machine; the catalogue matches, workspaces stay apart, the account signs in again"
+
+if [ "${CHECK_LLM:-0}" = "1" ]; then
+  llm_step
+fi
 
 echo "deploy: the whole step took $((SECONDS - started))s"
 echo "-- deploy: passed"

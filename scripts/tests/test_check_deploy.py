@@ -1,6 +1,7 @@
 """The deploy check's own logic: its rules, its helpers, the scripts it starts, and the script itself
 run against stand-ins that record every call."""
 import copy
+import http.server
 import importlib.util
 import ipaddress
 import json
@@ -12,16 +13,23 @@ import signal
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 import unittest
 
+PYTHON = sys.executable
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCRIPT = os.path.join(ROOT, "scripts", "check_deploy.sh")
 
 _spec = importlib.util.spec_from_file_location("stack_rules", os.path.join(ROOT, "deploy", "stack_rules.py"))
 rules = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rules)
+
+_probe_spec = importlib.util.spec_from_file_location("llm_probe", os.path.join(ROOT, "deploy", "llm_probe.py"))
+probe = importlib.util.module_from_spec(_probe_spec)
+_probe_spec.loader.exec_module(probe)
 
 
 def find_bash():
@@ -74,7 +82,7 @@ def one_off(**changes):
 def good_config():
     return {
         "name": "feedback-analyser",
-        "networks": {"front": {"ipam": {"config": [{"subnet": "10.0.0.0/24"}]}}, "public": {}},
+        "networks": {"front": {"internal": True, "ipam": {"config": [{"subnet": "10.0.0.0/24"}]}}, "public": {}},
         "services": {
             "proxy": service(ports=[{"target": 80, "published": "80"}], networks={"public": None, "front": None}),
             "web": service(networks={"front": None}),
@@ -156,7 +164,7 @@ class FindingsTest(unittest.TestCase):
         self.assertEqual(rules.findings(config, True), ["web: capabilities are not all dropped"])
 
     def test_a_secret_may_be_held_only_where_it_is_used(self):
-        for secret, holder in (("DB_MIGRATION_PASSWORD", "migrate"), ("BRIDGE_TOKEN", "app"), ("ANALYST_TOKEN", "app"), ("IMPORT_DEDUP_KEY", "app")):
+        for secret, holder in (("DB_MIGRATION_PASSWORD", "migrate"), ("BRIDGE_TOKEN", "app"), ("ANALYST_TOKEN", "app"), ("IMPORT_DEDUP_KEY", "app"), ("LLM_API_KEY", "app")):
             config = good_config()
             config["services"][holder].setdefault("environment", {})[secret] = "value"
             self.assertEqual(rules.findings(config, False), [], secret)
@@ -284,6 +292,468 @@ class FindingsTest(unittest.TestCase):
         self.assertEqual(rules.findings(config, False), ["app: TRUSTED_PROXIES names none of the proxy's private networks"])
 
 
+def with_model_server(config=None):
+    """The configuration with the `llm` profile on, as the real file renders it."""
+    config = config or good_config()
+    config["networks"].update({"llm_net": {"internal": True}, "fetch": {}})
+    services = config["services"]
+    services["app"]["networks"]["llm_net"] = None
+    services["app"].setdefault("environment", {})["LLM_API_KEY"] = "key"
+    services["worker"] = service(
+        command=["sh", "-c", "sh docker/settings-guard.sh || exit 1\nexec php artisan queue:work"],
+        networks={"data": None, "llm_net": None},
+        environment={"LLM_API_KEY": "key", "UPLOAD_ROOT": "/srv/uploads"},
+        volumes=[{"type": "volume", "source": "uploads", "target": "/srv/uploads"}],
+    )
+    services["analyst"] = service(networks={"analyst_net": None, "llm_net": None}, environment={"LLM_API_KEY": "key"})
+    digest = "ghcr.io/example/server@sha256:" + "a" * 64
+    services["llm"] = service(image=digest, profiles=["llm"], user="65532:65532", networks={"llm_net": None},
+                              environment={"LLM_API_KEY": "key"})
+    services["llm-model"] = one_off(image=digest, profiles=["llm"], networks={"fetch": None})
+    return config
+
+
+class ModelServerRulesTest(unittest.TestCase):
+    def test_the_profile_as_the_real_file_renders_it_keeps_every_rule(self):
+        self.assertEqual(rules.findings(with_model_server(), True), [])
+
+    def test_only_the_callers_and_the_server_may_join_the_network(self):
+        config = with_model_server()
+        config["services"]["web"]["networks"]["llm_net"] = None
+        self.assertEqual(rules.findings(config, True), ["web: is on llm_net, which only analyst, app, llm, worker may join"])
+
+    def test_the_network_must_have_no_route_out(self):
+        config = with_model_server()
+        config["networks"]["llm_net"] = {}
+        found = rules.findings(config, True)
+        self.assertIn("llm_net: must be internal, with no route out", found)
+        for name in ("llm", "app", "worker", "analyst"):
+            self.assertIn(f"{name}: has a route out through llm_net; only llm-model, models, proxy may", found)
+
+    def test_the_server_has_no_network_but_the_one_it_is_for(self):
+        config = with_model_server()
+        config["services"]["llm"]["networks"]["data"] = None
+        self.assertEqual(rules.findings(config, True), ["llm: must be on llm_net and no other network"])
+
+    def test_only_the_fetch_may_have_a_route_out(self):
+        config = with_model_server()
+        config["services"]["llm"]["networks"] = {"llm_net": None, "fetch": None}
+        found = rules.findings(config, True)
+        self.assertIn("llm: has a route out through fetch; only llm-model, models, proxy may", found)
+        config = with_model_server()
+        config["services"]["llm-model"]["networks"] = {"llm_net": None}
+        found = rules.findings(config, True)
+        self.assertIn("llm-model: is on llm_net, which only analyst, app, llm, worker may join", found)
+        self.assertIn("llm-model: has no route out to fetch the model with", found)
+
+    def test_a_service_without_a_network_of_its_own_has_the_default_one_with_a_route_out(self):
+        config = good_config()
+        config["networks"]["default"] = {}
+        config["services"]["web"]["networks"] = {"default": None}
+        self.assertEqual(rules.findings(config, False), ["web: has a route out through default; only llm-model, models, proxy may"])
+
+    def test_an_image_that_is_not_built_here_is_pinned_by_digest(self):
+        for name in ("llm", "llm-model"):
+            config = with_model_server()
+            config["services"][name]["image"] = "ghcr.io/example/server:latest"
+            self.assertEqual(rules.findings(config, False), [f"{name}: its image is not pinned by digest"], name)
+        config = with_model_server()
+        config["services"]["llm"].update(image="local/llm:latest", build={"context": "."})
+        self.assertEqual(rules.findings(config, False), [])
+
+    def test_the_profile_services_stay_out_of_a_start_without_it(self):
+        for name in ("llm", "llm-model"):
+            for profiles in (None, [], ["llm", "other"]):
+                config = with_model_server()
+                config["services"][name]["profiles"] = profiles
+                found = rules.findings(config, False)
+                self.assertEqual(found, [f"{name}: must be in the llm profile and no other, so the stack starts without it"], (name, profiles))
+
+    def test_the_server_is_a_long_running_service_and_the_fetch_a_one_off(self):
+        config = with_model_server()
+        del config["services"]["llm"]["healthcheck"]
+        config["services"]["llm-model"]["restart"] = "unless-stopped"
+        self.assertEqual(rules.findings(config, False), ["llm: no health check", 'llm-model: a one-off step must have restart: "no"'])
+
+    def test_a_caller_that_is_missing_from_the_network_is_named(self):
+        for name in ("app", "worker", "analyst"):
+            config = with_model_server()
+            del config["services"][name]["networks"]["llm_net"]
+            self.assertEqual(rules.findings(config, True), [f"{name}: must be on llm_net, or it cannot reach the model server"], name)
+
+    def test_the_fetch_is_on_its_own_network_and_no_other(self):
+        for extra in ("data", "public", "llm_net"):
+            config = with_model_server()
+            config["services"]["llm-model"]["networks"][extra] = None
+            found = rules.findings(config, True)
+            self.assertIn("llm-model: must be on the fetch network and no other, which is its one route out", found, extra)
+        config = with_model_server()
+        config["services"]["llm-model"]["networks"] = {"data": None}
+        self.assertIn("llm-model: must be on the fetch network and no other, which is its one route out", rules.findings(config, True))
+
+    def test_a_network_mode_a_privilege_or_added_capabilities_is_a_finding_on_any_service(self):
+        for name in ("web", "llm", "llm-model", "app"):
+            config = with_model_server()
+            config["services"][name]["network_mode"] = "host"
+            self.assertIn(f"{name}: sets a network mode (host), which skips the stack's networks", rules.findings(config, True), name)
+            config = with_model_server()
+            config["services"][name]["cap_add"] = ["NET_ADMIN"]
+            self.assertIn(f"{name}: adds capabilities (NET_ADMIN)", rules.findings(config, False), name)
+            config = with_model_server()
+            config["services"][name]["privileged"] = True
+            self.assertIn(f"{name}: is privileged", rules.findings(config, False), name)
+
+    def test_a_caller_that_lacks_the_key_is_named(self):
+        for name in ("app", "worker", "analyst"):
+            config = with_model_server()
+            del config["services"][name]["environment"]["LLM_API_KEY"]
+            self.assertEqual(rules.findings(config, True), [f"{name}: has no LLM_API_KEY, so the model server would refuse it"], name)
+
+    def test_the_server_must_not_run_as_root(self):
+        for user in ("0", "0:0", "00", "000:5", "00:00", "root", "root:root", "", None):
+            config = with_model_server()
+            if user is None:
+                del config["services"]["llm"]["user"]
+            else:
+                config["services"]["llm"]["user"] = user
+            self.assertEqual(rules.findings(config, False), ["llm: must run as a user that is not root"], user)
+        config = with_model_server()
+        config["services"]["llm"]["user"] = "65532"
+        self.assertEqual(rules.findings(config, True), [])
+
+    def test_a_health_check_that_is_switched_off_is_no_health_check(self):
+        for check in ({"disable": True, "test": ["CMD", "true"]}, {"test": ["NONE"]}, {"test": "NONE"}, {}, None):
+            config = with_model_server()
+            config["services"]["llm"]["healthcheck"] = check
+            self.assertEqual(rules.findings(config, False), ["llm: no health check"], check)
+
+    def test_a_limit_that_means_unlimited_is_no_limit(self):
+        for pids in (-1, 0, "-1", "0", None):
+            config = with_model_server()
+            config["services"]["llm"]["pids_limit"] = pids
+            self.assertEqual(rules.findings(config, True), ["llm: no process limit"], pids)
+        for memory in ("-1", "0", 0, None):
+            config = with_model_server()
+            config["services"]["llm"]["mem_limit"] = memory
+            self.assertEqual(rules.findings(config, False), ["llm: no memory limit"], memory)
+
+    def test_the_server_key_is_held_by_the_server_and_its_callers_alone(self):
+        for holder in ("llm", "app", "worker", "analyst"):
+            config = with_model_server()
+            config["services"][holder].setdefault("environment", {})["LLM_API_KEY"] = "x"
+            self.assertEqual(rules.findings(config, False), [], holder)
+        for other in ("web", "llm-model", "proxy"):
+            config = with_model_server()
+            config["services"][other].setdefault("environment", {})["LLM_API_KEY"] = "x"
+            self.assertEqual(len(rules.findings(config, False)), 1, other)
+
+
+def docker_compose_renders():
+    try:
+        done = subprocess.run(["docker", "compose", "version"], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def render(profile):
+    """The real compose.yaml as Compose renders it, with the caller's settings out of the way: no
+    inherited LLM_ or COMPOSE_ variable, and an empty settings file in place of the checkout's own."""
+    env = {name: value for name, value in os.environ.items() if not name.startswith(("LLM_", "COMPOSE_"))}
+    with tempfile.TemporaryDirectory(prefix="render-test-") as folder:
+        empty = os.path.join(folder, "empty.vars")
+        open(empty, "w", encoding="utf-8").close()
+        command = ["docker", "compose", "--env-file", empty, "-f", "compose.yaml"] + (["--profile", "llm"] if profile else []) + ["config", "--format", "json"]
+        done = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+    if done.returncode != 0:
+        raise AssertionError(done.stderr)
+    return json.loads(done.stdout)
+
+
+@unittest.skipUnless(docker_compose_renders(), "docker compose is not available here")
+class RealRenderTest(unittest.TestCase):
+    """The rules, run on what Compose makes of the real file, with the profile off and on."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.off = render(False)
+        cls.on = render(True)
+
+    def test_both_renders_keep_every_rule(self):
+        self.assertEqual(rules.findings(copy.deepcopy(self.off), True), [])
+        self.assertEqual(rules.findings(copy.deepcopy(self.on), True), [])
+
+    def test_the_profile_adds_the_server_and_its_fetch_and_nothing_else(self):
+        self.assertEqual(set(self.on["services"]) - set(self.off["services"]), {"llm", "llm-model"})
+        self.assertEqual(set(self.off["services"]) - set(self.on["services"]), set())
+
+    def test_with_the_profile_off_the_callers_join_a_network_with_no_server_on_it(self):
+        for name in ("app", "worker", "analyst"):
+            self.assertIn("llm_net", self.off["services"][name]["networks"], name)
+        self.assertEqual([n for n, s in self.off["services"].items() if "llm_net" in (s.get("networks") or {})], ["analyst", "app", "worker"])
+        self.assertTrue(self.off["networks"]["llm_net"]["internal"])
+
+    def test_the_server_is_started_with_the_key_in_the_environment_and_on_no_command_line(self):
+        server = self.on["services"]["llm"]
+        self.assertIn("LLM_API_KEY", server["environment"])
+        self.assertNotIn("LLM_API_KEY", self.on["services"]["llm-model"]["environment"])
+        self.assertNotIn("--api-key", " ".join(server["entrypoint"]))
+
+    def test_each_mutation_of_the_real_render_is_found(self):
+        def mutated(change):
+            config = copy.deepcopy(self.on)
+            change(config["services"])
+            return rules.findings(config, True)
+
+        self.assertIn("worker: must be on llm_net, or it cannot reach the model server", mutated(lambda s: s["worker"]["networks"].pop("llm_net")))
+        self.assertIn("llm-model: must be on the fetch network and no other, which is its one route out",
+                      mutated(lambda s: s["llm-model"]["networks"].update(data=None)))
+        self.assertTrue(any("sets a network mode (host)" in f for f in mutated(lambda s: s["web"].update(network_mode="host"))))
+        self.assertIn("llm: adds capabilities (NET_ADMIN)", mutated(lambda s: s["llm"].update(cap_add=["NET_ADMIN"])))
+        self.assertIn("llm: must run as a user that is not root", mutated(lambda s: s["llm"].update(user="0:0")))
+        self.assertIn("llm: no health check", mutated(lambda s: s["llm"].update(healthcheck={"disable": True})))
+        self.assertIn("llm: no process limit", mutated(lambda s: s["llm"].update(pids_limit=-1)))
+
+
+def answer_with(content):
+    return {"choices": [{"message": {"role": "assistant", "content": content}}]}
+
+
+class LlmProbeTest(unittest.TestCase):
+    def test_the_request_asks_for_the_schema_with_thinking_off_a_token_cap_and_masked_comments(self):
+        body = probe.request_body()
+        self.assertEqual(body["response_format"]["json_schema"]["schema"], probe.SCHEMA)
+        self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
+        self.assertLessEqual(body["max_tokens"], 256)
+        prompt = body["messages"][0]["content"]
+        self.assertEqual(prompt.count("\n- "), 3)
+        self.assertIn("late", prompt.lower())
+        json.dumps(body)
+
+    def test_a_good_answer_has_no_problems(self):
+        good = json.dumps({"name": "Late deliveries", "description": "Customers wait longer than promised."})
+        self.assertEqual(probe.problems(answer_with(good)), [])
+
+    def test_every_way_an_answer_can_fail_is_found(self):
+        self.assertEqual(probe.problems({}), ["the answer has no message content"])
+        self.assertEqual(probe.problems({"choices": []}), ["the answer has no message content"])
+        for content in ("", "   ", None):
+            self.assertEqual(probe.problems(answer_with(content)), ["the answer is empty"], content)
+        for content in ("Late deliveries", '{"name": '):
+            self.assertEqual(probe.problems(answer_with(content)), ["the answer is not JSON"], content)
+        wrong = {
+            '{"name": "A"}': ["$: description is missing"],
+            '{"name": "A", "description": "B.", "extra": 1}': ["$: extra is not allowed"],
+            '{"name": 3, "description": "B."}': ["$.name: not a string"],
+            '{"name": "A", "description": ""}': ["$.description: too short"],
+            '["A", "B"]': ["$: not an object"],
+            '{"name": " ", "description": "B."}': ["the name or the description is blank"],
+            '{"name": "one two three four five six seven", "description": "B."}': ["the name has more than 6 words"],
+            '{"name": "A", "description": "First. Second."}': ["the description is more than one sentence"],
+        }
+        for content, expected in wrong.items():
+            self.assertEqual(probe.problems(answer_with(content)), expected, content)
+
+    def test_a_long_value_is_too_long(self):
+        long = json.dumps({"name": "x" * 61, "description": "B."})
+        self.assertEqual(probe.problems(answer_with(long)), ["$.name: too long"])
+
+    def test_the_command_line_prints_the_request_and_reads_the_answer(self):
+        done = subprocess.run([PYTHON, "-I", os.path.join(ROOT, "deploy", "llm_probe.py"), "request"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout), probe.request_body())
+        good = json.dumps(answer_with(json.dumps({"name": "Late deliveries", "description": "Parcels arrive late."})))
+        for stdin, status, code in ((good, "200", 0), ("not json", "200", 1), (json.dumps(answer_with("")), "200", 1), (good, "500", 1), (good, "401", 1)):
+            done = self.validate(stdin, status)
+            self.assertEqual(done.returncode, code, (status, done.stderr))
+        self.assertEqual(done.stdout, "")
+        for arguments in (["other"], ["validate"], ["validate", "ok"], ["request", "extra"]):
+            done = subprocess.run([PYTHON, "-I", os.path.join(ROOT, "deploy", "llm_probe.py"), *arguments], capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 2, arguments)
+
+    def validate(self, stdin, status):
+        return subprocess.run([PYTHON, "-I", os.path.join(ROOT, "deploy", "llm_probe.py"), "validate", status], input=stdin, capture_output=True, text=True, timeout=60)
+
+    def test_a_status_that_is_not_200_fails_whatever_the_body(self):
+        good = answer_with(json.dumps({"name": "Late deliveries", "description": "Parcels arrive late."}))
+        self.assertEqual(probe.problems(good, 200), [])
+        self.assertEqual(probe.problems(good, 500), ["the server answered HTTP 500, not 200"])
+        self.assertEqual(probe.problems(good, 401), ["the server answered HTTP 401, not 200"])
+
+    @unittest.skipIf(shutil.which("curl") is None, "no curl here")
+    def test_a_server_that_answers_500_with_a_valid_body_fails_the_probe_as_the_check_runs_it(self):
+        body = json.dumps(answer_with(json.dumps({"name": "Late deliveries", "description": "Parcels arrive late."}))).encode()
+        status = {"code": 500}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                self.send_response(status["code"])
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *arguments):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_address[1]}/v1/chat/completions"
+        request = json.dumps(probe.request_body())
+        for code, expected in ((500, 1), (401, 1), (200, 0)):
+            status["code"] = code
+            # The same curl options as the check's, with the status written after the body.
+            done = subprocess.run(["curl", "--silent", "--show-error", "--max-time", "20", "--header", "Content-Type: application/json",
+                                   "--data-binary", "@-", "--output", "-", "--write-out", "\n%{http_code}", url],
+                                  input=request, capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            raw = done.stdout
+            answer, _, got = raw.rpartition("\n")
+            self.assertEqual(got, str(code))
+            self.assertEqual(self.validate(answer, got).returncode, expected, code)
+
+
+class ModelPinTest(unittest.TestCase):
+    """What the real compose.yaml pins for the `llm` profile."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.compose = read("compose.yaml")
+
+    def test_the_image_is_pinned_by_digest_with_its_tag_in_a_comment(self):
+        self.assertRegex(self.compose, r"x-llm-image: &llm-image ghcr\.io/ggml-org/llama\.cpp@sha256:[0-9a-f]{64} # server-b\d+\n")
+        self.assertEqual(self.compose.count("image: *llm-image"), 2)
+
+    def test_the_model_is_a_file_at_a_commit_with_a_checksum_and_never_a_branch(self):
+        file = re.search(r"LLM_MODEL_FILE: (\S+)", self.compose).group(1)
+        url = re.search(r"LLM_MODEL_URL: (\S+)", self.compose).group(1)
+        self.assertRegex(url, r"^https://huggingface\.co/[\w.-]+/[\w.-]+/resolve/[0-9a-f]{40}/" + re.escape(file) + "$")
+        self.assertRegex(self.compose, r"LLM_MODEL_SHA256: [0-9a-f]{64}\n")
+        self.assertNotIn("/resolve/main/", self.compose)
+
+    def fetch_script(self):
+        fetch = self.compose[self.compose.index("  llm-model:\n"):]
+        return fetch[:fetch.index("    environment: *llm-model")]
+
+    def test_the_fetch_checks_before_it_keeps_and_renames_only_the_file_it_hashed(self):
+        fetch = self.fetch_script()
+        self.assertLess(fetch.index('--output "$$part"'), fetch.index('verified "$$part"'))
+        self.assertLess(fetch.index('verified "$$part"'), fetch.index('mv "$$part" "$$file"'))
+        self.assertIn("sha256sum -c", fetch)
+        self.assertLess(fetch.index('if verified "$$file"; then'), fetch.index("curl "))
+        # The name an earlier version wrote partial downloads to is cleared, and nothing is written to it.
+        self.assertEqual(fetch.count('"$$file.part"'), 1)
+        self.assertIn('rm -f "$$dir"/.fetch.?????? "$$file.part"', fetch)
+
+    def test_the_fetch_holds_a_lock_and_writes_to_a_name_of_its_own(self):
+        fetch = self.fetch_script()
+        self.assertLess(fetch.index("flock -w"), fetch.index('verified "$$file"; then'))
+        self.assertLess(fetch.index('verified "$$file"; then'), fetch.index("mktemp"))
+        self.assertIn('part="$$(mktemp "$$dir/.fetch.XXXXXX")"', fetch)
+        # What it removes is its own temporary file, or the ones of fetches that ended, under the lock.
+        for line in fetch.splitlines():
+            if "rm -f" in line:
+                self.assertTrue('"$$part"' in line or '.fetch.??????' in line, line)
+        self.assertLess(fetch.index("flock -w"), fetch.index(".fetch.??????"))
+
+    def test_a_stalled_fetch_gives_up_and_retries(self):
+        fetch = self.fetch_script()
+        self.assertRegex(fetch, r"--speed-limit [1-9]\d* --speed-time [1-9]\d*")
+        self.assertRegex(fetch, r"--retry [1-9]")
+
+    def test_the_fetch_caps_the_download_stays_on_https_and_cleans_up_on_any_exit(self):
+        fetch = self.fetch_script()
+        self.assertIn("--proto '=https' --proto-redir '=https'", fetch)
+        self.assertIn("--max-redirs", fetch)
+        self.assertIn('--max-filesize "$$limit"', fetch)
+        self.assertIn("ulimit -f", fetch)
+        self.assertRegex(self.compose, r"LLM_MODEL_BYTES: \"\d+\"")
+        self.assertIn("trap 'rm -f \"$$part\"' EXIT", fetch)
+        self.assertIn("HUP INT TERM", fetch)
+        self.assertLess(fetch.index("trap 'rm -f"), fetch.index("curl "))
+        self.assertIn('wait "$$pid"', fetch)
+
+    def test_the_server_asks_for_a_key_and_bounds_what_it_holds(self):
+        server = self.compose[self.compose.index("  llm:\n"):self.compose.index("  llm-model:\n")]
+        self.assertIn("LLAMA_API_KEY", server)
+        self.assertNotIn("--api-key", server)
+        self.assertIn("still change-me", server)
+        for flag in ("--cache-ram 0", "--threads-http 2", "--no-slots", "--no-webui", "--parallel 1", "--timeout"):
+            self.assertIn(flag, server, flag)
+        self.assertIn("-gt 8192", server)
+        self.assertIn("1 to 8192", server)
+        self.assertIn("LLM_API_KEY: ${LLM_API_KEY:-}", server)
+        # A key that is short or holds a comma is refused (a list of commas would leave the server open).
+        self.assertIn("must not contain a comma", server)
+        self.assertIn('"$${#LLM_API_KEY}" -lt 32', server)
+
+    def test_the_key_reaches_the_callers_and_nothing_else_by_name(self):
+        self.assertEqual(self.compose.count("LLM_API_KEY: ${LLM_API_KEY:-}"), 3)  # the shared block, the analyst, the server
+
+    def test_the_server_reads_the_volume_read_only_and_starts_after_the_fetch(self):
+        server = self.compose[self.compose.index("  llm:\n"):self.compose.index("  llm-model:\n")]
+        self.assertIn("llm_models:/models:ro", server)
+        self.assertIn("llm-model: { condition: service_completed_successfully }", server)
+        self.assertIn('profiles: ["llm"]', server)
+
+    def test_the_three_callers_choose_the_server_the_same_way(self):
+        # The app and the worker take it from the guard script, in production and in development alike;
+        # the analyst's image has no such script, so its start says the same in a line of its own.
+        line = 'if [ -z "$$LLM_BASE_URL" ] && getent hosts llm >/dev/null 2>&1; then export LLM_BASE_URL=http://llm:8080/v1; fi'
+        self.assertEqual(self.compose.count(line), 1)
+        guard = read("app", "docker", "settings-guard.sh")
+        self.assertIn('[ -z "${LLM_BASE_URL:-}" ] && getent hosts llm >/dev/null 2>&1', guard)
+        self.assertIn("export LLM_BASE_URL=http://llm:8080/v1", guard)
+        for name in ("app", "worker", "analyst"):
+            part = self.compose[self.compose.index(f"\n  {name}:\n"):]
+            part = part[:part.index("\n\n")] if name == "analyst" else part[:part.index("\n  # ")]
+            self.assertIn("llm_net: {}", part, name)
+            self.assertIn("llm-optional", part, name)
+            if name == "analyst":
+                self.assertIn(line, part)
+            else:
+                self.assertIn('settings="$$(sh docker/settings-guard.sh)" || exit 1', part, name)
+                self.assertIn('eval "$$settings"', part, name)
+        dev = read("compose.dev.yaml")
+        self.assertEqual(dev.count('settings=\\"$$(sh docker/settings-guard.sh)\\" || exit 1; eval \\"$$settings\\"'), 2)
+
+    def test_the_readme_gives_the_model_and_its_licence_and_the_pins_match(self):
+        readme = read("deploy", "README.md")
+        for key in ("LLM_MODEL_FILE", "LLM_MODEL_SHA256"):
+            value = re.search(key + r": (\S+)", self.compose).group(1)
+            self.assertIn(value, readme, key)
+        revision = re.search(r"/resolve/([0-9a-f]{40})/", self.compose).group(1)
+        self.assertIn(revision, readme)
+        self.assertIn("Apache-2.0", readme)
+        self.assertIn("docker compose --profile llm up -d", readme)
+        self.assertNotRegex(readme, r"(?i)no such profile|there is no .{0,20}profile")
+
+    def test_the_documented_commands_are_the_ones_the_check_runs(self):
+        readme = read("deploy", "README.md")
+        script = read("scripts", "check_deploy.sh")
+        for documented, run in (
+            ("docker compose --profile llm up -d --no-deps --force-recreate app worker analyst", "--profile llm up -d --no-deps --force-recreate $callers"),
+            ("docker compose --profile llm rm -sf llm llm-model", "--profile llm rm -sf llm llm-model"),
+            ("docker volume rm feedback-analyser_llm_models", 'docker volume rm "${project}_llm_models"'),
+        ):
+            self.assertIn(documented, readme)
+            self.assertIn(run, script)
+        # The containers go before the volume, in the text as in the check.
+        self.assertLess(readme.index("rm -sf llm llm-model"), readme.index("docker volume rm feedback-analyser_llm_models"))
+        self.assertLess(script.index("rm -sf llm llm-model"), script.index('docker volume rm "${project}_llm_models"'))
+
+    def test_the_readme_says_what_a_stack_without_the_profile_gets_and_that_the_key_guards_the_host(self):
+        readme = read("deploy", "README.md")
+        self.assertIn("a network with no server on it", readme)
+        self.assertNotIn("nothing changes", readme.lower())
+        self.assertIn("the key is what stands in the way", readme)
+        self.assertIn("/slots", readme)
+
+
 class VariablesTest(unittest.TestCase):
     def test_every_variable_read_is_found_and_an_escaped_dollar_is_not(self):
         text = "a: ${ONE:-x}\nb: ${TWO}\nc: $${NOT_A_VARIABLE}\nd: \"$$HOME\"\n"
@@ -304,7 +774,7 @@ class VariablesTest(unittest.TestCase):
 
     def test_the_template_names_a_placeholder_for_every_secret_the_stack_needs(self):
         keys = {line.split("=")[0]: line.split("=", 1)[1] for line in read(".env.example").splitlines() if re.match(r"^[A-Z_]+=", line)}
-        for secret in ("POSTGRES_PASSWORD", "DB_PASSWORD", "DB_MIGRATION_PASSWORD", "APP_KEY", "BRIDGE_TOKEN", "ANALYST_TOKEN", "IMPORT_DEDUP_KEY"):
+        for secret in ("POSTGRES_PASSWORD", "DB_PASSWORD", "DB_MIGRATION_PASSWORD", "APP_KEY", "BRIDGE_TOKEN", "ANALYST_TOKEN", "IMPORT_DEDUP_KEY", "LLM_API_KEY"):
             self.assertTrue(keys[secret].startswith("change-me"), secret)
 
     def test_nothing_falls_back_to_a_template_that_does_not_exist(self):
@@ -394,6 +864,37 @@ class SettingsGuardTest(unittest.TestCase):
             self.assertIn(reason, done.stderr, value)
         self.assertEqual(self.run_guard(IMPORT_DEDUP_KEY="x" * 32).returncode, 0)
 
+    def run_guard_with_server(self, resolves, **settings):
+        """The guard with a `getent` that does or does not find the profile's server by its name."""
+        with tempfile.TemporaryDirectory(prefix="guard-test-") as folder:
+            stub = os.path.join(folder, "getent")
+            with open(stub, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write('#!/bin/sh\n[ "$1 $2" = "hosts llm" ] && [ -n "$RESOLVES" ] && { echo "10.0.0.5 llm"; exit 0; }\nexit 2\n')
+            os.chmod(stub, os.stat(stub).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+            env = {"PATH": folder + os.pathsep + os.environ.get("PATH", ""), "BRIDGE_TOKEN": "a" * 64, "ANALYST_TOKEN": "b" * 64,
+                   "IMPORT_DEDUP_KEY": "c" * 64, "RESOLVES": "1" if resolves else ""}
+            env.update(settings)
+            return subprocess.run([BASH, self.GUARD], env=env, capture_output=True, text=True, timeout=30)
+
+    def test_the_profiles_server_is_chosen_only_when_it_is_there_and_no_value_is_set(self):
+        key = "k" * 64
+        done = self.run_guard_with_server(True, LLM_API_KEY=key)
+        self.assertEqual((done.returncode, done.stdout.strip(), done.stderr), (0, "export LLM_BASE_URL=http://llm:8080/v1", ""))
+        for settings in ({"LLM_API_KEY": key, "LLM_BASE_URL": "http://models.example.invalid/v1"}, {"LLM_BASE_URL": "http://models.example.invalid/v1"}):
+            done = self.run_guard_with_server(True, **settings)
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""), settings)
+        done = self.run_guard_with_server(False, LLM_API_KEY="")
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+
+    def test_a_key_that_is_unfit_is_refused_when_the_profiles_server_is_to_be_used(self):
+        for key, reason in (("", "empty or still change-me"), ("change-me", "empty or still change-me"), ("k" * 31, "at least 32 characters"),
+                            (",,,,," + "k" * 40, "must not contain a comma"), ("a,b" + "k" * 40, "must not contain a comma")):
+            done = self.run_guard_with_server(True, LLM_API_KEY=key)
+            self.assertEqual(done.returncode, 1, key)
+            self.assertIn(reason, done.stderr, key)
+            self.assertEqual(done.stdout, "", key)
+        self.assertEqual(self.run_guard_with_server(True, LLM_API_KEY="k" * 32).returncode, 0)
+
     def test_equal_or_missing_model_tokens_are_refused(self):
         for settings in ({"ANALYST_TOKEN": "a" * 64}, {"BRIDGE_TOKEN": None, "ANALYST_TOKEN": None}):
             done = self.run_guard(**settings)
@@ -481,12 +982,28 @@ class GenerateSecretsTest(unittest.TestCase):
 
     def test_every_secret_is_replaced_and_nothing_else(self):
         values = self.values()
-        for name in ("POSTGRES_PASSWORD", "DB_PASSWORD", "DB_MIGRATION_PASSWORD", "BRIDGE_TOKEN", "ANALYST_TOKEN", "IMPORT_DEDUP_KEY"):
+        for name in ("POSTGRES_PASSWORD", "DB_PASSWORD", "DB_MIGRATION_PASSWORD", "BRIDGE_TOKEN", "ANALYST_TOKEN", "IMPORT_DEDUP_KEY", "LLM_API_KEY"):
             self.assertRegex(values[name], r"^[0-9a-f]{64}$", name)
         self.assertRegex(values["APP_KEY"], r"^base64:[A-Za-z0-9+/]{43}=$")
-        self.assertEqual(len(set(values[name] for name in values if re.search("PASSWORD|TOKEN|KEY$", name))), 7)
+        # APP_KEY is a different kind of value; the other seven are all different from one another.
+        self.assertEqual(len(set(values[name] for name in values if re.search("PASSWORD|TOKEN|KEY$", name) and name != "APP_KEY")), 7)
         self.assertEqual(values["SITE_ORIGIN"], "http://localhost")
         self.assertFalse(any(value.startswith("change-me") for value in values.values()))
+
+    def test_a_settings_file_from_before_the_model_key_gets_one_and_keeps_what_was_chosen(self):
+        self.values()
+        with open(self.target, encoding="utf-8") as handle:
+            text = handle.read()
+        text = re.sub(r"(?m)^LLM_API_KEY=.*\n", "", text)
+        text = re.sub(r"(?m)^DB_PASSWORD=.*$", "DB_PASSWORD=chosen-by-a-person", text)
+        self.assertNotIn("LLM_API_KEY", text)
+        with open(self.target, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+        values = self.values()
+        self.assertRegex(values["LLM_API_KEY"], r"^[0-9a-f]{64}$")
+        self.assertEqual(values["DB_PASSWORD"], "chosen-by-a-person")
+        with open(self.target, encoding="utf-8") as handle:
+            self.assertEqual(len(re.findall(r"(?m)^LLM_API_KEY=", handle.read())), 1)
 
     def test_a_second_run_changes_nothing(self):
         first = self.values()
@@ -863,6 +1380,7 @@ class BackupScriptsTest(unittest.TestCase):
 # Plays a docker that works, or one that fails or hangs where the STUB_* variables say.
 DOCKER_STUB = r"""#!/usr/bin/env bash
 echo "$*" >> "$STUB_LOG"
+[ "$1" = "compose" ] && echo "env COMPOSE_PROFILES=${COMPOSE_PROFILES-unset}" >> "$STUB_LOG"
 case "$1" in
   info) [ "${STUB_NO_DAEMON:-0}" = "1" ] && exit 1; exit 0 ;;
   network)
@@ -1089,6 +1607,56 @@ class CheckDeployScriptTest(unittest.TestCase):
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("worker: no health check", done.stderr)
         self.assertFalse(any(" up " in call for call in calls))
+
+    def test_the_model_server_is_not_started_unless_asked_and_its_profile_is_validated_every_run(self):
+        _, calls = self.run_script(STUB_FAIL_UP="1")
+        self.assertTrue(any(" --profile llm config --format json" in call for call in calls), calls)
+        self.assertFalse(any("llm-model" in call for call in calls), calls)
+        self.assertFalse(any(" up " in call and " llm" in call.split(" up ", 1)[1] for call in calls), calls)
+        self.assertTrue(any(" --profile llm down " in call for call in calls), "clean-up must name the profile")
+
+    def test_a_model_server_image_that_is_not_pinned_stops_the_run_before_anything_starts(self):
+        config = with_model_server(self.passing_config())
+        config["services"]["llm"]["image"] = "ghcr.io/example/server:latest"
+        self.write_config(config)
+        done, calls = self.run_script()
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("llm: its image is not pinned by digest", done.stderr)
+        self.assertFalse(any(" up " in call for call in calls))
+
+    def test_a_model_server_on_a_network_with_a_route_out_stops_the_run(self):
+        config = with_model_server(self.passing_config())
+        config["services"]["llm"]["networks"]["fetch"] = None
+        self.write_config(config)
+        done, calls = self.run_script()
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("llm: has a route out through fetch", done.stderr)
+        self.assertFalse(any(" up " in call for call in calls))
+
+    def test_an_unknown_value_for_the_model_server_step_is_refused(self):
+        done, calls = self.run_script(CHECK_LLM="yes")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("CHECK_LLM must be 0, 1 or only", done.stderr)
+        self.assertFalse(any("--project-name" in call for call in calls))
+
+    def test_the_model_server_step_on_its_own_starts_the_three_callers_first_and_checks_what_they_see(self):
+        # The stub's containers have no environment to show, so the step stops at its first check.
+        done, calls = self.run_script(CHECK_LLM="only")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("app has a model server before the profile runs", done.stderr)
+        self.assertIn("-- deploy: the model server profile", done.stdout)
+        started = [call for call in calls if " up " in call]
+        self.assertEqual(len(started), 1, started)
+        self.assertTrue(started[0].endswith("--build --no-deps app worker analyst"), started[0])
+        self.assertNotIn("--profile llm", started[0], "the callers start without the profile first")
+        self.assertFalse(any("llm-model" in call for call in calls), "nothing is fetched before that check")
+        self.assertTrue(any(" down " in call for call in calls), "clean-up ran")
+
+    def test_a_profile_in_the_callers_environment_does_not_reach_the_ordinary_run(self):
+        _, calls = self.run_script(STUB_FAIL_UP="1", COMPOSE_PROFILES="llm")
+        seen = [call for call in calls if call.startswith("env COMPOSE_PROFILES=")]
+        self.assertTrue(seen)
+        self.assertEqual(set(seen), {"env COMPOSE_PROFILES=unset"})
 
     def test_a_hung_call_ends_at_the_deadline_and_is_cleaned_up(self):
         began = time.monotonic()
