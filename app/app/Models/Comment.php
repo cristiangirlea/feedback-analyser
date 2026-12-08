@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Models\Concerns\BelongsToWorkspace;
+use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Carbon;
@@ -38,7 +39,21 @@ class Comment extends Model
      */
     protected function casts(): array
     {
-        return ['commented_at' => 'datetime', 'rating' => 'integer', 'labels' => 'array'];
+        return ['commented_at' => 'datetime', 'rating' => 'integer'];
+    }
+
+    /**
+     * Labels by column name, stored as a JSON object also when every column is named like a
+     * number, which a plain array cast would write as a list.
+     *
+     * @return Attribute<array<string, string>, array<array-key, string>>
+     */
+    protected function labels(): Attribute
+    {
+        return Attribute::make(
+            get: fn (?string $value): array => $value === null ? [] : (array) json_decode($value, true, flags: JSON_THROW_ON_ERROR),
+            set: fn (array $value): string => json_encode((object) $value, JSON_THROW_ON_ERROR),
+        );
     }
 
     /**

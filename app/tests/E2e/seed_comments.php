@@ -54,6 +54,8 @@ $comments = [
     [$first, "Zoe\u{0308} \u{1F61E} waited for the courier; call {PHONE:[PHONE]}.", '2026-11-20 10:00:00', 2, 'en', ['channel' => 'app']],
     [$second, 'Late delivery again, the depot kept it.', '2026-12-01 10:00:00', 2, 'en', []],
     [$second, 'Le colis est arrivé, merci {PERSON:[PERSON]}.', '2026-12-02 10:00:00', 4, 'fr', []],
+    // Label columns that a filter must carry as values: one named like a number, one with a bracket.
+    [$second, 'The refund came late, sadly.', '2026-12-03 10:00:00', 4, 'en', ['0' => 'zero', 'a]b' => 'odd']],
 ];
 
 $ids = app(WorkspaceContext::class)->run($workspace, function () use ($comments): array {

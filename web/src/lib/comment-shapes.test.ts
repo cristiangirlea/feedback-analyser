@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { NO_FILTER, commentsAddress, filterFromAddress, filterQuery, publicComment, unreadableField } from './comment-shapes.ts';
+import { NO_FILTER, commentsAddress, filterFromAddress, filterQuery, publicComment, unreadableField, workspaceFromAddress } from './comment-shapes.ts';
 
 const API_COMMENT = {
   id: 4,
@@ -52,8 +52,10 @@ test('the filter goes from the address to the API and back unchanged', () => {
     to: '2026-11-30',
     rating: '-1',
     language: 'en',
-    'label[product]': 'Shoes',
-    'label[sales channel]': 'web shop',
+    'label[0][name]': 'product',
+    'label[0][value]': 'Shoes',
+    'label[1][name]': 'sales channel',
+    'label[1][value]': 'web shop',
   });
   assert.deepEqual(filter, {
     q: 'late parcel',
@@ -68,10 +70,36 @@ test('the filter goes from the address to the API and back unchanged', () => {
       ['sales channel', 'web shop'],
     ],
   });
-  const address = commentsAddress(filter, 'abc');
-  const again = filterFromAddress(Object.fromEntries(new URL(address, 'http://site.invalid').searchParams));
-  assert.deepEqual(again, filter);
+  const address = commentsAddress(7, filter, 'abc');
+  const read = Object.fromEntries(new URL(address, 'http://site.invalid').searchParams);
+  assert.deepEqual(filterFromAddress(read), filter);
+  assert.equal(workspaceFromAddress(read), 7);
   assert.equal(filterQuery(filter, 'abc').get('cursor'), 'abc');
+  assert.equal(filterQuery(filter).get('label[1][name]'), 'sales channel');
+});
+
+test('any label column goes to the API and back, also one named like a number or holding brackets', () => {
+  const filter = { ...NO_FILTER, labels: [['0', 'zero'], ['a]b', 'odd'], ['label[x]', '[y]']] as [string, string][] };
+  const address = commentsAddress(3, filter);
+  assert.deepEqual(filterFromAddress(Object.fromEntries(new URL(address, 'http://site.invalid').searchParams)), filter);
+  assert.equal(
+    filterQuery(filter).toString(),
+    'label%5B0%5D%5Bname%5D=0&label%5B0%5D%5Bvalue%5D=zero&label%5B1%5D%5Bname%5D=a%5Db&label%5B1%5D%5Bvalue%5D=odd&label%5B2%5D%5Bname%5D=label%5Bx%5D&label%5B2%5D%5Bvalue%5D=%5By%5D',
+  );
+  // An object with a key like a number, as PHP writes the labels of a comment.
+  assert.deepEqual(publicComment({ ...API_COMMENT, labels: { '0': 'zero', 'a]b': 'odd' } })?.labels, [
+    ['0', 'zero'],
+    ['a]b', 'odd'],
+  ]);
+});
+
+test('a list address names its workspace', () => {
+  assert.equal(commentsAddress(4, NO_FILTER), '/comments?workspace=4');
+  assert.equal(commentsAddress(4, { ...NO_FILTER, source: 2 }, 'c'), '/comments?workspace=4&source=2&cursor=c');
+  assert.equal(workspaceFromAddress({ workspace: '12' }), 12);
+  assert.equal(workspaceFromAddress({}), null);
+  assert.equal(unreadableField({ workspace: 'mine' }), 'workspace');
+  assert.equal(unreadableField({ workspace: '12' }), null);
 });
 
 test('what cannot be read from the address is left out of the filter, and named', () => {
@@ -79,12 +107,16 @@ test('what cannot be read from the address is left out of the filter, and named'
   assert.equal(unreadableField({ rating: '1.5' }), 'rating');
   assert.equal(unreadableField({ from: '2026-11-01', to: 'later' }), 'to');
   assert.equal(unreadableField({ label: 'x' }), 'label');
-  assert.equal(unreadableField({ source: '2', from: '2026-11-01', 'label[product]': 'Shoes', q: 'late' }), null);
+  // The form the list used before, a value without its name, and one column twice.
+  assert.equal(unreadableField({ 'label[product]': 'Shoes' }), 'label');
+  assert.equal(unreadableField({ 'label[0][value]': 'Shoes' }), 'label');
+  assert.equal(unreadableField({ 'label[0][name]': 'a', 'label[0][value]': '1', 'label[1][name]': 'a', 'label[1][value]': '2' }), 'label');
+  assert.equal(unreadableField({ source: '2', from: '2026-11-01', 'label[0][name]': 'product', 'label[0][value]': 'Shoes', q: 'late' }), null);
   // An empty field of the form is no filter at all.
   assert.equal(unreadableField({ source: '', rating: '', q: '' }), null);
 
   assert.deepEqual(filterFromAddress({ source: 'web', import: '0', from: '1 May', rating: 'good', q: '   ' }), NO_FILTER);
-  assert.equal(commentsAddress(NO_FILTER), '/comments');
-  const many = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`label[c${i}]`, 'v']));
+  const many = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [[`label[${i}][name]`, `c${i}`], [`label[${i}][value]`, 'v']]).flat());
   assert.equal(filterFromAddress(many).labels.length, 5);
+  assert.equal(unreadableField(many), 'label');
 });

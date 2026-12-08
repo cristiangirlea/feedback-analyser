@@ -67,13 +67,17 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   text to find a masked part, and the masked characters are never shown, whatever they are. A
   label that is not a plain code is shown as `[MASKED]`. A comment whose spans cannot be read is
   not shown at all.
-- **The comment list is its address.** `/comments?source=2&from=2026-11-01&to=2026-11-30&rating=1&language=en&label[product]=Shoes&q=late`
+- **The comment list is its address.** `/comments?workspace=7&source=2&from=2026-11-01&to=2026-11-30&rating=1&language=en&label[0][name]=product&label[0][value]=Shoes&q=late`
   lists what the API lists for the same filter and says how many there are; the number links to
-  that address. The form sends the filter with `GET`, so it works without script, and keeps the
+  that address. Every list address names its workspace: an address without one is sent on to the
+  same list of the current workspace, and one of another workspace shows that it belongs there,
+  with a link to switch, never the current workspace's rows. A label filter carries its column as
+  a value, so any column name, also `0` or `a]b`, reads back as itself. The form sends the filter with `GET`, so it works without script, and keeps the
   import and the label filters it has no field for. A source, a rating, a language or a label on
   a comment links to the list narrowed by it. With search words the list is the API's keyword
   search inside the filter, best match first, at most the 100 best matches; the page says when
-  the API's limit was reached, and when the words were all too common to search for.
+  the API's limit was reached, and when the words were all too common to search for. Its pages
+  follow the one search the first page ran.
 - **The name of a file is never shown.** The API does not keep it, and no page asks for it: an
   import is told by its upload time, its format and its size. Column names are shown as they
   are, which is why the upload asks whether the first row holds them: a first row that is a

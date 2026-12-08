@@ -58,6 +58,21 @@ function everyPage(string $token, string $uri, int $perPage = 1): array
     return [$ids, $totals];
 }
 
+/**
+ * Label filters as the API takes them: each column and value as a name and value pair.
+ *
+ * @param  array<array-key, string>  $labels  column to value
+ */
+function labelQuery(array $labels): string
+{
+    $parts = [];
+    foreach (array_keys($labels) as $n => $column) {
+        $parts[] = "label[{$n}][name]=".rawurlencode((string) $column).'&'."label[{$n}][value]=".rawurlencode($labels[$column]);
+    }
+
+    return implode('&', $parts);
+}
+
 beforeEach(function () {
     $this->owner = actor(Role::Owner);
     $this->workspace = $this->owner->workspace;
@@ -142,9 +157,9 @@ it('filters by each field, and the count always equals the rows listed', functio
     'period to a day' => ['to=2026-11-02', ['parcel']],
     'rating' => ['rating=5', ['shoes']],
     'language' => ['language=fr', ['french']],
-    'a label value' => ['label[product]=Shoes', ['parcel', 'shoes']],
-    'two label values' => ['label[product]=Shoes&label[channel]=web', ['parcel']],
-    'a label value nobody has' => ['label[product]=Hats', []],
+    'a label value' => fn () => [labelQuery(['product' => 'Shoes']), ['parcel', 'shoes']],
+    'two label values' => fn () => [labelQuery(['product' => 'Shoes', 'channel' => 'web']), ['parcel']],
+    'a label value nobody has' => fn () => [labelQuery(['product' => 'Hats']), []],
     'several fields' => fn () => ['source='.$this->mail->id.'&rating=2&language=en', ['depot']],
     'a source of no comment' => ['source=999999', []],
 ]);
@@ -216,7 +231,8 @@ it('searches inside the filter, best match first, and the count equals the match
     'a language' => ['language=en', ['parcel', 'depot']],
     'a source' => fn () => ['source='.$this->mail->id, ['depot']],
     'an import' => fn () => ['import='.$this->import, ['parcel']],
-    'a label value' => ['label[product]=Bags', ['depot']],
+    'a label value' => fn () => [labelQuery(['product' => 'Bags']), ['depot']],
+    'an import and a label value' => fn () => ['import='.$this->import.'&'.labelQuery(['channel' => 'web']), ['parcel']],
     'a period' => ['from=2026-11-01&to=2026-11-30', ['parcel']],
     'a rating' => ['rating=2', ['depot']],
     'a language with no match' => ['language=fr', []],
@@ -281,11 +297,20 @@ it('refuses a filter it cannot read, naming the field only', function (string $q
     'an import id too long' => ['import=1234567890123456789', 'import'],
     'a rating that is no number' => ['rating=good', 'rating'],
     'a language with spaces' => ['language=en%20GB', 'language'],
-    'six label filters' => ['label[a]=1&label[b]=1&label[c]=1&label[d]=1&label[e]=1&label[secret-column]=secret-value', 'label'],
+    'six label filters' => fn () => [labelQuery(['a' => '1', 'b' => '1', 'c' => '1', 'd' => '1', 'e' => '1', 'secret-column' => 'secret-value']), 'label'],
     'a label without a column' => ['label=secret-value', 'label'],
-    'a label column too long' => ['label['.str_repeat('x', 65).']=secret-value', 'label'],
-    'a label with two values' => ['label[secret-column][]=secret-value', 'label'],
-    'a label filter without a column' => ['label[]=secret-value', 'label'],
+    'a label in the old form' => ['label[secret-column]=secret-value', 'label'],
+    'a label column too long' => fn () => [labelQuery([str_repeat('x', 65) => 'secret-value']), 'label'],
+    'a label column with a control character' => ['label[0][name]=secret%0Acolumn&label[0][value]=secret-value', 'label'],
+    'a label with two values' => ['label[0][name]=secret-column&label[0][value][]=secret-value', 'label'],
+    'a label filter without a column' => ['label[0][value]=secret-value', 'label'],
+    'a label filter with a field more' => ['label[0][name]=secret-column&label[0][value]=secret-value&label[0][other]=x', 'label'],
+    'one column twice' => ['label[0][name]=secret-column&label[0][value]=secret-value&label[1][name]=secret-column&label[1][value]=x', 'label'],
+    // The import would refuse these as text, and the database could not compare them.
+    'a label value with a NUL' => ['label[0][name]=secret-column&label[0][value]=secret%00value', 'label'],
+    'a label value that is no UTF-8' => ['label[0][name]=secret-column&label[0][value]=secret%FFvalue', 'label'],
+    'a label column with a NUL' => ['label[0][name]=secret%00column&label[0][value]=secret-value', 'label'],
+    'a label value with a NUL, searched' => ['q=late&label[0][name]=secret-column&label[0][value]=secret%00value', 'label'],
     'search words too long' => ['q='.str_repeat('a', 1001), 'q'],
     // Inside the words, where no trimming reaches it.
     'search words with a NUL' => ['q=la%00te', 'q'],
@@ -321,12 +346,20 @@ it('matches nothing for a source or an import of another workspace, listed or se
     }
 });
 
-it('filters by a label column named like a number, and refuses a label filter without a column', function () {
-    $numbered = commentIn($this->workspace, $this->web, 'Numbered columns.', [], ['labels' => ['0' => 'zero', 'product' => 'Shoes']]);
+it('filters by any label column, also one named like a number or holding a bracket, listed and searched', function () {
+    $numbered = commentIn($this->workspace, $this->web, 'Numbered columns, late.', [], ['labels' => ['0' => 'zero']]);
+    $bracket = commentIn($this->workspace, $this->web, 'Bracketed columns, late.', [], ['labels' => ['a]b' => 'odd', 'a' => 'odd']]);
 
-    expect(array_column(call($this->owner->token, 'GET', "{$this->base}?label[0]=zero&label[product]=Shoes")->assertOk()->json('data'), 'id'))->toBe([$numbered->id]);
+    foreach (['', '&q=late'] as $search) {
+        expect(array_column(call($this->owner->token, 'GET', "{$this->base}?".labelQuery(['0' => 'zero']).$search)->assertOk()->json('data'), 'id'))->toBe([$numbered->id])
+            ->and(array_column(call($this->owner->token, 'GET', "{$this->base}?".labelQuery(['a]b' => 'odd']).$search)->assertOk()->json('data'), 'id'))->toBe([$bracket->id]);
+    }
 
-    call($this->owner->token, 'GET', "{$this->base}?label[]=secret-value")->assertUnprocessable()->assertJsonValidationErrors(['label']);
+    // Stored and answered as an object, also when the only column is named like a number.
+    $answer = call($this->owner->token, 'GET', "{$this->base}/{$numbered->id}")->assertOk();
+    expect($answer->getContent())->toContain('"labels":{"0":"zero"}')
+        ->and(app(WorkspaceContext::class)->run($this->workspace->id, fn () => DB::scalar('select labels::text from comments where id = ?', [$numbered->id])))->toBe('{"0": "zero"}')
+        ->and(call($this->owner->token, 'GET', "{$this->base}/{$bracket->id}")->json('data.labels'))->toBe(['a' => 'odd', 'a]b' => 'odd']);
 });
 
 it('refuses a search cursor that points before the first match', function () {
@@ -401,4 +434,133 @@ it('answers 503 when a search fails, runs out of time or is not set up, and the 
 
 it('gives the application no right to call the trigger function itself', function () {
     expect(DB::scalar("select has_function_privilege('comments_fill_search_vector()', 'execute')"))->toBeFalse();
+});
+
+it('searches inside the label filter: a word too common in the workspace is still found among the labelled comments', function () {
+    // 15 of 25 comments hold the word, more than half, so a search of the whole workspace drops it.
+    foreach (range(1, 14) as $n) {
+        commentIn($this->workspace, $this->mail, 'Umbrella broke.');
+    }
+    $bags = commentIn($this->workspace, $this->mail, 'Umbrella broke.', [], ['labels' => ['product' => 'Bags']]);
+    foreach (range(1, 5) as $n) {
+        commentIn($this->workspace, $this->mail, 'Rain.');
+    }
+
+    $wide = call($this->owner->token, 'GET', "{$this->base}?q=umbrella")->assertOk();
+    expect($wide->json('data'))->toBe([])
+        ->and($wide->json('meta.search.outcome'))->toBe('empty_query');
+
+    // Among the two comments labelled Bags the word is rare, and the one that holds it is found.
+    $narrow = call($this->owner->token, 'GET', "{$this->base}?q=umbrella&".labelQuery(['product' => 'Bags']))->assertOk();
+    expect(array_column($narrow->json('data'), 'id'))->toBe([$bags->id])
+        ->and($narrow->json('meta.total'))->toBe(1)
+        ->and($narrow->json('meta.search.outcome'))->toBe('hits');
+
+    // The package searched the labelled comments only: their ids are in its record.
+    $scope = app(WorkspaceContext::class)->run($this->workspace->id, fn () => json_decode(DB::table('retrieval_searches')->where('id', $narrow->json('meta.search.id'))->value('scope'), true));
+    expect($scope['filters'])->toEqual([['column' => 'id', 'operator' => 'in', 'value' => [$this->c['depot']->id, $bags->id]]]);
+});
+
+it('finds a match of an import or a label that the whole workspace ranks below its best 100', function () {
+    foreach (range(1, 100) as $n) {
+        commentIn($this->workspace, $this->mail, 'Umbrella.');
+    }
+    foreach (range(1, 130) as $n) {
+        commentIn($this->workspace, $this->mail, 'Rain.');
+    }
+    // The same text and so the same score, with a later id: the ranking puts it after the hundred.
+    $import = importFile($this->owner, $this->web, "comment\numbrella\n");
+    $key = app(WorkspaceContext::class)->run($this->workspace->id, function () use ($import): string {
+        $row = ImportRow::query()->where('import_id', $import)->sole();
+        $row->update(['status' => RowStatus::Stored]);
+
+        return $row->dedup_key;
+    });
+    $late = commentIn($this->workspace, $this->web, 'Umbrella.', [], ['dedup_key' => $key, 'labels' => ['product' => 'Umbrellas']]);
+
+    $wide = call($this->owner->token, 'GET', "{$this->base}?q=umbrella&per_page=200")->assertOk();
+    expect($wide->json('meta.search.limited'))->toBeTrue()
+        ->and(array_column($wide->json('data'), 'id'))->toHaveCount(100)->not->toContain($late->id);
+
+    foreach (["import={$import}", labelQuery(['product' => 'Umbrellas']), "import={$import}&".labelQuery(['product' => 'Umbrellas'])] as $filter) {
+        $answer = call($this->owner->token, 'GET', "{$this->base}?q=umbrella&{$filter}")->assertOk();
+        expect(array_column($answer->json('data'), 'id'))->toBe([$late->id], $filter)
+            ->and($answer->json('meta.total'))->toBe(1)
+            ->and($answer->json('data.0.import_id'))->toBe($import);
+    }
+});
+
+it('refuses a search whose label filters leave more comments than the package can look through, naming the limit', function () {
+    foreach (range(1, 101) as $n) {
+        commentIn($this->workspace, $this->mail, 'Umbrella.', [], ['labels' => ['product' => 'Bulk']]);
+    }
+
+    $refused = call($this->owner->token, 'GET', "{$this->base}?q=umbrella&".labelQuery(['product' => 'Bulk']))->assertUnprocessable()->assertJsonValidationErrors(['label']);
+    expect($refused->json('errors.label.0'))->toContain('at most 100 comments');
+
+    // The list itself has no such limit, and another filter brings the search within it.
+    expect(call($this->owner->token, 'GET', "{$this->base}?".labelQuery(['product' => 'Bulk']))->assertOk()->json('meta.total'))->toBe(101);
+    call($this->owner->token, 'GET', "{$this->base}?q=umbrella&source={$this->web->id}&".labelQuery(['product' => 'Bulk']))->assertOk()->assertJsonPath('meta.total', 0);
+});
+
+it('runs no search when the label filters leave no comment, and says there is no match', function () {
+    $answer = call($this->owner->token, 'GET', "{$this->base}?q=late&".labelQuery(['product' => 'Hats']))->assertOk();
+
+    expect($answer->json('data'))->toBe([])
+        ->and($answer->json('meta.total'))->toBe(0)
+        ->and($answer->json('meta.search.outcome'))->toBe('no_match')
+        ->and($answer->json('meta.search.id'))->toBeNull()
+        ->and(app(WorkspaceContext::class)->run($this->workspace->id, fn () => DB::table('retrieval_searches')->count()))->toBe(0);
+});
+
+it('pages a search through its own hits: a hit whose source is deleted leaves its place, and nothing moves or repeats', function () {
+    $first = call($this->owner->token, 'GET', "{$this->base}?q=late&per_page=1")->assertOk();
+    $firstHit = $first->json('data.0');
+    $secondId = ($this->id)('parcel', 'depot')[$firstHit['id'] === $this->c['parcel']->id ? 1 : 0];
+
+    // The two hits are in different sources; the first one's goes, with its comments.
+    call($this->owner->token, 'DELETE', "api/v1/workspaces/{$this->workspace->id}/sources/{$firstHit['source_id']}")->assertNoContent();
+
+    $second = call($this->owner->token, 'GET', "{$this->base}?q=late&per_page=1&cursor=".urlencode($first->json('meta.next_cursor')))->assertOk();
+    expect(array_column($second->json('data'), 'id'))->toBe([$secondId])
+        ->and($second->json('meta.total'))->toBe(1)
+        ->and($second->json('meta.next_cursor'))->toBeNull()
+        ->and($second->json('meta.search.id'))->toBe($first->json('meta.search.id'));
+});
+
+it('binds a search cursor to its workspace and its filter', function () {
+    $cursor = urlencode(call($this->owner->token, 'GET', "{$this->base}?q=late&per_page=1")->json('meta.next_cursor'));
+
+    call($this->owner->token, 'GET', "{$this->base}?q=late&per_page=1&cursor={$cursor}")->assertOk();
+    foreach (['q=parcel', 'q=late&language=en', 'q=late&'.labelQuery(['product' => 'Bags'])] as $other) {
+        call($this->owner->token, 'GET', "{$this->base}?{$other}&per_page=1&cursor={$cursor}")->assertUnprocessable()->assertJsonValidationErrors(['cursor']);
+    }
+
+    // Another workspace with a search of the same words cannot follow it.
+    $other = actor(Role::Owner);
+    commentIn($other->workspace, sourceIn($other->workspace), 'Late twice, late again.');
+    call($other->token, 'GET', "api/v1/workspaces/{$other->workspace->id}/comments?q=late&per_page=1&cursor={$cursor}")->assertUnprocessable()->assertJsonValidationErrors(['cursor']);
+});
+
+it('reads a page and its count in one statement, also when the page is empty', function () {
+    $first = call($this->owner->token, 'GET', "{$this->base}?source={$this->mail->id}&per_page=2")->assertOk();
+    expect($first->json('meta.next_cursor'))->toBeNull();
+    $past = (new Cursor(['id' => $this->c['french']->id, '_pointsToNextItems' => true]))->encode();
+
+    foreach (["{$this->base}?source={$this->mail->id}&per_page=2&cursor=".urlencode($past), "{$this->base}?q=late&per_page=1"] as $uri) {
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        $answer = call($this->owner->token, 'GET', $uri)->assertOk();
+        $counts = array_values(array_filter(array_column(DB::getQueryLog(), 'query'), fn (string $sql): bool => str_contains($sql, 'count(*)') && str_contains($sql, '"comments"')));
+        DB::disableQueryLog();
+
+        // The count over the comments is asked once, by the statement that reads the page.
+        expect($counts)->toHaveCount(1, $uri)
+            ->and($counts[0])->toContain('page_rows');
+    }
+
+    expect($answer->json('meta.total'))->toBe(2);
+    expect(call($this->owner->token, 'GET', "{$this->base}?source={$this->mail->id}&per_page=2&cursor=".urlencode($past))->json())
+        ->toMatchArray(['data' => []])
+        ->and(call($this->owner->token, 'GET', "{$this->base}?source={$this->mail->id}&per_page=2&cursor=".urlencode($past))->json('meta.total'))->toBe(2);
 });

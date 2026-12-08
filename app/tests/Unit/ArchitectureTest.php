@@ -30,6 +30,8 @@ const ALLOWED_WAYS_ROUND = [
     'Support/RowSecurity.php' => ['DB::statement('],
     // Counts once through the model and once with a bare query, to show the database's policy on its own.
     'Jobs/ProbeWorkspace.php' => ['DB::table('],
+    // Reads the retrieval package's search records, which have no model: by the workspace in the query and under their policy.
+    'Http/Controllers/CommentController.php' => ['DB::table('],
 ];
 
 /**

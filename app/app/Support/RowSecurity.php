@@ -116,6 +116,24 @@ final class RowSecurity
         }
     }
 
+    /**
+     * Lets the application read a view, which must run with the caller's rights, so the policies
+     * of the tables under it bind the application as they do on the tables themselves.
+     */
+    public static function grantInvokerView(string $view): void
+    {
+        $invoker = DB::scalar(
+            "select c.relkind = 'v' and coalesce(c.reloptions, '{}') @> array['security_invoker=true'] from pg_class c where c.oid = to_regclass(?)",
+            [$view],
+        );
+
+        if ($invoker !== true) {
+            throw new RuntimeException("The view [{$view}] does not run with the caller's rights; create it with security_invoker = true.");
+        }
+
+        DB::statement("grant select on {$view} to ".self::applicationRole());
+    }
+
     public static function revoke(string $table): void
     {
         $role = self::applicationRole();

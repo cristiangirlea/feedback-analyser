@@ -18,6 +18,10 @@ const ABOVE_A_WORKSPACE = ['cache', 'cache_locks', 'failed_jobs', 'jobs', 'model
 // workspace_id; each is under the same forced policy, keyed on those, and append-only.
 const KEYED_BY_SCOPE = ['retrieval_searches'];
 
+// The view the retrieval package searches: read only, and with the caller's rights, so the
+// policies of the comments and import rows under it bind the application.
+const INVOKER_VIEWS = ['comment_search'];
+
 /**
  * @return list<string> what is wrong with what the application role can reach, one line each
  */
@@ -107,6 +111,10 @@ function reachProblems(): array
 
         if ($relation->kind === 'f') {
             $problems[] = "{$relation->name}: a foreign table the application can reach";
+        } elseif ($isView && in_array($relation->name, INVOKER_VIEWS, true)) {
+            if ($relation->kind !== 'v' || ! str_contains($relation->options, 'security_invoker=true') || $relation->changes || ! $relation->over_a_workspace_table) {
+                $problems[] = "{$relation->name}: a listed view that is not a read-only view with the caller's rights";
+            }
         } elseif ($isView) {
             $problems[] = "{$relation->name}: a view the application can reach";
         } elseif (in_array($relation->name, KEYED_BY_SCOPE, true)) {
@@ -153,6 +161,8 @@ it('lets the application reach workspace tables under their policy, a short list
         ->and($can('failed_jobs', 'update'))->toBeFalse()
         ->and($can('retrieval_searches', 'insert') && $can('retrieval_searches', 'select'))->toBeTrue()
         ->and($can('retrieval_searches', 'update') || $can('retrieval_searches', 'delete'))->toBeFalse()
+        ->and($can('comment_search', 'select'))->toBeTrue()
+        ->and($can('comment_search', 'insert') || $can('comment_search', 'update') || $can('comment_search', 'delete'))->toBeFalse()
         ->and(DB::scalar("select has_schema_privilege(current_schema(), 'create')"))->toBeFalse()
         ->and(DB::scalar('select count(*) from pg_default_acl where defaclnamespace = current_schema()::regnamespace'))->toBe(0);
 });

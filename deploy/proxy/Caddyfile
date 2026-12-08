@@ -1,6 +1,18 @@
 # The front proxy. SITE_ADDRESS is a host name for automatic HTTPS, or http://localhost for plain http.
 {
 	admin off
+	# Access logs stay off. Every other log line that describes a request (an upstream error, for
+	# one) loses the query string of its address and the Referer, either of which can hold search words.
+	log default {
+		output stderr
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp \?.* ?
+				request>headers>Referer delete
+			}
+		}
+	}
 }
 
 # Request bodies. An upload route takes a file of IMPORT_MAX_FILE_BYTES (20 MiB) with its form

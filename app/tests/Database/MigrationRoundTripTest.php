@@ -156,3 +156,36 @@ it('rolls the upload migration back while rows carry its newer reason codes, whi
     $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
     expect($reasons())->toBe(['malformed_row', 'malformed_row', 'missing_text']);
 });
+
+it('fills the search vector of comments stored while the trigger was away, in every workspace, when it comes back', function () {
+    $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
+    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--step' => 1])->assertSuccessful();
+    $database = DB::connection('round_trip');
+
+    // Without the trigger a comment is stored with no vector: listed, but no search would find it.
+    foreach ([7 => 'Umbrella broke at once.', 8 => 'Parcel came late.'] as $workspace => $text) {
+        $database->select("select set_config('app.workspace_id', ?, false)", [(string) $workspace]);
+        $database->insert("insert into workspaces (id, name, created_at, updated_at) values (?, 'W', now(), now())", [$workspace]);
+        $database->insert("insert into sources (workspace_id, name) values (?, 'S')", [$workspace]);
+        $database->insert('insert into comments (workspace_id, source_id, masked_text, dedup_key) values (?, (select id from sources), ?, ?)', [$workspace, $text, str_repeat('a', 64)]);
+    }
+    $vectors = function () use ($database): array {
+        $found = [];
+        foreach ([7, 8] as $workspace) {
+            $database->select("select set_config('app.workspace_id', ?, false)", [(string) $workspace]);
+            $found[$workspace] = $database->scalar('select search_vector::text from comments');
+        }
+        $database->select("select set_config('app.workspace_id', '', false)");
+
+        return $found;
+    };
+    expect($vectors())->toBe([7 => null, 8 => null]);
+
+    $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
+
+    $filled = $vectors();
+    expect($filled[7])->toContain("'umbrella'")
+        ->and($filled[8])->toContain("'parcel'")
+        // The policy of the workspaces is forced again after the one statement it was lifted for.
+        ->and($database->scalar("select relforcerowsecurity from pg_class where oid = 'workspaces'::regclass"))->toBeTrue();
+});

@@ -5,7 +5,7 @@
 # signs in through the proxy; forwarded headers a client writes are overwritten; the API counts
 # requests by the browser's address; an upload is read by the worker from the volume app, worker
 # and scheduler share, also after a restart; the proxy takes a 20 MiB upload and stops a larger
-# body; the database logs no row; and a backup restores into a new
+# body; the database logs no row; no log holds a searched word; and a backup restores into a new
 # database volume (a truncated dump is refused and changes nothing), where the catalogue is the
 # source's and the account signs in again. The bridge and its model fetch are not started: they
 # download the model files, which is too much for every run. The `llm` profile's configuration is
@@ -863,8 +863,44 @@ for probe in "imports 22020097 0" "imports 22020097 1" "login 2097153 0"; do
     *) fail "the private listener answered '$answer' to $2 bytes for $1 (streamed: $3), not a refusal" ;;
   esac
 done
-rm -f "$scratch/auth.hdr" "$scratch/cookie.hdr" "$scratch"/*.csv "$scratch"/status-* "$scratch/large.json" "$scratch/answer.json"
 echo "deploy: 20 MiB uploads pass to the API and the web handler; 21 MiB and large other bodies stop at the proxy"
+
+echo "-- deploy: no log records a search's words"
+# A word no other step writes, searched through the API and through the web page, also sent as a
+# Referer, and once more while the web server is stopped, so the proxy logs an upstream error for
+# the request. Then every container's log is read for it.
+search_word="quokka$suffix"
+search_referer="Referer: $base/comments?workspace=$workspace&q=$search_word"
+[ "$(api "$v1/comments?q=$search_word" --header "$search_referer")" = "200" ] || fail "the API search answered $(cat "$scratch/answer.json")"
+[ "$(field meta.search.outcome)" = "no_match" ] || fail "the API search was not run: $(cat "$scratch/answer.json")"
+answer="$(status_of --header "@$(native "$scratch/cookie.hdr")" --header "$search_referer" "$base/comments?workspace=$workspace&q=$search_word")"
+[ "$answer" = "200" ] || fail "the comments page with search words answered $answer"
+cap=60 compose stop web >"$scratch/compose.log" 2>&1 || fail "the web server did not stop"
+answer="$(status_of --header "@$(native "$scratch/cookie.hdr")" --header "$search_referer" "$base/comments?workspace=$workspace&q=$search_word")"
+[ "$answer" = "502" ] || fail "the comments page answered $answer with the web server stopped, not 502"
+cap=$((WAIT_SECONDS + 60)) compose up --detach --wait --wait-timeout "$WAIT_SECONDS" web >"$scratch/compose.log" 2>&1 \
+  || fail "the web server did not come back"
+stack_logs="$(cap=60 compose logs --no-color 2>&1)"
+case "$stack_logs" in
+  *"$search_word"*) fail "a log holds the search words: $(printf '%s\n' "$stack_logs" | grep -F "$search_word" | head -n 3)" ;;
+esac
+# The logs that could have held them were written: the proxy's upstream error and PHP-FPM's access lines.
+proxy_log="$(cap=60 compose logs --no-color proxy 2>&1)"
+case "$proxy_log" in
+  *'"status":502'*) ;;
+  *) fail "the proxy logged no upstream error, so the check proves nothing" ;;
+esac
+case "$proxy_log" in
+  *'"uri":"/comments?"'*) ;;
+  *) fail "the proxy's error line has no address without its query string: $(printf '%s\n' "$proxy_log" | grep -F '"status":502' | head -n 1)" ;;
+esac
+app_log="$(cap=60 compose logs --no-color app 2>&1)"
+case "$app_log" in
+  *'"GET /index.php" 200'*) ;;
+  *) fail "PHP-FPM logged no request, so the check proves nothing" ;;
+esac
+echo "deploy: a search's words reach no log, also through a Referer and an upstream error"
+rm -f "$scratch/auth.hdr" "$scratch/cookie.hdr" "$scratch"/*.csv "$scratch"/status-* "$scratch/large.json" "$scratch/answer.json"
 
 echo "-- deploy: forwarded headers a client writes are overwritten"
 # The real Caddyfile in front of an upstream that echoes what it received, on a network of its own.
@@ -1091,7 +1127,8 @@ cap=$((WAIT_SECONDS + 60)) compose up --detach --wait --wait-timeout "$WAIT_SECO
 cap=60 compose run --rm --no-deps -T db-init >"$scratch/compose.log" 2>&1 || fail "the roles were not made in the new database"
 # The documented import: the archive goes in on standard input and comes out owned by the restore user.
 cap=60 compose run --rm --no-deps -T backup import.sh "$dump" < "$scratch/$dump" >"$scratch/compose.log" 2>&1 || fail "the dump could not be imported into the new volume"
-listed="$(cap=60 compose run --rm --no-deps -T backup restore.sh | tr -d '' | sed -n 1p)"
+listed="$(cap=60 compose run --rm --no-deps -T backup restore.sh | tr -d '
+' | sed -n 1p)"
 [ "$listed" = "$dump" ] || fail "the imported dump is not listed: '$listed'"
 cap=120 compose run --rm --no-deps -T backup restore.sh "$dump" "--replace=feedback" 2>&1 || fail "the restore failed"
 # Before anything migrates: what the restore made is what was dumped.

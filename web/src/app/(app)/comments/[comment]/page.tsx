@@ -16,7 +16,7 @@ export default async function CommentPage({ params }: { params: Promise<{ commen
 
   const back = (
     <p className="text-sm">
-      <Link href="/comments" prefetch={false} className={LINK}>
+      <Link href={commentsAddress(page.caller.workspaceId, NO_FILTER)} prefetch={false} className={LINK}>
         All comments
       </Link>
     </p>
@@ -47,7 +47,7 @@ export default async function CommentPage({ params }: { params: Promise<{ commen
       <dl data-testid="comment-details" className="mt-4 grid max-w-xl grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
         <dt className="text-slate-700">Source</dt>
         <dd>
-          <Link href={commentsAddress({ ...NO_FILTER, source: comment.sourceId })} prefetch={false} data-testid="comment-source" className={LINK}>
+          <Link href={commentsAddress(page.caller.workspaceId, { ...NO_FILTER, source: comment.sourceId })} prefetch={false} data-testid="comment-source" className={LINK}>
             {sourceName}
           </Link>
         </dd>
@@ -75,7 +75,7 @@ export default async function CommentPage({ params }: { params: Promise<{ commen
             <ul className="flex flex-wrap gap-3">
               {comment.labels.map(([column, value]) => (
                 <li key={column}>
-                  <Link href={commentsAddress({ ...NO_FILTER, labels: [[column, value]] })} prefetch={false} className={LINK}>
+                  <Link href={commentsAddress(page.caller.workspaceId, { ...NO_FILTER, labels: [[column, value]] })} prefetch={false} className={LINK}>
                     {column}: {value}
                   </Link>
                 </li>

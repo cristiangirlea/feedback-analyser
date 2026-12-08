@@ -55,7 +55,7 @@ export default async function SourcePage({ params }: { params: Promise<{ source:
         {comments.kind === 'ok' ? (
           <>
             {/* The number is the API's, and it opens the rows it counts. */}
-            <Link href={commentsAddress(ofSource)} prefetch={false} data-testid="source-comments" className={LINK}>
+            <Link href={commentsAddress(page.caller.workspaceId, ofSource)} prefetch={false} data-testid="source-comments" className={LINK}>
               {comments.value.total}
             </Link>{' '}
             {comments.value.total === 1 ? 'comment is' : 'comments are'} stored from this source.

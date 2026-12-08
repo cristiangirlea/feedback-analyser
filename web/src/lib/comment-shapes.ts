@@ -89,6 +89,10 @@ export const MAX_LABEL_FILTERS = 5;
 
 const DAY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 const ID = /^[1-9][0-9]{0,17}$/;
+// One part of a label filter: label[n][name] or label[n][value]. The column is a value, so any name travels.
+const LABEL_PART = /^label\[([0-9]{1,2})\]\[(name|value)\]$/;
+
+type Query = Record<string, string | string[] | undefined>;
 
 function one(value: string | string[] | undefined): string | null {
   const given = Array.isArray(value) ? value[0] : value;
@@ -99,17 +103,37 @@ function idOf(value: string | null): number | null {
   return value !== null && ID.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
 }
 
+// The label filters of an address in their order, and whether every label part of it was read.
+function labelsOf(query: Query): { labels: [string, string][]; complete: boolean } {
+  const pairs = new Map<number, { name?: string; value?: string }>();
+  let complete = true;
+  for (const [key, value] of Object.entries(query)) {
+    if (key !== 'label' && !key.startsWith('label[')) continue;
+    const match = LABEL_PART.exec(key);
+    const given = one(value);
+    if (!match || given === null) {
+      complete = false;
+      continue;
+    }
+    const pair = pairs.get(Number(match[1])) ?? {};
+    pair[match[2] as 'name' | 'value'] = given;
+    pairs.set(Number(match[1]), pair);
+  }
+  const labels: [string, string][] = [];
+  for (const n of [...pairs.keys()].sort((a, b) => a - b)) {
+    const { name, value } = pairs.get(n) ?? {};
+    const usable = name !== undefined && value !== undefined && !labels.some(([column]) => column === name);
+    if (usable && labels.length < MAX_LABEL_FILTERS) labels.push([name, value]);
+    else complete = false;
+  }
+  return { labels, complete };
+}
+
 // Reads the filter from a page address. What cannot be read is left out, and the API has the last word.
-export function filterFromAddress(query: Record<string, string | string[] | undefined>): CommentFilter {
+export function filterFromAddress(query: Query): CommentFilter {
   const from = one(query.from);
   const to = one(query.to);
   const rating = one(query.rating);
-  const labels: [string, string][] = [];
-  for (const [key, value] of Object.entries(query)) {
-    const match = /^label\[(.{1,64})\]$/u.exec(key);
-    const given = one(value);
-    if (match && given !== null && labels.length < MAX_LABEL_FILTERS) labels.push([match[1], given]);
-  }
   return {
     source: idOf(one(query.source)),
     import: idOf(one(query.import)),
@@ -117,20 +141,25 @@ export function filterFromAddress(query: Record<string, string | string[] | unde
     to: to !== null && DAY.test(to) ? to : null,
     rating: rating !== null && /^-?[0-9]{1,5}$/.test(rating) ? Number(rating) : null,
     language: one(query.language),
-    labels,
+    labels: labelsOf(query).labels,
     q: one(query.q),
   };
 }
 
+// The workspace a list address names: its list is shown only in that workspace.
+export function workspaceFromAddress(query: Query): number | null {
+  return idOf(one(query.workspace));
+}
+
 // The first part of the address that names a filter the page cannot read, so the page can say so
 // instead of showing an unfiltered list under it; null when every part was read.
-export function unreadableField(query: Record<string, string | string[] | undefined>): 'source' | 'import' | 'from' | 'to' | 'rating' | 'label' | null {
+export function unreadableField(query: Query): 'workspace' | 'source' | 'import' | 'from' | 'to' | 'rating' | 'label' | null {
+  if (one(query.workspace) !== null && workspaceFromAddress(query) === null) return 'workspace';
   const filter = filterFromAddress(query);
   for (const field of ['source', 'import', 'from', 'to', 'rating'] as const) {
     if (one(query[field]) !== null && filter[field] === null) return field;
   }
-  const labels = Object.keys(query).filter((key) => key === 'label' || key.startsWith('label['));
-  if (labels.length !== filter.labels.length) return 'label';
+  if (!labelsOf(query).complete) return 'label';
   return null;
 }
 
@@ -144,14 +173,18 @@ export function filterQuery(filter: CommentFilter, cursor: string | null = null)
   if (filter.to) query.set('to', filter.to);
   if (filter.rating !== null) query.set('rating', String(filter.rating));
   if (filter.language) query.set('language', filter.language);
-  for (const [column, value] of filter.labels) query.set(`label[${column}]`, value);
+  filter.labels.forEach(([column, value], n) => {
+    query.set(`label[${n}][name]`, column);
+    query.set(`label[${n}][value]`, value);
+  });
   if (cursor) query.set('cursor', cursor);
   return query;
 }
 
-export function commentsAddress(filter: CommentFilter, cursor: string | null = null): string {
+// The address of a list: the workspace first, so a copied link never shows another workspace's rows.
+export function commentsAddress(workspaceId: number, filter: CommentFilter, cursor: string | null = null): string {
   const query = filterQuery(filter, cursor).toString();
-  return query === '' ? '/comments' : `/comments?${query}`;
+  return `/comments?workspace=${workspaceId}${query === '' ? '' : `&${query}`}`;
 }
 
 export function isFiltered(filter: CommentFilter): boolean {

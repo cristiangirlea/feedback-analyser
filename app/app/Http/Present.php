@@ -134,6 +134,10 @@ final class Present
      */
     public static function comment(Comment $comment, ?int $importId): array
     {
+        // Compared as text, so a column named like a number sorts among the others.
+        $labels = $comment->labels;
+        ksort($labels, SORT_STRING);
+
         return [
             'id' => $comment->id,
             'source_id' => $comment->source_id,
@@ -148,7 +152,7 @@ final class Present
             'rating' => $comment->rating,
             'language' => $comment->language,
             // An object even when empty, so a client never has to tell a list from a map; in column order.
-            'labels' => (object) collect($comment->labels)->sortKeys()->all(),
+            'labels' => (object) $labels,
             'created_at' => $comment->created_at?->toIso8601ZuluString(),
         ];
     }

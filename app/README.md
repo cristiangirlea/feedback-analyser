@@ -74,7 +74,8 @@ tests.
 
 **A comment** in an answer is `id`, `source_id`, `import_id` (the import whose row was stored as
 this comment, or null), `masked_text`, `spans`, `commented_at` (UTC), `rating`, `language`,
-`labels` (an object of label column to value) and `created_at`. A span is `start`, `end` and
+`labels` (an object of label column to value, an object also when a column is named like a
+number) and `created_at`. A span is `start`, `end` and
 `label` only: its offsets count Unicode code points of `masked_text`, the end excluded, so a
 client that counts UTF-16 units (JavaScript strings) must count code points instead. Which rule
 or model found a part, and its score, are not shown, and neither is the search vector.
@@ -88,31 +89,43 @@ or model found a part, and its score, are not shown, and neither is the search v
 | `from`, `to` | Dates (`YYYY-MM-DD`, UTC), both days included; a comment without a date is outside any period |
 | `rating` | That rating |
 | `language` | That language code |
-| `label[<column>]=<value>` | A label column with that value; up to five, all must hold |
+| `label[<n>][name]=<column>&label[<n>][value]=<value>` | A label column with that value; up to five, one per column, all must hold. The column travels as a value, so any column name (`0`, `a]b`) reads back as itself |
 | `q` | Search words, at most 1,000 characters (see below) |
 
 A value that cannot be read answers 422 naming the parameter, never repeating a column or a value
-that was sent. An id of another workspace's source or import matches nothing.
+that was sent. A label column must be a name an import would read, and a label value text the
+import would take (valid UTF-8 without a NUL); anything else is that 422, never a server error. An id of another workspace's source or import matches nothing.
 
 **A number and its list agree.** `App\Comments\CommentFilter::comments()` builds the one query, and
 both the page and `meta.total` come from it, in the same statement (as for the rows of an
 import); `tests/Feature/CommentTest.php` follows every page of each filter and compares.
 
 **Paging.** Without `q` the list is in the order of the id, paged by `per_page` and `cursor` like
-every list. With `q` it is in the order of the search, best match first, paged the same way; a
-search cursor is not a list cursor, and each page runs the search again.
+every list. With `q` it is in the order of the search, best match first. The first page runs the
+search; its cursor names that search's record and a place in its ordered hits, and is sealed with
+the application's key together with the workspace and the filter, so it is refused (422 on
+`cursor`) in another workspace, with another filter or other words, and a list cursor is not one.
+A later page is the next slice of the same hits, read again through the filter: a hit that has
+been deleted or no longer passes the filter is left out, and nothing moves into its place or
+repeats. `meta.total` is then the number of that search's hits still in the filter.
 
 **Search** goes through the retrieval package's keyword mode (`citable/retrieval`, required from
 `../packages/retrieval` through a Composer path repository). `App\Search\CommentCorpus` describes
-the table to it: key `id`, text `masked_text`, vector `search_vector`, the required scope column
-`workspace_id`, `source_id` as an optional one, and `commented_at`, `rating` and `language` as
-filter columns. A search:
+the view `comment_search` to it: the comments with the import each came from as a column
+(`import_id`, the first import that stored its row). The view runs with the caller's rights
+(`security_invoker`), so the policies of `comments` and `import_rows` bind it, and the application
+may only read it. Key `id`, text `masked_text`, vector `search_vector`, the required scope column
+`workspace_id`, `source_id` as an optional one, and `commented_at`, `rating`, `language`,
+`import_id` and `id` as filter columns. A search:
 
-- runs inside the workspace and the parts of the filter the package can take (source, period,
-  rating, language), with the ranking version `keyword-en-v1`, and returns at most the 100 best
-  matches; the import and the label filters are applied to those, by the same query as the
-  list, and the matches and `meta.total` come from one statement. `meta.total` is the number of
-  matches listed, and `meta.search` gives the record's `id`, the `outcome` (`hits`, `empty_query`
+- runs inside the whole filter, so the term statistics, the ranking and the limit of 100 matches
+  are all of the filtered comments: the workspace, source, period, rating, language and import
+  go to the package as its scope, and label filters as an `in` filter on the ids of the comments
+  that carry the labels. The package takes at most 100 such ids; when the label filters leave
+  more, the search answers 422 on `label` naming that limit, and when they leave none, no search
+  runs and none is recorded (`outcome` `no_match`, `id` null). The ranking version is
+  `keyword-en-v1`. The page and `meta.total` come from one statement. `meta.search` gives the
+  record's `id`, the `outcome` (`hits`, `empty_query`
   for words that are all stop words or too common, `no_match`, `below_floor`), the
   `ranking_version`, the `limit` and `limited` (true when the package returned as many as its
   limit, so more may exist);
@@ -125,11 +138,14 @@ filter columns. A search:
 
 The search words travel to PostgreSQL as bound values. The application logs no statement and
 the stack's database logs none (`log_statement=none`); a server set to log statements would
-record them.
+record them. PHP-FPM's access log leaves out the query string (`docker/php-fpm.conf`), and the
+deploy check shows that no container's log holds a searched word (see `deploy/README.md`).
 
 **The search vector** is a plain `tsvector` column, filled by the trigger
 `comments_search_vector` on every insert and update from `masked_text` alone, with the
-expression the package gives for the ranking version (`SearchVector::expression`). A write
+expression the package gives for the ranking version (`SearchVector::expression`). The migration
+that installs the trigger rewrites every stored comment once, inside its own workspace, so a
+comment stored without the trigger is found by a search too. A write
 that names the column is overruled, so the vector can only hold the masked text. A ranking
 version with another text search configuration comes with a migration that replaces the
 trigger's function and rewrites the column in batches, without the table rewrite a generated

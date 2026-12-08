@@ -88,6 +88,15 @@ a failing insert of a sentinel value leaves no trace of it in the database log. 
 log this was shown for. The restore script prints object names only. Other services log through
 the app's redacting channels (see `app/README.md`) and are not covered by that check.
 
+No log records a search's words. The proxy keeps no access log, and every other line it writes
+about a request (an upstream error, for one) has the query string cut from the address and no
+`Referer`, which can carry a search address too. PHP-FPM's access line has no query string, and
+neither the web server nor the app logs request addresses. The check searches a word of its own
+through the API and the web page, with that address as `Referer`, and once more with the web
+server stopped so the proxy logs an error for it, then reads the log of every container and fails
+if the word is there. The development proxy filters its lines the same way; the development
+servers (`php artisan serve`, `next dev`) print the address of each request and are not covered.
+
 ## Backup and restore
 
 The `backup` service starts once the migrations have finished. It writes a dump of the database
@@ -452,6 +461,9 @@ second signal arrives during clean-up. The whole script has a deadline
   21 MiB upload (with a token and without), one without a length on the private listener and a
   2 MiB request elsewhere stopped by the proxy;
 - shows the database log holds no row of a failed insert;
+- searches a word through the API and the web page, also as a `Referer` and with the web server
+  stopped, and shows no container's log holds it while the proxy's error line and PHP-FPM's
+  access lines were written;
 - takes a backup, tries restores that must refuse (a connected client, no acknowledgement, a
   truncated dump), destroys the database and dump volumes, restores on the new volume and signs
   in again.

@@ -1,12 +1,15 @@
 import Link from 'next/link';
+import { redirect } from 'next/navigation';
 import { MaskedText } from '@/components/MaskedText';
 import { Alert, BUTTON, FIELD, LINK } from '@/components/Notice';
-import { commentsAddress, filterFromAddress, isFiltered, unreadableField, type CommentFilter } from '@/lib/comment-shapes';
+import { NO_FILTER, commentsAddress, filterFromAddress, isFiltered, unreadableField, workspaceFromAddress, type CommentFilter } from '@/lib/comment-shapes';
 import { readComments, type FilterField } from '@/lib/comments';
 import { listSources } from '@/lib/imports';
+import { OTHER_WORKSPACE_TEXT } from '@/lib/messages';
 import { first, pageCaller, unavailableText, type Params } from '@/lib/page';
 
-const FIELD_TEXT: Record<FilterField, string> = {
+const FIELD_TEXT: Record<FilterField | 'workspace', string> = {
+  workspace: 'The workspace in the address is not one.',
   q: 'The search words cannot be searched for: keep them under 1,000 characters of plain text.',
   source: 'The source in the address is not one.',
   import: 'The import in the address is not one.',
@@ -34,9 +37,37 @@ export default async function CommentsPage({ searchParams }: { searchParams: Pro
   const query = await searchParams;
   const filter = filterFromAddress(query);
   const cursor = first(query.cursor) ?? null;
+  const active = page.caller.workspaceId;
+
+  // An address without a workspace is the active one's list, written so that a copy of it says so.
+  if (query.workspace === undefined) {
+    const named = new URLSearchParams({ workspace: String(active) });
+    for (const [key, value] of Object.entries(query)) {
+      for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) named.append(key, item);
+    }
+    redirect(`/comments?${named.toString()}`);
+  }
 
   // A part of the address that cannot be read is said, never dropped: the list would not be the one the address names.
   const unreadable = unreadableField(query);
+  const workspace = workspaceFromAddress(query);
+  if (unreadable === null && workspace !== active) {
+    // The list of another workspace: never the rows of the one signed in to under its address.
+    return (
+      <>
+        <h1 className="text-2xl font-semibold">Comments</h1>
+        <Alert testId="other-workspace">{OTHER_WORKSPACE_TEXT}</Alert>
+        <p className="mt-4 flex gap-4">
+          <Link href="/workspaces" prefetch={false} className={LINK}>
+            Workspaces
+          </Link>
+          <Link href={commentsAddress(active, filter)} prefetch={false} className={LINK}>
+            This filter in the current workspace
+          </Link>
+        </p>
+      </>
+    );
+  }
   const [list, sources] = await Promise.all([
     unreadable !== null ? ({ kind: 'invalid', field: unreadable } as const) : readComments(page.caller, filter, cursor),
     listSources(page.caller),
@@ -87,17 +118,21 @@ export default async function CommentsPage({ searchParams }: { searchParams: Pro
           Language
           <input name="language" defaultValue={filter.language ?? ''} maxLength={35} className={FIELD} />
         </label>
-        {/* The parts of the filter the form has no field for stay in it. */}
+        {/* The workspace, and the parts of the filter the form has no field for, stay in it. */}
+        <input type="hidden" name="workspace" value={active} />
         {filter.import !== null ? <input type="hidden" name="import" value={filter.import} /> : null}
-        {filter.labels.map(([column, value]) => (
-          <input key={column} type="hidden" name={`label[${column}]`} value={value} />
+        {filter.labels.map(([column, value], n) => (
+          <span key={column} hidden>
+            <input type="hidden" name={`label[${n}][name]`} value={column} />
+            <input type="hidden" name={`label[${n}][value]`} value={value} />
+          </span>
         ))}
         <p className="flex items-end gap-4">
           <button type="submit" className={BUTTON}>
             Show
           </button>
           {isFiltered(filter) ? (
-            <Link href="/comments" prefetch={false} className={LINK}>
+            <Link href={commentsAddress(active, NO_FILTER)} prefetch={false} className={LINK}>
               Clear the filter
             </Link>
           ) : null}
@@ -109,7 +144,7 @@ export default async function CommentsPage({ searchParams }: { searchParams: Pro
           {filter.import !== null ? (
             <li>
               Import {filter.import} (
-              <Link href={commentsAddress(changed(filter, { import: null }))} prefetch={false} className={LINK}>
+              <Link href={commentsAddress(active, changed(filter, { import: null }))} prefetch={false} className={LINK}>
                 remove
               </Link>
               )
@@ -118,7 +153,7 @@ export default async function CommentsPage({ searchParams }: { searchParams: Pro
           {filter.labels.map(([column, value]) => (
             <li key={column}>
               {column}: {value} (
-              <Link href={commentsAddress(changed(filter, { labels: filter.labels.filter(([name]) => name !== column) }))} prefetch={false} className={LINK}>
+              <Link href={commentsAddress(active, changed(filter, { labels: filter.labels.filter(([name]) => name !== column) }))} prefetch={false} className={LINK}>
                 remove
               </Link>
               )
@@ -135,7 +170,7 @@ export default async function CommentsPage({ searchParams }: { searchParams: Pro
         <>
           <p className="mt-6">
             {/* The count is the API's, from the same filter as the list, and links to that list. */}
-            <Link href={commentsAddress(filter)} prefetch={false} data-testid="comments-total" className={`${LINK} text-xl font-semibold`}>
+            <Link href={commentsAddress(active, filter)} prefetch={false} data-testid="comments-total" className={`${LINK} text-xl font-semibold`}>
               {list.value.total}
             </Link>{' '}
             {searching
@@ -169,21 +204,21 @@ export default async function CommentsPage({ searchParams }: { searchParams: Pro
                   </p>
                   <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-700">
                     <span>{comment.commentedAt ?? 'No date'}</span>
-                    <Link href={commentsAddress(changed(filter, { source: comment.sourceId }))} prefetch={false} className={LINK}>
+                    <Link href={commentsAddress(active, changed(filter, { source: comment.sourceId }))} prefetch={false} className={LINK}>
                       {sourceName(comment.sourceId)}
                     </Link>
                     {comment.rating !== null ? (
-                      <Link href={commentsAddress(changed(filter, { rating: comment.rating }))} prefetch={false} className={LINK}>
+                      <Link href={commentsAddress(active, changed(filter, { rating: comment.rating }))} prefetch={false} className={LINK}>
                         Rating {comment.rating}
                       </Link>
                     ) : null}
                     {comment.language ? (
-                      <Link href={commentsAddress(changed(filter, { language: comment.language }))} prefetch={false} className={LINK}>
+                      <Link href={commentsAddress(active, changed(filter, { language: comment.language }))} prefetch={false} className={LINK}>
                         Language {comment.language}
                       </Link>
                     ) : null}
                     {comment.labels.map(([column, value]) => (
-                      <Link key={column} href={commentsAddress(withLabel(filter, column, value))} prefetch={false} data-label-column={column} className={LINK}>
+                      <Link key={column} href={commentsAddress(active, withLabel(filter, column, value))} prefetch={false} data-label-column={column} className={LINK}>
                         {column}: {value}
                       </Link>
                     ))}
@@ -197,7 +232,7 @@ export default async function CommentsPage({ searchParams }: { searchParams: Pro
           )}
           {list.value.next ? (
             <p className="mt-4">
-              <Link href={commentsAddress(filter, list.value.next)} prefetch={false} rel="next" className={LINK}>
+              <Link href={commentsAddress(active, filter, list.value.next)} prefetch={false} rel="next" className={LINK}>
                 Next comments
               </Link>
             </p>

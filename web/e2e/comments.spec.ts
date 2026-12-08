@@ -4,49 +4,68 @@ import { COMMENTS_FILE, LIST_PAGE_SIZE, SESSION_COOKIE, WEB_ORIGIN, apiContext, 
 
 /*
  * The comment pages against the real API. The comments were stored by the check script, through
- * the app's own models, in the workspace the set-up made: five synthetic, already-masked
- * comments in two sources (see app/tests/E2e/seed_comments.php). Every number is compared with
- * the API's own answer for the same filter, and with the rows it opens.
+ * the app's own models, in the workspace the set-up made: six synthetic, already-masked comments
+ * in two sources (see app/tests/E2e/seed_comments.php). Every list is compared with the API's own
+ * answer for the same filter: its number, and the ids it opens in their order.
  */
 
 type Seeded = { person: Person; sources: [number, number] };
 const seeded = JSON.parse(readFileSync(COMMENTS_FILE, 'utf8')) as Seeded;
 const [webShop, phoneSurvey] = seeded.sources;
+const own = seeded.person.own.id;
+
+// A label filter as the address and the API write it: the column travels as a value.
+function label(n: number, column: string, value: string): string {
+  return `label%5B${n}%5D%5Bname%5D=${encodeURIComponent(column)}&label%5B${n}%5D%5Bvalue%5D=${encodeURIComponent(value)}`;
+}
 
 // A token of its own for each test: the API limits the requests of one token per minute, and every page costs a few.
 let token = '';
 
-async function signedIn(page: Page): Promise<void> {
+async function signedIn(page: Page, workspaceId = own): Promise<void> {
   const api = await apiContext();
   try {
-    token = await apiSignIn(api, seeded.person, seeded.person.own.id);
+    token = await apiSignIn(api, seeded.person, workspaceId);
   } finally {
     await api.dispose();
   }
   await page.context().addCookies([{ name: SESSION_COOKIE, value: token, url: WEB_ORIGIN, httpOnly: true, secure: true, sameSite: 'Strict' }]);
 }
 
-// The API's total for a filter, asked directly.
-async function apiTotal(query: string): Promise<number> {
+type ApiList = { total: number; ids: string[] };
+
+// The API's answer for a filter, asked directly: its total, and every id it lists in order, following its cursor.
+async function apiList(query: string): Promise<ApiList> {
   const api = await apiContext();
   try {
-    const response = await api.get(`/api/v1/workspaces/${seeded.person.own.id}/comments?${query}`, { headers: { Authorization: `Bearer ${token}` } });
-    expect(response.status(), query).toBe(200);
-    return ((await response.json()) as { meta: { total: number } }).meta.total;
+    const ids: string[] = [];
+    let total = -1;
+    let cursor: string | null = null;
+    for (let pages = 0; pages < 20; pages += 1) {
+      const address: string = `/api/v1/workspaces/${own}/comments?${query}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+      const response = await api.get(address, { headers: { Authorization: `Bearer ${token}` } });
+      expect(response.status(), query).toBe(200);
+      const body = (await response.json()) as { data: { id: number }[]; meta: { total: number; next_cursor: string | null } };
+      if (total < 0) total = body.meta.total;
+      ids.push(...body.data.map((comment) => String(comment.id)));
+      cursor = body.meta.next_cursor;
+      if (!cursor) return { total, ids };
+    }
+    throw new Error('the API list did not end');
   } finally {
     await api.dispose();
   }
 }
 
-// Every comment the list shows for the page's address, following its "next" links.
-async function listedIds(page: Page): Promise<string[]> {
+// Every comment the list shows for the page's address, in order, following its "next" links; and how many pages it took.
+async function listed(page: Page): Promise<{ ids: string[]; pages: number }> {
   const ids: string[] = [];
-  for (let pages = 0; pages < 20; pages += 1) {
+  for (let pages = 1; pages <= 20; pages += 1) {
     const shown = page.getByTestId('comments').locator('li[data-comment]');
     expect(await shown.count()).toBeLessThanOrEqual(LIST_PAGE_SIZE);
     for (const id of await shown.evaluateAll((items) => items.map((item) => item.getAttribute('data-comment') ?? ''))) ids.push(id);
     const next = page.getByRole('link', { name: 'Next comments' });
-    if ((await next.count()) === 0) return ids;
+    if ((await next.count()) === 0) return { ids, pages };
     // Opened by its address, so the next page is read only once it has loaded.
     await page.goto((await next.getAttribute('href')) ?? '');
   }
@@ -57,87 +76,104 @@ async function total(page: Page): Promise<number> {
   return Number((await page.getByTestId('comments-total').innerText()).trim());
 }
 
+// The page's number and its rows, in order, are the API's for the same filter.
+async function agreesWithApi(page: Page, query: string, expected: number): Promise<{ pages: number }> {
+  const answer = await apiList(query);
+  expect(answer.total, query).toBe(expected);
+  expect(answer.ids, query).toHaveLength(expected);
+  expect(await total(page), query).toBe(expected);
+  if (expected === 0) {
+    await expect(page.getByTestId('no-comments')).toBeVisible();
+    return { pages: 1 };
+  }
+  const shown = await listed(page);
+  expect(shown.ids, query).toEqual(answer.ids);
+  return { pages: shown.pages };
+}
+
 test.beforeEach(async ({ page }) => {
   await signedIn(page);
 });
 
-test('the count of a source opens its comments, and the number and the list agree with the API', async ({ page }) => {
+test('the count of a source opens its comments, and the list is the one the API gives', async ({ page }) => {
   await page.goto(`/sources/${webShop}`);
   const count = page.getByTestId('source-comments');
   await expect(count).toHaveText('3');
 
   await count.click();
-  await expect(page).toHaveURL(new RegExp(`/comments\\?source=${webShop}$`));
-  expect(await total(page)).toBe(3);
-  expect(await apiTotal(`source=${webShop}`)).toBe(3);
-
-  // The list is paged at the API's page size; together the pages hold as many rows as the number says.
-  const ids = await listedIds(page);
-  expect(ids).toHaveLength(3);
-  expect(new Set(ids).size).toBe(3);
+  await expect(page).toHaveURL(new RegExp(`/comments\\?workspace=${own}&source=${webShop}$`));
+  // The list is paged at the API's page size; together the pages hold the API's rows in its order.
+  await agreesWithApi(page, `source=${webShop}`, 3);
 });
 
-test('the filter is the page address: each one lists what the API counts for it', async ({ page }) => {
+test('the filter is the page address: each one lists the rows the API lists for it, in its order', async ({ page }) => {
   const cases: [string, number][] = [
-    [`source=${phoneSurvey}`, 2],
+    ['', 6],
+    [`source=${phoneSurvey}`, 3],
     ['rating=2', 2],
     ['language=fr', 1],
     ['from=2026-11-10&to=2026-11-20', 2],
-    ['label%5Bchannel%5D=web', 2],
-    [`source=${webShop}&rating=2&label%5Bchannel%5D=app`, 1],
+    [label(0, 'channel', 'web'), 2],
+    [`source=${webShop}&rating=2&${label(0, 'channel', 'app')}`, 1],
+    [label(0, '0', 'zero'), 1],
     ['rating=3', 0],
   ];
   for (const [query, expected] of cases) {
-    await page.goto(`/comments?${query}`);
-    expect(await total(page), query).toBe(expected);
-    expect(await apiTotal(query), query).toBe(expected);
-    if (expected === 0) {
-      await expect(page.getByTestId('no-comments')).toHaveText('No comment matches this filter.');
-    } else {
-      expect(await listedIds(page), query).toHaveLength(expected);
-    }
+    await page.goto(`/comments?workspace=${own}${query === '' ? '' : `&${query}`}`);
+    await agreesWithApi(page, query, expected);
   }
 
   // The number links to the very list it counts.
-  await page.goto('/comments?rating=2');
-  await expect(page.getByTestId('comments-total')).toHaveAttribute('href', '/comments?rating=2');
+  await page.goto(`/comments?workspace=${own}&rating=2`);
+  await expect(page.getByTestId('comments-total')).toHaveAttribute('href', `/comments?workspace=${own}&rating=2`);
 });
 
-test('a label on a comment narrows the list to that label, through the address', async ({ page }) => {
-  await page.goto('/comments');
-  expect(await total(page)).toBe(5);
-  await page.goto('/comments?rating=2');
+test('a label on a comment narrows the list to that label, through the address, whatever the column is called', async ({ page }) => {
+  await page.goto(`/comments?workspace=${own}&rating=2`);
   expect(await total(page)).toBe(2);
   await page.locator('a[data-label-column="channel"]', { hasText: 'channel: app' }).click();
-  await expect(page).toHaveURL(/\/comments\?rating=2&label%5Bchannel%5D=app$/);
-  expect(await total(page)).toBe(1);
-  expect(await apiTotal('rating=2&label%5Bchannel%5D=app')).toBe(1);
+  await expect(page).toHaveURL(new RegExp(`/comments\\?workspace=${own}&rating=2&${label(0, 'channel', 'app')}$`));
+  await agreesWithApi(page, `rating=2&${label(0, 'channel', 'app')}`, 1);
   await expect(page.getByTestId('active-filters')).toContainText('channel: app');
+
+  // A column named like a number and one with a bracket: each filter reads back as its own column.
+  for (const [column, value] of [
+    ['a]b', 'odd'],
+    ['0', 'zero'],
+  ]) {
+    await page.goto(`/comments?workspace=${own}&q=refund`);
+    await page.locator(`a[data-label-column="${column}"]`).click();
+    await expect(page.getByTestId('active-filters')).toContainText(`${column}: ${value}`);
+    await agreesWithApi(page, `q=refund&${label(0, column, value)}`, 1);
+  }
 });
 
-test('search goes through the API: a word is found, a word everyone uses is not searched for', async ({ page }) => {
-  await page.goto('/comments');
+test('search goes through the API: a word is found over several pages in the API order, a word everyone uses is not searched for', async ({ page }) => {
+  await page.goto(`/comments?workspace=${own}`);
   await page.getByLabel('Search words').fill('courier');
   await page.getByRole('button', { name: 'Show' }).click();
-  await expect(page).toHaveURL(/\/comments\?q=courier/);
-  expect(await total(page)).toBe(1);
-  expect(await apiTotal('q=courier')).toBe(1);
+  await expect(page).toHaveURL(new RegExp(`/comments\\?q=courier.*workspace=${own}|/comments\\?workspace=${own}.*q=courier`));
+  await agreesWithApi(page, 'q=courier', 1);
   await expect(page.getByTestId('comments')).toContainText('waited for the courier');
 
-  // Word forms match, and the search stays inside the rest of the filter.
-  await page.goto(`/comments?q=deliveries&source=${phoneSurvey}`);
-  expect(await total(page)).toBe(1);
-  await page.goto(`/comments?q=late&source=${webShop}`);
-  expect(await total(page)).toBe(1);
-  expect(await apiTotal(`q=late&source=${webShop}`)).toBe(1);
+  // Three comments say "late": more than one page, each page from the one search the first opened.
+  await page.goto(`/comments?workspace=${own}&q=late`);
+  const late = await agreesWithApi(page, 'q=late', 3);
+  expect(late.pages).toBeGreaterThanOrEqual(2);
 
-  await page.goto('/comments?q=the');
+  // Word forms match, and the search stays inside the rest of the filter.
+  await page.goto(`/comments?workspace=${own}&q=deliveries&source=${phoneSurvey}`);
+  await agreesWithApi(page, `q=deliveries&source=${phoneSurvey}`, 1);
+  await page.goto(`/comments?workspace=${own}&q=late&source=${webShop}`);
+  await agreesWithApi(page, `q=late&source=${webShop}`, 1);
+
+  await page.goto(`/comments?workspace=${own}&q=the`);
   expect(await total(page)).toBe(0);
   await expect(page.getByTestId('no-comments')).toHaveText('The search words are all too common to search for. Try more particular words.');
 });
 
 test('masked parts are shown as the labels of their spans, also after an emoji, and never as what the text holds there', async ({ page }) => {
-  await page.goto(`/comments?source=${webShop}&rating=5`);
+  await page.goto(`/comments?workspace=${own}&source=${webShop}&rating=5`);
   const item = page.getByTestId('comments').locator('li[data-comment]');
   await expect(item).toHaveCount(1);
   // The text holds hashes where the e-mail address was; the span says what it was.
@@ -146,13 +182,13 @@ test('masked parts are shown as the labels of their spans, also after an emoji, 
   expect(await page.content()).not.toContain('####');
 
   // Offsets are code points: the label after a combining mark and an emoji sits where the API says.
-  await page.goto('/comments?q=courier');
-  await expect(page.getByTestId('masked-text')).toHaveText('Zoë \u{1F61E} waited for the courier; call [PHONE].');
+  await page.goto(`/comments?workspace=${own}&q=courier`);
+  await expect(page.getByTestId('masked-text')).toHaveText('Zoe\u{0308} \u{1F61E} waited for the courier; call [PHONE].');
 
   // A comment's own page: its text with labels, and where it came from.
   await page.getByRole('link', { name: 'Open' }).click();
   await expect(page).toHaveURL(/\/comments\/[0-9]+$/);
-  await expect(page.getByTestId('comment-text')).toHaveText('Zoë \u{1F61E} waited for the courier; call [PHONE].');
+  await expect(page.getByTestId('comment-text')).toHaveText('Zoe\u{0308} \u{1F61E} waited for the courier; call [PHONE].');
   await expect(page.getByTestId('comment-source')).toHaveText('Web shop');
   await expect(page.getByTestId('comment-date')).toHaveText('2026-11-20 10:00 UTC');
   await expect(page.getByTestId('comment-rating')).toHaveText('2');
@@ -161,14 +197,35 @@ test('masked parts are shown as the labels of their spans, also after an emoji, 
   await expect(page.getByTestId('comment-import')).toHaveCount(0);
 
   await page.getByTestId('comment-source').click();
-  await expect(page).toHaveURL(new RegExp(`/comments\\?source=${webShop}$`));
+  await expect(page).toHaveURL(new RegExp(`/comments\\?workspace=${own}&source=${webShop}$`));
   expect(await total(page)).toBe(3);
+});
+
+test('a list address keeps its workspace: opened in another workspace it shows none of that workspace\'s rows', async ({ page }) => {
+  // The menu's address is the current workspace's list, and says so once opened.
+  await page.goto('/comments?rating=2');
+  await expect(page).toHaveURL(new RegExp(`/comments\\?workspace=${own}&rating=2$`));
+
+  // The count link of the unfiltered list, copied in one workspace and opened after switching to the other.
+  await page.goto(`/comments?workspace=${own}`);
+  const link = (await page.getByTestId('comments-total').getAttribute('href')) ?? '';
+  expect(link).toBe(`/comments?workspace=${own}`);
+  await signedIn(page, seeded.person.shared.id);
+  await page.goto(link);
+  await expect(page.getByTestId('other-workspace')).toHaveText(
+    'This address is of a list in another workspace than the one you are signed in to. Switch to that workspace to see it.',
+  );
+  await expect(page.getByTestId('comments')).toHaveCount(0);
+  await expect(page.getByTestId('comments-total')).toHaveCount(0);
 });
 
 test('a comment that does not exist, and an address the list cannot read, say so', async ({ page }) => {
   await page.goto('/comments/999999999');
   await expect(page.getByTestId('service-problem')).toHaveText('This comment does not exist.');
 
-  await page.goto('/comments?cursor=not-one');
+  await page.goto(`/comments?workspace=${own}&cursor=not-one`);
   await expect(page.getByTestId('filter-problem')).toHaveText('The page in the address is not one this list gave out. Start again from the first page.');
+
+  await page.goto(`/comments?workspace=${own}&label%5Bchannel%5D=web`);
+  await expect(page.getByTestId('filter-problem')).toHaveText('The label filters cannot be read: at most five, each a column and a value.');
 });

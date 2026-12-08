@@ -3,6 +3,7 @@
 namespace App\Comments;
 
 use App\Enums\RowStatus;
+use App\Imports\Reading\Text;
 use App\Models\Comment;
 use App\Models\ImportRow;
 use App\Search\CommentCorpus;
@@ -23,16 +24,15 @@ final readonly class CommentFilter
 {
     public const int MAX_LABELS = 5;
 
+    public const int MAX_LABEL_VALUE_CHARACTERS = 255;
+
     public const int MAX_QUERY_CHARACTERS = 1000;
 
     // Ids are bounded as in the routes, so an oversized number is refused, not a database error.
     private const string ID = 'regex:/^[1-9][0-9]{0,17}$/';
 
-    // A label column is a column name of a mapping: at most 64 characters without control characters.
-    private const string LABEL_COLUMN = '/^[^\p{Cc}]{1,64}$/u';
-
     /**
-     * @param  array<string, string>  $labels  label column to the value it must have
+     * @param  list<array{string, string}>  $labels  label column and the value it must have, at most one per column
      */
     private function __construct(
         public ?int $source,
@@ -42,7 +42,7 @@ final readonly class CommentFilter
         public ?int $rating,
         public ?string $language,
         public array $labels,
-        public ?string $query,
+        public ?string $words,
     ) {}
 
     public static function fromRequest(Request $request): self
@@ -96,7 +96,7 @@ final readonly class CommentFilter
                 ->where('import_id', $this->import)
                 ->where('status', RowStatus::Stored)));
 
-        foreach ($this->labels as $column => $value) {
+        foreach ($this->labels as [$column, $value]) {
             // A containment test on a bound object, also for a column named like a number; nothing sent enters the statement.
             $comments->whereRaw('labels @> ?::jsonb', [json_encode([$column => $value], JSON_FORCE_OBJECT | JSON_THROW_ON_ERROR)]);
         }
@@ -105,11 +105,14 @@ final readonly class CommentFilter
     }
 
     /**
-     * The part of the filter the retrieval package can apply inside its search: the workspace,
-     * the source, the period, the rating and the language. The import and the labels are applied
-     * to its results by comments().
+     * The filter as the retrieval package applies it inside its search, so its term statistics,
+     * its ranking and its limit are all of the filtered comments: the workspace, the source, the
+     * period, the rating, the language and the import as columns of the corpus, and for label
+     * filters the ids of the comments that carry those labels.
+     *
+     * @param  list<int>|null  $labelled  the ids of the comments that pass the label filters, when there are any
      */
-    public function scope(int $workspaceId): Scope
+    public function scope(int $workspaceId, ?array $labelled = null): Scope
     {
         $scope = Scope::where(CommentCorpus::SCOPE_COLUMN, $workspaceId);
 
@@ -128,14 +131,42 @@ final readonly class CommentFilter
         if ($this->language !== null) {
             $scope = $scope->filter('language', Operator::Equals, $this->language);
         }
+        if ($this->import !== null) {
+            $scope = $scope->filter(CommentCorpus::IMPORT_COLUMN, Operator::Equals, $this->import);
+        }
+        if ($labelled !== null) {
+            $scope = $scope->filter('id', Operator::In, $labelled);
+        }
 
         return $scope;
     }
 
     /**
-     * `label[<column>]=<value>`, at most five. A refusal names the field, never a column or a value that was sent.
+     * What the filter is, as text that is the same for the same filter: what a search cursor is bound to.
+     */
+    public function fingerprint(): string
+    {
+        $labels = $this->labels;
+        sort($labels);
+
+        return hash('sha256', json_encode([
+            $this->source,
+            $this->import,
+            $this->from?->format('Y-m-d'),
+            $this->until?->format('Y-m-d'),
+            $this->rating,
+            $this->language,
+            $labels,
+            $this->words,
+        ], JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * `label[<n>][name]=<column>&label[<n>][value]=<value>`, at most five, one per column. The
+     * column travels as a value, so any column name reads back as itself. A refusal names the
+     * field, never a column or a value that was sent.
      *
-     * @return array<string, string>
+     * @return list<array{string, string}>
      */
     private static function labels(mixed $given): array
     {
@@ -143,19 +174,24 @@ final readonly class CommentFilter
             return [];
         }
 
-        // label[]=x names no column, so a list is refused rather than read as column "0".
-        if (! is_array($given) || $given === [] || array_is_list($given) || count($given) > self::MAX_LABELS) {
+        if (! is_array($given) || $given === [] || count($given) > self::MAX_LABELS) {
             self::refuseLabels();
         }
 
         $labels = [];
-        foreach ($given as $column => $value) {
-            $column = (string) $column;
-            if (preg_match(self::LABEL_COLUMN, $column) !== 1 || ! is_string($value) || $value === ''
-                || preg_match('//u', $value) !== 1 || mb_strlen($value) > 255) {
+        $seen = [];
+        foreach ($given as $pair) {
+            if (! is_array($pair) || count($pair) !== 2 || ! isset($pair['name'], $pair['value'])) {
                 self::refuseLabels();
             }
-            $labels[$column] = $value;
+            [$column, $value] = [$pair['name'], $pair['value']];
+            // The import's own tests: a name as a column name is read, a value as text the database can hold.
+            if (! is_string($column) || ! Text::isName($column) || isset($seen[$column])
+                || ! is_string($value) || $value === '' || ! Text::isValid($value) || mb_strlen($value) > self::MAX_LABEL_VALUE_CHARACTERS) {
+                self::refuseLabels();
+            }
+            $seen[$column] = true;
+            $labels[] = [$column, $value];
         }
 
         return $labels;
@@ -164,7 +200,8 @@ final readonly class CommentFilter
     private static function refuseLabels(): never
     {
         throw ValidationException::withMessages([
-            'label' => ['Each label filter is label[column]=value: at most '.self::MAX_LABELS.', a column of at most 64 characters and a value of at most 255.'],
+            'label' => ['Each label filter is label[n][name]=column and label[n][value]=value: at most '.self::MAX_LABELS
+                .', one per column, a column name as an import reads one and a value of at most '.self::MAX_LABEL_VALUE_CHARACTERS.' characters of text.'],
         ]);
     }
 }
