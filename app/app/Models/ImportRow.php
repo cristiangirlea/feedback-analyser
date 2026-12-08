@@ -18,8 +18,8 @@ use Illuminate\Database\Eloquent\Model;
  * @property RowStatus $status
  * @property RowReason|null $reason
  * @property int $mask_faults masking jobs of the row that ended without an answer, counted against it
- * @property int $mask_attempts those and the ones a bridge-wide failure ended: the next job's key goes on from it
  * @property string|null $mask_fault_at when the last of them ended
+ * @property int $mask_attempts masking jobs of the row sent to the bridge: the next job's key is the next number
  * @property int $mask_retry_from the count of those at which the retries begin again after a resume
  * @property bool $mask_skipped quarantined by a maintainer while it held its import
  */

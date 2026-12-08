@@ -19,8 +19,8 @@ use Illuminate\Support\Facades\DB;
  * import's locks, which every masking write takes too; it ends the hold, writes the audit log and
  * queues the next run once committed. The caller holds the workspace's row already, the first
  * lock of the one lock order. Both are refused unless the import is held, by that hold, so a
- * second call or one from an older page changes nothing. A hold past its deadline is not acted
- * on: the import fails then and there, and the caller is given it failed.
+ * second call or one from an older page changes nothing. Only a call that names the current hold
+ * past its deadline ends it: the import fails then and there, and the caller is given it failed.
  */
 final readonly class ImportHold
 {
@@ -74,7 +74,7 @@ final readonly class ImportHold
 
             $row = $this->heldRow($import);
 
-            // The retries count again from here; the row's next key goes on from all its jobs, so the bridge never answers with an old one.
+            // The retries count again from here; the row's next job takes the next number, as every job does.
             $row?->update(['mask_retry_from' => $row->mask_faults]);
             $import->update(self::NO_HOLD);
             Audit::record(Audit::IMPORT_RESUMED, Audit::SUBJECT_IMPORT, $import->id, $userId);
@@ -103,14 +103,13 @@ final readonly class ImportHold
             throw new ImportNotHeld;
         }
 
-        // Its deadline is decided here, under the lock, not by the next sweep.
-        if ($this->lifecycle->failIfHoldRanOut($import)) {
-            return $import;
-        }
-
+        // Compared first: an action meant for an earlier hold must not end the current one.
         if ($import->mask_hold_id !== $holdId) {
             throw new HoldChanged;
         }
+
+        // Its deadline is decided here, under the lock, not by the next sweep.
+        $this->lifecycle->failIfHoldRanOut($import);
 
         return $import;
     }

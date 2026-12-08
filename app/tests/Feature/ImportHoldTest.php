@@ -409,64 +409,7 @@ it('refuses a hold whose fields are not all set together, or all empty, by const
     return $cases;
 });
 
-it('lets a later import\'s row of a key that a held row carries wait, and masks and stores it once that row is skipped', function () {
-    $mapping = ['text' => 'comment', 'external_id' => 'ticket'];
-    $first = ($this->held)(['42,Ada Lovelace poison'], 'ticket,comment', $mapping);
-    Bus::fake([MaskImportJob::class]);
-
-    // A second file of the source has a row of the same id, and another.
-    $second = importFile($this->editor, $this->source, "ticket,comment\n42,Ada Lovelace again\n7,Grace Hopper\n", $mapping);
-
-    expect(rowsOf($second))->toBe([2 => ['pending', null], 3 => ['pending', null]]);
-
-    // Its run masks line 3 and leaves line 2, sending none of it; the next run pauses, keeping the upload.
-    releaseMaskingLock($second);
-    expect(($this->run)($second)[0])->toBe(MaskingProcessor::MORE)
-        ->and(($this->run)($second)[0])->toBe(MaskingProcessor::PAUSED)
-        ->and(rowsOf($second))->toBe([2 => ['pending', null], 3 => ['stored', null]])
-        ->and($this->bridge->submissions())->toBe(2)
-        ->and(importOf($this->editor, $second)->status->value)->toBe('parsed')
-        ->and(Storage::disk('uploads')->allFiles())->toHaveCount(2);
-
-    // The held row is skipped: the second import's row is masked like any other and stored.
-    call($this->editor->token, 'POST', ($this->uri)($first, 'skip'), holdOf($first))->assertOk();
-    $this->travel(config('masking.pause_seconds') + 1)->seconds();
-
-    expect(($this->run)($second)[0])->toBe(MaskingProcessor::DONE)
-        ->and(rowsOf($second))->toBe([2 => ['stored', null], 3 => ['stored', null]])
-        ->and(rowsOf($first))->toBe([2 => ['quarantined', 'mask_timed_out']])
-        ->and(importOf($this->editor, $second)->rows_duplicate)->toBe(0)
-        ->and(importOf($this->editor, $second)->status->value)->toBe('finished')
-        ->and($this->bridge->submissions())->toBe(3)
-        ->and(everywhere('comments')->where('dedup_key', everywhere('import_rows')->where('import_id', $second)->where('line_number', 2)->value('dedup_key'))->count())->toBe(1);
-});
-
-it('keeps a waiting row\'s import from stalling while the earlier row is held, and its upload with it', function () {
-    $mapping = ['text' => 'comment', 'external_id' => 'ticket'];
-    $first = ($this->held)(['42,Ada Lovelace poison'], 'ticket,comment', $mapping);
-    $second = importFile($this->editor, $this->source, "ticket,comment\n42,Ada Lovelace again\n", $mapping);
-    $began = importOf($this->editor, $first)->mask_held_at;
-    releaseMaskingLock($second);
-
-    // Every pause of the second import counts as moving, up to just before the hold runs out.
-    $this->travelTo($began->copy()->addHours(config('imports.failed_upload_hours'))->subMinutes(30));
-    expect(($this->run)($second)[0])->toBe(MaskingProcessor::PAUSED);
-    $this->travelTo($began->copy()->addHours(config('imports.failed_upload_hours'))->subSecond());
-    app(UploadCleanup::class)->sweep();
-
-    expect(importOf($this->editor, $second)->status->value)->toBe('parsed')
-        ->and(importOf($this->editor, $second)->stored_name)->not->toBeNull();
-
-    // The hold runs out and the first import fails: the waiting row is masked like any other.
-    $this->travelTo($began->copy()->addHours(config('imports.failed_upload_hours'))->addSecond());
-    app(UploadCleanup::class)->sweep();
-
-    expect(importOf($this->editor, $first)->status->value)->toBe('failed')
-        ->and(($this->run)($second)[0])->toBe(MaskingProcessor::DONE)
-        ->and(rowsOf($second))->toBe([2 => ['stored', null]]);
-});
-
-it('marks a later import\'s row a duplicate at once when a comment of its key is stored, and without sending it when the earlier row is stored while it waits', function () {
+it('masks a later import\'s row of a key that a held row carries at once, and makes the held row a duplicate on resume, never sending it again', function () {
     $mapping = ['text' => 'comment', 'external_id' => 'ticket'];
     Bus::fake([MaskImportJob::class]);
 
@@ -479,21 +422,105 @@ it('marks a later import\'s row a duplicate at once when a comment of its key is
     expect(rowsOf($copy))->toBe([2 => ['duplicate', null]])
         ->and(importOf($this->editor, $copy)->status->value)->toBe('finished');
 
-    // Held, then resumed and stored while a later row of its key waits: that row is a duplicate, never sent.
+    // A row of the key a held row carries is not a duplicate of it: it is masked and stored, with nothing to wait for.
     $first = ($this->held)(['42,Ada Lovelace poison'], 'ticket,comment', $mapping);
-    $second = importFile($this->editor, $this->source, "ticket,comment\n42,Ada Lovelace again\n", $mapping);
-    releaseMaskingLock($second);
-    expect(($this->run)($second)[0])->toBe(MaskingProcessor::PAUSED);
-    $sent = $this->bridge->submissions();
+    $second = importFile($this->editor, $this->source, "ticket,comment\n42,Ada Lovelace again\n7,Grace Hopper\n", $mapping);
 
-    call($this->editor->token, 'POST', ($this->uri)($first, 'resume'), holdOf($first))->assertOk();
-    releaseMaskingLock($first);
-    expect(($this->run)($first)[0])->toBe(MaskingProcessor::DONE)
-        ->and(rowsOf($first))->toBe([2 => ['stored', null]]);
-    $this->travel(config('masking.pause_seconds') + 1)->seconds();
+    expect(rowsOf($second))->toBe([2 => ['pending', null], 3 => ['pending', null]]);
+    releaseMaskingLock($second);
 
     expect(($this->run)($second)[0])->toBe(MaskingProcessor::DONE)
-        ->and(rowsOf($second))->toBe([2 => ['duplicate', null]])
-        ->and(importOf($this->editor, $second)->rows_duplicate)->toBe(1)
-        ->and($this->bridge->submissions())->toBe($sent + 1);
+        ->and(rowsOf($second))->toBe([2 => ['stored', null], 3 => ['stored', null]])
+        ->and(importOf($this->editor, $second)->status->value)->toBe('finished')
+        ->and(rowsOf($first))->toBe([2 => ['pending', null]]);
+    $sent = $this->bridge->submissions();
+
+    // Resumed, the held row finds its key stored: a duplicate in its own report, not sent again.
+    call($this->editor->token, 'POST', ($this->uri)($first, 'resume'), holdOf($first))->assertOk();
+    releaseMaskingLock($first);
+
+    expect(($this->run)($first)[0])->toBe(MaskingProcessor::DONE)
+        ->and(rowsOf($first))->toBe([2 => ['duplicate', null]])
+        ->and(importOf($this->editor, $first)->rows_duplicate)->toBe(1)
+        ->and(importOf($this->editor, $first)->status->value)->toBe('finished')
+        ->and($this->bridge->submissions())->toBe($sent)
+        ->and(everywhere('comments')->where('dedup_key', everywhere('import_rows')->where('import_id', $second)->where('line_number', 2)->value('dedup_key'))->count())->toBe(1);
 });
+
+it('stores the rows of two imports with the same key in one workspace masked side by side once: the other is a duplicate in its report', function () {
+    $mapping = ['text' => 'comment', 'external_id' => 'ticket'];
+    Bus::fake([MaskImportJob::class]);
+    $first = importFile($this->editor, $this->source, "ticket,comment\n42,Ada Lovelace first\n", $mapping);
+    $second = importFile($this->editor, $this->source, "ticket,comment\n42,Ada Lovelace second\n", $mapping);
+    $key = everywhere('import_rows')->where('import_id', $first)->value('dedup_key');
+
+    expect(everywhere('import_rows')->where('import_id', $second)->value('dedup_key'))->toBe($key)
+        ->and(rowsOf($first))->toBe([2 => ['pending', null]])
+        ->and(rowsOf($second))->toBe([2 => ['pending', null]]);
+
+    // While the first import's job is with the bridge, the second import is masked and stored whole.
+    releaseMaskingLock($first);
+    releaseMaskingLock($second);
+    $this->transport->afterFirstSubmission(fn () => expect(($this->run)($second)[0])->toBe(MaskingProcessor::DONE));
+
+    expect(($this->run)($first)[0])->toBe(MaskingProcessor::DONE);
+
+    // Both were sent; the unique key under the workspace's lock kept one comment.
+    expect($this->bridge->made())->toBe(2)
+        ->and(rowsOf($second))->toBe([2 => ['stored', null]])
+        ->and(rowsOf($first))->toBe([2 => ['duplicate', null]])
+        ->and(importOf($this->editor, $first)->rows_duplicate)->toBe(1)
+        ->and(importOf($this->editor, $first)->rows_new)->toBe(0)
+        ->and(importOf($this->editor, $first)->status->value)->toBe('finished')
+        ->and(importOf($this->editor, $second)->rows_duplicate)->toBe(0)
+        ->and(everywhere('comments')->where('dedup_key', $key)->count())->toBe(1)
+        ->and(Storage::disk('uploads')->allFiles())->toBe([]);
+});
+
+it('stores the rows of two imports with the same key in two workspaces, each in its own', function () {
+    $mapping = ['text' => 'comment', 'external_id' => 'ticket'];
+    Bus::fake([MaskImportJob::class]);
+    $other = actor(Role::Editor);
+    $otherSource = sourceIn($other->workspace);
+    $first = importFile($this->editor, $this->source, "ticket,comment\n42,Ada Lovelace here\n", $mapping);
+    $second = importFile($other, $otherSource, "ticket,comment\n42,Ada Lovelace there\n", $mapping);
+    // Keys are keyed by workspace; the fixture gives both the same one, as a collision would.
+    $key = everywhere('import_rows')->where('import_id', $first)->value('dedup_key');
+    everywhere('import_rows')->where('import_id', $second)->update(['dedup_key' => $key]);
+    releaseMaskingLock($first);
+    releaseMaskingLock($second);
+
+    expect(($this->run)($first)[0])->toBe(MaskingProcessor::DONE)
+        ->and(app(WorkspaceContext::class)->run($other->workspace->id, fn (): array => app(MaskingProcessor::class)->run($second, microtime(true) + 30, microtime(true) + 50))[0])->toBe(MaskingProcessor::DONE)
+        ->and(rowsOf($first))->toBe([2 => ['stored', null]])
+        ->and(rowsOf($second))->toBe([2 => ['stored', null]])
+        ->and(everywhere('comments')->where('dedup_key', $key)->orderBy('workspace_id')->pluck('workspace_id')->all())->toBe([$this->workspace, $other->workspace->id])
+        ->and(importOf($other, $second)->rows_duplicate)->toBe(0);
+});
+
+it('lets an old tab\'s action after the current hold\'s deadline change nothing, and answers that the hold changed', function (string $action) {
+    $import = ($this->held)(['Ada Lovelace poison']);
+    Bus::fake([MaskImportJob::class]);
+    $first = holdOf($import);
+
+    // Another tab resumes; the run after it holds the import again, under a new hold.
+    call($this->editor->token, 'POST', ($this->uri)($import, 'resume'), $first)->assertOk();
+    $this->bridge->script(['timed_out']);
+    releaseMaskingLock($import);
+    ($this->run)($import);
+    $now = ($this->hold)($import);
+
+    expect($now['mask_hold_id'])->not->toBe($first['hold']);
+
+    // Past the new hold's deadline, before any sweep, the first tab acts on the hold it showed.
+    $this->travelTo(importOf($this->editor, $import)->mask_held_at->copy()->addHours(config('imports.failed_upload_hours'))->addSecond());
+    call($this->editor->token, 'POST', ($this->uri)($import, $action), $first)->assertStatus(409)->assertJsonPath('reason', HoldChanged::CODE);
+
+    expect(importOf($this->editor, $import)->status->value)->toBe('parsed')
+        ->and(($this->hold)($import))->toEqual($now)
+        ->and(importOf($this->editor, $import)->stored_name)->not->toBeNull()
+        ->and(Storage::disk('uploads')->allFiles())->toHaveCount(1)
+        ->and(rowsOf($import))->toBe([2 => ['pending', null]])
+        ->and(everywhere('audit_log')->where('action', 'import.failed')->where('subject_id', $import)->count())->toBe(0)
+        ->and(count(($this->audit)()))->toBe(1);
+})->with(['skip', 'resume']);

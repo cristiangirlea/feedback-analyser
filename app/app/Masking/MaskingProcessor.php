@@ -15,8 +15,6 @@ use App\Models\Import;
 use App\Models\ImportRow;
 use App\Models\MaskSpan;
 use App\Models\RegisteredModel;
-use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
@@ -125,18 +123,16 @@ final readonly class MaskingProcessor
         $moved = false;
 
         // Rows whose jobs ended without an answer come last, the least recently tried first, so one never holds the others back.
-        $pending = self::unblocked(ImportRow::query()->where('import_id', $import->id)->where('status', RowStatus::Pending))
+        $pending = ImportRow::query()->where('import_id', $import->id)->where('status', RowStatus::Pending)
             ->orderByRaw('mask_fault_at asc nulls first')
             ->orderBy('line_number')
             ->limit(max(1, Config::integer('masking.batch_rows')))
-            ->get(['id', 'line_number', 'dedup_key', 'mask_faults', 'mask_attempts', 'mask_retry_from']);
+            ->get(['id', 'line_number', 'dedup_key', 'mask_faults', 'mask_retry_from']);
 
         if ($pending->isEmpty()) {
-            if ($this->lifecycle->finishWhenMasked($import->id, $token)) {
-                return [self::DONE, 0];
-            }
+            $this->lifecycle->finishWhenMasked($import->id, $token);
 
-            return $this->waitForEarlier($import->id, $token);
+            return [self::DONE, 0];
         }
 
         $provenance = ModelProvenance::redact();
@@ -173,14 +169,14 @@ final readonly class MaskingProcessor
                 continue;
             }
 
-            // A comment of its key was stored meanwhile, perhaps by the earlier import it waited for: nothing to send.
+            // A comment of its key was stored meanwhile, perhaps by another import: nothing to send.
             if (Comment::query()->where('dedup_key', $row->dedup_key)->exists()) {
                 $moved = $this->duplicate($import->id, $token, $row->id) || $moved;
 
                 continue;
             }
 
-            $outcome = $this->masker->mask($mapped->text, self::extras($mapped), self::keyOf($row), $row->mask_attempts, $deadline);
+            $outcome = $this->masker->mask($mapped->text, self::extras($mapped), self::keyOf($row), fn (): ?int => $this->nextSubmission($import->id, $token, $row->id), $deadline);
 
             if ($outcome->kind === MaskOutcome::MASKED) {
                 if ($this->store($import, $token, $row->id, $mapped, $outcome, $provenance)) {
@@ -201,8 +197,7 @@ final readonly class MaskingProcessor
                 $this->fault($import->id, $token, $row->id);
                 $faulted = true;
             } elseif ($outcome->kind === MaskOutcome::INTERRUPTED) {
-                // Not the row's fault: it is not charged, its next job gets a new key, and the import waits.
-                $this->fault($import->id, $token, $row->id, charged: false);
+                // Not the row's fault: it is not charged, and the import waits.
                 $stop = MaskOutcome::paused(MaskOutcome::BRIDGE_INTERRUPTED, $outcome->delaySeconds);
                 break;
             } else {
@@ -313,7 +308,7 @@ final readonly class MaskingProcessor
                 return false;
             }
 
-            $row->update(['mask_faults' => $row->mask_faults + 1, 'mask_attempts' => $row->mask_attempts + 1, 'mask_fault_at' => now()->utc()->format('Y-m-d H:i:s.u')]);
+            $row->update(['mask_faults' => $row->mask_faults + 1, 'mask_fault_at' => now()->utc()->format('Y-m-d H:i:s.u')]);
             // A new id for each hold: an action sent for an earlier one is refused.
             $current->update(['mask_hold_id' => (string) Str::uuid(), 'mask_held_line' => $row->line_number, 'mask_held_reason' => $reason->value, 'mask_held_at' => now()->utc()]);
 
@@ -325,10 +320,10 @@ final readonly class MaskingProcessor
         }
     }
 
-    // A job of the row that ended without an answer: the row stays pending, its next job has a new key, and it counts toward the retries when charged.
-    private function fault(int $importId, string $token, int $rowId, bool $charged = true): void
+    // A job of the row that ended without an answer: the row stays pending, counted toward the retries.
+    private function fault(int $importId, string $token, int $rowId): void
     {
-        DB::transaction(function () use ($importId, $token, $rowId, $charged): void {
+        DB::transaction(function () use ($importId, $token, $rowId): void {
             $current = $this->locked($importId, $token);
             $row = $current === null ? null : ImportRow::query()->lockForUpdate()->find($rowId);
 
@@ -336,56 +331,25 @@ final readonly class MaskingProcessor
                 return;
             }
 
-            $row->update(['mask_attempts' => $row->mask_attempts + 1] + ($charged
-                ? ['mask_faults' => $row->mask_faults + 1, 'mask_fault_at' => now()->utc()->format('Y-m-d H:i:s.u')]
-                : []));
+            $row->update(['mask_faults' => $row->mask_faults + 1, 'mask_fault_at' => now()->utc()->format('Y-m-d H:i:s.u')]);
         });
     }
 
-    /**
-     * The pending rows that may be masked now: not one whose key a pending row of an earlier
-     * import that has not failed carries. That row decides what this one is: a duplicate once it
-     * is stored, a row like any other once it is quarantined or its import fails.
-     *
-     * @param  Builder<ImportRow>  $rows
-     * @return Builder<ImportRow>
-     */
-    public static function unblocked(Builder $rows): Builder
+    // The row's next submission number, saved under the lease before it is sent, so no key is sent twice; null when the row is no longer to be sent.
+    private function nextSubmission(int $importId, string $token, int $rowId): ?int
     {
-        return $rows->whereNotExists(fn (QueryBuilder $earlier) => $earlier->selectRaw('1')
-            ->from('import_rows as earlier')
-            ->join('imports as other', 'other.id', '=', 'earlier.import_id')
-            ->whereColumn('earlier.workspace_id', 'import_rows.workspace_id')
-            ->whereColumn('earlier.dedup_key', 'import_rows.dedup_key')
-            ->whereColumn('earlier.id', '<', 'import_rows.id')
-            ->where('earlier.status', RowStatus::Pending->value)
-            ->where('other.status', '!=', ImportStatus::Failed->value));
-    }
-
-    /**
-     * Every pending row left waits for an earlier import's row: a pause, and the import counts as
-     * moving, so the stall rule leaves it and its upload alone until that import's own end.
-     *
-     * @return array{string, int}
-     */
-    private function waitForEarlier(int $importId, string $token): array
-    {
-        $seconds = Config::integer('masking.pause_seconds');
-
-        $waits = DB::transaction(function () use ($importId, $token, $seconds): bool {
+        return DB::transaction(function () use ($importId, $token, $rowId): ?int {
             $current = $this->locked($importId, $token);
+            $row = $current === null ? null : ImportRow::query()->lockForUpdate()->find($rowId);
 
-            if (! self::writable($current)) {
-                return false;
+            if (! self::writable($current) || $row === null || $row->status !== RowStatus::Pending) {
+                return null;
             }
 
-            $current->touch();
-            $this->lease->pause($current, $token, $seconds);
+            $row->update(['mask_attempts' => $row->mask_attempts + 1]);
 
-            return true;
+            return $row->mask_attempts;
         });
-
-        return $waits ? [self::PAUSED, $seconds] : [self::DONE, 0];
     }
 
     // A row whose key a comment carries now, marked a duplicate under the import's locks. True when it was.
@@ -443,7 +407,7 @@ final readonly class MaskingProcessor
                 return false;
             }
 
-            // Only the earliest pending row of a key is masked; a comment of that key stored meanwhile makes this one a copy.
+            // The first import to store a key wins: under the workspace's lock, a comment of that key stored meanwhile makes this one a copy.
             if ($this->markDuplicateIfStored($current, $row)) {
                 return true;
             }

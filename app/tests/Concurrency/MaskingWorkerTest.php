@@ -247,7 +247,7 @@ it('keeps the marker out of every table, every payload pushed, and the worker\'s
     $this->bridge->script([
         // The first run.
         'busy', 'draining', 'ok',   // line 2: stored after two refusals
-        'lost_answer', 'ok',        // line 3: stored, the lost answer found again by its key
+        'lost_answer', 'ok',        // line 3: stored, sent again under its next number after the lost answer
         'timed_out',                // line 4: left pending, its first ending without an answer
         'failed',                   // line 5: quarantined
         'unmasked',                 // line 6: the original text given back as if masked, quarantined
@@ -290,8 +290,9 @@ it('keeps the marker out of every table, every payload pushed, and the worker\'s
         ->and(DB::table('failed_jobs')->count())->toBe(0)
         // The first run, the delayed one after the pause, the two queued at once after it, and the one the skip queued.
         ->and(asOwner()->table('test_pushed_jobs')->where('payload', 'like', '%MaskImportJob%')->count())->toBe(5)
-        // One job per key: refusals made none, the lost answer's retry found its job, and each ending without an answer gave the row a new key.
-        ->and($this->bridge->made())->toBe(15)
+        // A key of its own for every submission: refusals made no job, and the lost answer's retry made a second.
+        ->and($this->bridge->made())->toBe(16)
+        ->and(array_unique($this->bridge->sentKeys()))->toBe($this->bridge->sentKeys())
         // The stub printed its request lines, which the search below reads.
         ->and(($this->bridgeOutput)())->toContain('/v1/jobs');
 
@@ -344,16 +345,16 @@ it('stores a row once its job comes back failed from a bridge restarted while th
     expect(($this->finishWorker)($worker))->toBe(0, 'the worker ended badly: '.end($this->outputs));
     ($this->workUntilEnded)($import);
 
-    // Neither quarantined nor counted against the row: the restart said nothing about the text, and the next key made a new job.
+    // Neither quarantined nor counted against the row: the restart said nothing about the text, and the next number made a new job.
     expect(rowsOf($import))->toBe([2 => ['stored', null]])
-        ->and(everywhere('import_rows')->where('import_id', $import)->first(['mask_faults', 'mask_attempts']))->toEqual((object) ['mask_faults' => 0, 'mask_attempts' => 1])
+        ->and(everywhere('import_rows')->where('import_id', $import)->first(['mask_faults', 'mask_attempts']))->toEqual((object) ['mask_faults' => 0, 'mask_attempts' => 2])
         ->and($this->bridge->made())->toBe(2)
         ->and(importOf($this->editor, $import)->status->value)->toBe('finished')
         ->and(DB::table('failed_jobs')->count())->toBe(0);
     ($this->assertNoMarker)();
 });
 
-it('retries a run killed at its timeout after the bridge answered and before the commit, and asks for the same job again', function () {
+it('retries a run killed at its timeout after the bridge answered and before the commit, and stores the row once under a new key', function () {
     ($this->startBridge)();
     // A short run, so the worker's alarm ends it while the database holds the comment's insert.
     $this->settings = ['MASK_JOB_SECONDS' => '3', 'MASK_JOB_TIMEOUT' => '8', 'QUEUE_RETRY_AFTER' => '10'];
@@ -378,8 +379,8 @@ it('retries a run killed at its timeout after the bridge answered and before the
 
     expect(rowsOf($import))->toBe([2 => ['stored', null]])
         ->and(everywhere('comments')->count())->toBe(1)
-        // The retry asked for the job its key had made: the text was masked once.
-        ->and($this->bridge->made())->toBe(1)
+        // The retry sent the row under its next number, never the killed run's key; one comment was stored.
+        ->and($this->bridge->made())->toBe(2)
         ->and(importOf($this->editor, $import)->status->value)->toBe('finished')
         ->and(DB::table('failed_jobs')->count())->toBe(0);
     ($this->assertNoMarker)();
@@ -414,8 +415,9 @@ it('leaves a failure record and log lines without the marker when the job fails 
         ->and($failures->first()->attempts)->toBe(3)
         ->and(importOf($this->editor, $import)->status->value)->toBe('failed')
         ->and(importOf($this->editor, $import)->report)->toBe(['reason' => 'job_failed'])
-        // Three attempts, one job at the bridge: each retry asked for the job its key had made.
-        ->and($this->bridge->made())->toBe(1)
+        // Three attempts, each under a new number: three jobs, and none stored.
+        ->and($this->bridge->made())->toBe(3)
+        ->and(array_unique($this->bridge->sentKeys()))->toBe($this->bridge->sentKeys())
         // The database's error repeated the text it refused; neither it nor the text reached the output.
         ->and(implode("\n", $this->outputs))->not->toContain('refused for the test')
         ->and(implode("\n", $this->outputs))->toContain('A job failed.');

@@ -498,11 +498,10 @@ import id) reads the file as a stream and writes one `import_rows` row per row o
   its hours begin.
 - **A row is a duplicate only of what is stored**: its key is on a stored comment, or on an
   earlier row of the same file. A row whose key only a pending row of another import carries
-  (one that masking holds for a person, say) stays pending: masking leaves it until that row is
-  stored, when it becomes a duplicate without being sent, or is quarantined or its import fails,
-  when it is masked like any row. So no row is called a copy of one that is then skipped. While
-  only such rows are left, its import pauses and counts as moving, so it keeps its upload until
-  the other import's row is decided, which that import's own end bounds.
+  stays pending and is masked like any row; nothing waits for the other import. The comment's
+  unique key (workspace and dedup key) decides when it is stored: whichever row is stored first
+  under the workspace's lock is kept, the other becomes a duplicate in its own import's report,
+  and nothing is stored twice.
 - **The failure threshold is a share of the whole file.** At the end of the file the import
   fails with `too_many_bad_rows` when more than `IMPORT_FAILURE_SHARE` of its rows are bad.
   Before the end it stops only once the bad rows alone are more than that share of
@@ -631,7 +630,7 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   model from the `models` registry, and score), and the row set to `stored`. An external id in
   which the bridge found anything is stored empty; the row's dedup key, made from it before, stays
   as it was. A row another run stored meanwhile is left alone; a row whose key a comment already
-  has becomes `duplicate`.
+  has, from this import or another, becomes `duplicate`.
 - **What an answer must be.** For each text, the spans must lie in it, in order and apart, with a
   label and a source of the bridge's shape, and the masked text must be exactly the original with
   each span replaced by `[LABEL]`. Anything else is not stored.
@@ -659,27 +658,26 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   Spans that overlap or touch become one over all of them, with the label and source of a rule's
   span over a model's, then of the wider, then of the earlier text's. Text of white space alone is
   kept as it is.
-- **Retries.** Each job has an idempotency key per attempt, made of the row's id, part of its
-  dedup key, the job's place, count of texts and length, and a short hash of the settings: the
-  bridge answers a repeated key without comparing the text, so a key names exactly one request. A
-  busy bridge (429, or 503 while it drains or is full), one that cannot be reached, or an answer
-  that does not come in time is asked again with the same key, after a wait that doubles from
-  `MASK_RETRY_BASE_MS` up to `MASK_RETRY_MAX_MS`, up to `MASK_RETRIES` times: a submission whose
-  answer was lost is answered with the job it made, so a text is never masked twice. A 429's
-  `Retry-After` is waited for. The bridge's client keeps `Retry-After` for a 429 only, so a 503's
-  is not seen and the doubling wait applies. A job that is gone when it is read (404) is tried
-  under the next key, and past `MASK_RETRIES` the import pauses. A key carries two counts apart:
-  how many of the row's jobs ended without an answer on earlier runs (`import_rows.mask_attempts`),
-  and how many vanished in this run, so no key is used for two jobs, a resumed row's included. A
-  run that starts again walks the same keys, so a job the bridge still keeps is read, not run again. No submission starts that
-  could outlast the run: one needs the request timeout (`BRIDGE_REQUEST_TIMEOUT_MS`) and a second
-  of the run's time left.
+- **Retries.** Every submission of a row has an idempotency key of its own: the row's id, part of
+  its dedup key and `a` with the row's next number (`import_rows.mask_attempts`), which is counted
+  up and saved under the lease before the submission is sent. Pauses, faults, vanished jobs,
+  resumes and new runs all take the next number, so the bridge never meets a key twice, not even
+  one whose job it has lost. A busy bridge (429, or 503 while it drains or is full) or one that
+  cannot be reached is asked again, after a wait that doubles from `MASK_RETRY_BASE_MS` up to
+  `MASK_RETRY_MAX_MS`, up to `MASK_RETRIES` times; a submission whose answer was lost is sent
+  again under the next number, so its text may be masked twice, and only one answer is stored. A
+  wait for a job that fails is retried on the same job. A 429's `Retry-After` is waited for. The
+  bridge's client keeps `Retry-After` for a 429 only, so a 503's is not seen and the doubling wait
+  applies. A job that is gone when it is read (404) is sent again, and past `MASK_RETRIES` the
+  import pauses. A run that ends before its job answers leaves the row pending, and the next run
+  sends it again. No submission starts that could outlast the run: one needs the request timeout
+  (`BRIDGE_REQUEST_TIMEOUT_MS`) and a second of the run's time left.
 - **A job the bridge as a whole ended** (it restarted under it, its worker never started, or the
-  job was cancelled) says nothing about the row: the row is not charged, its next job gets a new
-  key (`mask_attempts`), and the import pauses (`bridge_interrupted`), however often that happens.
+  job was cancelled) says nothing about the row: the row is not charged, and the import pauses
+  (`bridge_interrupted`), however often that happens.
 - **A job that ends without an answer of its own** (it timed out, or its worker crashed) may still
   say nothing about the text. The row stays pending, its count of such endings goes up
-  (`import_rows.mask_faults`, with `mask_fault_at`; its next job has a new key too), and the run
+  (`import_rows.mask_faults`, with `mask_fault_at`), and the run
   goes on to the next row. Masking never decides by itself that such
   a row is at fault: once its count since its last resume would be above `MASK_RETRIES`, the run
   counts it, **holds the import** and ends. The hold (`imports.mask_hold_id`, `mask_held_line`,
@@ -690,15 +688,16 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   The report shows the hold, and a member who may manage sources (an editor or an owner) either
   **skips** the row, which is quarantined with its reason and shown as skipped, after which
   masking goes on with the next rows, or **resumes**, which ends the hold and tries the row again
-  with a fresh count of retries (`import_rows.mask_retry_from`; its next key still follows on
-  from all its jobs, so the bridge never answers with an old one). Each names the hold it is meant
+  with a fresh count of retries (`import_rows.mask_retry_from`). Each names the hold it is meant
   for by the id the report gave. Both take the import's locks, write the audit log, queue the next
   run, and are refused with 409 when the import is not held, so a second press changes nothing,
   and when another hold holds it, so a press from a page that showed an earlier hold changes
   nothing either. A hold nobody acts on ends `IMPORT_FAILED_UPLOAD_HOURS` after it began (the
   report's `until`): the import fails as `held_unresolved`, its upload is deleted at once, and its
-  report keeps the held row's line, reason and deadline. A skip or a resume after the deadline
-  does that itself, under the import's lock, before any sweep, and answers 409. The stall rule leaves a held import alone until
+  report keeps the held row's line, reason and deadline. A skip or a resume that names the
+  current hold after its deadline does that itself, under the import's lock, before any sweep,
+  and answers 409; one that names an earlier hold is refused as `hold_changed` first and changes
+  nothing. The stall rule leaves a held import alone until
   then. A run in which jobs ended so and no row was stored pauses the import (`bridge_failing`).
   A bridge that is busy, unreachable, unavailable or not configured only ever pauses: it never
   holds an import and never quarantines a row.

@@ -44,9 +44,6 @@ final readonly class MaskOutcome
     // A job ended for a reason of the bridge as a whole, not of the row.
     public const string BRIDGE_INTERRUPTED = 'bridge_interrupted';
 
-    // Every pending row left waits for a row of the same key in an earlier import.
-    public const string WAITING_FOR_EARLIER = 'waiting_for_earlier_import';
-
     // The model files' revision and hashes cannot be read, so a span could not say which model made it.
     public const string PROVENANCE_MISSING = 'model_provenance_missing';
 

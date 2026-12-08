@@ -56,7 +56,17 @@ beforeEach(function () {
     $this->run = fn (int $import, float $deadline = 50): array => app(WorkspaceContext::class)->run($this->workspace, fn (): array => app(MaskingProcessor::class)->run($import, microtime(true) + 30, microtime(true) + $deadline));
     $this->comments = fn (): array => everywhere('comments')->orderBy('id')->get()->all();
     $this->status = fn (int $import): string => importOf($this->editor, $import)->status->value;
-    $this->masker = fn (string $text, array $extras = []): MaskOutcome => app(Masker::class)->mask($text, $extras, 'fa-mask-1-abc', 0, microtime(true) + 30);
+    // Each submission of the Masker called alone takes the next number, as a row's do.
+    $this->number = 0;
+    $this->next = fn (): int => ++$this->number;
+    $this->masker = fn (string $text, array $extras = []): MaskOutcome => app(Masker::class)->mask($text, $extras, 'fa-mask-1-abc', $this->next, microtime(true) + 30);
+    // No key reaches the bridge twice.
+    $this->keysOnce = function (): void {
+        $keys = $this->bridge->sentKeys();
+
+        expect($keys)->not->toContain(null)
+            ->and(array_unique($keys))->toBe($keys);
+    };
 });
 
 it('stores each comment masked, with its fields and its spans, and then ends the import and deletes its upload', function () {
@@ -362,7 +372,7 @@ it('quarantines a comment with a grapheme longer than a piece, and cuts beside a
     expect(rowsOf($import))->toBe([2 => ['quarantined', 'mask_grapheme_too_long']]);
 });
 
-it('retries a busy bridge and a lost answer without masking any text twice', function () {
+it('retries a busy bridge and a lost answer, each submission under a key of its own, and stores each row once', function () {
     // The stub asks for a second, as the bridge does; a cap below that would pause instead.
     config(['masking.retry_max_ms' => 1000]);
     $this->bridge->script(['busy', 'draining', 'ok', 'lost_answer', 'ok']);
@@ -370,22 +380,25 @@ it('retries a busy bridge and a lost answer without masking any text twice', fun
 
     ($this->mask)($import);
 
-    // Two refusals made no job; the lost answer was found again by its key.
+    // Two refusals made no job; the lost answer's job is left, and the row is sent again under its next number.
     expect($this->bridge->submissions())->toBe(5)
-        ->and($this->bridge->made())->toBe(2)
+        ->and($this->bridge->made())->toBe(3)
         ->and($this->bridge->jobsPerText()[hash('sha256', 'Ada Lovelace one')])->toBe(1)
-        ->and($this->bridge->jobsPerText()[hash('sha256', 'Ada Lovelace two')])->toBe(1)
+        ->and($this->bridge->jobsPerText()[hash('sha256', 'Ada Lovelace two')])->toBe(2)
+        ->and(everywhere('import_rows')->where('import_id', $import)->orderBy('line_number')->pluck('mask_attempts')->all())->toBe([3, 2])
+        ->and(everywhere('comments')->count())->toBe(2)
         ->and(rowsOf($import))->toBe([2 => ['stored', null], 3 => ['stored', null]]);
+    ($this->keysOnce)();
 });
 
-it('asks the bridge for the job it already did when a run starts again, so a retried run masks nothing twice', function () {
+it('sends a text again under the next number, never the same key, when it is masked a second time', function () {
     $first = ($this->masker)('Grace Hopper rang');
     $again = ($this->masker)('Grace Hopper rang');
 
     expect($first->kind)->toBe(MaskOutcome::MASKED)
         ->and($again->maskedText)->toBe($first->maskedText)
-        ->and($this->bridge->made())->toBe(1)
-        ->and($this->bridge->submissions())->toBe(2);
+        ->and($this->bridge->made())->toBe(2)
+        ->and($this->bridge->sentKeys())->toBe(['fa-mask-1-abc-a1', 'fa-mask-1-abc-a2']);
 });
 
 it('refuses an answer with fewer or more results than the texts sent, for a comment, a label and an id in one job', function (string $step) {
@@ -569,6 +582,55 @@ it('never sends a resumed row under a key the bridge has seen, though a job vani
         ->and($this->bridge->submissions())->toBe(4)
         ->and($this->bridge->made())->toBe(4)
         ->and(rowsOf($import))->toBe([2 => ['stored', null]]);
+    ($this->keysOnce)();
+});
+
+it('never sends a key twice when a job vanishes and the run ends before its next submission, and a new run starts', function () {
+    config(['masking.retries' => 1]);
+    $clock = new FakeClock;
+    app()->instance(MaskingClock::class, $clock);
+    $this->bridge->script(['vanish', 'ok']);
+    // The first submission takes most of the run: once its job is gone, too little is left to send the row again.
+    $this->transport->afterEachSubmission(fn (int $n) => $clock->advance($n === 1 ? 6 : 0));
+    $import = ($this->import)(['Ada Lovelace one']);
+    $run = fn (): array => app(WorkspaceContext::class)->run($this->workspace, fn (): array => app(MaskingProcessor::class)->run($import, $clock->now() + 5, $clock->now() + 9));
+
+    expect($run()[0])->toBe(MaskingProcessor::MORE)
+        ->and(rowsOf($import))->toBe([2 => ['pending', null]])
+        ->and($this->bridge->submissions())->toBe(1)
+        ->and((array) everywhere('import_rows')->where('import_id', $import)->first(['mask_faults', 'mask_attempts']))->toBe(['mask_faults' => 0, 'mask_attempts' => 1]);
+
+    // The bridge lost the job and its key; the next run takes the next number.
+    $this->bridge->forget();
+
+    expect($run()[0])->toBe(MaskingProcessor::DONE)
+        ->and(rowsOf($import))->toBe([2 => ['stored', null]])
+        ->and($this->bridge->made())->toBe(2);
+
+    $row = everywhere('import_rows')->where('import_id', $import)->first(['id', 'dedup_key', 'mask_attempts']);
+    $prefix = 'fa-mask-'.$row->id.'-'.substr($row->dedup_key, 0, 16);
+
+    expect($this->bridge->sentKeys())->toBe(["{$prefix}-a1", "{$prefix}-a2"])
+        ->and($row->mask_attempts)->toBe(2);
+    ($this->keysOnce)();
+});
+
+it('only pauses for a cancelled job, charges the row nothing, and sends it under a new key on the next run', function () {
+    $this->bridge->script(['cancelled']);
+    $import = ($this->import)(['Ada Lovelace one']);
+
+    expect(($this->mask)($import))->toBe(MaskingProcessor::PAUSED)
+        ->and(rowsOf($import))->toBe([2 => ['pending', null]])
+        ->and(importOf($this->editor, $import)->mask_held_line)->toBeNull()
+        ->and((array) everywhere('import_rows')->where('import_id', $import)->first(['mask_faults', 'mask_attempts']))->toBe(['mask_faults' => 0, 'mask_attempts' => 1]);
+
+    $this->travel(config('masking.pause_seconds') + 1)->seconds();
+
+    expect(($this->mask)($import))->toBe(MaskingProcessor::DONE)
+        ->and(rowsOf($import))->toBe([2 => ['stored', null]])
+        ->and($this->bridge->made())->toBe(2)
+        ->and(count($this->bridge->sentKeys()))->toBe(2);
+    ($this->keysOnce)();
 });
 
 it('holds, and quarantines no good row, when an outage begins just after another row was stored', function () {
@@ -1291,7 +1353,7 @@ it('tries a job that is gone when it is read under the next key', function () {
         ->and($this->bridge->made())->toBe(2);
 });
 
-it('leaves a row pending when the run ends before the bridge answers, and the next run reads the same job', function () {
+it('leaves a row pending when the run ends before the bridge answers, and the next run sends it again under a new key', function () {
     $this->bridge->script(['slow']);
     $import = ($this->import)(['Ada Lovelace one']);
 
@@ -1303,12 +1365,14 @@ it('leaves a row pending when the run ends before the bridge answers, and the ne
 
     expect(($this->run)($import, 3.6)[0])->toBe(MaskingProcessor::DONE)
         ->and(rowsOf($import))->toBe([2 => ['stored', null]])
-        ->and($this->bridge->made())->toBe(1);
+        ->and($this->bridge->made())->toBe(2)
+        ->and(everywhere('comments')->count())->toBe(1);
+    ($this->keysOnce)();
 });
 
 it('submits nothing it could not finish before the run must end', function () {
     // Less than the request timeout (2000 ms) and the margin is left.
-    $outcome = app(Masker::class)->mask('Ada Lovelace', [], 'fa-mask-1-abc', 0, microtime(true) + 2.5);
+    $outcome = app(Masker::class)->mask('Ada Lovelace', [], 'fa-mask-1-abc', $this->next, microtime(true) + 2.5);
 
     expect($outcome->kind)->toBe(MaskOutcome::LATER)
         ->and($this->bridge->submissions())->toBe(0);

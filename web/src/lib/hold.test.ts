@@ -34,7 +34,7 @@ test('the reason of a hold is told in words for both codes, and in general words
 });
 
 test('the hold is shown only for a held import that is still being masked, and its buttons only to someone who may manage sources', () => {
-  const held = { id: '0b0f6c1e-2a54-4c1d-9a4e-5d6f7a8b9c0d', line: 2, reason: 'mask_timed_out', until: '2026-12-09 11:29 UTC' };
+  const held = { id: '0b0f6c1e-2a54-4c1d-9a4e-5d6f7a8b9c0d', line: 2, reason: 'mask_timed_out', until: '2026-12-09 11:29:59 UTC' };
   assert.equal(holdView('parsed', held, true), 'hold-and-actions');
   assert.equal(holdView('parsed', held, false), 'hold');
   assert.equal(holdView('parsed', null, true), 'none');

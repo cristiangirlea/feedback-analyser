@@ -626,7 +626,9 @@ test('a row whose masking keeps running out of time holds its import until an ed
   // The deadline is the API's, the hours this stack keeps a failed upload after the hold began, not a fixed duration.
   const shown = await api<{ data: { held: { id: string; since: string; until: string } } }>(editor, `/imports/${importId}`);
   expect(Date.parse(shown.data.held.until) - Date.parse(shown.data.held.since)).toBe(FAILED_UPLOAD_HOURS * 3_600_000);
-  await expect(page.getByTestId('held-until')).toHaveText(shown.data.held.until.replace(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}).*$/, '$1 $2 UTC'));
+  // The full time, seconds included: the page never shows a deadline earlier than the API's.
+  await expect(page.getByTestId('held-until')).toHaveText(shown.data.held.until.replace(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(\.\d+)?Z$/, '$1 $2 UTC'));
+  await expect(page.getByTestId('held-until')).toHaveText(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC$/);
   const hold = shown.data.held.id;
 
   // A viewer sees the hold without the buttons, and the handler refuses one.

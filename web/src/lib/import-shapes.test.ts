@@ -60,7 +60,7 @@ test('a hold keeps its id, line, reason code and deadline, and nothing else of t
     id,
     line: 4,
     reason: 'mask_timed_out',
-    until: '2026-12-07 13:29 UTC',
+    until: '2026-12-07 13:29:27 UTC',
   });
   // An id or a deadline that is not one is not kept; the hold of a failed import has neither id nor, from an older report, a deadline.
   assert.deepEqual(publicHeld({ id: 'line-4"><b>', line: 4, reason: 'mask_failed', until: 'tomorrow' }), { id: null, line: 4, reason: 'mask_failed', until: null });
@@ -83,6 +83,8 @@ test('an import whose status or counts are not what they should be is dropped', 
 
 test('a moment is shown as a date and a time in UTC, and a size in the unit that reads best', () => {
   assert.equal(moment('2026-12-07T11:29:27.000000Z'), '2026-12-07 11:29 UTC');
+  // A deadline keeps its seconds, so it never reads earlier than the API's.
+  assert.equal(moment('2026-12-07T13:29:59Z', true), '2026-12-07 13:29:59 UTC');
   for (const value of ['2026-12-07', '2026-12-07T11:29:27+02:00', '<b>2026-12-07T11:29:27Z</b>', 7, null]) {
     assert.equal(moment(value), null, String(value));
   }

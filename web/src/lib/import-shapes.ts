@@ -52,9 +52,10 @@ function count(value: unknown): number | null {
 }
 
 // A moment as the API writes it, shown as a date and a time in UTC; anything else is not shown.
-export function moment(value: unknown): string | null {
-  const match = typeof value === 'string' ? /^([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}):[0-9]{2}(?:\.[0-9]+)?Z$/.exec(value) : null;
-  return match ? `${match[1]} ${match[2]} UTC` : null;
+// A deadline keeps its seconds: the API acts until the last of them.
+export function moment(value: unknown, seconds = false): string | null {
+  const match = typeof value === 'string' ? /^([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2})(:[0-9]{2})(?:\.[0-9]+)?Z$/.exec(value) : null;
+  return match ? `${match[1]} ${match[2]}${seconds ? match[3] : ''} UTC` : null;
 }
 
 // A size in the unit that reads best.
@@ -117,7 +118,7 @@ export function publicHeld(value: unknown): Held | null {
   const raw = record(value);
   const line = positiveInteger(raw?.line);
   const reason = code(raw?.reason);
-  return line === null || reason === null ? null : { id: holdId(raw?.id), line, reason, until: moment(raw?.until) };
+  return line === null || reason === null ? null : { id: holdId(raw?.id), line, reason, until: moment(raw?.until, true) };
 }
 
 // Only the columns: the kinds and lengths of the first rows are not shown, and no value was ever sent.

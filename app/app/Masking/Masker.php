@@ -3,6 +3,7 @@
 namespace App\Masking;
 
 use App\Enums\RowReason;
+use Closure;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Facades\Config;
 use InvalidArgumentException;
@@ -33,10 +34,10 @@ final class Masker
     /**
      * @param  array<string, string>  $extras  short texts stored beside the comment, by name
      * @param  string  $key  printable ASCII naming this row, the same on every run
-     * @param  int  $attempt  how many of the row's jobs ended without an answer before, on any run: a new key for each
+     * @param  Closure(): ?int  $next  the row's next submission number, saved before it is used; null when the row may no longer be sent
      * @param  float  $deadline  clock time in seconds by which every wait has ended
      */
-    public function mask(string $text, array $extras, string $key, int $attempt, float $deadline): MaskOutcome
+    public function mask(string $text, array $extras, string $key, Closure $next, float $deadline): MaskOutcome
     {
         $settings = self::settings();
 
@@ -63,11 +64,8 @@ final class Masker
         $windowSpans = [];
         $found = [];
 
-        foreach (self::jobs($texts, $settings['limit']) as $index => $job) {
-            $codePoints = array_sum(array_map(fn (array $item): int => mb_strlen($item['text'], 'UTF-8'), $job));
-            // The bridge answers a repeated key without comparing the text: the key names the job's texts and the settings exactly.
-            $jobKey = sprintf('%s-j%d.%d.%d-%s', $key, $index, count($job), $codePoints, $settings['tag']);
-            $answers = $this->job($client, array_column($job, 'text'), $jobKey, $attempt, $deadline, $settings);
+        foreach (self::jobs($texts, $settings['limit']) as $job) {
+            $answers = $this->job($client, array_column($job, 'text'), $key, $next, $deadline, $settings);
 
             if ($answers instanceof MaskOutcome) {
                 return $answers;
@@ -132,10 +130,9 @@ final class Masker
 
     /**
      * What the masking asks of the bridge, checked once against the client's own limits: a
-     * wrong setting pauses every import rather than quarantining its rows. With a short tag of
-     * them all for the keys.
+     * wrong setting pauses every import rather than quarantining its rows.
      *
-     * @return array{entities: list<string>, min_score: float, timeout: int, limit: int, tag: string}|null
+     * @return array{entities: list<string>, min_score: float, timeout: int, limit: int}|null
      */
     private static function settings(): ?array
     {
@@ -158,7 +155,6 @@ final class Masker
             'min_score' => $minScore,
             'timeout' => $timeout,
             'limit' => $limit,
-            'tag' => substr(hash('sha256', json_encode([$entities, $minScore, $timeout, $limit, SentenceSplitter::WINDOW], JSON_THROW_ON_ERROR)), 0, 8),
         ];
     }
 
@@ -242,13 +238,16 @@ final class Masker
     }
 
     /**
-     * One job of the bridge for the given texts, retried as README.md says.
+     * One job of the bridge for the given texts, retried as README.md says. Every submission is
+     * sent under a number of the row's never used before, so the bridge never meets a key twice,
+     * even one whose job it lost; a wait that fails reads the same job again.
      *
      * @param  list<string>  $texts
-     * @param  array{entities: list<string>, min_score: float, timeout: int, limit: int, tag: string}  $settings
+     * @param  Closure(): ?int  $next
+     * @param  array{entities: list<string>, min_score: float, timeout: int, limit: int}  $settings
      * @return list<array{string, list<array{start: int, end: int, label: string, source: string, score: float, model: string}>}>|MaskOutcome
      */
-    private function job(Client $client, array $texts, string $key, int $attempt, float $deadline, array $settings): array|MaskOutcome
+    private function job(Client $client, array $texts, string $key, Closure $next, float $deadline, array $settings): array|MaskOutcome
     {
         $retries = max(0, Config::integer('masking.retries'));
         $requestTimeout = self::requestTimeout();
@@ -263,8 +262,14 @@ final class Masker
                 return MaskOutcome::later();
             }
 
+            $number = $next();
+
+            if ($number === null) {
+                return MaskOutcome::later();
+            }
+
             try {
-                $job = $client->submitRedactBatch($texts, $settings['entities'], $settings['min_score'], $settings['timeout'], "{$key}-a{$attempt}.{$lost}");
+                $job = $client->submitRedactBatch($texts, $settings['entities'], $settings['min_score'], $settings['timeout'], "{$key}-a{$number}");
             } catch (BridgeException $e) {
                 $kind = self::kindOf($e, submitting: true);
 
@@ -286,25 +291,29 @@ final class Masker
                 return MaskOutcome::quarantined(RowReason::MaskRefused);
             }
 
-            if (! $job->isTerminal()) {
+            while (! $job->isTerminal()) {
                 $budget = (int) floor(($deadline - self::MARGIN - $this->clock->now()) * 1000);
                 $cappedByRun = $budget < $settings['timeout'] + 2000;
 
+                if ($budget < 1) {
+                    return MaskOutcome::later();
+                }
+
                 try {
-                    $job = $client->wait($job->id, max(1, min($budget, $settings['timeout'] + 2000)));
+                    $job = $client->wait($job->id, min($budget, $settings['timeout'] + 2000));
                 } catch (BridgeException $e) {
                     $kind = self::kindOf($e, submitting: false);
 
-                    // The job is gone, as after a restart that kept nothing: the next key, and a pause once that keeps happening.
+                    // The job is gone, as after a restart that kept nothing: a new submission, and a pause once that keeps happening.
                     if ($kind === 'lost') {
                         if (++$lost > $retries) {
                             return MaskOutcome::paused(MaskOutcome::BRIDGE_UNAVAILABLE, Config::integer('masking.pause_seconds'));
                         }
 
-                        continue;
+                        continue 2;
                     }
 
-                    // The run's time ran out, not the bridge's: the next run asks again under the same key.
+                    // The run's time ran out, not the bridge's: the next run sends the row again.
                     if ($kind === 'slow' && $cappedByRun) {
                         return MaskOutcome::later();
                     }
@@ -515,7 +524,7 @@ final class Masker
     }
 
     /**
-     * After a busy, unreachable or slow bridge: null to try the same key again after the wait,
+     * After a busy, unreachable or slow bridge: null to try again after the wait,
      * a pause once the retries are spent or the bridge asks for longer than a retry may wait,
      * or later when the wait would pass the run's deadline.
      */

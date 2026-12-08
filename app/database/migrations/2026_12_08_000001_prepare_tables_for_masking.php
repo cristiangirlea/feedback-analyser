@@ -21,11 +21,11 @@ return new class extends Migration
         DB::statement('alter table import_rows add column mask_faults smallint not null default 0, add column mask_fault_at timestamp(6)');
         DB::statement('alter table import_rows add constraint import_rows_mask_faults_check check (mask_faults >= 0)');
 
-        // How many of the row's jobs ended without an answer for any reason, bridge-wide ones included: each next job's key goes on from it.
-        DB::statement('alter table import_rows add column mask_attempts smallint not null default 0');
+        // How many jobs of the row were sent to the bridge: saved before each one, whose key is the next number.
+        DB::statement('alter table import_rows add column mask_attempts bigint not null default 0');
         DB::statement('alter table import_rows add constraint import_rows_mask_attempts_check check (mask_attempts >= mask_faults)');
 
-        // Where the count toward the retries starts: a maintainer's resume begins it again, while the keys go on from the total.
+        // Where the count toward the retries starts: a maintainer's resume begins it again.
         DB::statement('alter table import_rows add column mask_retry_from smallint not null default 0');
         DB::statement('alter table import_rows add constraint import_rows_mask_retry_from_check check (mask_retry_from between 0 and mask_faults)');
 

@@ -213,8 +213,8 @@ final readonly class ImportProcessor
 
     /**
      * The keys of the batch that a stored comment already carries, or an earlier row of this
-     * file. A pending row of another import is no such key: it may still be skipped, so the row
-     * stays pending and masking leaves it until that row is decided.
+     * file. A pending row of another import is no such key: both are masked, and the first to
+     * store a comment of the key makes the other a duplicate.
      *
      * @param  list<string>  $keys
      * @return array<string, true>

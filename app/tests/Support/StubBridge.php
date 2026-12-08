@@ -18,6 +18,7 @@ use RuntimeException;
  * - unreachable: nothing answers; error: 500; refuse: 400; header: 431, as for a header too long;
  * - timed_out, crashed, failed, start_failed: the job ends so (`deadline_exceeded`, `worker_crashed`,
  *   `task_failed`, `worker_start_failed`);
+ * - cancelled: the job ends `cancelled`, with no error code;
  * - unmasked: succeeds with the spans found, and the original texts as if they were masked;
  * - leak: succeeds with the original texts and no span at all, as a bridge that finds nothing;
  * - bad_span: succeeds with a span past the end of each text;
@@ -44,7 +45,7 @@ final class StubBridge
     public static function create(string $path): self
     {
         $bridge = new self($path);
-        $bridge->write(['script' => [], 'jobs' => [], 'keys' => [], 'submissions' => 0, 'made' => 0, 'texts' => []]);
+        $bridge->write(['script' => [], 'jobs' => [], 'keys' => [], 'submissions' => 0, 'made' => 0, 'texts' => [], 'sent' => []]);
 
         return $bridge;
     }
@@ -133,6 +134,16 @@ final class StubBridge
         return $this->read()['submissions'];
     }
 
+    /**
+     * Every idempotency key a submission carried, in order, whatever the answer.
+     *
+     * @return list<string|null>
+     */
+    public function sentKeys(): array
+    {
+        return $this->read()['sent'];
+    }
+
     // Jobs made, so masking work done.
     public function made(): int
     {
@@ -178,6 +189,8 @@ final class StubBridge
             }
 
             $state['submissions']++;
+            $sent = json_decode((string) $body, true);
+            $state['sent'][] = is_array($sent) && is_string($sent['idempotency_key'] ?? null) ? $sent['idempotency_key'] : null;
         } else {
             $step = 'ok';
         }
@@ -268,6 +281,7 @@ final class StubBridge
             'crashed' => [$job['ending'], $job['error']] = ['failed', ['code' => 'worker_crashed', 'message' => 'Worker crashed']],
             'failed' => [$job['ending'], $job['error']] = ['failed', ['code' => 'task_failed', 'message' => 'Task failed']],
             'start_failed' => [$job['ending'], $job['error']] = ['failed', ['code' => 'worker_start_failed', 'message' => 'Worker start failed']],
+            'cancelled' => $job['ending'] = 'cancelled',
             'vanish', 'slow' => $job['ending'] = $step,
             default => null,
         };
