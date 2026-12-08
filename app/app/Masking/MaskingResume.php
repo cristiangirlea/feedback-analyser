@@ -12,8 +12,9 @@ use App\Support\WorkspaceContext;
 use Throwable;
 
 /**
- * Queues the masking of every parsed import with pending rows. The job is unique per import
- * while it waits, so one already queued is not queued twice. This picks up an import whose run
+ * Queues the masking of every parsed import with pending rows that no run works on and that is
+ * not paused. The job is unique per import while it waits, so one already queued is not queued
+ * twice. This picks up an import whose run
  * was never queued: one parsed before an upgrade, a dispatch that was lost, a run that stopped
  * on the synchronous queue. A parsed import keeps its upload, so the disk names every one.
  */
@@ -51,7 +52,8 @@ final class MaskingResume
 
     private function consider(int $workspaceId, string $storedName): bool
     {
-        $import = Import::query()->where('stored_name', $storedName)->where('status', ImportStatus::Parsed)->first(['id']);
+        // One a run works on, or one paused, gets its next run from that run.
+        $import = MaskingLease::free(Import::query()->where('stored_name', $storedName)->where('status', ImportStatus::Parsed))->first(['id']);
 
         if ($import === null || ! ImportRow::query()->where('import_id', $import->id)->where('status', RowStatus::Pending)->exists()) {
             return false;

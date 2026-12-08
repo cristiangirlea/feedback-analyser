@@ -41,6 +41,9 @@ BRIDGE_ADMISSION = {"BRIDGE_RETENTION_SECONDS": "120", "BRIDGE_RESULT_CAPACITY":
 # The model files: written by the fetch alone, read by the bridge and, for their manifests, by the worker.
 MODELS_VOLUME = "bridge_models"
 MODELS_WRITER = "models"
+# The masking worker reads the manifests at this setting, which must lie inside its read-only mount of the volume.
+MODELS_READER = "worker"
+MANIFEST_SETTING = "MASK_MODEL_MANIFEST_DIR"
 
 
 def _memory_limit(service):
@@ -121,7 +124,24 @@ def _models_volume(services):
         for mount in service.get("volumes") or []:
             if isinstance(mount, dict) and mount.get("source") == MODELS_VOLUME and name != MODELS_WRITER and not mount.get("read_only"):
                 found.append(f"{name}: mounts the {MODELS_VOLUME} volume writable, which only {MODELS_WRITER} may")
+    if MODELS_READER in services:
+        found.extend(_manifest_mount(services[MODELS_READER]))
     return found
+
+
+def _manifest_mount(service):
+    """The worker's manifest folder is set, absolute, and inside a read-only mount of the models volume."""
+    folder = str((service.get("environment") or {}).get(MANIFEST_SETTING, ""))
+    if not folder.startswith("/"):
+        return [f"{MODELS_READER}: {MANIFEST_SETTING} is not an absolute path"]
+    mounts = [m for m in service.get("volumes") or [] if isinstance(m, dict) and m.get("source") == MODELS_VOLUME]
+    target = lambda m: str(m.get("target", "")).rstrip("/")
+    inside = [m for m in mounts if target(m) and (folder == target(m) or folder.startswith(target(m) + "/"))]
+    if not inside:
+        return [f"{MODELS_READER}: {MANIFEST_SETTING} is not inside a mount of the {MODELS_VOLUME} volume"]
+    if not all(m.get("read_only") for m in inside):
+        return [f"{MODELS_READER}: the {MODELS_VOLUME} mount at {MANIFEST_SETTING} is not read-only"]
+    return []
 
 
 def _uploads(services):

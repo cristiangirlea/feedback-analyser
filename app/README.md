@@ -593,11 +593,19 @@ measurements it hides nearly all card numbers, IBANs, emails and IP addresses an
 the names in hard social-media text. It is not anonymisation and not a compliance control.
 
 - **A run** reads up to `MASK_BATCH_ROWS` pending rows from the upload, by line number, in one
-  pass (`ImportFile::rows()`), and masks them in line order. It starts no new row after
+  pass (`ImportFile::rows()`), and masks them in line order, except that a row whose job ended
+  without an answer comes after every row that has had none, and after other such rows tried less
+  recently, so one such row never holds healthy rows back. It starts no new row after
   `MASK_JOB_SECONDS`, every wait for the bridge ends before `MASK_JOB_TIMEOUT`, and then it queues
   the next run. The job is tried three times (fixed in the job class); then the import is
   `failed` with `job_failed`. At most one run of an import waits in the queue (a unique job, by
-  import id, until it starts).
+  import id, until it starts; the lock lasts `IMPORT_FAILED_UPLOAD_HOURS`, as long as an import
+  may wait before it fails as stalled, and is taken only once the transaction that parsed the
+  import commits).
+- **One run at a time.** A run takes the import's lease (`imports.mask_lease`, until
+  `mask_lease_until`: `MASK_JOB_TIMEOUT` plus 5 seconds) for its whole length and gives it back at
+  the end. A run that finds the lease held ends at once without touching a row or a count; the
+  run that holds it queues the next.
 - **What is sent.** A row's texts go to the bridge several to a job (`redact` with `texts`, up to
   32, at most `MASK_MAX_TEXT_CHARS` characters to a job, a longer text alone): the comment, in
   pieces when it is long; a window around every cut inside a sentence; the value of each mapped
@@ -631,7 +639,11 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   characters on each side of such a cut are masked again as a text of their own. The spans of
   pieces and windows are moved to their place in the whole, spans that overlap or touch become one
   (with the label of the wider, on a tie that of the earlier text), and the app writes the masked
-  comment from those spans. Text of white space alone is kept as it is.
+  comment from those spans. A window's span counts only where it crosses or touches the cut: one
+  wholly on one side may only match because the window's edge cut away the text before it, and
+  that side's piece saw it with its context. When spans overlap, the merged span takes the label and
+  source of a rule's span over a model's, then of the wider, then of the earlier text's. Text of
+  white space alone is kept as it is.
 - **Retries.** Each job has an idempotency key per attempt, made of the row's id, part of its
   dedup key, the job's place, count of texts and length, and a short hash of the settings: the
   bridge answers a repeated key without comparing the text, so a key names exactly one request. A
@@ -647,10 +659,13 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   of the run's time left.
 - **A job that ends without an answer** (it crashed, timed out, was cancelled, or the bridge
   restarted under it) may say nothing about the text. The row stays pending, its count of such
-  endings goes up (`import_rows.mask_faults`, which also gives its next job a new key), and the
-  run goes on to the next row. The row is quarantined only when that count is above
-  `MASK_RETRIES` and rows of the same import were stored since its first such ending: a text the
-  bridge cannot get through. A run in which jobs ended so and no row was stored pauses the import
+  endings goes up (`import_rows.mask_faults`, which also gives its next job a new key), the
+  import's count of stored rows at that ending is kept beside it (`mask_fault_mark`, with
+  `mask_fault_at`), and the run goes on to the next row. The row is quarantined only when that
+  count is above `MASK_RETRIES` and another row of the import was stored since its previous such
+  ending, so the bridge worked between the two: a text the bridge cannot get through. In an
+  outage nothing is stored between endings, so nothing is quarantined, whatever was stored
+  before it. A run in which jobs ended so and no row was stored pauses the import
   (`bridge_failing`).
 - **Pause.** Whatever says nothing about the text pauses the import rather than quarantining its
   rows: a bridge that stays busy or out of reach past the retries or asks to wait longer than
@@ -658,8 +673,13 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   worker refuses), or something that is not a job (another service at that address); a poll
   answered so; `BRIDGE_*` settings that are missing or malformed; `MASK_ENTITIES`,
   `MASK_MIN_SCORE` or `MASK_TASK_TIMEOUT_MS` outside what the client takes (`PER`, `ORG`, `LOC`;
-  0 to 1; 100 to 298000); and no model manifests. The run ends and the next is queued with a delay
-  (`Retry-After`, or `MASK_PAUSE_SECONDS`). The log line `Masking paused.` carries the import id
+  0 to 1; 100 to 298000); and no model manifests, or one that does not name exactly the files the
+  worker loads (`model.onnx` and `tokenizer.json` in `redact` and `redact-uncased`, at v0.7.0)
+  each with a SHA-256, holds a key the fetch does not write, or is larger than 4 KiB or than the
+  registry's columns. The run ends and the next is queued with a delay (`Retry-After`, or
+  `MASK_PAUSE_SECONDS`). The import keeps the end of the pause (`imports.mask_paused_until`): a
+  run that starts before it, such as one queued before the pause began, sends nothing and queues
+  itself for that time, and the resume leaves the import alone until then. The log line `Masking paused.` carries the import id
   and a code: `bridge_busy`, `bridge_unreachable`, `bridge_unavailable`, `bridge_failing`,
   `bridge_not_configured` or `model_provenance_missing`.
 - **Stalled.** A run that stores or quarantines no row counts toward the stall rule: an import
@@ -667,7 +687,8 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   `stalled`, decided under its lock on its current timestamp, and its upload goes at once. The
   upload clean-up applies the same rule to a parsed import that no run reaches.
 - **Resume.** `php artisan imports:resume-masking`, on the schedule every five minutes, queues the
-  masking of every parsed import with pending rows; one already waiting is not queued twice. It
+  masking of every parsed import with pending rows that no run holds the lease of and that is not
+  paused; one already waiting is not queued twice. It
   picks up imports parsed before an upgrade, a lost dispatch, and the synchronous queue
   (`QUEUE_CONNECTION=sync`), where a run never queues the next itself, since it would run inside
   the current one at once.

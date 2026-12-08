@@ -17,9 +17,12 @@ return new class extends Migration
         DB::statement("alter table mask_spans add constraint mask_spans_label_check check (label ~ '^[A-Z][A-Z0-9_]{0,31}$')");
         DB::statement("alter table mask_spans add constraint mask_spans_rule_check check (rule ~ '^[a-z][a-z0-9_]{0,63}$')");
 
-        // How often a row's masking job ended without an answer, and how many rows of its import were stored at the first.
-        DB::statement('alter table import_rows add column mask_faults smallint not null default 0, add column mask_fault_mark integer');
+        // How often a row's masking job ended without an answer, how many rows of its import were stored at the last, and when.
+        DB::statement('alter table import_rows add column mask_faults smallint not null default 0, add column mask_fault_mark integer, add column mask_fault_at timestamp(6)');
         DB::statement('alter table import_rows add constraint import_rows_mask_faults_check check (mask_faults >= 0)');
+
+        // The one masking run that may work on an import until its lease ends, and a pause no run goes past.
+        DB::statement('alter table imports add column mask_lease uuid, add column mask_lease_until timestamp(0), add column mask_paused_until timestamp(0)');
 
         // The SHA-256 of every model file behind a span, by file.
         DB::statement('alter table models alter column file_hash type varchar(1024)');
@@ -30,8 +33,9 @@ return new class extends Migration
         // A longer list of hashes is kept as the hash of that list, which still tells models apart.
         DB::statement("update models set file_hash = encode(sha256(convert_to(file_hash, 'UTF8')), 'hex') where length(file_hash) > 128");
         DB::statement('alter table models alter column file_hash type varchar(128)');
+        DB::statement('alter table imports drop column mask_paused_until, drop column mask_lease_until, drop column mask_lease');
         DB::statement('alter table import_rows drop constraint import_rows_mask_faults_check');
-        DB::statement('alter table import_rows drop column mask_fault_mark, drop column mask_faults');
+        DB::statement('alter table import_rows drop column mask_fault_at, drop column mask_fault_mark, drop column mask_faults');
 
         DB::statement('alter table mask_spans drop constraint mask_spans_rule_check');
         DB::statement('alter table mask_spans drop constraint mask_spans_label_check');

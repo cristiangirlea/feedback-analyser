@@ -14,7 +14,8 @@ use Throwable;
  * Masks the pending rows of one parsed import. The payload is two ids: the rows are read from
  * the upload by line number. One run works for a bounded time and queues the next; when the
  * bridge is out of reach, full or failing, the next run is queued with a delay instead. At most
- * one run of an import waits in the queue; the scheduled resume queues one when none does.
+ * one run of an import waits in the queue and one works on it (MaskingLease); the scheduled
+ * resume queues one when none does.
  */
 final class MaskImportJob extends WorkspaceJob implements ShouldBeUniqueUntilProcessing
 {
@@ -35,10 +36,10 @@ final class MaskImportJob extends WorkspaceJob implements ShouldBeUniqueUntilPro
         return (string) $this->importId;
     }
 
-    // Longer than a queued run waits (a pause is at most 300 seconds) and runs, so a lost run's lock does not hold the resume back for long.
+    // As long as a queued run can usefully wait: an import that does not move for this long fails as stalled.
     public function uniqueFor(): int
     {
-        return 300 + 2 * Config::integer('masking.job_timeout');
+        return Config::integer('imports.failed_upload_hours') * 3600 + 2 * Config::integer('masking.job_timeout');
     }
 
     public function handle(MaskingProcessor $processor): void

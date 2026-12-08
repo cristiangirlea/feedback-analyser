@@ -87,7 +87,15 @@ final class Masker
                 }
 
                 foreach ($itemSpans as $span) {
-                    $spans[] = ['start' => $span['start'] + $item['offset'], 'end' => $span['end'] + $item['offset'], 'order' => $item['order']] + $span;
+                    $start = $span['start'] + $item['offset'];
+                    $end = $span['end'] + $item['offset'];
+
+                    // A window is for what crosses its cut; a span wholly on one side lost its context at the window's edge, and that side's piece saw it whole.
+                    if ($item['cut'] !== null && ($end < $item['cut'] || $start > $item['cut'])) {
+                        continue;
+                    }
+
+                    $spans[] = ['start' => $start, 'end' => $end, 'order' => $item['order']] + $span;
                 }
             }
         }
@@ -141,18 +149,19 @@ final class Masker
      *
      * @param  list<array{int, string, bool}>  $pieces
      * @param  array<string, string>  $extras
-     * @return list<array{text: string, offset: int, order: int, extra: string|null}>
+     * @return list<array{text: string, offset: int, order: int, cut: int|null, extra: string|null}>
      */
     private static function texts(string $text, array $pieces, SentenceSplitter $splitter, array $extras): array
     {
         $parts = [];
 
         foreach ($pieces as [$offset, $piece, $boundary]) {
-            $parts[] = [$offset, 0, $piece];
+            $parts[] = [$offset, 0, $piece, null];
 
             if (! $boundary) {
-                [$start, $window] = $splitter->window($text, $offset + mb_strlen($piece, 'UTF-8'));
-                $parts[] = [$start, 1, $window];
+                $cut = $offset + mb_strlen($piece, 'UTF-8');
+                [$start, $window] = $splitter->window($text, $cut);
+                $parts[] = [$start, 1, $window, $cut];
             }
         }
 
@@ -160,15 +169,15 @@ final class Masker
         usort($parts, fn (array $a, array $b): int => [$a[0], $a[1]] <=> [$b[0], $b[1]]);
         $texts = [];
 
-        foreach ($parts as $order => [$offset, , $part]) {
+        foreach ($parts as $order => [$offset, , $part, $cut]) {
             if (! self::blank($part)) {
-                $texts[] = ['text' => $part, 'offset' => $offset, 'order' => $order, 'extra' => null];
+                $texts[] = ['text' => $part, 'offset' => $offset, 'order' => $order, 'cut' => $cut, 'extra' => null];
             }
         }
 
         foreach ($extras as $name => $value) {
             if (! self::blank($value)) {
-                $texts[] = ['text' => $value, 'offset' => 0, 'order' => PHP_INT_MAX, 'extra' => $name];
+                $texts[] = ['text' => $value, 'offset' => 0, 'order' => PHP_INT_MAX, 'cut' => null, 'extra' => $name];
             }
         }
 
@@ -184,8 +193,8 @@ final class Masker
     /**
      * The texts in jobs of at most the limit in code points (a longer text alone) and the bridge's count of texts.
      *
-     * @param  list<array{text: string, offset: int, order: int, extra: string|null}>  $texts
-     * @return list<list<array{text: string, offset: int, order: int, extra: string|null}>>
+     * @param  list<array{text: string, offset: int, order: int, cut: int|null, extra: string|null}>  $texts
+     * @return list<list<array{text: string, offset: int, order: int, cut: int|null, extra: string|null}>>
      */
     private static function jobs(array $texts, int $limit): array
     {
@@ -371,7 +380,8 @@ final class Masker
 
     /**
      * Spans from pieces and windows, in whole-text offsets, as disjoint spans: overlapping or
-     * touching ones become one over both, with the label of the wider, or on a tie of the earlier text's.
+     * touching ones become one over both, with the label and source of the one that wins: a
+     * rule's over a model's (a rule names the value exactly), then the wider, then the earlier text's.
      *
      * @param  list<array{start: int, end: int, label: string, source: string, score: float, model: string, order: int}>  $spans
      * @return list<array{start: int, end: int, label: string, source: string, score: float, model: string}>
@@ -392,10 +402,8 @@ final class Masker
             }
 
             [$start, $end, $chosen] = $groups[$last];
-            $width = $span['end'] - $span['start'];
-            $chosenWidth = $chosen['end'] - $chosen['start'];
 
-            if ($width > $chosenWidth || ($width === $chosenWidth && $span['order'] < $chosen['order'])) {
+            if (self::rank($span) > self::rank($chosen)) {
                 $chosen = $span;
             }
 
@@ -406,6 +414,15 @@ final class Masker
             'start' => $group[0], 'end' => $group[1], 'label' => $group[2]['label'],
             'source' => $group[2]['source'], 'score' => $group[2]['score'], 'model' => $group[2]['model'],
         ], $groups);
+    }
+
+    /**
+     * @param  array{start: int, end: int, source: string, order: int}  $span
+     * @return array{int, int, int}
+     */
+    private static function rank(array $span): array
+    {
+        return [str_starts_with($span['source'], 'rule:') ? 1 : 0, $span['end'] - $span['start'], -$span['order']];
     }
 
     /**

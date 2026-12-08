@@ -13,6 +13,7 @@ use App\Masking\MaskingSettings;
 use App\Masking\MaskOutcome;
 use App\Masking\SentenceSplitter;
 use App\Models\Comment;
+use App\Models\Import;
 use App\Models\ImportRow;
 use App\Models\MaskSpan;
 use App\Providers\AppServiceProvider;
@@ -112,6 +113,68 @@ it('pauses, and stores nothing, when the model manifests cannot be read', functi
     'a folder without them' => [sys_get_temp_dir().'/no-such-manifests'],
 ]);
 
+it('pauses, and stores nothing, when a manifest does not name exactly the files the worker loads with a SHA-256 each, or is too large', function (Closure $change, array $folders = ['redact']) {
+    $folder = modelManifests();
+
+    foreach ($folders as $name) {
+        $path = "{$folder}/{$name}/manifest.json";
+        $written = $change(json_decode((string) file_get_contents($path), true));
+        file_put_contents($path, is_string($written) ? $written : json_encode($written));
+    }
+    config(['masking.model_manifest_dir' => $folder]);
+    $import = ($this->import)(['Ada Lovelace wrote']);
+
+    expect(($this->mask)($import))->toBe(MaskingProcessor::PAUSED)
+        ->and(rowsOf($import))->toBe([2 => ['pending', null]])
+        ->and(DB::table('models')->count())->toBe(0)
+        ->and($this->bridge->submissions())->toBe(0);
+})->with([
+    // The review's case: the tokenizer's entry alone passed.
+    'no model.onnx' => [function (array $m): array {
+        unset($m['files']['model.onnx']);
+
+        return $m;
+    }],
+    'a malformed hash' => [function (array $m): array {
+        $m['files']['model.onnx']['sha256'] = str_repeat('g', 64);
+
+        return $m;
+    }],
+    'a short hash' => [function (array $m): array {
+        $m['files']['model.onnx']['sha256'] = str_repeat('a', 63);
+
+        return $m;
+    }],
+    'a file the worker does not load' => [function (array $m): array {
+        $m['files']['vocab.txt'] = ['sha256' => str_repeat('c', 64), 'bytes' => 1];
+
+        return $m;
+    }],
+    'an unknown key' => [function (array $m): array {
+        $m['trusted'] = true;
+
+        return $m;
+    }],
+    'an unknown key of a file' => [function (array $m): array {
+        $m['files']['model.onnx']['path'] = '/elsewhere';
+
+        return $m;
+    }],
+    'files as a list' => [function (array $m): array {
+        $m['files'] = array_values($m['files']);
+
+        return $m;
+    }],
+    // One manifest alone cannot pass the column; both together can.
+    'revisions longer than the registry keeps' => [function (array $m): array {
+        $m['repository'] = str_repeat('a', 64).'/'.str_repeat('b', 64);
+
+        return $m;
+    }, ['redact', 'redact-uncased']],
+    'an oversized file' => [fn (array $m): string => (string) json_encode(['license' => str_repeat('x', 5000)] + $m)],
+    'not JSON' => [fn (array $m): string => '{"repository":'],
+]);
+
 it('masks a comment longer than the bridge takes in pieces cut at sentences, with every span in its place in the whole', function () {
     config(['masking.max_text_chars' => 60]);
     $text = 'The parcel was late again and the box was wet. Grace Hopper took my call. '
@@ -148,6 +211,28 @@ it('masks a value that straddles a cut with no white space, which neither piece 
         ->and([$span->start_offset, $span->end_offset, $span->label, $span->rule])->toBe([8189, 8198, 'IPV4', 'ipv4']);
 });
 
+it('uses a span of a window only where it crosses or touches the cut, since the window\'s edge cut away its context', function () {
+    // The review's example, with a digit where the pinned bridge needs a letter: the address matches only at the window's first character.
+    config(['masking.entities' => []]);
+    $text = str_repeat('x', 7935).'9192.0.2.1-'.str_repeat('x', 500);
+    $splitter = new SentenceSplitter(8192);
+    $pieces = $splitter->split($text);
+    [$start, $window] = $splitter->window($text, 8192);
+    $import = importFile($this->editor, $this->source, "comment\n{$text}\n");
+
+    ($this->mask)($import);
+
+    expect(array_map(fn (array $p): int => $p[0], $pieces))->toBe([0, 8192])
+        ->and(StubBridge::spansOf($text))->toBe([])
+        ->and(StubBridge::spansOf($pieces[0][1]))->toBe([])
+        ->and(StubBridge::spansOf($pieces[1][1]))->toBe([])
+        // The window finds it, 247 characters before the cut, and the app leaves it out.
+        ->and($start)->toBe(7936)
+        ->and(array_map(fn (array $s): array => [$s['start'] + $start, $s['end'] + $start], StubBridge::spansOf($window)))->toBe([[7936, 7945]])
+        ->and(everywhere('mask_spans')->count())->toBe(0)
+        ->and(($this->comments)()[0]->masked_text)->toBe($text);
+});
+
 it('masks a phone number written with spaces across a cut at white space, whole, not only its tail', function () {
     config(['masking.max_text_chars' => 60]);
     $text = str_repeat('a', 50).' call +44 20 7946 0958 today';
@@ -165,14 +250,24 @@ it('masks a phone number written with spaces across a cut at white space, whole,
         ->and($spans->map(fn (object $s): array => [$s->start_offset, $s->end_offset, $s->label])->all())->toBe([[56, 72, 'PHONE']]);
 });
 
-it('merges spans that overlap or touch into one, with the label of the wider, or on a tie of the earlier text', function () {
+it('merges spans that overlap or touch into one, with the label of a rule over a model, then of the wider, then of the earlier text', function () {
     $merge = fn (array $spans): array => array_map(
         fn (array $s): array => [$s['start'], $s['end'], $s['label']],
         (new ReflectionMethod(Masker::class, 'merge'))->invoke(null, array_map(
-            fn (array $s): array => ['start' => $s[0], 'end' => $s[1], 'label' => $s[2], 'order' => $s[3], 'source' => 'rule:x', 'score' => 1.0, 'model' => 'm'],
+            fn (array $s): array => ['start' => $s[0], 'end' => $s[1], 'label' => $s[2], 'order' => $s[3], 'source' => $s[4] ?? 'rule:x', 'score' => 1.0, 'model' => 'm'],
             $spans,
         )),
     );
+    $sources = fn (array $spans): array => array_column((new ReflectionMethod(Masker::class, 'merge'))->invoke(null, array_map(
+        fn (array $s): array => ['start' => $s[0], 'end' => $s[1], 'label' => $s[2], 'order' => $s[3], 'source' => $s[4], 'score' => 1.0, 'model' => 'm'],
+        $spans,
+    )), 'source');
+
+    // The review's case: one span from a piece's model and its window's rule; the rule's label and source win, whichever text came first.
+    expect($merge([[10, 19, 'LOC', 0, 'model:LOC'], [10, 19, 'IPV4', 1, 'rule:ipv4']]))->toBe([[10, 19, 'IPV4']])
+        ->and($sources([[10, 19, 'LOC', 0, 'model:LOC'], [10, 19, 'IPV4', 1, 'rule:ipv4']]))->toBe(['rule:ipv4'])
+        ->and($merge([[10, 19, 'IPV4', 1, 'rule:ipv4'], [8, 19, 'LOC', 0, 'model:LOC']]))->toBe([[8, 19, 'IPV4']])
+        ->and($merge([[0, 4, 'PER', 0, 'model:PER'], [2, 9, 'PER', 1, 'model:PER'], [3, 5, 'EMAIL', 2, 'rule:email']]))->toBe([[0, 9, 'EMAIL']]);
 
     expect($merge([[0, 5, 'WIDE', 1], [5, 9, 'NARROW', 0]]))->toBe([[0, 9, 'WIDE']])
         ->and($merge([[2, 6, 'LATER', 2], [0, 4, 'EARLIER', 1]]))->toBe([[0, 6, 'EARLIER']])
@@ -255,6 +350,22 @@ it('asks the bridge for the job it already did when a run starts again, so a ret
         ->and($this->bridge->submissions())->toBe(2);
 });
 
+it('refuses an answer with fewer or more results than the texts sent, for a comment, a label and an id in one job', function (string $step) {
+    $this->bridge->script([$step]);
+    $import = importFile(
+        $this->editor,
+        $this->source,
+        "ticket,comment,category\nT-1,Ada Lovelace wrote,shop\n",
+        ['text' => 'comment', 'external_id' => 'ticket', 'labels' => ['category']],
+    );
+
+    ($this->mask)($import);
+
+    expect(rowsOf($import))->toBe([2 => ['quarantined', 'mask_invalid_answer']])
+        ->and($this->bridge->made())->toBe(1)
+        ->and(everywhere('comments')->count())->toBe(0);
+})->with(['two results for three texts' => ['fewer_results'], 'four results for three texts' => ['more_results']]);
+
 it('quarantines a text whose jobs keep ending without an answer while other rows are masked', function (string $ending, string $reason) {
     config(['masking.retries' => 1]);
     // The first row's job ends so, the next two are masked, and the first row's next job ends so again.
@@ -280,6 +391,7 @@ it('pauses, and quarantines nothing, when every job ends without an answer, as w
     // Three runs, each a pause: far more endings than the retries allow, and still no row is quarantined.
     foreach (range(1, 3) as $run) {
         expect(($this->mask)($import))->toBe(MaskingProcessor::PAUSED);
+        $this->travel(config('masking.pause_seconds') + 1)->seconds();
     }
 
     expect(rowsOf($import))->toBe([2 => ['pending', null], 3 => ['pending', null]])
@@ -291,6 +403,70 @@ it('pauses, and quarantines nothing, when every job ends without an answer, as w
         ->and(rowsOf($import))->toBe([2 => ['stored', null], 3 => ['stored', null]]);
 });
 
+it('quarantines nothing in an outage that follows earlier progress: a row is quarantined only for endings with rows stored between them', function () {
+    // The review's sequence: A's job crashes, B is stored, then every job crashes.
+    $this->bridge->script(['crashed', 'ok', ...array_fill(0, 5, 'crashed')]);
+    $import = ($this->import)(['Ada Lovelace one', 'Ada Lovelace two']);
+    $faults = fn (): array => everywhere('import_rows')->where('import_id', $import)->orderBy('line_number')->pluck('mask_faults')->all();
+
+    expect(($this->run)($import)[0])->toBe(MaskingProcessor::MORE)
+        ->and(rowsOf($import))->toBe([2 => ['pending', null], 3 => ['stored', null]]);
+
+    // Well past the default retries, with B's earlier success on record, and A is still pending.
+    foreach (range(1, 5) as $run) {
+        expect(($this->run)($import)[0])->toBe(MaskingProcessor::PAUSED);
+        $this->travel(config('masking.pause_seconds') + 1)->seconds();
+    }
+
+    expect(rowsOf($import))->toBe([2 => ['pending', null], 3 => ['stored', null]])
+        ->and($faults())->toBe([6, 0])
+        ->and(($this->status)($import))->toBe('parsed')
+        ->and(Storage::disk('uploads')->allFiles())->toHaveCount(1);
+
+    // The bridge is well again: A is stored.
+    expect(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
+        ->and(rowsOf($import))->toBe([2 => ['stored', null], 3 => ['stored', null]]);
+});
+
+it('tries a row whose job ended without an answer after the rows that have not, so a poison row never holds a healthy one back', function () {
+    // The review's case: one row a run, the poison row first.
+    config(['masking.batch_rows' => 1, 'masking.retries' => 1]);
+    $this->bridge->script(['timed_out', 'ok', 'timed_out']);
+    $import = ($this->import)(['Ada Lovelace poison', 'Ada Lovelace healthy']);
+
+    expect(($this->run)($import)[0])->toBe(MaskingProcessor::PAUSED)
+        ->and(rowsOf($import))->toBe([2 => ['pending', null], 3 => ['pending', null]]);
+
+    $this->travel(config('masking.pause_seconds') + 1)->seconds();
+
+    // The healthy row goes first and is stored.
+    expect(($this->run)($import)[0])->toBe(MaskingProcessor::MORE)
+        ->and(rowsOf($import))->toBe([2 => ['pending', null], 3 => ['stored', null]]);
+
+    // Then the poison row ends so again, with a row stored since its last ending: quarantined.
+    expect(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
+        ->and(rowsOf($import))->toBe([2 => ['quarantined', 'mask_timed_out'], 3 => ['stored', null]])
+        ->and(($this->status)($import))->toBe('finished');
+});
+
+it('tries the faulted rows the least recently tried first', function () {
+    config(['masking.batch_rows' => 1]);
+    $this->bridge->script(['crashed', 'crashed', 'crashed']);
+    $import = ($this->import)(['Ada Lovelace one', 'Ada Lovelace two', 'Ada Lovelace three']);
+    $faults = fn (): array => everywhere('import_rows')->where('import_id', $import)->orderBy('line_number')->pluck('mask_faults')->all();
+
+    foreach ([[1, 0, 0], [1, 1, 0], [1, 1, 1]] as $expected) {
+        ($this->run)($import);
+        $this->travel(config('masking.pause_seconds') + 1)->seconds();
+        expect($faults())->toBe($expected);
+    }
+
+    // Each has ended once; the one tried longest ago, line 2, goes first and is stored.
+    ($this->run)($import);
+
+    expect(rowsOf($import))->toBe([2 => ['stored', null], 3 => ['pending', null], 4 => ['pending', null]]);
+});
+
 it('stores a row whose job a restarted bridge failed, under a new key on the next run', function () {
     $this->bridge->script(['slow']);
     $import = ($this->import)(['Ada Lovelace one']);
@@ -298,8 +474,11 @@ it('stores a row whose job a restarted bridge failed, under a new key on the nex
     $this->transport->afterFirstSubmission(fn () => $this->bridge->restart());
 
     expect(($this->mask)($import))->toBe(MaskingProcessor::PAUSED)
-        ->and(rowsOf($import))->toBe([2 => ['pending', null]])
-        ->and(($this->mask)($import))->toBe(MaskingProcessor::DONE)
+        ->and(rowsOf($import))->toBe([2 => ['pending', null]]);
+
+    $this->travel(config('masking.pause_seconds') + 1)->seconds();
+
+    expect(($this->mask)($import))->toBe(MaskingProcessor::DONE)
         ->and(rowsOf($import))->toBe([2 => ['stored', null]])
         ->and($this->bridge->made())->toBe(2);
 });
@@ -338,7 +517,15 @@ it('pauses the import when the bridge cannot be reached, keeps its rows pending 
         ->and(($this->status)($import))->toBe('parsed')
         ->and(Storage::disk('uploads')->allFiles())->toHaveCount(1);
 
-    // The bridge is back: the next run masks everything and ends the import.
+    // A run before the pause is over sends nothing.
+    $submitted = $this->bridge->submissions();
+
+    expect(($this->mask)($import))->toBe(MaskingProcessor::PAUSED)
+        ->and($this->bridge->submissions())->toBe($submitted);
+
+    // The bridge is back and the pause over: the next run masks everything and ends the import.
+    $this->travel($delay + 1)->seconds();
+
     expect(($this->mask)($import))->toBe(MaskingProcessor::DONE)
         ->and(rowsOf($import))->toBe([2 => ['stored', null], 3 => ['stored', null]])
         ->and(Storage::disk('uploads')->allFiles())->toBe([]);
@@ -421,18 +608,18 @@ it('refuses at boot the settings under which a run cannot finish one bridge requ
     expect($refuse)->toThrow(RuntimeException::class, 'MASK_JOB_SECONDS must be more than BRIDGE_REQUEST_TIMEOUT_MS');
 });
 
-it('decides the stall under the import\'s lock, so a row another run stored meanwhile keeps the import going', function () {
+it('decides the stall under the import\'s lock, on the import as it is then, not as the run loaded it', function () {
     config(['masking.retries' => 2, 'masking.batch_rows' => 1]);
     $import = ($this->import)(['Ada Lovelace one', 'Ada Lovelace two']);
     // The import was loaded long after its last step, and the bridge is out of reach for this run...
     $this->travel(config('imports.failed_upload_hours') + 1)->hours();
-    $this->bridge->script(['unreachable', 'ok', 'unreachable', 'unreachable']);
-    // ...while another run, in between, stores a row.
-    $this->transport->afterFirstSubmission(fn () => ($this->run)($import));
+    $this->bridge->script(['unreachable', 'unreachable', 'unreachable']);
+    // ...while the import steps forward in between, as a store does.
+    $this->transport->afterFirstSubmission(fn () => app(WorkspaceContext::class)->run($this->workspace, fn () => Import::query()->findOrFail($import)->touch()));
 
     expect(($this->run)($import)[0])->toBe(MaskingProcessor::PAUSED)
         ->and(($this->status)($import))->toBe('parsed')
-        ->and(rowsOf($import))->toBe([2 => ['stored', null], 3 => ['pending', null]]);
+        ->and(rowsOf($import))->toBe([2 => ['pending', null], 3 => ['pending', null]]);
 });
 
 it('fails a parsed import that no run reaches once its hours are over, in the upload clean-up', function () {
@@ -564,6 +751,91 @@ it('resumes the masking of an import parsed before an upgrade, when nothing was 
 
     expect(rowsOf($import))->toBe([2 => ['stored', null], 3 => ['stored', null]])
         ->and(($this->status)($import))->toBe('finished');
+});
+
+it('lets one run work on an import at a time: a resume or a second run while one works touches no row and counts no fault', function () {
+    // The review's overlap: A's job crashes, and while A waits on it a resume and a second run B come.
+    $this->bridge->script(['crashed']);
+    $import = ($this->import)(['Ada Lovelace one', 'Ada Lovelace two']);
+    releaseMaskingLock($import);
+    Bus::fake([MaskImportJob::class]);
+    $second = null;
+    $this->transport->afterFirstSubmission(function () use ($import, &$second): void {
+        Artisan::call('imports:resume-masking');
+        $second = ($this->run)($import);
+    });
+
+    expect(($this->run)($import)[0])->toBe(MaskingProcessor::MORE)
+        // B touched nothing, and waits for the end of A's lease.
+        ->and($second[0])->toBe(MaskingProcessor::PAUSED)
+        ->and($second[1])->toBeGreaterThan(config('masking.job_timeout'))
+        ->and(everywhere('import_rows')->where('import_id', $import)->orderBy('line_number')->pluck('mask_faults')->all())->toBe([1, 0])
+        ->and(rowsOf($import))->toBe([2 => ['pending', null], 3 => ['stored', null]])
+        ->and($this->bridge->made())->toBe(2);
+    Bus::assertNotDispatched(MaskImportJob::class);
+
+    // Once A has ended, its lease is free and the next run goes on.
+    expect(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
+        ->and(rowsOf($import))->toBe([2 => ['stored', null], 3 => ['stored', null]]);
+});
+
+it('keeps a second run out when the unique lock expired while the first still waited, and holds that lock as long as an import may wait', function () {
+    $import = ($this->import)(['Ada Lovelace one', 'Ada Lovelace two']);
+    Bus::fake([MaskImportJob::class]);
+    // The first run waits in the queue; its unique lock is gone, so the resume queues a second.
+    releaseMaskingLock($import);
+    Artisan::call('imports:resume-masking');
+    Bus::assertDispatchedTimes(MaskImportJob::class, 1);
+    releaseMaskingLock($import);
+
+    $first = new MaskImportJob($this->workspace, $import);
+    $second = new MaskImportJob($this->workspace, $import);
+    $handle = fn (MaskImportJob $job) => app(WorkspaceContext::class)->run($this->workspace, fn () => $job->handle(app(MaskingProcessor::class)));
+    $this->transport->afterFirstSubmission(fn () => $handle($second));
+
+    $handle($first);
+
+    // The second sent nothing and queued itself for the end of the first's lease.
+    Bus::assertDispatchedTimes(MaskImportJob::class, 2);
+    Bus::assertDispatched(MaskImportJob::class, fn (MaskImportJob $job): bool => $job->delay > config('masking.job_timeout'));
+
+    expect(rowsOf($import))->toBe([2 => ['stored', null], 3 => ['stored', null]])
+        ->and($this->bridge->made())->toBe(2)
+        ->and(everywhere('comments')->count())->toBe(2)
+        ->and($first->uniqueFor())->toBeGreaterThanOrEqual(config('imports.failed_upload_hours') * 3600 + config('masking.job_timeout'));
+});
+
+it('keeps a pause for a run queued before it began, and for the resume, then goes on', function () {
+    $this->travelTo(now()->startOfSecond());
+    $this->bridge->script(array_fill(0, 4, 'unreachable'));
+    $import = ($this->import)(['Ada Lovelace one']);
+    releaseMaskingLock($import);
+    Bus::fake([MaskImportJob::class]);
+
+    expect(($this->run)($import)[0])->toBe(MaskingProcessor::PAUSED);
+    $submitted = $this->bridge->submissions();
+    $faults = everywhere('import_rows')->where('import_id', $import)->value('mask_faults');
+
+    // A run queued before the pause: it sends nothing, and queues itself for when the pause ends.
+    $this->travel(10)->seconds();
+    app(WorkspaceContext::class)->run($this->workspace, fn () => (new MaskImportJob($this->workspace, $import))->handle(app(MaskingProcessor::class)));
+    releaseMaskingLock($import);
+    Artisan::call('imports:resume-masking');
+
+    expect($this->bridge->submissions())->toBe($submitted)
+        ->and(everywhere('import_rows')->where('import_id', $import)->value('mask_faults'))->toBe($faults)
+        ->and(rowsOf($import))->toBe([2 => ['pending', null]]);
+    Bus::assertDispatchedTimes(MaskImportJob::class, 1);
+    Bus::assertDispatched(MaskImportJob::class, fn (MaskImportJob $job): bool => $job->delay === config('masking.pause_seconds') - 10);
+
+    // Once it is over, the resume queues a run, and a run masks.
+    $this->travel(config('masking.pause_seconds'))->seconds();
+    releaseMaskingLock($import);
+    Artisan::call('imports:resume-masking');
+    Bus::assertDispatchedTimes(MaskImportJob::class, 2);
+
+    expect(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
+        ->and(rowsOf($import))->toBe([2 => ['stored', null]]);
 });
 
 it('pauses, and quarantines nothing, when the bridge address answers 404 or a page, or a setting is wrong', function (array $script, array $settings) {

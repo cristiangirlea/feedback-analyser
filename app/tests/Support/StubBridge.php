@@ -21,6 +21,7 @@ use RuntimeException;
  * - leak: succeeds with the original texts and no span at all, as a bridge that finds nothing;
  * - bad_span: succeeds with a span past the end of each text;
  * - newline_label: succeeds with each label followed by a line break, in the spans and the text alike;
+ * - fewer_results, more_results: succeeds with the last text's result left out, or given twice;
  * - not_found: 404, as from something at that address that is not a bridge; html: a 200 page;
  * - vanish: the job is made, and gone (404) when it is read;
  * - slow: the job is made and stays running until finishSlow() or restart().
@@ -213,6 +214,12 @@ final class StubBridge
         }
 
         $entries = array_map(fn (string $text): array => self::entry($text, $step), $texts);
+
+        if ($step === 'fewer_results') {
+            array_pop($entries);
+        } elseif ($step === 'more_results') {
+            $entries[] = end($entries);
+        }
         // One text answers as a single job does, several as a batch.
         $result = $batch ? ['model' => self::MODEL, 'results' => $entries] : ['model' => self::MODEL] + $entries[0];
         $job = ['id' => bin2hex(random_bytes(16)), 'status' => 'queued', 'timeout_ms' => $request['timeout_ms'], 'result' => $result, 'error' => null, 'ending' => 'succeeded'];

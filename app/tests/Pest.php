@@ -280,7 +280,7 @@ function modelManifests(): string
 {
     $folder = sys_get_temp_dir().'/model-manifests-'.bin2hex(random_bytes(6));
 
-    foreach (ModelProvenance::REDACT_FOLDERS as $index => $name) {
+    foreach (array_keys(ModelProvenance::REDACT_FILES) as $index => $name) {
         mkdir("{$folder}/{$name}", 0700, true);
         file_put_contents("{$folder}/{$name}/manifest.json", json_encode([
             'repository' => "Example/stub-ner-{$index}",
@@ -291,7 +291,7 @@ function modelManifests(): string
     }
 
     register_shutdown_function(function () use ($folder): void {
-        foreach (ModelProvenance::REDACT_FOLDERS as $name) {
+        foreach (array_keys(ModelProvenance::REDACT_FILES) as $name) {
             @unlink("{$folder}/{$name}/manifest.json");
             @rmdir("{$folder}/{$name}");
         }

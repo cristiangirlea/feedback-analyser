@@ -246,6 +246,30 @@ class FindingsTest(unittest.TestCase):
         compose = read("compose.yaml")
         self.assertEqual(re.findall(r"MASK_MODEL_MANIFEST_DIR: (\S+)", compose), ["/srv/bridge-models/models"])
         self.assertIn("      - bridge_models:/cache\n", compose)
+        worker = compose.split("\n  worker:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("        source: bridge_models\n        target: /srv/bridge-models\n        read_only: true\n", worker)
+
+    def test_the_worker_mounts_the_model_volume_read_only_at_its_manifests(self):
+        config = good_config()
+        mount = {"type": "volume", "source": "bridge_models", "target": "/srv/bridge-models", "read_only": True}
+        config["services"]["worker"] = service(environment={"MASK_MODEL_MANIFEST_DIR": "/srv/bridge-models/models"}, volumes=[mount])
+        # The worker's other rules (its uploads mount, its guard) have their own tests.
+        models = lambda: [f for f in rules.findings(config, False) if "bridge_models" in f or "MASK_" in f]
+        self.assertEqual(models(), [])
+        outside = ["worker: MASK_MODEL_MANIFEST_DIR is not inside a mount of the bridge_models volume"]
+        for volumes in ([], [dict(mount, target="/srv/other")], [dict(mount, target="/srv/bridge")], [dict(mount, source="uploads")]):
+            config["services"]["worker"]["volumes"] = volumes
+            self.assertEqual(models(), outside, volumes)
+        config["services"]["worker"]["volumes"] = [dict(mount, read_only=False)]
+        self.assertEqual(models(), [
+            "worker: mounts the bridge_models volume writable, which only models may",
+            "worker: the bridge_models mount at MASK_MODEL_MANIFEST_DIR is not read-only",
+        ])
+        config["services"]["worker"]["volumes"] = [mount]
+        config["services"]["worker"]["environment"] = {}
+        self.assertEqual(models(), ["worker: MASK_MODEL_MANIFEST_DIR is not an absolute path"])
+        # The whole stack the deploy check passes holds the rule too.
+        self.assertEqual(rules.findings(CheckDeployScriptTest.passing_config(), True), [])
 
     def test_the_api_trusts_the_range_of_a_private_network_of_the_proxy_and_nothing_else(self):
         config = good_config()
@@ -899,6 +923,8 @@ class CheckDeployScriptTest(unittest.TestCase):
         for name in ("worker", "scheduler"):
             config["services"][name]["environment"] = {"UPLOAD_ROOT": "/srv/uploads"}
             config["services"][name]["volumes"] = [{"type": "volume", "source": "uploads", "target": "/srv/uploads"}]
+        config["services"]["worker"]["environment"]["MASK_MODEL_MANIFEST_DIR"] = "/srv/bridge-models/models"
+        config["services"]["worker"]["volumes"].append({"type": "volume", "source": "bridge_models", "target": "/srv/bridge-models", "read_only": True})
         config["services"]["analyst"]["networks"] = {"analyst_net": None}
         config["services"]["bridge"]["networks"] = {"bridge_net": None}
         config["services"]["bridge"]["environment"] = dict(rules.BRIDGE_ADMISSION)

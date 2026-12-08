@@ -253,27 +253,30 @@ it('keeps the marker out of every table, every payload pushed, and the worker\'s
         'unmasked',                 // line 6: the original text given back as if masked, quarantined
         'refuse',                   // line 7: quarantined
         'error',                    // line 8: the import pauses
-        // The second run, a second later.
-        'timed_out',                // line 4: no row was stored since its first ending: still pending
+        // The second run, a second later: the rows not yet tried, then line 4.
         'ok',                       // line 8: stored
         'crashed',                  // line 9: left pending
         'bad_span',                 // line 10: quarantined
-        // The third run, at once: rows were stored.
-        'timed_out',                // line 4: pending, rows were stored since its first ending
+        'crashed',                  // line 11: left pending
+        'timed_out',                // line 4: its second ending, a row stored since its first
+        // The third run, at once since rows were stored; the rows that ended so, the least recently tried first.
         'ok',                       // line 9: stored under a new key
+        'crashed',                  // line 11: its second ending
+        'timed_out',                // line 4: its third, a row stored since its second
         // The fourth run.
-        'timed_out',                // line 4: past the retries with rows stored meanwhile: quarantined
+        'ok',                       // line 11: stored
+        'timed_out',                // line 4: past the retries, a row stored since its third: quarantined
     ]);
-    $import = ($this->upload)(9);
+    $import = ($this->upload)(10);
 
     ($this->workUntilEnded)($import);
 
     expect(rowsOf($import))->toBe([
         2 => ['stored', null], 3 => ['stored', null], 4 => ['quarantined', 'mask_timed_out'], 5 => ['quarantined', 'mask_failed'],
         6 => ['quarantined', 'mask_invalid_answer'], 7 => ['quarantined', 'mask_refused'], 8 => ['stored', null],
-        9 => ['stored', null], 10 => ['quarantined', 'mask_invalid_answer'],
+        9 => ['stored', null], 10 => ['quarantined', 'mask_invalid_answer'], 11 => ['stored', null],
     ])
-        ->and(everywhere('comments')->orderBy('id')->pluck('masked_text')->all())->toBe(['[PER] wrote from [EMAIL], note 1', '[PER] wrote from [EMAIL], note 2', '[PER] wrote from [EMAIL], note 7', '[PER] wrote from [EMAIL], note 8'])
+        ->and(everywhere('comments')->orderBy('id')->pluck('masked_text')->all())->toBe(['[PER] wrote from [EMAIL], note 1', '[PER] wrote from [EMAIL], note 2', '[PER] wrote from [EMAIL], note 7', '[PER] wrote from [EMAIL], note 8', '[PER] wrote from [EMAIL], note 10'])
         ->and(importOf($this->editor, $import)->status->value)->toBe('finished')
         ->and(Storage::disk('uploads')->allFiles())->toBe([])
         ->and(implode("\n", $this->outputs))->toContain('bridge_unavailable')
@@ -281,7 +284,7 @@ it('keeps the marker out of every table, every payload pushed, and the worker\'s
         // The first run, the delayed one after the pause, and the two queued at once after it.
         ->and(asOwner()->table('test_pushed_jobs')->where('payload', 'like', '%MaskImportJob%')->count())->toBe(4)
         // One job per key: refusals made none, the lost answer's retry found its job, and each ending without an answer gave the row a new key.
-        ->and($this->bridge->made())->toBe(12)
+        ->and($this->bridge->made())->toBe(15)
         // The stub printed its request lines, which the search below reads.
         ->and(($this->bridgeOutput)())->toContain('/v1/jobs');
 

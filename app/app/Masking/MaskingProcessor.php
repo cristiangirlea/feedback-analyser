@@ -42,9 +42,13 @@ final readonly class MaskingProcessor
 
     private const string LABEL = 'label:';
 
-    public function __construct(private ImportFile $file, private ImportLifecycle $lifecycle, private Masker $masker) {}
+    public function __construct(private ImportFile $file, private ImportLifecycle $lifecycle, private Masker $masker, private MaskingLease $lease) {}
 
     /**
+     * One run under the import's lease. A run that finds a pause in force or another run's lease
+     * touches nothing and ends at once, to be queued again for when that is over: a run killed at
+     * its timeout leaves its lease behind until then.
+     *
      * @param  float  $until  clock time after which no new row is started
      * @param  float  $deadline  clock time by which every wait for the bridge has ended
      * @return array{string, int} the outcome, and for a pause the seconds to wait
@@ -57,9 +61,31 @@ final readonly class MaskingProcessor
             return [self::DONE, 0];
         }
 
+        $token = $this->lease->take($import->id);
+
+        if ($token === null) {
+            $wait = $this->lease->waitFor($import->id);
+
+            return $wait > 0 ? [self::PAUSED, $wait] : [self::DONE, 0];
+        }
+
+        try {
+            return $this->work($import, $until, $deadline);
+        } finally {
+            $this->lease->release($import->id, $token);
+        }
+    }
+
+    /**
+     * @return array{string, int}
+     */
+    private function work(Import $import, float $until, float $deadline): array
+    {
+        // Rows whose jobs ended without an answer come last, the least recently tried first, so one never holds the others back.
         $pending = ImportRow::query()
             ->where('import_id', $import->id)
             ->where('status', RowStatus::Pending)
+            ->orderByRaw('mask_fault_at asc nulls first')
             ->orderBy('line_number')
             ->limit(max(1, Config::integer('masking.batch_rows')))
             ->get(['id', 'line_number', 'dedup_key', 'mask_faults']);
@@ -163,6 +189,7 @@ final readonly class MaskingProcessor
             return [self::MORE, 0];
         }
 
+        $this->lease->pause($import->id, $outcome->delaySeconds);
         Log::warning('Masking paused.', ['import' => $import->id, 'reason' => $outcome->pauseReason, 'seconds' => $outcome->delaySeconds]);
 
         return [self::PAUSED, $outcome->delaySeconds];
@@ -196,9 +223,10 @@ final readonly class MaskingProcessor
 
     /**
      * A job of the row that ended without an answer. The row is quarantined only once its jobs
-     * have ended so more than the retries allow and other rows of the import were masked since
-     * the first: a text the bridge cannot get through. Otherwise it stays pending, counted, and
-     * the next attempt has a new key. True when it was quarantined.
+     * have ended so more than the retries allow and another row of the import was stored since
+     * its previous such ending, so the bridge worked between them: a text the bridge cannot get
+     * through, not a bridge that is down. Otherwise it stays pending, counted, and the next
+     * attempt has a new key. True when it was quarantined.
      */
     private function fault(int $importId, int $rowId, RowReason $reason): bool
     {
@@ -210,11 +238,11 @@ final readonly class MaskingProcessor
                 return false;
             }
 
-            $masked = ImportRow::query()->where('import_id', $importId)->where('status', RowStatus::Stored)->count();
+            $stored = ImportRow::query()->where('import_id', $importId)->where('status', RowStatus::Stored)->count();
             $faults = $row->mask_faults + 1;
-            $mark = $row->mask_fault_mark ?? $masked;
+            $previous = $row->mask_fault_mark;
 
-            if ($faults > max(0, Config::integer('masking.retries')) && $masked > $mark) {
+            if ($faults > max(0, Config::integer('masking.retries')) && $previous !== null && $stored > $previous) {
                 $row->update(['status' => RowStatus::Quarantined, 'reason' => $reason, 'mask_faults' => $faults]);
                 $current->update(ImportProcessor::counts($current->id));
                 $current->touch();
@@ -222,7 +250,7 @@ final readonly class MaskingProcessor
                 return true;
             }
 
-            $row->update(['mask_faults' => $faults, 'mask_fault_mark' => $mark]);
+            $row->update(['mask_faults' => $faults, 'mask_fault_mark' => $stored, 'mask_fault_at' => now()->utc()->format('Y-m-d H:i:s.u')]);
 
             return false;
         });

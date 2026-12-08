@@ -138,9 +138,9 @@ final readonly class ImportLifecycle
             $this->release($import);
         }
 
-        // Queued only if this transaction commits: the database queue writes on the same connection.
+        // Queued, and its unique lock taken, only once this transaction commits: a rollback leaves no lock without a run.
         if ($status === ImportStatus::Parsed) {
-            MaskImportJob::dispatch($import->workspace_id, $import->id);
+            DB::afterCommit(fn () => MaskImportJob::dispatch($import->workspace_id, $import->id));
         }
 
         $waiting = $hadItsPlace ? $this->nextWaiting($import->source_id) : null;

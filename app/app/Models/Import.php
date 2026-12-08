@@ -29,6 +29,9 @@ use Illuminate\Support\Carbon;
  * @property array<string, mixed>|null $column_mapping
  * @property Carbon|null $queued_at
  * @property Carbon|null $finished_at
+ * @property string|null $mask_lease the token of the masking run that holds the import
+ * @property string|null $mask_lease_until
+ * @property string|null $mask_paused_until
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  */
