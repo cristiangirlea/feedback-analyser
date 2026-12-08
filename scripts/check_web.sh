@@ -154,7 +154,7 @@ docker run --rm --label "$label" --network none --env NEXT_TELEMETRY_DISABLED=1 
 
 echo "-- web: build the images"
 created_images+=("$app_image" "$web_image" "$e2e_image")
-docker build --quiet --label "$label" --tag "$app_image" app >/dev/null
+docker build --quiet --label "$label" --build-context retrieval=packages/retrieval --tag "$app_image" app >/dev/null
 docker build --quiet --label "$label" --target e2e --tag "$e2e_image" web >/dev/null
 
 # The production image is built from a copy of the context with environment files planted in it,
@@ -325,8 +325,28 @@ docker run --detach --name "$runner" --label "$label" --network "container:$web"
   --env CLAIMED_ADDRESS="$claimed_address" \
   "$e2e_image" sleep infinity >/dev/null
 
-echo "-- web: end-to-end tests"
 e2e_started="$SECONDS"
+# The comment pages need stored comments, and the stage that stores them (masking) is not built yet.
+# A set-up run makes a workspace with two sources; the app's own models then store synthetic,
+# already-masked comments there, run inside the app's production image as the application's role.
+echo "-- web: a workspace with stored comments"
+docker exec "$runner" npx playwright test --project=comments-setup || {
+  echo "the set-up for the comment pages failed" >&2
+  dump_logs
+  exit 1
+}
+seed_args="$(docker exec "$runner" node -e 'const s = require("/tmp/fa-e2e-comments.json"); process.stdout.write([s.person.own.id, ...s.sources].join(" "))')"
+case "$seed_args" in
+  *[!0-9\ ]* | "") echo "the set-up for the comment pages wrote no usable ids" >&2; exit 1 ;;
+esac
+# shellcheck disable=SC2086 # three ids, split on purpose
+docker exec --interactive "$app" php -- $seed_args < app/tests/E2e/seed_comments.php || {
+  echo "the comments for the comment pages could not be stored" >&2
+  dump_logs
+  exit 1
+}
+
+echo "-- web: end-to-end tests"
 docker exec "$runner" npx playwright test --project=chromium || {
   echo "the end-to-end tests failed" >&2
   dump_logs

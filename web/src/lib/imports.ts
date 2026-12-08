@@ -37,7 +37,7 @@ async function get(caller: Caller, path: string): Promise<Read<Record<string, un
   return { kind: 'unreachable' };
 }
 
-async function one<T>(caller: Caller, path: string, rebuild: (value: unknown) => T | null): Promise<Read<T>> {
+export async function one<T>(caller: Caller, path: string, rebuild: (value: unknown) => T | null): Promise<Read<T>> {
   const answer = await get(caller, path);
   if (answer.kind !== 'ok') return answer;
   const value = rebuild(answer.value.data);

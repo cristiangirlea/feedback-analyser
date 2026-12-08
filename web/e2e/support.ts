@@ -21,6 +21,8 @@ export const SESSION_COOKIE = 'fa_session';
 export const PASSWORD = 'not-a-real-password-1';
 // A browser kept signed in for the checks that run after the API has been stopped.
 export const STOPPED_STATE_FILE = '/tmp/fa-e2e-stopped-state.json';
+// The person and sources the comment set-up made; the check script stores comments there.
+export const COMMENTS_FILE = '/tmp/fa-e2e-comments.json';
 
 export type Person = {
   name: string;

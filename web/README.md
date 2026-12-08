@@ -1,8 +1,8 @@
 # web
 
 The Next.js front end of the feedback analyser. What exists: sign-in, sign-out, a workspace
-switch, an empty home page for the workspace, and the first stage of the pipeline: sources,
-uploads with a column chooser, and the import report. There is no registration screen, no
+switch, an empty home page for the workspace, the first stage of the pipeline (sources, uploads
+with a column chooser, and the import report), and the comment browser. There is no registration screen, no
 invitation screen and no member management yet.
 
 Next.js 16 and React 19, TypeScript in strict mode, ESLint, Tailwind CSS. Every dependency is pinned
@@ -27,6 +27,11 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   | `/sources/{id}/delete` | For an owner: the question before a deletion, with a box to tick |
   | `/imports/{id}/mapping` | The column chooser, built from the API's preview of the uploaded file: column names only, never a value. For a file with no rows it offers to start with the columns saved for the source, or says there is nothing to map |
   | `/imports/{id}` | The report: when the file was uploaded, its format and size, status, the four counts, and the rows behind the count the address names |
+  | `/comments` | The comments of the filter the address names, the number of them, and a form for the filter and the search words |
+  | `/comments/{id}` | One comment: its text with the masked parts as labels, its source, the import that added it, its date, rating, language and labels |
+
+  The source page also shows how many comments are stored from the source, and the number opens
+  them.
 
 - **Handlers** (under `/session` and `/actions`, never `/api`, which belongs to the API), all `POST`:
 
@@ -54,6 +59,21 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   says which (`?show=rejected&reason=missing_text&cursor=...`). The count and the list are the
   API's, from one filter; this server adds up nothing. A row is its line in the file and a reason,
   never its content.
+- **Comments are shown masked.** A comment's text is the API's masked text, and each masked part
+  is shown as the label of its span, such as `[PERSON]` or `[EMAIL]`; where spans overlap, one
+  part shows each label (`[PERSON/EMAIL]`), and spans that only touch stay two. The places come
+  from the API's spans, which count Unicode code points, so the page counts code points too
+  (`src/lib/masked.ts`), not the UTF-16 units of a JavaScript string. Nothing is read from the
+  text to find a masked part, and the masked characters are never shown, whatever they are. A
+  label that is not a plain code is shown as `[MASKED]`. A comment whose spans cannot be read is
+  not shown at all.
+- **The comment list is its address.** `/comments?source=2&from=2026-11-01&to=2026-11-30&rating=1&language=en&label[product]=Shoes&q=late`
+  lists what the API lists for the same filter and says how many there are; the number links to
+  that address. The form sends the filter with `GET`, so it works without script, and keeps the
+  import and the label filters it has no field for. A source, a rating, a language or a label on
+  a comment links to the list narrowed by it. With search words the list is the API's keyword
+  search inside the filter, best match first, at most the 100 best matches; the page says when
+  the API's limit was reached, and when the words were all too common to search for.
 - **The name of a file is never shown.** The API does not keep it, and no page asks for it: an
   import is told by its upload time, its format and its size. Column names are shown as they
   are, which is why the upload asks whether the first row holds them: a first row that is a
@@ -133,6 +153,8 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
 - The report does not refresh itself while a file is being read; it offers a link to load it again.
 - The column chooser does not show the kind and rough length of the first records that the API's preview
   also gives.
+- The comment list offers no field for the import filter and the label filters: they enter the
+  address through the links on a comment, and the list keeps them.
 
 ## Image
 
@@ -161,7 +183,10 @@ speaks FastCGI, so a front proxy has to give this server an HTTP address for it.
    one worker) in a container that shares the web server's network. The suite registers the first
    account and creates its other data through the API itself; files are uploaded through the
    site and read by the real worker. The API runs with a list page of 2 and a sign-in token life of 14 days, so the tests can
-   tell paging and the token's expiry from the defaults;
+   tell paging and the token's expiry from the defaults. Comments are stored by no stage yet, so
+   for the comment pages a set-up run (`e2e/comments.setup.ts`) makes a workspace with two
+   sources, and the check stores synthetic, already-masked comments there through the app's own
+   models (`app/tests/E2e/seed_comments.php`, run inside the app's production image);
 5. reads the front proxy's log: every call from this server carries the connection's address, and
    an address a test wrote into its own `X-Forwarded-For` appears nowhere;
 6. stops the API and runs the tests that need it stopped.

@@ -33,6 +33,28 @@ final class RowSecurity
         DB::statement('create policy '.self::POLICY." on {$table} for all using ({$match}) with check ({$match})");
     }
 
+    /**
+     * The same one policy for the retrieval package's search records, which carry no
+     * `workspace_id`: a record names its corpus, the corpus's first scope column and that
+     * column's value as text. A record of another corpus, or of another scope column, matches no
+     * session. The setting is read as a number first, so a setting that is not one is an error.
+     */
+    public static function enableForSearchRecords(string $table, string $corpus, string $column): void
+    {
+        foreach ([$corpus, $column] as $name) {
+            if (preg_match('/^[a-z_][a-z0-9_]*$/', $name) !== 1) {
+                throw new RuntimeException('A corpus and a scope column are plain lower-case names.');
+            }
+        }
+
+        $match = "corpus = '{$corpus}' and scope_column = '{$column}'"
+            ." and scope_value = (nullif(current_setting('".WorkspaceSession::SETTING."', true), '')::bigint)::text";
+
+        DB::statement("alter table {$table} enable row level security");
+        DB::statement("alter table {$table} force row level security");
+        DB::statement('create policy '.self::POLICY." on {$table} for all using ({$match}) with check ({$match})");
+    }
+
     public static function disable(string $table): void
     {
         DB::statement('drop policy if exists '.self::POLICY." on {$table}");

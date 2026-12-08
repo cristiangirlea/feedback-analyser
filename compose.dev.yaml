@@ -10,13 +10,15 @@ name: feedback-analyser-dev
 
 x-dev-app: &dev-app
   # The check target: the CLI image with composer and the development dependencies.
-  build: { context: ./app, target: check }
+  build: { context: ./app, target: check, additional_contexts: { retrieval: ./packages/retrieval } }
   image: ${IMAGE_PREFIX:-feedback-analyser}/app-dev:local
   read_only: false
   tmpfs: !reset []
   volumes:
     - ./app:/srv/app
     - app_vendor:/srv/app/vendor
+    # Where the path repository finds the retrieval package when composer installs again in here.
+    - ./packages/retrieval:/srv/packages/retrieval:ro
     # The framework's server takes the same upload sizes as production.
     - ./app/docker/php-dev.ini:/usr/local/etc/php/conf.d/zz-dev.ini:ro
 

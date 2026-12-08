@@ -14,6 +14,7 @@ use App\Support\WorkspaceLocks;
 use Closure;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -124,8 +125,9 @@ abstract class Controller
      * @param  Builder<TModel>  $query
      * @param  Closure(TModel): array<string, mixed>  $present
      * @param  Builder<TModel>|null  $counted  the same filter once more, when the answer is to say how many rows it has in all
+     * @param  (Closure(Collection<int, TModel>): list<array<string, mixed>>)|null  $presentAll  instead of $present, for a page whose rows are read together
      */
-    protected function page(Request $request, Builder $query, string $key, Closure $present, ?Builder $counted = null): JsonResponse
+    protected function page(Request $request, Builder $query, string $key, Closure $present, ?Builder $counted = null, ?Closure $presentAll = null): JsonResponse
     {
         [$size, $after] = $this->pageRequest($request, $key);
 
@@ -156,7 +158,7 @@ abstract class Controller
         }
 
         return response()->json([
-            'data' => $items->map($present)->values()->all(),
+            'data' => $presentAll !== null ? $presentAll(new Collection($items->values()->all())) : $items->map($present)->values()->all(),
             'meta' => $meta + ['per_page' => $size, 'next_cursor' => $next],
         ]);
     }
@@ -167,7 +169,7 @@ abstract class Controller
      *
      * @return array{int, int|null}
      */
-    private function pageRequest(Request $request, string $key): array
+    protected function pageRequest(Request $request, string $key): array
     {
         $max = Config::integer('lists.max_page_size');
 

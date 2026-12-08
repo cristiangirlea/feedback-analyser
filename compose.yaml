@@ -21,7 +21,8 @@ x-job: &job
 
 # The API's production image: php-fpm by default, the queue worker and the scheduler with another command.
 x-app-build: &app-build
-  build: { context: ./app }
+  # The retrieval package is a second, named build context (see app/Dockerfile).
+  build: { context: ./app, additional_contexts: { retrieval: ./packages/retrieval } }
   image: ${IMAGE_PREFIX:-feedback-analyser}/app:local
 
 # What every service of the API's image reads. No model token is here: see x-model-env.

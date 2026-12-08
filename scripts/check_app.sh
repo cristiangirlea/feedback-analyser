@@ -130,7 +130,7 @@ answers_ok() {
 echo "-- app: build the check image"
 # The code and its dependencies are built into the image; nothing is mounted from the host.
 created_images+=("$check_image")
-docker build --quiet --label "$label" --target check --tag "$check_image" app >/dev/null
+docker build --quiet --label "$label" --target check --build-context retrieval=packages/retrieval --tag "$check_image" app >/dev/null
 
 created_networks+=("$network")
 docker network create --label "$label" "$network" >/dev/null
@@ -190,7 +190,7 @@ step "tests" \
 
 echo "-- app: build the production image"
 created_images+=("$production_image")
-docker build --quiet --label "$label" --tag "$production_image" app >/dev/null
+docker build --quiet --label "$label" --build-context retrieval=packages/retrieval --tag "$production_image" app >/dev/null
 
 echo "-- app: boot the production image"
 # Its own empty database, so the entrypoint really migrates and caches from nothing.

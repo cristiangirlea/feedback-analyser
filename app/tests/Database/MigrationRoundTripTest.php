@@ -92,7 +92,8 @@ it('migrates up, down to empty and up again to the same schema', function () {
     // The run really happened here, and not in the schema the other tests use.
     expect(count($first['row security']))->toBeGreaterThanOrEqual(20)
         ->and($first['policies'])->not->toBe([])
-        ->and($first['functions'])->toHaveCount(3)
+        // The three lookups, the trigger that fills the comments' search vector, and the package's guard on its records.
+        ->and($first['functions'])->toHaveCount(5)
         ->and(implode("\n", $first['functions']))->toContain('"'.ROUND_TRIP_SCHEMA.'".api_tokens')->not->toContain('public');
 
     $this->artisan('migrate:reset', ['--database' => 'round_trip'])->assertSuccessful();
@@ -142,7 +143,8 @@ it('rolls the upload migration back while rows carry its newer reason codes, whi
         return array_column($database->select('select reason from import_rows order by line_number'), 'reason');
     };
 
-    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--step' => 1])->assertSuccessful();
+    // The two migrations of the comment search come after it and go first.
+    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--step' => 3])->assertSuccessful();
 
     // The rows are kept: a reason the older list does not have becomes the general one.
     expect($reasons())->toBe(['malformed_row', 'malformed_row', 'missing_text'])

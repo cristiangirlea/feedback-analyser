@@ -1,5 +1,7 @@
 import Link from 'next/link';
 import { Alert, LINK } from '@/components/Notice';
+import { NO_FILTER, commentsAddress } from '@/lib/comment-shapes';
+import { readComments } from '@/lib/comments';
 import { sizeText } from '@/lib/import-shapes';
 import { NO_SUCH, listImports, readSource } from '@/lib/imports';
 import { importStatusText } from '@/lib/messages';
@@ -29,6 +31,8 @@ export default async function SourcePage({ params }: { params: Promise<{ source:
 
   const { id, name, mapping } = source.value;
   const imports = await listImports(page.caller, id);
+  const ofSource = { ...NO_FILTER, source: id };
+  const comments = await readComments(page.caller, ofSource, null, 1);
 
   return (
     <>
@@ -45,6 +49,21 @@ export default async function SourcePage({ params }: { params: Promise<{ source:
           </>
         ) : (
           'No columns were chosen for this source yet; they are chosen with its first file.'
+        )}
+      </p>
+      <p className="mt-4">
+        {comments.kind === 'ok' ? (
+          <>
+            {/* The number is the API's, and it opens the rows it counts. */}
+            <Link href={commentsAddress(ofSource)} prefetch={false} data-testid="source-comments" className={LINK}>
+              {comments.value.total}
+            </Link>{' '}
+            {comments.value.total === 1 ? 'comment is' : 'comments are'} stored from this source.
+          </>
+        ) : (
+          <span data-testid="source-comments-unavailable" className="text-sm text-slate-700">
+            The number of comments cannot be shown just now.
+          </span>
         )}
       </p>
       {page.canEdit ? (

@@ -5,8 +5,10 @@ namespace App\Http;
 use App\Enums\Role;
 use App\Imports\ColumnMapping;
 use App\Models\ApiToken;
+use App\Models\Comment;
 use App\Models\Import;
 use App\Models\Invitation;
+use App\Models\MaskSpan;
 use App\Models\Membership;
 use App\Models\Source;
 use App\Models\User;
@@ -120,6 +122,34 @@ final class Present
             ],
             'created_at' => $import->created_at?->toIso8601ZuluString(),
             'finished_at' => $import->finished_at?->toIso8601ZuluString(),
+        ];
+    }
+
+    /**
+     * A comment as it is stored: its masked text, and for each masked part its place and its
+     * label only. The original text is not stored, so nothing here can hold it. Offsets count
+     * Unicode code points of the masked text; the end is excluded. Spans load with the comment.
+     *
+     * @return array<string, mixed>
+     */
+    public static function comment(Comment $comment, ?int $importId): array
+    {
+        return [
+            'id' => $comment->id,
+            'source_id' => $comment->source_id,
+            'import_id' => $importId,
+            'masked_text' => $comment->masked_text,
+            'spans' => $comment->spans->map(fn (MaskSpan $span): array => [
+                'start' => $span->start_offset,
+                'end' => $span->end_offset,
+                'label' => $span->label,
+            ])->values()->all(),
+            'commented_at' => $comment->commented_at?->toIso8601ZuluString(),
+            'rating' => $comment->rating,
+            'language' => $comment->language,
+            // An object even when empty, so a client never has to tell a list from a map; in column order.
+            'labels' => (object) collect($comment->labels)->sortKeys()->all(),
+            'created_at' => $comment->created_at?->toIso8601ZuluString(),
         ];
     }
 }
