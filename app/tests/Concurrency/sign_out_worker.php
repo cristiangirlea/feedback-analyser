@@ -6,7 +6,8 @@
  * workspace row, the membership rows by id, the token), revokes the token and commits.
  *
  * Arguments: workspace id, user id, token id, milliseconds to hold the locks before committing.
- * It prints one word per step, so the test can tell where it is and how it ended.
+ * It prints one word per step, so the test can tell where it is and how it ended; `started`
+ * carries its backend pid.
  */
 
 [, $workspace, $user, $token, $holdMs] = array_map(intval(...), $argv);
@@ -28,7 +29,8 @@ try {
     $db->prepare("select set_config('app.workspace_id', ?, false)")->execute([(string) $workspace]);
 
     $db->beginTransaction();
-    $step('started');
+    // The backend pid, so the test can see in PostgreSQL what this session waits on.
+    $step('started '.$db->query('select pg_backend_pid()')->fetchColumn());
 
     $db->prepare('select id from workspaces where id = ? for update')->execute([$workspace]);
     $step('workspace');

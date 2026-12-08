@@ -65,7 +65,7 @@ db_owner_password="check-only-owner-not-a-secret"
 dedup_key="check-only-not-a-secret-dedup-key-0123456789"
 # Visibly fake; a browser test also keys its rate-limit fixture with it, as the API does.
 app_key="base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-# The address's sign-in limit: the API is given it, and the fixture that sets the counter full.
+# The address's sign-in limit: the API is given it, and the fixture that sets the counter just below it.
 auth_per_address=150
 
 created_containers=()
@@ -249,7 +249,7 @@ docker exec --interactive --env DB_MIGRATION_PASSWORD="$db_owner_password" --env
 
 # Registration stays closed: the first account is the installation's first person, as in production.
 # The sign-in limit for the address is raised, since every browser here comes from one address; the
-# test of an address at its limit sets that counter full through the database. The
+# test of an address at its limit sets that counter one below it through the database. The
 # limit for email and address is raised too, since invited registrations carry no email and share
 # one count. The per-email limit stays at its default and one test runs into it. The life of a
 # sign-in token and the size of a list page differ from the defaults: one test reads the first from

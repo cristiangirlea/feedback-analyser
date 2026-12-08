@@ -30,7 +30,7 @@ beforeEach(function () {
      * @param  array<string, int>  $limits  environment name => value
      * @param  list<string>  $tokens  given out in turn
      * @param  list<string>  $addresses  client addresses, given out in turn
-     * @param  (Closure(): void)|null  $whileWaiting  runs once every worker has been released, before any answer is read
+     * @param  (Closure(list<array{pid: int, lockTimeout: int}>): void)|null  $whileWaiting  runs once every worker has been released, before any answer is read, with each worker's session
      * @return list<int>
      */
     $this->burst = function (array $limits, string $method, string $uri, array $body, array $tokens = [''], array $addresses = ['127.0.0.1'], int $count = BURST_WORKERS, ?Closure $whileWaiting = null): array {
@@ -54,10 +54,12 @@ beforeEach(function () {
                 return (string) stream_get_contents($worker['pipes'][2], 2000);
             };
 
+            $sessions = [];
             foreach ($workers as $worker) {
-                if (trim((string) fgets($worker['pipes'][1])) !== 'ready') {
+                if (preg_match('/^ready (\d+) (\d+)$/', trim((string) fgets($worker['pipes'][1])), $ready) !== 1) {
                     throw new RuntimeException('a worker did not start: '.$said($worker));
                 }
+                $sessions[] = ['pid' => (int) $ready[1], 'lockTimeout' => (int) $ready[2]];
             }
 
             foreach ($workers as $worker) {
@@ -66,7 +68,7 @@ beforeEach(function () {
             }
 
             if ($whileWaiting !== null) {
-                $whileWaiting();
+                $whileWaiting($sessions);
             }
 
             $statuses = [];
@@ -382,20 +384,36 @@ it('locks a counter whose winning row is swept between the lost insert and the s
 ]);
 
 it('ends every worker of a burst when it fails while they wait on a held lock, so the lock can be released', function () {
-    // A worker that was not ended gives up on its own after this, and the test sees how long that took.
-    $limits = ['LIMIT_API_PER_TOKEN' => PLENTY, 'LIMIT_API_PER_USER' => PLENTY, 'PGOPTIONS' => '-c lock_timeout=20000'];
+    // Longer than the bound: a worker that was not ended cannot leave by itself in time, so the test fails rather than hangs.
+    $lockTimeoutMs = 30_000;
+    $bound = 15;
+    $limits = ['LIMIT_API_PER_TOKEN' => PLENTY, 'LIMIT_API_PER_USER' => PLENTY, 'BURST_LOCK_TIMEOUT' => $lockTimeoutMs];
     $stored = hash_hmac('sha256', md5('api'.'token:'.$this->person->tokenId), config('app.key'));
     call($this->person->token, 'GET', 'api/v1/me')->assertOk();
 
     asOwner()->beginTransaction();
     $started = microtime(true);
+    // An object, since the arrow function around the burst would copy an array.
+    $seen = new ArrayObject;
 
     try {
         asOwner()->select('select 1 from rate_limits where key = ? for update', [$stored]);
+        $holder = (int) asOwner()->selectOne('select pg_backend_pid() as pid')->pid;
 
-        expect(fn () => ($this->burst)($limits, 'GET', '/api/v1/me', [], [$this->person->token], ['127.0.0.1'], 4, function (): void {
-            $until = microtime(true) + 15;
-            while ((int) asOwner()->selectOne('select count(distinct pid) as n from pg_locks where not granted')->n < 4 && microtime(true) < $until) {
+        expect(fn () => ($this->burst)($limits, 'GET', '/api/v1/me', [], [$this->person->token], ['127.0.0.1'], 4, function (array $sessions) use ($holder, $lockTimeoutMs, $started, $bound, $seen): void {
+            $seen->exchangeArray($sessions);
+            if (array_values(array_unique(array_column($sessions, 'lockTimeout'))) !== [$lockTimeoutMs]) {
+                throw new RuntimeException('a worker runs with another lock_timeout');
+            }
+
+            // Each worker waits only on the test's lock or on a worker queued behind it, and one waits on the test's directly.
+            $pids = implode(',', array_map(intval(...), array_column($sessions, 'pid')));
+            $stuck = "select bool_and(cardinality(blockers) > 0 and blockers <@ array[{$holder},{$pids}]) and bool_or({$holder} = any(blockers)) as stuck
+                from (select pg_blocking_pids(worker) as blockers from unnest(array[{$pids}]) as worker) waiting";
+            while (! asOwner()->selectOne($stuck)->stuck) {
+                if (microtime(true) - $started > $bound) {
+                    throw new RuntimeException('the workers never all waited on the test\'s lock');
+                }
                 usleep(50_000);
             }
 
@@ -405,5 +423,6 @@ it('ends every worker of a burst when it fails while they wait on a held lock, s
         asOwner()->rollBack();
     }
 
-    expect(microtime(true) - $started)->toBeLessThan(15);
+    expect($seen)->toHaveCount(4)
+        ->and(microtime(true) - $started)->toBeLessThan($bound);
 });

@@ -13,7 +13,7 @@ import {
   apiTokens,
   createPerson,
   createWorkspace,
-  fillAddressBudget,
+  setAddressHits,
   loadFirstAccount,
   openSignIn,
   rawRequest,
@@ -261,7 +261,7 @@ test('too many attempts for one email says to try again later, with no time the 
 });
 
 test('too many attempts from one address says to wait, with the delay the API gives', async ({ page }) => {
-  // The address budget is set full, measured, and then waited out, so the tests after this one can sign in.
+  // The address budget is set one below its limit, used up, measured, and then waited out, so the tests after this one can sign in.
   test.setTimeout(120_000);
   await openSignIn(page);
 
@@ -273,13 +273,19 @@ test('too many attempts from one address says to wait, with the delay the API gi
       maxRedirects: 0,
     });
 
-  // A known state, whatever the suite did before: the budget full, ending this many seconds from now.
+  // A known state, whatever the suite did before: one attempt left, the window ending this many seconds from now.
   const FULL_FOR = 40;
   const set = performance.now();
-  await fillAddressBudget(ADDRESS_SIGN_IN_LIMIT, FULL_FOR);
+  await setAddressHits(ADDRESS_SIGN_IN_LIMIT - 1, FULL_FOR);
 
   await page.getByLabel('Email').fill(`${unique('nobody')}@example.test`);
   await page.getByLabel('Password').fill('wrong-password-again-1');
+
+  // The last attempt is let through to the credential check, so the API counts to the configured limit, not below it.
+  const last = await attemptSignIn(page);
+  expect(last.response.status()).toBe(401);
+  await expect(formAlert(page)).toHaveText(CREDENTIALS);
+
   type Attempt = Awaited<ReturnType<typeof attemptSignIn>>;
   // The delay the page shows, which must also be the Retry-After of the answer it came from.
   const shownFor = async (limited: Attempt) => {

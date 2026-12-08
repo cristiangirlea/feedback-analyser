@@ -3,12 +3,12 @@
 /*
  * A second process for RateLimitBurstTest: one request through the application's HTTP kernel,
  * as a PHP-FPM worker would handle it. It boots and opens its database session first, prints
- * `ready`, and sends the request only when a line arrives on its input, so every worker of a
- * burst goes at the same moment. It prints `status <code>` and nothing else.
+ * `ready <backend pid> <lock_timeout in ms>`, and sends the request only when a line arrives on
+ * its input, so every worker of a burst goes at the same moment. Then it prints `status <code>`.
  *
  * Arguments: method, uri, JSON body. The limits, the bearer token in BURST_TOKEN (empty for
- * none) and the client address in BURST_ADDRESS come from the environment, so no token is on a
- * command line.
+ * none), the client address in BURST_ADDRESS and an optional session lock_timeout in ms in
+ * BURST_LOCK_TIMEOUT come from the environment, so no token is on a command line.
  */
 
 use Illuminate\Contracts\Http\Kernel;
@@ -23,9 +23,14 @@ require __DIR__.'/../../vendor/autoload.php';
 $app = require __DIR__.'/../../bootstrap/app.php';
 $kernel = $app->make(Kernel::class);
 $kernel->bootstrap();
-$app->make('db')->connection()->getPdo();
+$db = $app->make('db')->connection();
+if (getenv('BURST_LOCK_TIMEOUT') !== false) {
+    $db->statement("select set_config('lock_timeout', ?, false)", [(string) (int) getenv('BURST_LOCK_TIMEOUT')]);
+}
+// What the session really has, so a test can rely on it and find this worker in PostgreSQL.
+$session = $db->selectOne("select pg_backend_pid() as pid, setting from pg_settings where name = 'lock_timeout'");
 
-echo 'ready', PHP_EOL;
+echo 'ready ', $session->pid, ' ', $session->setting, PHP_EOL;
 flush();
 
 if (fgets(STDIN) === false) {

@@ -26,11 +26,12 @@ export const PASSWORD = 'not-a-real-password-1';
 export const STOPPED_STATE_FILE = '/tmp/fa-e2e-stopped-state.json';
 
 /**
- * Sets the sign-in budget of the address the API sees this site's requests from to full, ending
- * the given seconds from now by the database's clock, so a test starts from a known state. The
+ * Sets the sign-in count of the address the API sees this site's requests from to the given hits,
+ * its window ending the given seconds from now by the database's clock, so a test starts from a
+ * known state. The
  * key is the one the API stores: an HMAC under its application key of the throttle's hashed key.
  */
-export async function fillAddressBudget(limit: number, seconds: number): Promise<void> {
+export async function setAddressHits(hits: number, seconds: number): Promise<void> {
   const throttleKey = createHash('md5').update(`authaddress:${required('SITE_ADDRESS_AT_API')}`).digest('hex');
   const key = createHmac('sha256', required('RATE_LIMIT_SECRET')).update(throttleKey).digest('hex');
   const client = new pg.Client({
@@ -44,7 +45,7 @@ export async function fillAddressBudget(limit: number, seconds: number): Promise
     await client.query(
       `insert into rate_limits (key, hits, resets_at) values ($1, $2, clock_timestamp() + make_interval(secs => $3))
        on conflict (key) do update set hits = excluded.hits, resets_at = excluded.resets_at`,
-      [key, limit, seconds],
+      [key, hits, seconds],
     );
   } finally {
     await client.end();

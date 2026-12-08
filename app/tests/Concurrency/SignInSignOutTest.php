@@ -27,13 +27,14 @@ beforeEach(function () {
         return $this->worker;
     };
 
-    // Reads the worker's steps until the given one; fails if it ends or stalls first.
-    $this->waitFor = function (string $step): void {
+    // Reads the worker's steps until the given one and returns what follows its word; fails if it ends or stalls first.
+    $this->waitFor = function (string $step): string {
         stream_set_timeout($this->output, 15);
 
         while (($line = fgets($this->output)) !== false) {
-            if (trim($line) === $step) {
-                return;
+            [$word, $rest] = explode(' ', trim($line), 2) + [1 => ''];
+            if ($word === $step) {
+                return $rest;
             }
 
             expect(trim($line))->not->toStartWith('failed');
@@ -69,21 +70,30 @@ it('answers both when the sign-out holds its locks first: the sign-in waits, the
 });
 
 it('answers both when the sign-in holds its first lock as the sign-out starts', function () {
-    // The sign-out starts the moment the sign-in has taken its first lock, and gets time to
-    // reach its own first lock attempt before the sign-in goes on to insert its token.
+    // The sign-out starts the moment the sign-in has taken its first lock, and the sign-in goes
+    // on to insert its token only once PostgreSQL shows the sign-out waiting on it.
     $started = false;
-    DB::listen(function (QueryExecuted $query) use (&$started): void {
+    $blocked = false;
+    DB::listen(function (QueryExecuted $query) use (&$started, &$blocked): void {
         // The workspace row, not a rate-limit counter, which is locked before it.
         if (! $started && str_contains($query->sql, 'from "workspaces"') && str_ends_with($query->sql, 'for update')) {
             $started = true;
+            $signIn = (int) DB::connection($query->connectionName)->selectOne('select pg_backend_pid() as pid')->pid;
             ($this->startSignOut)(0);
-            ($this->waitFor)('started');
-            usleep(300_000);
+            $signOut = (int) ($this->waitFor)('started');
+
+            // Bounded; the outcome is asserted after the request, where a failure reads plainly.
+            $until = microtime(true) + 15;
+            while (! ($blocked = (bool) asOwner()->selectOne('select ? = any(pg_blocking_pids(?)) as blocked', [$signIn, $signOut])->blocked) && microtime(true) < $until) {
+                usleep(20_000);
+            }
         }
     });
 
-    ($this->signIn)()->assertOk()->assertJsonStructure(['data' => ['token']]);
-    expect($started)->toBeTrue();
+    $answer = ($this->signIn)();
+    expect($started)->toBeTrue()
+        ->and($blocked)->toBeTrue('the sign-out never waited on the sign-in');
+    $answer->assertOk()->assertJsonStructure(['data' => ['token']]);
 
     ($this->waitFor)('done');
 
