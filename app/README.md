@@ -184,7 +184,7 @@ call. It has no truncate, no references and no trigger right anywhere.
 reach, in every schema it can use, counting a privilege on a single column like one on the table.
 A table, view, materialised view or sequence fails it unless it is a workspace table under its
 forced policy or one of the tables above a workspace listed there (`users`, `models`, `jobs`,
-`failed_jobs`, `cache`, `cache_locks`). A sequence must belong, by the catalogue and not by its
+`failed_jobs`, `cache`, `cache_locks`, `rate_limits`). A sequence must belong, by the catalogue and not by its
 name, to a column of such a table. A view over a workspace table fails it unless it is
 `security_invoker`: an ordinary view runs as its owner.
 
@@ -241,8 +241,8 @@ sees no row and can write none. A row cannot be inserted for, or moved to, anoth
 setting that is not a number is an error, never a guess. Forced means the owning role is bound as
 well: connected as it with no setting, a query on a workspace table returns nothing.
 
-`users`, `models`, `cache`, `cache_locks`, `jobs` and `failed_jobs` sit above a workspace and
-have no policy.
+`users`, `models`, `cache`, `cache_locks`, `rate_limits`, `jobs` and `failed_jobs` sit above a
+workspace and have no policy. `rate_limits` holds hashed keys and counts, nothing of a workspace.
 
 A row can also only point at rows of its own workspace: every reference between workspace tables
 is a foreign key on `(workspace_id, id)`, which the database checks whatever the session says.
@@ -669,7 +669,7 @@ Everything comes from the environment. No value below is a real one.
 | `QUEUE_NAME`, `QUEUE_RETRY_AFTER` | `default`, `90` | The queue a job goes to, and the seconds after which a job that was taken but not finished is offered again |
 | `QUEUE_HEARTBEAT_FILE`, `QUEUE_HEARTBEAT_MAX_AGE` | `/tmp/feedback-worker-heartbeat`, `120` | The file the worker's loop touches, and the age in seconds past which the health check calls the worker unhealthy |
 | `LOG_CHANNEL`, `LOG_LEVEL` | `stderr`, `info` | Every channel redacts passwords, tokens and invitation secrets; an unknown channel stops the start |
-| `CACHE_STORE` | `database` | Where rate limits are counted |
+| `CACHE_STORE` | `database` | The framework's cache. Rate limits are not counted there: see below the table |
 | `TRUSTED_PROXIES` | empty | Addresses of the front proxy, comma separated; with none, forwarded headers are ignored |
 | `CORS_ALLOWED_ORIGINS` | empty | Origins a browser may call the API from; with none, same origin only |
 | `REGISTRATION_OPEN` | `false` | See "How people join" |
@@ -700,6 +700,23 @@ Everything comes from the environment. No value below is a real one.
 
 A request over a limit answers 429 with `Retry-After`. Passwords are 12 characters or more and at
 most 72 bytes, the length bcrypt reads.
+
+**How limits are counted.** Every limit (sign-in, per token, per person, uploads, bad tokens per
+address) is counted in the `rate_limits` table of the application's database, one row per key,
+whatever `CACHE_STORE` says. A request first adds itself to the count of each of its limits, in
+one statement per limit that also returns the new count, and is refused when any count is over
+its limit; so requests that arrive together, in any number of PHP processes, let exactly the limit
+through. A refused request counts against every limit of the group that refused it (`api`,
+`auth` or `uploads`; an upload refused by the API's limits never reaches the upload limit): it can
+only lower what is left, never raise it, and a client that keeps sending into a full limit does
+not lengthen the wait. The price: one address that keeps sending sign-ins for one email fills
+that email's limit from any address on its own, and a token kept at its limit uses up its
+person's limit too. A window starts with a key's first request and lasts a minute; the first
+request after it starts the next window at 1. `Retry-After` is the wait of the refusing limit
+that frees up last, and `X-RateLimit-Remaining` what this request left of the tightest limit.
+Keys are stored as an HMAC under `APP_KEY`, not in clear (a new key starts every count again);
+the table holds nothing of a workspace and has no policy. The scheduler deletes the rows of
+windows that have ended every ten minutes (`rate-limits:prune`).
 
 ## Security notes
 

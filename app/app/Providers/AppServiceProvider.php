@@ -3,6 +3,7 @@
 namespace App\Providers;
 
 use App\Http\Middleware\AuthenticateApiToken;
+use App\Http\Middleware\CountFirstThrottle;
 use App\Jobs\DispatchGuard;
 use App\Jobs\GuardedDispatcher;
 use App\Jobs\JobFailures;
@@ -13,12 +14,14 @@ use App\Models\FailedJob;
 use App\Queue\SettlingDatabaseConnector;
 use App\Support\BootChecks;
 use App\Support\ConnectionName;
+use App\Support\DatabaseRateLimiter;
 use App\Support\EmailAddress;
 use App\Support\MigrationConnection;
 use App\Support\RequestBody;
 use App\Support\WorkspaceContext;
 use App\Support\WorkspaceSession;
 use Illuminate\Bus\Dispatcher;
+use Illuminate\Cache\RateLimiter as FrameworkRateLimiter;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Console\Events\CommandFinished;
 use Illuminate\Console\Events\CommandStarting;
@@ -39,6 +42,7 @@ use Illuminate\Queue\Events\Looping;
 use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Queue\Queue;
 use Illuminate\Queue\QueueManager;
+use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
@@ -61,6 +65,16 @@ class AppServiceProvider extends ServiceProvider
             (string) ConnectionName::base(Config::string('database.default')),
             fn (): ?int => $app->make(WorkspaceContext::class)->id(),
         ));
+
+        // Limits are counted in the database, one statement per count, and decided from that count.
+        $this->app->extend(FrameworkRateLimiter::class, fn (FrameworkRateLimiter $limiter, Application $app): DatabaseRateLimiter => new DatabaseRateLimiter(
+            $app->make('cache')->store(),
+            $app->make(DatabaseManager::class),
+            fn (): string => Config::string('app.key'),
+            ConnectionName::base(Config::string('database.default')),
+        ));
+        $this->app->singleton(DatabaseRateLimiter::class, fn (Application $app): DatabaseRateLimiter => $app->make(FrameworkRateLimiter::class));
+        $this->app->bind(ThrottleRequests::class, CountFirstThrottle::class);
 
         $this->app->singleton(MigrationConnection::class);
         $this->app->singleton(DispatchGuard::class);

@@ -12,7 +12,7 @@ use Tests\TestCase;
  */
 
 // The tables above a workspace. A new one is added here on purpose, with its reason in the README.
-const ABOVE_A_WORKSPACE = ['cache', 'cache_locks', 'failed_jobs', 'jobs', 'models', 'users'];
+const ABOVE_A_WORKSPACE = ['cache', 'cache_locks', 'failed_jobs', 'jobs', 'models', 'rate_limits', 'users'];
 
 /**
  * @return list<string> what is wrong with what the application role can reach, one line each

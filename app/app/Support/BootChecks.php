@@ -39,8 +39,8 @@ final class BootChecks
 
     /**
      * Nothing that serves may be pointed at the connection of the role that owns the tables:
-     * not the default connection, and not the cache, the rate limiter that counts in it, the
-     * session or the queue.
+     * not the default connection (where the rate limits count), and not the cache, the session
+     * or the queue.
      *
      * @param  array<string, mixed>  $settings  the configuration groups to look through, by name
      */

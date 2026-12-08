@@ -28,6 +28,13 @@ pest()->extend(TestCase::class)->use(RefreshDatabaseAsOwner::class)->in('Feature
 // These tests commit, on two connections or as the owning role, so they clean up themselves instead of rolling back.
 pest()->extend(TestCase::class)->in('Concurrency', 'Database');
 
+// Their rate-limit counts are committed too, and must not reach the next test.
+pest()->afterEach(function (): void {
+    if (asOwner()->selectOne("select to_regclass('rate_limits') is not null as present")->present) {
+        asOwner()->statement('truncate table rate_limits');
+    }
+})->in('Concurrency', 'Database');
+
 // Uploads go to a disk of the tests' own, emptied before each test.
 pest()->beforeEach(fn () => Storage::fake('uploads'))->in('Feature');
 
