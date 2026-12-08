@@ -19,12 +19,22 @@ import sys
 # The only service with published ports.
 PROXY = "proxy"
 # Steps that run to the end and are not restarted; they need no health check.
-ONE_OFFS = {"migrate", "db-init", "models"}
-# Where each secret may be: the owning role's password and the two model tokens.
+ONE_OFFS = {"migrate", "db-init", "models", "llm-model"}
+# The only services that may sit on a network with a route out: the proxy for the published ports, and
+# one fetch of model files for each model.
+ROUTES_OUT = {PROXY, "models", "llm-model"}
+# The network of the model server's profile, who may be on it, and the services the profile adds.
+LLM_NET = "llm_net"
+LLM_NET_MEMBERS = {"llm", "app", "worker", "analyst"}  # kept equal to LLM_CALLERS plus llm
+LLM_PROFILE = {"llm", "llm-model"}
+# The services that call a model server.
+LLM_CALLERS = {"app", "worker", "analyst"}
+# Where each secret may be: the owning role's password, the two model tokens and the model server's key.
 SECRET_HOLDERS = {
     "DB_MIGRATION_PASSWORD": {"migrate", "db-init"},
     "BRIDGE_TOKEN": {"app", "worker", "bridge"},
     "ANALYST_TOKEN": {"app", "worker", "analyst"},
+    "LLM_API_KEY": {"llm"} | LLM_CALLERS,
     # The installation's key for dedup keys and file fingerprints.
     "IMPORT_DEDUP_KEY": {"app", "worker"},
 }
@@ -37,16 +47,46 @@ GUARDED = {"app", "worker"}
 GUARD = "docker/settings-guard.sh"
 
 
+def _positive(value):
+    """True for a limit that is a number above zero (-1 and 0 mean unlimited), as a string or a number."""
+    try:
+        return int(str(value)) > 0
+    except ValueError:
+        return False
+
+
 def _memory_limit(service):
-    if service.get("mem_limit"):
+    if _positive(service.get("mem_limit", 0)):
         return True
     limits = ((service.get("deploy") or {}).get("resources") or {}).get("limits") or {}
-    return bool(limits.get("memory"))
+    return bool(limits.get("memory")) and str(limits["memory"]) not in ("0", "-1")
+
+
+def _health_check(service):
+    """A health check that is there and not switched off."""
+    check = service.get("healthcheck")
+    if not check or check.get("disable"):
+        return False
+    test = check.get("test") or []
+    words = [test] if isinstance(test, str) else test
+    return [str(word).upper() for word in words][:1] != ["NONE"]
+
+
+def _runs_as_root(service):
+    user = str(service.get("user", "")).split(":")[0].strip()
+    # "00" is UID 0 as well: Docker parses the number.
+    return user in ("", "root") or (user.isdigit() and int(user) == 0)
 
 
 def _networks(service):
     networks = service.get("networks") or {}
     return set(networks if isinstance(networks, (dict, list)) else [])
+
+
+def _routes_out(config, service):
+    """The networks of a service that have a route out; a network the file does not define is not judged."""
+    defined = config.get("networks") or {}
+    return {net for net in _networks(service) if net in defined and not (defined[net] or {}).get("internal")}
 
 
 def _subnets(config, network):
@@ -64,7 +104,7 @@ def findings(config, production):
         one_off = name in ONE_OFFS
         if one_off and service.get("restart") != "no":
             found.append(f"{name}: a one-off step must have restart: \"no\"")
-        if not one_off and not service.get("healthcheck"):
+        if not one_off and not _health_check(service):
             found.append(f"{name}: no health check")
         if not _memory_limit(service):
             found.append(f"{name}: no memory limit")
@@ -74,6 +114,18 @@ def findings(config, production):
         for secret, holders in SECRET_HOLDERS.items():
             if secret in environment and name not in holders:
                 found.append(f"{name}: holds {secret}, which only {', '.join(sorted(holders))} may")
+        if service.get("network_mode"):
+            found.append(f"{name}: sets a network mode ({service['network_mode']}), which skips the stack's networks")
+        if service.get("privileged"):
+            found.append(f"{name}: is privileged")
+        if service.get("cap_add"):
+            found.append(f"{name}: adds capabilities ({', '.join(sorted(service['cap_add']))})")
+        image = service.get("image")
+        if image and not service.get("build") and "@sha256:" not in image:
+            found.append(f"{name}: its image is not pinned by digest")
+        routes = _routes_out(config, service)
+        if routes and name not in ROUTES_OUT:
+            found.append(f"{name}: has a route out through {', '.join(sorted(routes))}; only {', '.join(sorted(ROUTES_OUT))} may")
         if not production:
             continue
         if not one_off and service.get("restart") != "unless-stopped":
@@ -84,7 +136,7 @@ def findings(config, production):
             found.append(f"{name}: capabilities are not all dropped")
         if not service.get("read_only"):
             found.append(f"{name}: the root file system is not read-only")
-        if not service.get("pids_limit"):
+        if not _positive(service.get("pids_limit", 0)):
             found.append(f"{name}: no process limit")
         options = (service.get("logging") or {}).get("options") or {}
         if "max-size" not in options:
@@ -133,6 +185,7 @@ def _isolation(config, services):
         shared = _networks(services["bridge"]) & _networks(services["analyst"])
         if shared:
             found.append(f"bridge and analyst share a network: {', '.join(sorted(shared))}")
+    found.extend(_model_server(config, services))
     # The API trusts a forwarded address only from the range of a private network the proxy is on.
     if PROXY in services and "app" in services:
         trusted = str((services["app"].get("environment") or {}).get("TRUSTED_PROXIES", "")).split(",")
@@ -145,6 +198,36 @@ def _isolation(config, services):
                 found.append(f"app: TRUSTED_PROXIES has {entry}, which is no network the proxy shares")
         if not any(entry in allowed for entry in trusted):
             found.append("app: TRUSTED_PROXIES names none of the proxy's private networks")
+    return found
+
+
+def _model_server(config, services):
+    found = []
+    for name in sorted(LLM_PROFILE & set(services)):
+        if services[name].get("profiles") != ["llm"]:
+            found.append(f"{name}: must be in the llm profile and no other, so the stack starts without it")
+    for name, service in sorted(services.items()):
+        if LLM_NET in _networks(service) and name not in LLM_NET_MEMBERS:
+            found.append(f"{name}: is on {LLM_NET}, which only {', '.join(sorted(LLM_NET_MEMBERS))} may join")
+    if "llm" in services:
+        if _networks(services["llm"]) != {LLM_NET}:
+            found.append(f"llm: must be on {LLM_NET} and no other network")
+        if _runs_as_root(services["llm"]):
+            found.append("llm: must run as a user that is not root")
+    if "llm-model" in services:
+        if _networks(services["llm-model"]) != {"fetch"}:
+            found.append("llm-model: must be on the fetch network and no other, which is its one route out")
+        if not _routes_out(config, services["llm-model"]):
+            found.append("llm-model: has no route out to fetch the model with")
+    if LLM_NET in (config.get("networks") or {}):
+        if not ((config["networks"][LLM_NET] or {}).get("internal")):
+            found.append(f"{LLM_NET}: must be internal, with no route out")
+        # Every caller can reach the server it is told to use, and holds the key it needs.
+        for name in sorted(LLM_CALLERS & set(services)):
+            if LLM_NET not in _networks(services[name]):
+                found.append(f"{name}: must be on {LLM_NET}, or it cannot reach the model server")
+            if "LLM_API_KEY" not in (services[name].get("environment") or {}):
+                found.append(f"{name}: has no LLM_API_KEY, so the model server would refuse it")
     return found
 
 

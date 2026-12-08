@@ -45,9 +45,11 @@ x-app-env: &app-env
   TRUSTED_PROXIES: ${FRONT_SUBNET:-10.214.77.0/24}
   REGISTRATION_OPEN: ${REGISTRATION_OPEN:-false}
 
-# Only the two services that call the bridge, the analyst or a model server hold their addresses and tokens.
+# Only the services that call the bridge, the analyst or a model server hold their addresses and tokens.
 x-model-env: &model-env
   LLM_BASE_URL: ${LLM_BASE_URL:-}
+  # The key of the profile's server; only that server and its callers hold it.
+  LLM_API_KEY: ${LLM_API_KEY:-}
   BRIDGE_URL: http://bridge:8090
   BRIDGE_TOKEN: ${BRIDGE_TOKEN:-}
   ANALYST_URL: http://analyst:8080
@@ -71,6 +73,19 @@ x-app-tmpfs: &app-tmpfs
   - /tmp:rw,noexec,nosuid,size=64m,uid=82,gid=82
   - /srv/app/storage:rw,noexec,nosuid,size=128m,uid=82,gid=82
   - /srv/app/bootstrap/cache:rw,noexec,nosuid,size=16m,uid=82,gid=82
+
+# The `llm` profile's image and model. The model is one file at a commit of its repository, checked by SHA-256.
+x-llm-image: &llm-image ghcr.io/ggml-org/llama.cpp@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a # server-b13043
+x-llm-model: &llm-model
+  # Qwen3-4B-Instruct-2507, 4-bit (Q4_K_M), Apache-2.0; 2497281120 bytes.
+  LLM_MODEL_FILE: Qwen3-4B-Instruct-2507-Q4_K_M.gguf
+  LLM_MODEL_URL: https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q4_K_M.gguf
+  LLM_MODEL_SHA256: 3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597
+  LLM_MODEL_BYTES: "2497281120"
+
+# Waits for the profile's server when the profile runs, and for nothing when it does not.
+x-llm-optional: &llm-optional
+  llm: { condition: service_started, required: false }
 
 x-db-env: &db-env
   PGHOST: db
@@ -151,7 +166,9 @@ services:
       - sh
       - -c
       - |
-        sh docker/settings-guard.sh || exit 1
+        # The guard refuses bad settings and says which model server to use (see the script).
+        settings="$$(sh docker/settings-guard.sh)" || exit 1
+        eval "$$settings"
         mkdir -p -m 0700 "$$PHP_UPLOAD_TMP_DIR"
         exec php-fpm -y /srv/app/docker/php-fpm.socket.conf
     environment:
@@ -172,11 +189,13 @@ services:
       retries: 3
       start_period: 30s
     depends_on:
+      <<: *llm-optional
       migrate: { condition: service_completed_successfully }
     networks:
       data: {}
       bridge_net: {}
       analyst_net: {}
+      llm_net: {}
 
   # The one place the owning role's credentials are used for the API: it migrates, then ends.
   migrate:
@@ -203,7 +222,8 @@ services:
       - sh
       - -c
       - |
-        sh docker/settings-guard.sh || exit 1
+        settings="$$(sh docker/settings-guard.sh)" || exit 1
+        eval "$$settings"
         exec php artisan queue:work --tries=3 --timeout=60
     environment:
       <<: [*app-env, *model-env, *upload-env, *dedup-env]
@@ -222,11 +242,13 @@ services:
       retries: 3
       start_period: 30s
     depends_on:
+      <<: *llm-optional
       migrate: { condition: service_completed_successfully }
     networks:
       data: {}
       bridge_net: {}
       analyst_net: {}
+      llm_net: {}
 
   # Runs the scheduled commands once a minute; the heartbeat is touched after each run that succeeds.
   scheduler:
@@ -378,8 +400,17 @@ services:
     <<: *service
     build: { context: ./analyst }
     image: ${IMAGE_PREFIX:-feedback-analyser}/analyst:local
+    # The image's own command, behind the same choice of model server as the API's services.
+    entrypoint:
+      - sh
+      - -c
+      - |
+        if [ -z "$$LLM_BASE_URL" ] && getent hosts llm >/dev/null 2>&1; then export LLM_BASE_URL=http://llm:8080/v1; fi
+        exec python -m analyst
     environment:
       ANALYST_TOKEN: ${ANALYST_TOKEN:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
     read_only: true
     ipc: none
     tmpfs:
@@ -395,8 +426,112 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+    depends_on: *llm-optional
     networks:
       analyst_net: {}
+      llm_net: {}
+
+  # Profile `llm`: a CPU model server with an OpenAI-compatible chat API, on a network shared only
+  # with the services that call a model server, and asking for a bearer key. One request at a time and
+  # no prompt cache, so memory stays inside the limit. The build offers no flag for the request body limit.
+  llm:
+    <<: *service
+    profiles: ["llm"]
+    image: *llm-image
+    user: "65532:65532"
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -eu
+        case "$$LLM_API_KEY" in '' | change-me*) echo "LLM_API_KEY is empty or still change-me: set it in the settings file" >&2; exit 1 ;; esac
+        # A comma splits a key list, and a list of nothing but commas would leave the server open.
+        case "$$LLM_API_KEY" in *,*) echo "LLM_API_KEY must not contain a comma" >&2; exit 1 ;; esac
+        if [ "$${#LLM_API_KEY}" -lt 32 ]; then echo "LLM_API_KEY must be at least 32 characters" >&2; exit 1; fi
+        case "$$LLM_THREADS" in '' | *[!0-9]* | 0*) echo "LLM_THREADS must be a whole number of 1 or more" >&2; exit 1 ;; esac
+        case "$$LLM_CONTEXT" in '' | *[!0-9]* | 0*) echo "LLM_CONTEXT must be a whole number from 1 to 8192" >&2; exit 1 ;; esac
+        if [ "$$LLM_CONTEXT" -gt 8192 ]; then echo "LLM_CONTEXT must be a whole number from 1 to 8192" >&2; exit 1; fi
+        # The key goes in by the environment, so no command line shows it.
+        export LLAMA_API_KEY="$$LLM_API_KEY"
+        unset LLM_API_KEY
+        exec /app/llama-server --model "/models/$$LLM_MODEL_FILE" --host 0.0.0.0 --port 8080 \
+          --threads "$$LLM_THREADS" --ctx-size "$$LLM_CONTEXT" --parallel 1 --threads-http 2 --cache-ram 0 \
+          --timeout 300 --no-slots --no-webui --jinja
+    environment:
+      <<: *llm-model
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_THREADS: ${LLM_THREADS:-4}
+      LLM_CONTEXT: ${LLM_CONTEXT:-4096}
+    volumes:
+      - llm_models:/models:ro
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=64m,uid=65532,gid=65532"]
+    stop_grace_period: 30s
+    mem_limit: 4g
+    pids_limit: 128
+    healthcheck:
+      # The server answers 200 only once the model is loaded, and 503 while it loads.
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "4", "--output", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 180s
+    depends_on:
+      llm-model: { condition: service_completed_successfully }
+    networks:
+      llm_net: {}
+
+  # Profile `llm`: fetches the model file into the volume the server reads, and checks it; the only
+  # step of the profile with network access. It does nothing when the verified file is already there.
+  llm-model:
+    <<: *job
+    profiles: ["llm"]
+    image: *llm-image
+    # Root owns the new volume; with every capability dropped it can still write only what its own user may.
+    user: "0:0"
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -eu
+        umask 022
+        dir=/models
+        file="$$dir/$$LLM_MODEL_FILE"
+        verified() { [ -f "$$1" ] && echo "$$LLM_MODEL_SHA256  $$1" | sha256sum -c - >/dev/null 2>&1; }
+        # One fetch at a time per volume; the lock goes with the process, so a crash cannot leave it held.
+        exec 9>"$$dir/.fetch.lock"
+        flock -w 3600 9 || { echo "llm-model: another fetch holds the volume" >&2; exit 1; }
+        if verified "$$file"; then echo "llm-model: $$LLM_MODEL_FILE is there and its checksum matches"; exit 0; fi
+        # With the lock held, a temporary file still here belongs to a fetch that has ended.
+        rm -f "$$dir"/.fetch.?????? "$$file.part"
+        part="$$(mktemp "$$dir/.fetch.XXXXXX")"
+        pid=
+        trap 'rm -f "$$part"' EXIT
+        # The transfer runs in the background so that a stop signal is acted on at once.
+        trap 'if [ -n "$$pid" ]; then kill "$$pid"; fi; exit 1' HUP INT TERM
+        # A little over the file's size: the transfer stops there, whatever the server sends.
+        limit=$$((LLM_MODEL_BYTES + 1048576))
+        ulimit -f $$((limit / 512 + 1))
+        # A transfer slower than 1 KiB/s for a minute is stalled: it ends and the retry starts again.
+        curl --fail --location --silent --show-error --retry 3 --connect-timeout 30 --max-time 7200 \
+          --speed-limit 1024 --speed-time 60 \
+          --proto '=https' --proto-redir '=https' --max-redirs 5 --max-filesize "$$limit" --output "$$part" "$$LLM_MODEL_URL" &
+        pid=$$!
+        wait "$$pid"
+        [ "$$(wc -c < "$$part")" = "$$LLM_MODEL_BYTES" ] || { echo "llm-model: the download is not $$LLM_MODEL_BYTES bytes" >&2; exit 1; }
+        verified "$$part" || { echo "llm-model: the download does not match its checksum" >&2; exit 1; }
+        chmod 644 "$$part"
+        sync "$$part"
+        mv "$$part" "$$file"
+        echo "llm-model: $$LLM_MODEL_FILE fetched and verified"
+    environment: *llm-model
+    volumes:
+      - llm_models:/models
+    read_only: true
+    mem_limit: 256m
+    pids_limit: 32
+    networks:
+      fetch: {}
 
   # A dump every night, kept BACKUP_KEEP deep, in the backups volume; restore.sh puts one back.
   # It waits for the migrations, so a first dump never holds a half-made schema.
@@ -442,13 +577,16 @@ networks:
   bridge_net: { internal: true }
   # The analyst, and the app and worker that call it.
   analyst_net: { internal: true }
-  # The model fetch only.
+  # The `llm` profile's server, and the app, worker and analyst that call a model server. Nothing else joins it.
+  llm_net: { internal: true }
+  # The model fetches only.
   fetch: {}
 
 volumes:
   db_data:
   backups:
   bridge_models:
+  llm_models:
   proxy_data:
   proxy_config:
   # Uploads waiting for their import, mounted by app, worker and scheduler only. Owned by the API's
