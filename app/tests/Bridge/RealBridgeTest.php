@@ -13,8 +13,8 @@ use Illuminate\Support\Facades\Storage;
  */
 
 beforeEach(function () {
-    if ((string) getenv('BRIDGE_URL') === '' || (string) getenv('BRIDGE_TOKEN') === '') {
-        throw new RuntimeException('These tests need a bridge worker: set BRIDGE_URL and BRIDGE_TOKEN, or run CHECK_BRIDGE=1 bash scripts/check_app.sh.');
+    if ((string) getenv('BRIDGE_URL') === '' || (string) getenv('BRIDGE_TOKEN') === '' || (string) getenv('MASK_MODEL_MANIFEST_DIR') === '') {
+        throw new RuntimeException('These tests need a bridge worker and its models: set BRIDGE_URL, BRIDGE_TOKEN and MASK_MODEL_MANIFEST_DIR, or run CHECK_BRIDGE=1 bash scripts/check_app.sh.');
     }
 
     withMasking();
@@ -59,6 +59,13 @@ it('stores comments masked by the real bridge: emails and phone numbers by rule,
         implode(', ', $names),
         implode("\n", array_map(fn (string $text): string => '  '.mb_strimwidth($text, 0, 140, '...').(mb_strlen($text) > 140 ? ' ... '.mb_substr($text, -90) : ''), $comments)),
     ));
+
+    $registered = DB::table('models')->first();
+
+    // The revisions and file hashes the model fetch checked, read from its manifests.
+    expect($registered->revision)->toMatch('/\AXenova\/bert-base-NER@[0-9a-f]{40},Xenova\/bert-base-NER-uncased@[0-9a-f]{40}\z/')
+        ->and(explode(',', $registered->file_hash))->toHaveCount(4)
+        ->and($registered->file_hash)->toMatch('/\A(redact(-uncased)?\/(model\.onnx|tokenizer\.json):[0-9a-f]{64},?){4}\z/');
 
     expect(importOf($editor, $import)->status->value)->toBe('finished')
         ->and($comments)->toHaveCount(4)

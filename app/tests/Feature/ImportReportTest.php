@@ -192,8 +192,9 @@ it('keeps the upload while rows wait for masking, and deletes it once none is pe
     expect(($this->uploads)())->toHaveCount(1)
         ->and(($this->inWorkspace)(fn () => $cleanup->finishWhenMasked($id)))->toBeFalse();
 
-    // The clean-up leaves an unfinished import alone, however often it runs.
-    $this->travel(3)->days();
+    // The clean-up leaves an unfinished import alone within its hours, however often it runs.
+    $this->travel(config('imports.failed_upload_hours') - 1)->hours();
+    Artisan::call('imports:clean-uploads');
     expect(Artisan::call('imports:clean-uploads'))->toBe(0)
         ->and(($this->uploads)())->toHaveCount(1);
 
@@ -223,14 +224,14 @@ it('lets the scheduled clean-up finish an import whose rows were all masked', fu
 
 it('deletes the upload of a failed import after 24 hours at the latest, and not before', function () {
     $failed = importFile($this->editor, $this->source, "comment\n\"\"\n");
-    // Another workspace, with an import that is still waiting: the command walks them all.
-    $other = actor(Role::Editor);
-    $waiting = importFile($other, sourceIn($other->workspace), "comment\nfine\n");
 
     expect(importOf($this->editor, $failed)->status)->toBe(ImportStatus::Failed)
-        ->and(($this->uploads)())->toHaveCount(2);
+        ->and(($this->uploads)())->toHaveCount(1);
 
     $this->travel(23)->hours();
+    // Another workspace, with an import parsed since, whose rows wait for masking: the command walks them all.
+    $other = actor(Role::Editor);
+    $waiting = importFile($other, sourceIn($other->workspace), "comment\nfine\n");
     Artisan::call('imports:clean-uploads');
     expect(($this->uploads)())->toHaveCount(2);
 

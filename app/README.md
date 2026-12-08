@@ -587,68 +587,104 @@ they show is that a refused name or mapping never reaches the database in a stat
 
 The second stage. Once an import is `parsed`, `App\Jobs\MaskImportJob` (a workspace job; its
 payload is the workspace id and the import id) is queued in the same transaction. It sends the
-text of each pending row to the bridge's `redact` task, one text per job, and stores what comes
-back. The original text goes only to the bridge, over the internal network. Masking is assistive:
-by the bridge's own measurements it hides nearly all card numbers, IBANs, emails and IP addresses
-and about half of the names in hard social-media text. It is not anonymisation and not a
-compliance control.
+texts of each pending row to the bridge's `redact` task and stores what comes back. The original
+text goes only to the bridge, over the internal network. Masking is assistive: by the bridge's own
+measurements it hides nearly all card numbers, IBANs, emails and IP addresses and about half of
+the names in hard social-media text. It is not anonymisation and not a compliance control.
 
 - **A run** reads up to `MASK_BATCH_ROWS` pending rows from the upload, by line number, in one
   pass (`ImportFile::rows()`), and masks them in line order. It starts no new row after
   `MASK_JOB_SECONDS`, every wait for the bridge ends before `MASK_JOB_TIMEOUT`, and then it queues
-  the next run. The job is tried three times; then the import is `failed` with `job_failed`.
-- **Stored**: for each answer, in one transaction under the import's locks (workspace, source,
+  the next run. The job is tried three times (fixed in the job class); then the import is
+  `failed` with `job_failed`. At most one run of an import waits in the queue (a unique job, by
+  import id, until it starts).
+- **What is sent.** A row's texts go to the bridge several to a job (`redact` with `texts`, up to
+  32, at most `MASK_MAX_TEXT_CHARS` characters to a job, a longer text alone): the comment, in
+  pieces when it is long; a window around every cut inside a sentence; the value of each mapped
+  label; and the external id.
+- **Stored**: for each row, in one transaction under the import's locks (workspace, source,
   import), the `comments` row (masked text, source, external id, dedup key, date, rating,
-  language, labels), one `mask_spans` row per masked part (offsets, label, the rule, or the model
-  from the `models` registry, and score), and the row set to `stored`. A row another run stored
-  meanwhile is left alone; a row whose key a comment already has becomes `duplicate`.
-- **What an answer must be.** The spans must lie in the text, in order and apart, with a label
-  and a source of the bridge's shape, and the masked text must be exactly the original with each
-  span replaced by `[LABEL]`. Anything else is not stored. The registry row of a model names the
-  model as the bridge reports it, with `MASK_MODEL_REVISION` (by default the bridge release of the
-  installed client) and `MASK_MODEL_FILE_HASH` (empty unless the deployment passes the worker
-  image's digest: the bridge reports no file hash).
+  language, labels masked), one `mask_spans` row per masked part (offsets, label, the rule, or the
+  model from the `models` registry, and score), and the row set to `stored`. An external id in
+  which the bridge found anything is stored empty; the row's dedup key, made from it before, stays
+  as it was. A row another run stored meanwhile is left alone; a row whose key a comment already
+  has becomes `duplicate`.
+- **What an answer must be.** For each text, the spans must lie in it, in order and apart, with a
+  label and a source of the bridge's shape, and the masked text must be exactly the original with
+  each span replaced by `[LABEL]`. Anything else is not stored.
+- **Which model.** The registry row of a model names it as the bridge reports it, with the
+  revision and the SHA-256 of each file it loaded. Those come from the `manifest.json` that the
+  bridge's model fetch (the `models` service, the image's `fetch` command) writes beside the files
+  once it has checked each against the hash pinned in the bridge's own fetch script, the one place
+  the pins are kept. The worker reads them from the models volume, mounted read-only, at
+  `MASK_MODEL_MANIFEST_DIR`. Without readable manifests masking pauses
+  (`model_provenance_missing`).
 - **Offsets are characters**: Unicode code points of the original text, as PHP's multibyte
   functions count UTF-8 and as the bridge counts its spans. An emoji of several code points, or a
   letter with a combining mark, counts each of them.
 - **Long comments.** The bridge takes at most 8,192 characters of one text
   (`MASK_MAX_TEXT_CHARS`, never above the client's limit). A longer comment is cut at sentence
-  boundaries (ICU's sentence rules, from PHP's intl extension) into pieces within the limit, each
-  masked on its own, and the spans moved to their place in the whole. A sentence longer than the
-  limit is cut after its last white space within the limit, or, with none, after the last whole
-  grapheme. A piece of white space alone is kept as it is.
-- **Retries.** Each piece of a row has an idempotency key per attempt, made of the row's id, part
-  of its dedup key, the piece's place and length, and a short hash of the settings sent with it:
-  the bridge answers a repeated key without comparing the text, so a key names exactly one
-  request. A busy bridge (429, or 503 while it drains or is full), one that cannot be reached, or
-  an answer that does not come in time is asked again with the same key, after a wait that
-  doubles from `MASK_RETRY_BASE_MS` up to `MASK_RETRY_MAX_MS` (or the bridge's `Retry-After`): a
-  submission whose answer was lost is answered with the job it made, so a text is never masked
-  twice. A job that timed out, crashed, was cancelled, or is gone when it is read (404) is tried
-  under the next attempt's key, since the old key would only repeat that ending. Both are capped
-  at `MASK_RETRIES`. A run that starts again walks the same keys, so a job the bridge still keeps
-  is read, not run again. No submission starts that could outlast the run: one needs the request
-  timeout (`BRIDGE_REQUEST_TIMEOUT_MS`) and a second of the run's time left.
+  boundaries (ICU's sentence rules, from PHP's intl extension) into pieces within the limit. A
+  sentence longer than the limit is cut after its last white space within the limit, or, with
+  none, after the last whole grapheme: every cut is between graphemes. A comment with one grapheme
+  longer than the limit is quarantined. A value can straddle a cut inside a sentence, so the 256
+  characters on each side of such a cut are masked again as a text of their own. The spans of
+  pieces and windows are moved to their place in the whole, spans that overlap or touch become one
+  (with the label of the wider, on a tie that of the earlier text), and the app writes the masked
+  comment from those spans. Text of white space alone is kept as it is.
+- **Retries.** Each job has an idempotency key per attempt, made of the row's id, part of its
+  dedup key, the job's place, count of texts and length, and a short hash of the settings: the
+  bridge answers a repeated key without comparing the text, so a key names exactly one request. A
+  busy bridge (429, or 503 while it drains or is full), one that cannot be reached, or an answer
+  that does not come in time is asked again with the same key, after a wait that doubles from
+  `MASK_RETRY_BASE_MS` up to `MASK_RETRY_MAX_MS`, up to `MASK_RETRIES` times: a submission whose
+  answer was lost is answered with the job it made, so a text is never masked twice. A 429's
+  `Retry-After` is waited for. The bridge's client keeps `Retry-After` for a 429 only, so a 503's
+  is not seen and the doubling wait applies. A job that is gone when it is read (404) is tried
+  under the next key, and past `MASK_RETRIES` the import pauses. A run that starts again walks the
+  same keys, so a job the bridge still keeps is read, not run again. No submission starts that
+  could outlast the run: one needs the request timeout (`BRIDGE_REQUEST_TIMEOUT_MS`) and a second
+  of the run's time left.
+- **A job that ends without an answer** (it crashed, timed out, was cancelled, or the bridge
+  restarted under it) may say nothing about the text. The row stays pending, its count of such
+  endings goes up (`import_rows.mask_faults`, which also gives its next job a new key), and the
+  run goes on to the next row. The row is quarantined only when that count is above
+  `MASK_RETRIES` and rows of the same import were stored since its first such ending: a text the
+  bridge cannot get through. A run in which jobs ended so and no row was stored pauses the import
+  (`bridge_failing`).
 - **Pause.** Whatever says nothing about the text pauses the import rather than quarantining its
   rows: a bridge that stays busy or out of reach past the retries or asks to wait longer than
-  `MASK_RETRY_MAX_MS`; a submission answered with a server error, 401, 404, or something that is
-  not a job (another service at that address); `BRIDGE_*` settings that are missing or
-  malformed; and `MASK_ENTITIES`, `MASK_MIN_SCORE` or `MASK_TASK_TIMEOUT_MS` outside what the
-  client takes (`PER`, `ORG`, `LOC`; 0 to 1; 100 to 298000). The run ends and the next is queued
-  with a delay (`Retry-After`, or `MASK_PAUSE_SECONDS`). The log line `Masking paused.` carries
-  the import id and a code: `bridge_busy`, `bridge_unreachable`, `bridge_unavailable` or
-  `bridge_not_configured`. An import that has gone `IMPORT_FAILED_UPLOAD_HOURS` without a row
-  stored or quarantined fails as `stalled` at its next pause, and its upload goes with the
-  clean-up. On the synchronous queue (`QUEUE_CONNECTION=sync`) a delay cannot be kept, so a
-  paused import is not queued again there and waits.
+  `MASK_RETRY_MAX_MS`; a submission answered with a server error, 401, 404, 431 (a header the
+  worker refuses), or something that is not a job (another service at that address); a poll
+  answered so; `BRIDGE_*` settings that are missing or malformed; `MASK_ENTITIES`,
+  `MASK_MIN_SCORE` or `MASK_TASK_TIMEOUT_MS` outside what the client takes (`PER`, `ORG`, `LOC`;
+  0 to 1; 100 to 298000); and no model manifests. The run ends and the next is queued with a delay
+  (`Retry-After`, or `MASK_PAUSE_SECONDS`). The log line `Masking paused.` carries the import id
+  and a code: `bridge_busy`, `bridge_unreachable`, `bridge_unavailable`, `bridge_failing`,
+  `bridge_not_configured` or `model_provenance_missing`.
+- **Stalled.** A run that stores or quarantines no row counts toward the stall rule: an import
+  that has gone `IMPORT_FAILED_UPLOAD_HOURS` without a row stored or quarantined fails as
+  `stalled`, decided under its lock on its current timestamp, and its upload goes at once. The
+  upload clean-up applies the same rule to a parsed import that no run reaches.
+- **Resume.** `php artisan imports:resume-masking`, on the schedule every five minutes, queues the
+  masking of every parsed import with pending rows; one already waiting is not queued twice. It
+  picks up imports parsed before an upgrade, a lost dispatch, and the synchronous queue
+  (`QUEUE_CONNECTION=sync`), where a run never queues the next itself, since it would run inside
+  the current one at once.
+- **Settings refused at boot.** The app does not start when `MASK_JOB_SECONDS` is not above
+  `BRIDGE_REQUEST_TIMEOUT_MS` plus 2 seconds, when `MASK_JOB_TIMEOUT` is less than
+  `MASK_JOB_SECONDS` plus 5, when `QUEUE_RETRY_AFTER` is not above `MASK_JOB_TIMEOUT`, or when
+  `BRIDGE_TOKEN` is longer than the bridge worker takes in its request headers (its 16,384-byte
+  header limit at v0.7.0, less the client's other headers).
 - **Quarantined** with a reason code, and counted with the rejected rows:
 
 | Reason | When |
 | --- | --- |
-| `mask_timed_out` | The bridge's job for the text ran out of time on every attempt |
-| `mask_failed` | The job failed in the task (`task_failed`, `result_too_large`), or crashed or was lost on every attempt |
-| `mask_refused` | The bridge, or its client, refused the text as a request (400, 413, 431) |
-| `mask_invalid_answer` | The answer broke the protocol or was not a masking of the text |
+| `mask_timed_out` | The bridge's jobs for the row ran out of time more than `MASK_RETRIES` times while other rows were stored |
+| `mask_failed` | A job failed in its task (`task_failed`, `result_too_large`), or crashed more than `MASK_RETRIES` times while other rows were stored |
+| `mask_refused` | The bridge, or its client, refused the texts as a request (400, 413) |
+| `mask_invalid_answer` | The answer was not a masking of the texts |
+| `mask_grapheme_too_long` | One grapheme of the comment is longer than one text may be |
 | `malformed_row` | The upload no longer reads the line as a good row |
 
 - **The end.** When no row of the import is pending, `finishWhenMasked` ends it as `finished` and
@@ -657,8 +693,9 @@ compliance control.
 - **No text anywhere else.** The client's exceptions are caught and reduced to the codes above;
   the payload holds two ids; the log lines hold ids and codes; a job that fails leaves the class
   names only. `tests/Concurrency/MaskingWorkerTest.php` runs a real worker process against a stub
-  bridge that fails in each of these ways and searches every table, the queue, the failure record
-  and the worker's output for a marker planted in the text.
+  bridge over HTTP that fails in each of these ways, and searches every table, every queue
+  payload as it was written, the failure record, the worker's output and the stub's output for
+  values planted in the text, including after a database error whose message carries them.
 
 ## Queue and console
 
@@ -782,11 +819,11 @@ Everything comes from the environment. No value below is a real one.
 | `MASK_ENTITIES`, `MASK_MIN_SCORE` | `PER`, `0.85` | What the bridge's model masks besides its rules (any of `PER`, `ORG`, `LOC`, comma separated; empty for rules only), and its threshold |
 | `MASK_TASK_TIMEOUT_MS` | `20000` | The bridge's deadline for one text, its queue time included |
 | `MASK_BATCH_ROWS` | `100` | Pending rows one run reads from the upload in one pass |
-| `MASK_JOB_SECONDS`, `MASK_JOB_TIMEOUT` | `40`, `55` | How long one run of the masking job starts new rows, and when the worker ends it (the job's own timeout, in place of the worker's `--timeout`). Keep the second below `QUEUE_RETRY_AFTER` |
-| `MASK_RETRIES` | `3` | Retries of a busy or slow bridge, and attempts after a job that timed out or crashed |
+| `MASK_JOB_SECONDS`, `MASK_JOB_TIMEOUT` | `40`, `55` | How long one run of the masking job starts new rows, and when the worker ends it (the job's own timeout, in place of the worker's `--timeout`). The app refuses to boot unless the first is above `BRIDGE_REQUEST_TIMEOUT_MS` plus 2 seconds, the second at least the first plus 5, and `QUEUE_RETRY_AFTER` above the second |
+| `MASK_RETRIES` | `3` | Retries of one bridge job on a busy, unreachable or slow bridge before the import pauses, and how many of a row's jobs may end without an answer before it is quarantined. The masking job's own attempts are fixed at three |
 | `MASK_RETRY_BASE_MS`, `MASK_RETRY_MAX_MS` | `250`, `4000` | The first wait before a retry, doubling up to the second; a bridge that asks for longer pauses the import |
 | `MASK_PAUSE_SECONDS` | `60` | How long a paused import waits before its next run, when the bridge gave no `Retry-After` |
-| `MASK_MODEL_REVISION`, `MASK_MODEL_FILE_HASH` | the installed client's bridge release, empty | What the `models` registry records for the model that masked a span, beside the name the bridge reports |
+| `MASK_MODEL_MANIFEST_DIR` | empty | The folder of the bridge's model files (`models` in its cache volume), whose `manifest.json` files give the revision and file hashes the `models` registry records; the stack mounts it read-only into the worker. Empty pauses masking |
 | `MIGRATE_ON_START` | `0` | `1` on one container or a one-off run: it runs the migrations at start, as the owning role |
 
 A request over a limit answers 429 with `Retry-After`. Passwords are 12 characters or more and at
@@ -842,11 +879,13 @@ reported and fails the run.
 The masking tests need no model files: a stub bridge in `tests/Support` speaks the protocol (in
 the test process, and over HTTP for the worker test). `CHECK_BRIDGE=1` adds a step against the
 real bridge worker: it fetches the pinned models (about 742 MiB, into a volume of the run, or into
-the folder `CHECK_BRIDGE_MODELS` names so they are fetched once), starts the bridge's published
-ONNX image on the run's network, imports a small CSV file with planted fake names, emails and
-phone numbers through a queue worker, and shows the comments stored masked (`vendor/bin/pest
-tests/Bridge`, a folder `phpunit.xml` does not list, so the ordinary run leaves it out). It is not
-part of the ordinary check because of that download.
+the folder `CHECK_BRIDGE_MODELS` names by its absolute path, so they are fetched once), starts the
+bridge's published ONNX image on the run's network (pulled if it is missing, and then removed with
+the run), imports a small CSV file with planted fake names, emails and phone numbers through a
+queue worker, and shows the comments stored masked, with the model revisions and file hashes from
+the fetch's manifests in the registry (`vendor/bin/pest tests/Bridge`, a folder `phpunit.xml` does
+not list, so the ordinary run leaves it out). `bash scripts/check.sh` runs it too when
+`CHECK_BRIDGE=1` is set. It is not part of the ordinary check because of that download.
 
 The tests drop every table, so they refuse to run unless the database is named `*_test`. They
 write through the default connection, through `migration` (which drops and rebuilds the tables)

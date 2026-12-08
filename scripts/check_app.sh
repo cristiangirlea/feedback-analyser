@@ -22,6 +22,17 @@ fi
 # Git Bash would rewrite the container paths below into Windows paths.
 export MSYS_NO_PATHCONV=1
 
+# Docker reads a bare name as a named volume, which it would make without this run's label.
+if [ "${CHECK_BRIDGE:-0}" = "1" ] && [ -n "${CHECK_BRIDGE_MODELS:-}" ]; then
+  case "$CHECK_BRIDGE_MODELS" in
+    /* | [A-Za-z]:/* | [A-Za-z]:\\*) ;;
+    *)
+      echo "CHECK_BRIDGE_MODELS must be an absolute path to a folder" >&2
+      exit 2
+      ;;
+  esac
+fi
+
 POSTGRES_IMAGE="pgvector/pgvector:0.8.7-pg16"
 WAIT_SECONDS="${CHECK_APP_WAIT_SECONDS:-60}"
 
@@ -333,8 +344,8 @@ fi
 echo "queue worker: ran a job in its workspace, a job without one read no rows, health check passes"
 
 # Opt-in: masking against the real bridge worker, which needs its model files (about 742 MiB).
-# CHECK_BRIDGE_MODELS names a host folder to keep them in between runs; without it they go into
-# a volume of this run, removed with it.
+# CHECK_BRIDGE_MODELS names a host folder, by its absolute path, to keep them in between runs;
+# without it they go into a volume of this run, removed with it, as is the image if it was pulled.
 if [ "${CHECK_BRIDGE:-0}" = "1" ]; then
   echo "-- app: the real bridge (CHECK_BRIDGE=1)"
   # The one pin, read from the stack's definition.
@@ -349,6 +360,11 @@ if [ "${CHECK_BRIDGE:-0}" = "1" ]; then
     models="$run-models"
     created_volumes+=("$models")
     docker volume create --label "$label" "$models" >/dev/null
+  fi
+  # An image this run had to pull is this run's to remove; one that was here already stays.
+  if ! docker image inspect "$bridge_image" >/dev/null 2>&1; then
+    created_images+=("$bridge_image")
+    docker pull --quiet "$bridge_image" >/dev/null
   fi
   bridge="$run-bridge"
   # Only ever used by the bridge of this run.
@@ -397,6 +413,8 @@ if [ "${CHECK_BRIDGE:-0}" = "1" ]; then
     --env BRIDGE_URL="http://$bridge:8090" \
     --env BRIDGE_TOKEN="$bridge_token" \
     --env BRIDGE_REQUEST_TIMEOUT_MS=10000 \
+    --env MASK_MODEL_MANIFEST_DIR=/bridge-models/models \
+    --volume "$models:/bridge-models:ro" \
     "$check_image" vendor/bin/pest --colors=never tests/Bridge \
     --fail-on-skipped --fail-on-incomplete --fail-on-risky --fail-on-warning
 fi

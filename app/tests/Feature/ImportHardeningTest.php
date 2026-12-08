@@ -440,14 +440,21 @@ it('sweeps no temporary folder when none is set, or when it is missing', functio
         ->and(Artisan::output())->toContain('uploads deleted: 0');
 })->with(['', '/nonexistent/incoming']);
 
-it('keeps the upload of a parsed import, whose rows wait for the masking stage, however long', function () {
+it('keeps the upload of a parsed import while its rows wait for masking, and fails it once nothing has moved for the hours', function () {
     $id = importFile($this->editor, $this->source, "comment\nfine\n");
 
-    $this->travel(30)->days();
+    $this->travel(config('imports.failed_upload_hours') - 1)->hours();
     Artisan::call('imports:clean-uploads');
 
     expect(($this->uploads)())->toHaveCount(1)
         ->and(importOf($this->editor, $id)->status)->toBe(ImportStatus::Parsed);
+
+    $this->travel(2)->hours();
+    Artisan::call('imports:clean-uploads');
+
+    expect(($this->uploads)())->toBe([])
+        ->and(importOf($this->editor, $id)->status)->toBe(ImportStatus::Failed)
+        ->and(importOf($this->editor, $id)->report)->toBe(['reason' => 'stalled']);
 });
 
 it('deletes the upload of a failed import within 24 hours of the failure, with the schedule as it runs', function (int $minutePastTheHour) {

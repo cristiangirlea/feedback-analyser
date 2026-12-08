@@ -10,10 +10,11 @@ FROM composer:2.11.3 AS composer
 
 # The CLI base, shared by the check image and the dependency build.
 # intl: the ICU sentence rules that split a long comment for masking.
+# pcntl: as in the production image, so a test worker ends a job that overruns the way a real one does.
 FROM php:8.4.28-cli-alpine3.24 AS cli
 RUN apk add --no-cache libpq icu-libs \
     && apk add --no-cache --virtual .build-deps $PHPIZE_DEPS postgresql-dev icu-dev \
-    && docker-php-ext-install pdo_pgsql intl \
+    && docker-php-ext-install pdo_pgsql intl pcntl \
     && apk del .build-deps
 COPY --from=composer /usr/bin/composer /usr/local/bin/composer
 ENV COMPOSER_ALLOW_SUPERUSER=1

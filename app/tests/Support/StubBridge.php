@@ -5,22 +5,25 @@ namespace Tests\Support;
 use RuntimeException;
 
 /**
- * A bridge worker for the tests that speaks protocol v1 for the `redact` task: submit, poll,
- * idempotency keys, typed errors, and the masking rules for emails and phone numbers plus a
- * fixed list of names in place of the model. It keeps its jobs in a file, so the tests, an
- * in-process transport and an HTTP server in another process all see one bridge.
+ * A bridge worker for the tests that speaks protocol v1 for the `redact` task, one text or up to
+ * 32 (`texts`): submit, poll, idempotency keys, typed errors, and the masking rules for emails,
+ * phone numbers and IPv4 addresses plus a fixed list of names in place of the model. It keeps its
+ * jobs in a file, so the tests, an in-process transport and an HTTP server in another process all
+ * see one bridge.
  *
  * What the next submissions meet is a script, one step per submission (`ok` when it runs out):
  * - ok: a job that is queued, and has succeeded when it is next read;
  * - busy: 429 with Retry-After, no job made; draining: 503, no job made;
  * - lost_answer: the job is made, but the answer never reaches the client (a timeout);
- * - unreachable: nothing answers; error: 500; refuse: 400;
+ * - unreachable: nothing answers; error: 500; refuse: 400; header: 431, as for a header too long;
  * - timed_out, crashed, failed: the job ends so (`deadline_exceeded`, `worker_crashed`, `task_failed`);
- * - unmasked: succeeds with the spans found, and the original text as if it were masked;
- * - bad_span: succeeds with a span past the end of the text;
+ * - unmasked: succeeds with the spans found, and the original texts as if they were masked;
+ * - leak: succeeds with the original texts and no span at all, as a bridge that finds nothing;
+ * - bad_span: succeeds with a span past the end of each text;
+ * - newline_label: succeeds with each label followed by a line break, in the spans and the text alike;
  * - not_found: 404, as from something at that address that is not a bridge; html: a 200 page;
  * - vanish: the job is made, and gone (404) when it is read;
- * - slow: the job is made and stays running until finishSlow().
+ * - slow: the job is made and stays running until finishSlow() or restart().
  * A text of white space alone, as Python's strip() sees it, is refused, as the bridge does.
  */
 final class StubBridge
@@ -28,6 +31,8 @@ final class StubBridge
     public const string TOKEN = 'stub-bridge-token-not-a-secret-0123456789';
 
     public const array NAMES = ['Ada Lovelace', 'Grace Hopper', 'Alan Turing'];
+
+    public const string MODEL = 'stub-names-not-a-model';
 
     public function __construct(public readonly string $path) {}
 
@@ -58,6 +63,23 @@ final class StubBridge
             foreach ($state['jobs'] as &$job) {
                 if ($job['ending'] === 'slow') {
                     $job['ending'] = 'succeeded';
+                }
+            }
+
+            return $state;
+        });
+    }
+
+    // As a bridge that keeps its job table starts again: a job still queued or running has failed with `service_restarted`.
+    public function restart(): void
+    {
+        $this->change(function (array $state): array {
+            foreach ($state['jobs'] as &$job) {
+                if (in_array($job['status'], ['queued', 'running'], true)) {
+                    $job['status'] = 'failed';
+                    $job['ending'] = 'failed';
+                    $job['result'] = null;
+                    $job['error'] = ['code' => 'service_restarted', 'message' => 'Service restarted'];
                 }
             }
 
@@ -108,7 +130,7 @@ final class StubBridge
      */
     private function answer(array &$state, string $method, string $path, ?string $authorization, ?string $body): array
     {
-        if (str_starts_with($path, '/v1/jobs') && $method === 'POST' && $path === '/v1/jobs') {
+        if ($method === 'POST' && $path === '/v1/jobs') {
             $step = array_shift($state['script']) ?? 'ok';
 
             if ($step === 'unreachable') {
@@ -155,6 +177,7 @@ final class StubBridge
             'draining' => self::reply(503, ['error' => ['code' => 'draining', 'message' => 'Draining']], null, ['Retry-After' => '1']),
             'error' => self::error(500, 'internal'),
             'refuse' => self::error(400, 'invalid_request'),
+            'header' => self::error(431, 'headers_too_large'),
             'not_found' => self::error(404, 'not_found'),
             'html' => ['status' => 200, 'headers' => ['Content-Type' => 'text/html'], 'body' => '<html><body>Welcome</body></html>', 'fault' => null],
             default => $this->submit($state, $step, $body),
@@ -168,13 +191,19 @@ final class StubBridge
     private function submit(array &$state, string $step, ?string $body): array
     {
         $request = json_decode((string) $body, true, 16, JSON_THROW_ON_ERROR);
-        $text = $request['input']['text'] ?? null;
+        $input = is_array($request['input'] ?? null) ? $request['input'] : [];
+        $batch = array_key_exists('texts', $input);
+        $texts = $batch ? $input['texts'] : [$input['text'] ?? null];
         $key = $request['idempotency_key'] ?? null;
 
-        $blank = is_string($text) && preg_match('/^[\s\p{Z}\x{1C}-\x{1F}\x{85}]*$/u', $text) === 1;
-
-        if (! is_string($text) || $blank || mb_strlen($text, 'UTF-8') > 8192 || ($request['task'] ?? null) !== 'redact') {
+        if (! is_array($texts) || $texts === [] || count($texts) > 32 || ($request['task'] ?? null) !== 'redact') {
             return self::error(400, 'invalid_request');
+        }
+
+        foreach ($texts as $text) {
+            if (! is_string($text) || self::blank($text) || mb_strlen($text, 'UTF-8') > 8192) {
+                return self::error(400, 'invalid_request');
+            }
         }
 
         if (is_string($key) && isset($state['keys'][$key], $state['jobs'][$state['keys'][$key]])) {
@@ -183,38 +212,67 @@ final class StubBridge
             return self::reply(202, self::snapshot($known), $step === 'lost_answer' ? 'timeout' : null);
         }
 
-        $id = bin2hex(random_bytes(16));
-        $spans = self::spansOf($text);
-        $job = ['id' => $id, 'status' => 'queued', 'timeout_ms' => $request['timeout_ms'], 'result' => null, 'error' => null, 'ending' => 'succeeded'];
+        $entries = array_map(fn (string $text): array => self::entry($text, $step), $texts);
+        // One text answers as a single job does, several as a batch.
+        $result = $batch ? ['model' => self::MODEL, 'results' => $entries] : ['model' => self::MODEL] + $entries[0];
+        $job = ['id' => bin2hex(random_bytes(16)), 'status' => 'queued', 'timeout_ms' => $request['timeout_ms'], 'result' => $result, 'error' => null, 'ending' => 'succeeded'];
 
         match ($step) {
             'timed_out' => [$job['ending'], $job['error']] = ['timed_out', ['code' => 'deadline_exceeded', 'message' => 'Deadline exceeded']],
             'crashed' => [$job['ending'], $job['error']] = ['failed', ['code' => 'worker_crashed', 'message' => 'Worker crashed']],
             'failed' => [$job['ending'], $job['error']] = ['failed', ['code' => 'task_failed', 'message' => 'Task failed']],
-            'vanish', 'slow' => [$job['ending'], $job['result']] = [$step, ['model' => 'stub-names-not-a-model', 'text' => self::masked($text, $spans), 'spans' => $spans]],
-            'unmasked' => $job['result'] = ['model' => 'stub-names-not-a-model', 'text' => $text, 'spans' => $spans],
-            'bad_span' => $job['result'] = ['model' => 'stub-names-not-a-model', 'text' => '[EMAIL]', 'spans' => [['start' => 0, 'end' => mb_strlen($text, 'UTF-8') + 5, 'label' => 'EMAIL', 'source' => 'rule:email', 'score' => 1.0]]],
-            default => $job['result'] = ['model' => 'stub-names-not-a-model', 'text' => self::masked($text, $spans), 'spans' => $spans],
+            'vanish', 'slow' => $job['ending'] = $step,
+            default => null,
         };
 
         if (! in_array($job['ending'], ['succeeded', 'vanish', 'slow'], true)) {
             $job['result'] = null;
         }
 
-        $state['jobs'][$id] = $job;
+        $state['jobs'][$job['id']] = $job;
         $state['made']++;
+
         // The tests' texts are synthetic; a hash keeps the state file free of them all the same.
-        $state['texts'][hash('sha256', $text)] = ($state['texts'][hash('sha256', $text)] ?? 0) + 1;
+        foreach ($texts as $text) {
+            $state['texts'][hash('sha256', $text)] = ($state['texts'][hash('sha256', $text)] ?? 0) + 1;
+        }
 
         if (is_string($key)) {
-            $state['keys'][$key] = $id;
+            $state['keys'][$key] = $job['id'];
         }
 
         return self::reply(202, self::snapshot($job), $step === 'lost_answer' ? 'timeout' : null);
     }
 
     /**
-     * Emails and phone numbers by rule, the fixed names as if a model found them; in code points.
+     * What the stub answers for one text at a step.
+     *
+     * @return array{text: string, spans: list<array<string, mixed>>}
+     */
+    private static function entry(string $text, string $step): array
+    {
+        $spans = self::spansOf($text);
+
+        if ($step === 'newline_label') {
+            $spans = array_map(fn (array $span): array => ['label' => $span['label']."\n"] + $span, $spans);
+        }
+
+        return match ($step) {
+            'unmasked' => ['text' => $text, 'spans' => $spans],
+            'leak' => ['text' => $text, 'spans' => []],
+            'bad_span' => ['text' => '[EMAIL]', 'spans' => [['start' => 0, 'end' => mb_strlen($text, 'UTF-8') + 5, 'label' => 'EMAIL', 'source' => 'rule:email', 'score' => 1.0]]],
+            default => ['text' => self::masked($text, $spans), 'spans' => $spans],
+        };
+    }
+
+    // White space alone, as Python's strip() sees it.
+    private static function blank(string $text): bool
+    {
+        return preg_match('/^[\s\p{Z}\x{1C}-\x{1F}\x{85}]*$/u', $text) === 1;
+    }
+
+    /**
+     * Emails, phone numbers and IPv4 addresses by rule, the fixed names as if a model found them; in code points.
      *
      * @return list<array{start: int, end: int, label: string, source: string, score: float}>
      */
@@ -222,6 +280,7 @@ final class StubBridge
     {
         $patterns = [
             ['/[\p{L}0-9._%+-]+@[\p{L}0-9-]+(\.[\p{L}0-9-]+)+/u', 'EMAIL', 'rule:email', 1.0],
+            ['/(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/u', 'IPV4', 'rule:ipv4', 1.0],
             ['/\+?\d[\d ()-]{6,}\d/u', 'PHONE', 'rule:phone', 0.8],
             ['/'.implode('|', array_map(fn (string $name): string => preg_quote($name, '/'), self::NAMES)).'/u', 'PER', 'model:PER', 0.97],
         ];

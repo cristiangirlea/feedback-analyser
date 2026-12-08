@@ -165,14 +165,14 @@ it('rolls the masking migration back while rows carry its reason codes, which th
     $database->insert("insert into sources (workspace_id, name) values (7, 'S')");
     $database->insert('insert into imports (workspace_id, source_id, file_hash, status) values (7, (select id from sources), ?, ?)', [str_repeat('a', 64), 'finished']);
 
-    foreach (['mask_failed', 'mask_timed_out', 'mask_refused', 'mask_invalid_answer', 'line_too_long'] as $line => $reason) {
+    foreach (['mask_failed', 'mask_timed_out', 'mask_refused', 'mask_invalid_answer', 'mask_grapheme_too_long', 'line_too_long'] as $line => $reason) {
         $database->insert("insert into import_rows (workspace_id, import_id, line_number, status, reason) values (7, (select id from imports), ?, 'quarantined', ?)", [$line + 1, $reason]);
     }
 
     $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--step' => 1])->assertSuccessful();
 
     expect(array_column($database->select('select reason from import_rows order by line_number'), 'reason'))
-        ->toBe(['malformed_row', 'malformed_row', 'malformed_row', 'malformed_row', 'line_too_long'])
+        ->toBe(['malformed_row', 'malformed_row', 'malformed_row', 'malformed_row', 'malformed_row', 'line_too_long'])
         ->and(fn () => $database->insert("insert into import_rows (workspace_id, import_id, line_number, status, reason) values (7, (select id from imports), 9, 'quarantined', 'mask_failed')"))
         ->toThrow(QueryException::class, 'import_rows_reason_check')
         ->and($database->scalar("select relforcerowsecurity from pg_class where oid = 'import_rows'::regclass"))->toBeTrue()

@@ -5,16 +5,21 @@ namespace App\Masking;
 use App\Enums\RowReason;
 
 /**
- * What became of one text at the bridge. Masked: the masked text and its spans, with offsets
- * in characters of the whole original. Quarantined: a reason code for the row. Paused: the
- * bridge as a whole is out of reach or full, so the import waits. Later: the run's time is up
- * before an answer came; the next run asks again with the same keys. Never the original text.
+ * What became of one row's texts at the bridge. Masked: the masked comment and its spans, with
+ * offsets in characters of the whole original, and each extra text masked with whether anything
+ * was found in it. Quarantined: a reason code for the row. Faulted: the bridge's job ended in a
+ * way that may say nothing about the text (a crash, a restart, its deadline); the caller decides
+ * whether it was the text. Paused: the bridge as a whole is out of reach, full or failing, so
+ * the import waits. Later: the run's time is up before an answer came; the next run asks again
+ * with the same keys. Never the original text.
  */
 final readonly class MaskOutcome
 {
     public const string MASKED = 'masked';
 
     public const string QUARANTINED = 'quarantined';
+
+    public const string FAULTED = 'faulted';
 
     public const string PAUSED = 'paused';
 
@@ -29,13 +34,21 @@ final readonly class MaskOutcome
 
     public const string BRIDGE_NOT_CONFIGURED = 'bridge_not_configured';
 
+    // Every job of the run ended without an answer while no row was masked.
+    public const string BRIDGE_FAILING = 'bridge_failing';
+
+    // The model files' revision and hashes cannot be read, so a span could not say which model made it.
+    public const string PROVENANCE_MISSING = 'model_provenance_missing';
+
     /**
      * @param  list<array{start: int, end: int, label: string, source: string, score: float, model: string}>  $spans  `model` is what the bridge says masked that text
+     * @param  array<string, array{text: string, found: bool}>  $extras
      */
     private function __construct(
         public string $kind,
         public string $maskedText = '',
         public array $spans = [],
+        public array $extras = [],
         public ?RowReason $reason = null,
         public ?string $pauseReason = null,
         public int $delaySeconds = 0,
@@ -43,15 +56,22 @@ final readonly class MaskOutcome
 
     /**
      * @param  list<array{start: int, end: int, label: string, source: string, score: float, model: string}>  $spans
+     * @param  array<string, array{text: string, found: bool}>  $extras
      */
-    public static function masked(string $maskedText, array $spans): self
+    public static function masked(string $maskedText, array $spans, array $extras = []): self
     {
-        return new self(self::MASKED, $maskedText, $spans);
+        return new self(self::MASKED, $maskedText, $spans, $extras);
     }
 
     public static function quarantined(RowReason $reason): self
     {
         return new self(self::QUARANTINED, reason: $reason);
+    }
+
+    // The reason the row would be quarantined for if this turns out to be the text's fault.
+    public static function faulted(RowReason $reason): self
+    {
+        return new self(self::FAULTED, reason: $reason);
     }
 
     public static function paused(string $reason, int $delaySeconds): self

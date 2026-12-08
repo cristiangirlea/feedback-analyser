@@ -2,6 +2,9 @@
 
 use App\Enums\Role;
 use App\Jobs\MaskImportJob;
+use App\Models\Comment;
+use App\Support\WorkspaceContext;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -12,9 +15,11 @@ use Tests\Support\StubBridge;
  * on the database queue, talking over HTTP to the stub bridge served by PHP's built-in server.
  * Every comment carries a marker. The bridge fails in each way it can (busy, draining, a lost
  * answer, a job that times out, crashes or fails, a refusal, a server error, an answer that
- * gives the original text back, a span out of place, no bridge at all), and a job fails for
- * good. Afterwards the marker is in no table, no queue or failed-job record, and no line the
- * worker printed or logged. The upload, where the text is meant to be, is the control.
+ * gives the original text back, a span out of place, no bridge at all, a restart), a worker is
+ * killed at its timeout, and a job fails for good with a database error that repeats the text.
+ * Afterwards the marker is in no table, no queue payload as it was written, no failure record,
+ * no line the worker printed or logged, and nothing the stub bridge printed. The app and the stub
+ * serve no metrics, so there are none to search. The upload, where the text is meant to be, is the control.
  */
 
 const MASKING_MARKER = 'marker-7f3a9c@example.test';
@@ -36,7 +41,7 @@ function maskingStoredEverywhere(): string
 
     foreach ($tables as $table) {
         $rows = match (true) {
-            $table->name === 'migrations' => asOwner()->table('migrations')->get(),
+            in_array($table->name, ['migrations', 'test_pushed_jobs'], true) => asOwner()->table($table->name)->get(),
             $table->of_a_workspace => everywhere($table->name)->get(),
             default => DB::table($table->name)->get(),
         };
@@ -56,25 +61,41 @@ beforeEach(function () {
     Cache::forgetDriver('database');
     withMasking();
 
+    // Every payload the queue table is given, by any process, kept as it was written: a run's payload is gone once it has run.
+    asOwner()->statement('create table test_pushed_jobs (payload text not null)');
+    asOwner()->statement('create function test_keep_pushed_job() returns trigger language plpgsql security definer set search_path from current as $$ begin insert into test_pushed_jobs (payload) values (new.payload); return new; end $$');
+    asOwner()->statement('create trigger test_keep_pushed_jobs after insert on jobs for each row execute function test_keep_pushed_job()');
+
     $this->editor = actor(Role::Editor);
     $this->source = sourceIn($this->editor->workspace);
     $this->state = tempnam(sys_get_temp_dir(), 'stub-bridge-');
     $this->bridge = StubBridge::create($this->state);
+    $this->manifests = modelManifests();
     $this->outputs = [];
+    $this->bridgeOutputs = [];
     $this->server = null;
+    $this->settings = [];
 
     $socket = stream_socket_server('tcp://127.0.0.1:0');
     $this->port = (int) substr((string) stream_socket_get_name($socket, false), strrpos((string) stream_socket_get_name($socket, false), ':') + 1);
     fclose($socket);
 
-    $this->startBridge = function (): void {
+    // The stub bridge's own output (the built-in server's request lines) goes to a file, searched like the rest.
+    $this->startBridge = function (int $workers = 4): void {
         $env = getenv() + [];
         $env['STUB_BRIDGE_STATE'] = $this->state;
         $env['STUB_BRIDGE_HOLD_MS'] = '1500';
-        // A held answer must not keep the retry behind it waiting.
-        $env['PHP_CLI_SERVER_WORKERS'] = '4';
+        // A held answer must not keep the retry behind it waiting. One process alone stops for certain when it is told to.
+        unset($env['PHP_CLI_SERVER_WORKERS']);
+
+        if ($workers > 1) {
+            $env['PHP_CLI_SERVER_WORKERS'] = (string) $workers;
+        }
+
+        $this->bridgeLog = tempnam(sys_get_temp_dir(), 'stub-bridge-out-');
+        $env['STUB_BRIDGE_LOG'] = $this->bridgeLog;
         $router = base_path('tests/Support/stub_bridge_server.php');
-        $this->server = proc_open([PHP_BINARY, '-S', "127.0.0.1:{$this->port}", $router], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, base_path(), $env);
+        $this->server = proc_open([PHP_BINARY, '-S', "127.0.0.1:{$this->port}", $router], [1 => ['file', $this->bridgeLog, 'a'], 2 => ['file', $this->bridgeLog, 'a']], $pipes, base_path(), $env);
 
         for ($i = 0; $i < 100; $i++) {
             $probe = @fsockopen('127.0.0.1', $this->port, $code, $message, 0.1);
@@ -91,8 +112,23 @@ beforeEach(function () {
         throw new RuntimeException('the stub bridge did not start');
     };
 
-    // One worker process until the queue has nothing it may take now; what it printed is kept.
-    $this->work = function (): void {
+    $this->stopBridge = function (): void {
+        if (is_resource($this->server)) {
+            proc_terminate($this->server);
+            proc_close($this->server);
+        }
+
+        $this->server = null;
+
+        if (isset($this->bridgeLog)) {
+            $this->bridgeOutputs[] = (string) file_get_contents($this->bridgeLog);
+            @unlink($this->bridgeLog);
+            unset($this->bridgeLog);
+        }
+    };
+
+    // A worker process until the queue has nothing it may take now; what it printed is kept.
+    $this->startWorker = function (): array {
         // Two files: one file opened twice would let each stream write over the other.
         $out = tempnam(sys_get_temp_dir(), 'worker-out-');
         $err = tempnam(sys_get_temp_dir(), 'worker-err-');
@@ -108,7 +144,8 @@ beforeEach(function () {
             'MASK_RETRY_BASE_MS' => '1',
             'MASK_RETRY_MAX_MS' => '1500',
             'MASK_PAUSE_SECONDS' => '1',
-        ]);
+            'MASK_MODEL_MANIFEST_DIR' => $this->manifests,
+        ], $this->settings);
         $worker = proc_open(
             [PHP_BINARY, 'artisan', 'queue:work', '--stop-when-empty', '--sleep=0', '--tries=3', '--timeout=60', '--max-time=90'],
             [1 => ['file', $out, 'w'], 2 => ['file', $err, 'w']],
@@ -116,16 +153,28 @@ beforeEach(function () {
             base_path(),
             $env,
         );
+
+        return [$worker, $out, $err];
+    };
+
+    $this->finishWorker = function (array $started): int {
+        [$worker, $out, $err] = $started;
         $status = proc_close($worker);
         $this->outputs[] = file_get_contents($out)."\n".file_get_contents($err);
         @unlink($out);
         @unlink($err);
 
+        return $status;
+    };
+
+    $this->work = function (): void {
+        $status = ($this->finishWorker)(($this->startWorker)());
+
         expect($status)->toBe(0, 'the worker ended badly: '.end($this->outputs));
     };
 
     // Runs workers until the import has ended; a paused import waits for its delayed run.
-    $this->workUntilEnded = function (int $import, int $rounds = 6): void {
+    $this->workUntilEnded = function (int $import, int $rounds = 8): void {
         for ($round = 0; $round < $rounds; $round++) {
             ($this->work)();
 
@@ -144,32 +193,45 @@ beforeEach(function () {
         return importFile($this->editor, $this->source, "ticket,comment\n".implode("\n", $lines)."\n", ['text' => 'comment', 'external_id' => 'ticket']);
     };
 
+    $this->bridgeOutput = fn (): string => implode("\n", $this->bridgeOutputs).(isset($this->bridgeLog) ? "\n".file_get_contents($this->bridgeLog) : '');
+
     $this->assertNoMarker = function (): void {
+        $pushed = asOwner()->table('test_pushed_jobs')->pluck('payload')->all();
         $places = [
-            'the tables, the queue and the failure record' => maskingStoredEverywhere(),
+            'the tables, the queue, the pushed payloads and the failure record' => maskingStoredEverywhere(),
+            'the payloads pushed to the queue' => implode("\n", $pushed),
             'the worker\'s output and log' => implode("\n", $this->outputs),
+            'the stub bridge\'s output' => ($this->bridgeOutput)(),
         ];
 
         expect($this->outputs)->not->toBe([])
-            ->and(implode("\n", $this->outputs))->toContain('MaskImportJob');
+            ->and(implode("\n", $this->outputs))->toContain('MaskImportJob')
+            ->and(implode("\n", $pushed))->toContain('MaskImportJob');
 
         foreach ($places as $place => $text) {
             foreach ([MASKING_MARKER, 'Lovelace', 'marker-7f3a9c'] as $part) {
                 expect(str_contains($text, $part))->toBeFalse("{$place} hold part of a comment: {$part}");
             }
         }
+
+        // A masked comment keeps its "note 1"; nothing else may.
+        foreach (['the worker\'s output and log', 'the stub bridge\'s output', 'the payloads pushed to the queue'] as $place) {
+            expect(str_contains($places[$place], 'note 1'))->toBeFalse("{$place} hold part of a comment: note 1");
+        }
     };
 });
 
 afterEach(function () {
-    if (is_resource($this->server ?? null)) {
-        proc_terminate($this->server);
-        proc_close($this->server);
-    }
-
+    ($this->stopBridge)();
     @unlink($this->state);
     asOwner()->statement('drop trigger if exists test_refuse_comments on comments');
     asOwner()->statement('drop function if exists test_refuse_comment()');
+    asOwner()->statement('drop trigger if exists test_slow_comments on comments');
+    asOwner()->statement('drop function if exists test_slow_comment()');
+    asOwner()->statement('drop sequence if exists test_slow_once');
+    asOwner()->statement('drop trigger if exists test_keep_pushed_jobs on jobs');
+    asOwner()->statement('drop function if exists test_keep_pushed_job()');
+    asOwner()->statement('drop table if exists test_pushed_jobs');
     asOwner()->statement('truncate table users, workspaces, jobs, failed_jobs, models restart identity cascade');
 });
 
@@ -180,18 +242,27 @@ it('finds the marker where it is meant to be, so the searches below prove someth
         ->and(importOf($this->editor, $import)->status->value)->toBe('queued');
 });
 
-it('keeps the marker out of every table, the queue and the worker\'s output, whichever way the bridge fails', function () {
+it('keeps the marker out of every table, every payload pushed, and the worker\'s and the bridge\'s output, whichever way the bridge fails', function () {
     ($this->startBridge)();
     $this->bridge->script([
-        'busy', 'draining', 'ok',                         // line 2: stored after two refusals
-        'lost_answer', 'ok',                              // line 3: stored, the lost answer found again by its key
-        'timed_out', 'timed_out', 'timed_out', 'timed_out', // line 4: quarantined
-        'failed',                                         // line 5: quarantined
-        'unmasked',                                       // line 6: the original text given back as if masked, quarantined
-        'refuse',                                         // line 7: quarantined
-        'error', 'ok',                                    // line 8: the import pauses, then the row is stored
-        'crashed', 'ok',                                  // line 9: stored under a new key
-        'bad_span',                                       // line 10: quarantined
+        // The first run.
+        'busy', 'draining', 'ok',   // line 2: stored after two refusals
+        'lost_answer', 'ok',        // line 3: stored, the lost answer found again by its key
+        'timed_out',                // line 4: left pending, its first ending without an answer
+        'failed',                   // line 5: quarantined
+        'unmasked',                 // line 6: the original text given back as if masked, quarantined
+        'refuse',                   // line 7: quarantined
+        'error',                    // line 8: the import pauses
+        // The second run, a second later.
+        'timed_out',                // line 4: no row was stored since its first ending: still pending
+        'ok',                       // line 8: stored
+        'crashed',                  // line 9: left pending
+        'bad_span',                 // line 10: quarantined
+        // The third run, at once: rows were stored.
+        'timed_out',                // line 4: pending, rows were stored since its first ending
+        'ok',                       // line 9: stored under a new key
+        // The fourth run.
+        'timed_out',                // line 4: past the retries with rows stored meanwhile: quarantined
     ]);
     $import = ($this->upload)(9);
 
@@ -207,9 +278,12 @@ it('keeps the marker out of every table, the queue and the worker\'s output, whi
         ->and(Storage::disk('uploads')->allFiles())->toBe([])
         ->and(implode("\n", $this->outputs))->toContain('bridge_unavailable')
         ->and(DB::table('failed_jobs')->count())->toBe(0)
-        // One job per key: refusals made none, the lost answer's retry found its job, and only an
-        // ending a new key may cure made another (1 + 1 + 4 + 1 + 1 + 0 + 1 + 2 + 1).
-        ->and($this->bridge->made())->toBe(12);
+        // The first run, the delayed one after the pause, and the two queued at once after it.
+        ->and(asOwner()->table('test_pushed_jobs')->where('payload', 'like', '%MaskImportJob%')->count())->toBe(4)
+        // One job per key: refusals made none, the lost answer's retry found its job, and each ending without an answer gave the row a new key.
+        ->and($this->bridge->made())->toBe(12)
+        // The stub printed its request lines, which the search below reads.
+        ->and(($this->bridgeOutput)())->toContain('/v1/jobs');
 
     ($this->assertNoMarker)();
 });
@@ -239,12 +313,87 @@ it('pauses through an outage with the rows pending and the upload kept, and resu
     ($this->assertNoMarker)();
 });
 
-it('leaves a failure record and log lines without the marker when the job fails for good', function () {
+it('stores a row once its job comes back failed from a bridge restarted while the job was in flight', function () {
+    ($this->startBridge)(1);
+    $this->bridge->script(['slow']);
+    $import = ($this->upload)(1);
+
+    $worker = ($this->startWorker)();
+
+    // The job is made and the worker waits on it; then the bridge goes down and starts again.
+    for ($i = 0; $i < 200 && $this->bridge->made() === 0; $i++) {
+        usleep(50_000);
+    }
+
+    expect($this->bridge->made())->toBe(1);
+    ($this->stopBridge)();
+    $this->bridge->restart();
+    usleep(500_000);
+    ($this->startBridge)(1);
+
+    expect(($this->finishWorker)($worker))->toBe(0, 'the worker ended badly: '.end($this->outputs));
+    ($this->workUntilEnded)($import);
+
+    // Not quarantined: the restart said nothing about the text, and the next key made a new job.
+    expect(rowsOf($import))->toBe([2 => ['stored', null]])
+        ->and(everywhere('import_rows')->where('import_id', $import)->value('mask_faults'))->toBe(1)
+        ->and($this->bridge->made())->toBe(2)
+        ->and(importOf($this->editor, $import)->status->value)->toBe('finished')
+        ->and(DB::table('failed_jobs')->count())->toBe(0);
+    ($this->assertNoMarker)();
+});
+
+it('retries a run killed at its timeout after the bridge answered and before the commit, and asks for the same job again', function () {
     ($this->startBridge)();
-    // The database refuses every comment, with an error that repeats the row it was given.
+    // A short run, so the worker's alarm ends it while the database holds the comment's insert.
+    $this->settings = ['MASK_JOB_SECONDS' => '3', 'MASK_JOB_TIMEOUT' => '8', 'QUEUE_RETRY_AFTER' => '10'];
+    asOwner()->statement('create sequence test_slow_once');
+    asOwner()->statement("create function test_slow_comment() returns trigger language plpgsql security definer as \$\$ begin if nextval('test_slow_once') = 1 then perform pg_sleep(12); end if; return new; end \$\$");
+    asOwner()->statement('create trigger test_slow_comments before insert on comments for each row execute function test_slow_comment()');
+    $import = ($this->upload)(1);
+
+    $started = microtime(true);
+    $killed = ($this->finishWorker)(($this->startWorker)());
+
+    // Killed by its alarm, not ended: the run was reserved and nothing was committed.
+    expect($killed)->not->toBe(0)
+        ->and(microtime(true) - $started)->toBeLessThan(30)
+        ->and(rowsOf($import))->toBe([2 => ['pending', null]])
+        ->and(everywhere('comments')->count())->toBe(0)
+        ->and(DB::table('jobs')->count())->toBe(1);
+
+    // The reserved run comes back after QUEUE_RETRY_AFTER, once the killed connection's transaction is gone.
+    usleep(11_000_000);
+    ($this->workUntilEnded)($import);
+
+    expect(rowsOf($import))->toBe([2 => ['stored', null]])
+        ->and(everywhere('comments')->count())->toBe(1)
+        // The retry asked for the job its key had made: the text was masked once.
+        ->and($this->bridge->made())->toBe(1)
+        ->and(importOf($this->editor, $import)->status->value)->toBe('finished')
+        ->and(DB::table('failed_jobs')->count())->toBe(0);
+    ($this->assertNoMarker)();
+});
+
+it('leaves a failure record and log lines without the marker when the job fails for good with an error that repeats the text', function () {
+    ($this->startBridge)();
+    // A bridge that finds nothing gives the text back as it was; the database refuses every comment
+    // with an error that repeats the row it was given, so the exception carries the original text.
+    $this->bridge->script(['leak', 'leak', 'leak']);
     asOwner()->statement("create function test_refuse_comment() returns trigger language plpgsql as \$\$ begin raise exception 'refused for the test: %', row_to_json(new); end \$\$");
     asOwner()->statement('create trigger test_refuse_comments before insert on comments for each row execute function test_refuse_comment()');
     $import = ($this->upload)(1);
+
+    // The control: such an insert fails with the planted values in the exception's message.
+    $message = '';
+
+    try {
+        app(WorkspaceContext::class)->run($this->editor->workspace->id, fn () => DB::transaction(fn () => Comment::query()->create(['source_id' => $this->source->id, 'masked_text' => MASKING_NAME.' '.MASKING_MARKER, 'dedup_key' => str_repeat('d', 64), 'labels' => '{}'])));
+    } catch (QueryException $e) {
+        $message = $e->getMessage();
+    }
+
+    expect($message)->toContain('refused for the test', MASKING_MARKER, MASKING_NAME);
 
     ($this->work)();
 
@@ -257,9 +406,8 @@ it('leaves a failure record and log lines without the marker when the job fails 
         ->and(importOf($this->editor, $import)->report)->toBe(['reason' => 'job_failed'])
         // Three attempts, one job at the bridge: each retry asked for the job its key had made.
         ->and($this->bridge->made())->toBe(1)
-        // The database's error repeated the row it refused; neither it nor the row reached the output.
+        // The database's error repeated the text it refused; neither it nor the text reached the output.
         ->and(implode("\n", $this->outputs))->not->toContain('refused for the test')
-        ->and(implode("\n", $this->outputs))->not->toContain('note 1')
         ->and(implode("\n", $this->outputs))->toContain('A job failed.');
     ($this->assertNoMarker)();
 });

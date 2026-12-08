@@ -10,26 +10,15 @@ use JsonException;
 use PhpAiBridge\BridgeException;
 use PhpAiBridge\Client;
 use PhpAiBridge\Job;
-use PhpAiBridge\RedactResult;
+use PhpAiBridge\RedactBatchResult;
 use Throwable;
 
 /**
- * Masks one text through the bridge's `redact` task, one text per job, in pieces when it is
- * longer than the bridge takes. Every exception of the bridge's client is caught here and
- * becomes an outcome with a code: nothing of the text leaves this class but to the bridge.
- *
- * Retries. Each piece has an idempotency key per attempt (`<row>-p<offset>.<length>-<settings>-a<attempt>`):
- * - busy (429, 503), unreachable or slow: the same key again after a doubling wait, so a
- *   submission whose answer was lost is answered with the job it made, never a second one;
- *   past the retries the import pauses, since that says nothing about the text;
- * - a submission that reaches no bridge (404, a server error, an answer that is not a job, a
- *   refused token) or a wrong setting: the import pauses;
- * - the job lost (404 on its poll), timed out, or failed because the bridge's worker died: the
- *   next attempt's key, since the old one would answer with the same ending; past the retries
- *   the row is quarantined;
- * - a refused text, a job that failed in its task, or an answer that does not fit the text
- *   quarantines the row at once.
- * A run that starts again walks the same keys, so a job the bridge still keeps is not run twice.
+ * Masks one row through the bridge's `redact` task: its comment, cut into pieces when it is
+ * longer than the bridge takes, a window around every cut inside a sentence, and its extra
+ * texts (label values, the external id), several texts to a job. Every exception of the
+ * bridge's client is caught here and becomes an outcome with a code: nothing of the text leaves
+ * this class but to the bridge. README.md, "Masking", has the retry rules.
  */
 final class Masker
 {
@@ -42,10 +31,12 @@ final class Masker
     public function __construct(private readonly Container $container) {}
 
     /**
+     * @param  array<string, string>  $extras  short texts stored beside the comment, by name
      * @param  string  $key  printable ASCII naming this row, the same on every run
+     * @param  int  $attempt  how many of the row's jobs ended without an answer before: a new key for each
      * @param  float  $deadline  clock time in seconds by which every wait has ended
      */
-    public function mask(string $text, string $key, float $deadline): MaskOutcome
+    public function mask(string $text, array $extras, string $key, int $attempt, float $deadline): MaskOutcome
     {
         $settings = self::settings();
 
@@ -64,34 +55,52 @@ final class Masker
             return MaskOutcome::paused(MaskOutcome::BRIDGE_NOT_CONFIGURED, Config::integer('masking.pause_seconds'));
         }
 
-        $splitter = new SentenceSplitter(min(Config::integer('masking.max_text_chars'), Client::MAX_TEXT_CHARACTERS));
-        $masked = '';
+        $splitter = new SentenceSplitter($settings['limit']);
+
+        try {
+            $pieces = $splitter->split($text);
+        } catch (UnsplittableText) {
+            return MaskOutcome::quarantined(RowReason::MaskGraphemeTooLong);
+        }
+
+        $texts = self::texts($text, $pieces, $splitter, $extras);
         $spans = [];
+        $found = [];
 
-        foreach ($splitter->split($text) as [$offset, $piece]) {
-            // White space alone holds nothing to mask, and the bridge takes no such text.
-            if (preg_match('/^'.self::BLANK.'*$/u', $piece) === 1) {
-                $masked .= $piece;
+        foreach (self::jobs($texts, $settings['limit']) as $index => $job) {
+            $codePoints = array_sum(array_map(fn (array $item): int => mb_strlen($item['text'], 'UTF-8'), $job));
+            // The bridge answers a repeated key without comparing the text: the key names the job's texts and the settings exactly.
+            $jobKey = sprintf('%s-j%d.%d.%d-%s', $key, $index, count($job), $codePoints, $settings['tag']);
+            $answers = $this->job($client, array_column($job, 'text'), $jobKey, $attempt, $deadline, $settings);
 
-                continue;
+            if ($answers instanceof MaskOutcome) {
+                return $answers;
             }
 
-            // The bridge answers a repeated key without comparing the text: the key names the piece and the settings exactly.
-            $pieceKey = sprintf('%s-p%d.%d-%s', $key, $offset, mb_strlen($piece, 'UTF-8'), $settings['tag']);
-            $outcome = $this->piece($client, $piece, $pieceKey, $deadline, $settings);
+            foreach ($job as $position => $item) {
+                [$masked, $itemSpans] = $answers[$position];
 
-            if ($outcome->kind !== MaskOutcome::MASKED) {
-                return $outcome;
-            }
+                if ($item['extra'] !== null) {
+                    $found[$item['extra']] = ['text' => $masked, 'found' => $itemSpans !== []];
 
-            $masked .= $outcome->maskedText;
+                    continue;
+                }
 
-            foreach ($outcome->spans as $span) {
-                $spans[] = ['start' => $span['start'] + $offset, 'end' => $span['end'] + $offset] + $span;
+                foreach ($itemSpans as $span) {
+                    $spans[] = ['start' => $span['start'] + $item['offset'], 'end' => $span['end'] + $item['offset'], 'order' => $item['order']] + $span;
+                }
             }
         }
 
-        return MaskOutcome::masked($masked, $spans);
+        $merged = self::merge($spans);
+        $extrasOut = [];
+
+        foreach ($extras as $name => $value) {
+            // A blank value was not sent: it holds nothing to mask.
+            $extrasOut[$name] = $found[$name] ?? ['text' => $value, 'found' => false];
+        }
+
+        return MaskOutcome::masked(self::rebuild($text, $merged), $merged, $extrasOut);
     }
 
     /**
@@ -99,18 +108,20 @@ final class Masker
      * wrong setting pauses every import rather than quarantining its rows. With a short tag of
      * them all for the keys.
      *
-     * @return array{entities: list<string>, min_score: float, timeout: int, tag: string}|null
+     * @return array{entities: list<string>, min_score: float, timeout: int, limit: int, tag: string}|null
      */
     private static function settings(): ?array
     {
         $entities = Config::array('masking.entities');
         $minScore = Config::float('masking.min_score');
         $timeout = Config::integer('masking.task_timeout_ms');
+        $limit = min(Config::integer('masking.max_text_chars'), Client::MAX_TEXT_CHARACTERS);
 
         if (! array_is_list($entities) || array_diff($entities, ['PER', 'ORG', 'LOC']) !== [] || count(array_unique($entities)) !== count($entities)
             || ! is_finite($minScore) || $minScore < 0 || $minScore > 1
             // The wait allows two seconds past the bridge's deadline, within the client's 300000.
-            || $timeout < 100 || $timeout > 298000) {
+            || $timeout < 100 || $timeout > 298000
+            || $limit < 1) {
             return null;
         }
 
@@ -119,23 +130,105 @@ final class Masker
             'entities' => $entities,
             'min_score' => $minScore,
             'timeout' => $timeout,
-            'tag' => substr(hash('sha256', json_encode([$entities, $minScore, $timeout], JSON_THROW_ON_ERROR)), 0, 8),
+            'limit' => $limit,
+            'tag' => substr(hash('sha256', json_encode([$entities, $minScore, $timeout, $limit, SentenceSplitter::WINDOW], JSON_THROW_ON_ERROR)), 0, 8),
         ];
     }
 
     /**
-     * @param  array{entities: list<string>, min_score: float, timeout: int, tag: string}  $settings
+     * Every text the bridge is given for a row: the pieces, a window around each cut that is
+     * not a sentence boundary, then the extras. A text that is white space alone is left out.
+     *
+     * @param  list<array{int, string, bool}>  $pieces
+     * @param  array<string, string>  $extras
+     * @return list<array{text: string, offset: int, order: int, extra: string|null}>
      */
-    private function piece(Client $client, string $piece, string $key, float $deadline, array $settings): MaskOutcome
+    private static function texts(string $text, array $pieces, SentenceSplitter $splitter, array $extras): array
+    {
+        $parts = [];
+
+        foreach ($pieces as [$offset, $piece, $boundary]) {
+            $parts[] = [$offset, 0, $piece];
+
+            if (! $boundary) {
+                [$start, $window] = $splitter->window($text, $offset + mb_strlen($piece, 'UTF-8'));
+                $parts[] = [$start, 1, $window];
+            }
+        }
+
+        // In the order of the text, a piece before a window that starts where it does: a tie of widths goes to the earlier.
+        usort($parts, fn (array $a, array $b): int => [$a[0], $a[1]] <=> [$b[0], $b[1]]);
+        $texts = [];
+
+        foreach ($parts as $order => [$offset, , $part]) {
+            if (! self::blank($part)) {
+                $texts[] = ['text' => $part, 'offset' => $offset, 'order' => $order, 'extra' => null];
+            }
+        }
+
+        foreach ($extras as $name => $value) {
+            if (! self::blank($value)) {
+                $texts[] = ['text' => $value, 'offset' => 0, 'order' => PHP_INT_MAX, 'extra' => $name];
+            }
+        }
+
+        return $texts;
+    }
+
+    // White space alone holds nothing to mask, and neither the client nor the bridge takes it.
+    private static function blank(string $text): bool
+    {
+        return trim($text) === '' || preg_match('/^'.self::BLANK.'*$/u', $text) === 1;
+    }
+
+    /**
+     * The texts in jobs of at most the limit in code points (a longer text alone) and the bridge's count of texts.
+     *
+     * @param  list<array{text: string, offset: int, order: int, extra: string|null}>  $texts
+     * @return list<list<array{text: string, offset: int, order: int, extra: string|null}>>
+     */
+    private static function jobs(array $texts, int $limit): array
+    {
+        $jobs = [];
+        $current = [];
+        $size = 0;
+
+        foreach ($texts as $item) {
+            $length = mb_strlen($item['text'], 'UTF-8');
+
+            if ($current !== [] && ($size + $length > $limit || count($current) >= Client::MAX_TEXTS)) {
+                $jobs[] = $current;
+                $current = [];
+                $size = 0;
+            }
+
+            $current[] = $item;
+            $size += $length;
+        }
+
+        if ($current !== []) {
+            $jobs[] = $current;
+        }
+
+        return $jobs;
+    }
+
+    /**
+     * One job of the bridge for the given texts, retried as README.md says.
+     *
+     * @param  list<string>  $texts
+     * @param  array{entities: list<string>, min_score: float, timeout: int, limit: int, tag: string}  $settings
+     * @return list<array{string, list<array{start: int, end: int, label: string, source: string, score: float, model: string}>}>|MaskOutcome
+     */
+    private function job(Client $client, array $texts, string $key, int $attempt, float $deadline, array $settings): array|MaskOutcome
     {
         $retries = max(0, Config::integer('masking.retries'));
         $requestTimeout = Config::get('ai_bridge.request_timeout_ms');
         $requestTimeout = is_numeric($requestTimeout) ? (int) $requestTimeout : 2000;
-        $attempt = 0;
         $transient = 0;
-        $lastReason = RowReason::MaskTimedOut;
+        $lost = 0;
 
-        while ($attempt <= $retries) {
+        while (true) {
             $budget = (int) floor(($deadline - self::MARGIN - microtime(true)) * 1000);
 
             // A submission may take the whole request timeout, and must end inside the run too.
@@ -144,7 +237,7 @@ final class Masker
             }
 
             try {
-                $job = $client->submitRedact($piece, $settings['entities'], $settings['min_score'], $settings['timeout'], "{$key}-a{$attempt}");
+                $job = $client->submitRedactBatch($texts, $settings['entities'], $settings['min_score'], $settings['timeout'], "{$key}-a".($attempt + $lost));
             } catch (BridgeException $e) {
                 $kind = self::kindOf($e, submitting: true);
 
@@ -162,7 +255,7 @@ final class Masker
                     ? MaskOutcome::quarantined(RowReason::MaskRefused)
                     : MaskOutcome::paused(MaskOutcome::BRIDGE_UNAVAILABLE, Config::integer('masking.pause_seconds'));
             } catch (InvalidArgumentException|JsonException) {
-                // The settings were checked above: what is left is the client's check of the text itself.
+                // The settings were checked above: what is left is the client's check of the texts themselves.
                 return MaskOutcome::quarantined(RowReason::MaskRefused);
             }
 
@@ -175,9 +268,11 @@ final class Masker
                 } catch (BridgeException $e) {
                     $kind = self::kindOf($e, submitting: false);
 
+                    // The job is gone, as after a restart that kept nothing: the next key, and a pause once that keeps happening.
                     if ($kind === 'lost') {
-                        $lastReason = RowReason::MaskFailed;
-                        $attempt++;
+                        if (++$lost > $retries) {
+                            return MaskOutcome::paused(MaskOutcome::BRIDGE_UNAVAILABLE, Config::integer('masking.pause_seconds'));
+                        }
 
                         continue;
                     }
@@ -197,37 +292,22 @@ final class Masker
                         return $stop;
                     }
 
-                    return $kind === 'down'
-                        ? MaskOutcome::paused(MaskOutcome::BRIDGE_UNAVAILABLE, Config::integer('masking.pause_seconds'))
-                        : MaskOutcome::quarantined(RowReason::MaskInvalidAnswer);
+                    return MaskOutcome::paused(MaskOutcome::BRIDGE_UNAVAILABLE, Config::integer('masking.pause_seconds'));
                 }
             }
 
-            $done = $job;
-
-            if ($done->status === 'succeeded') {
-                return self::read($done, $piece);
+            if ($job->status === 'succeeded') {
+                return self::read($job, $texts);
             }
 
-            $curable = self::curable($done);
+            $fault = self::fault($job);
 
-            if ($curable === null) {
-                return MaskOutcome::quarantined(RowReason::MaskFailed);
-            }
-
-            $lastReason = $curable;
-            $attempt++;
-
-            if ($attempt <= $retries && ! $this->backOff($attempt, null, $deadline)) {
-                return MaskOutcome::later();
-            }
+            return $fault === null ? MaskOutcome::quarantined(RowReason::MaskFailed) : MaskOutcome::faulted($fault);
         }
-
-        return MaskOutcome::quarantined($lastReason);
     }
 
-    // For a job that did not succeed: the reason it would be quarantined for if another attempt does no better, or null when another attempt cannot help.
-    private static function curable(Job $job): ?RowReason
+    // For a job that did not succeed: the reason for an ending that may say nothing about the text, or null for a failure of the task on it.
+    private static function fault(Job $job): ?RowReason
     {
         $code = is_string($job->error['code'] ?? null) ? $job->error['code'] : '';
 
@@ -238,61 +318,129 @@ final class Masker
         };
     }
 
-    // A successful answer, held to the text it is for: the spans fit, and the masked text is the original with each span replaced by its label.
-    private static function read(Job $job, string $piece): MaskOutcome
+    /**
+     * A successful answer, held to the texts it is for: each one's spans fit, and its masked text
+     * is the original with each span replaced by its label.
+     *
+     * @param  list<string>  $texts
+     * @return list<array{string, list<array{start: int, end: int, label: string, source: string, score: float, model: string}>}>|MaskOutcome
+     */
+    private static function read(Job $job, array $texts): array|MaskOutcome
     {
         try {
-            $result = RedactResult::fromJob($job, $piece);
+            $batch = RedactBatchResult::fromJob($job, $texts);
         } catch (BridgeException) {
             return MaskOutcome::quarantined(RowReason::MaskInvalidAnswer);
         }
 
-        if (preg_match('/^[A-Za-z0-9._:\/+@-]{1,255}$/', $result->model) !== 1) {
+        // \z, not $: a value ending in a line break is no code.
+        if (preg_match('/\A[A-Za-z0-9._:\/+@-]{1,255}\z/', $batch->model) !== 1) {
             return MaskOutcome::quarantined(RowReason::MaskInvalidAnswer);
         }
 
-        $rebuilt = '';
-        $cursor = 0;
-        $spans = [];
+        $answers = [];
 
-        foreach ($result->spans as $span) {
-            if (preg_match('/^[A-Z][A-Z0-9_]{0,31}$/', $span['label']) !== 1
-                || preg_match('/^(rule:[a-z][a-z0-9_]{0,63}|model:[A-Z][A-Z0-9_]{0,31})$/', $span['source']) !== 1) {
+        foreach ($batch->results as $index => $result) {
+            $piece = $texts[$index];
+            $rebuilt = '';
+            $cursor = 0;
+            $spans = [];
+
+            foreach ($result->spans as $span) {
+                if (preg_match('/\A[A-Z][A-Z0-9_]{0,31}\z/', $span['label']) !== 1
+                    || preg_match('/\A(rule:[a-z][a-z0-9_]{0,63}|model:[A-Z][A-Z0-9_]{0,31})\z/', $span['source']) !== 1) {
+                    return MaskOutcome::quarantined(RowReason::MaskInvalidAnswer);
+                }
+
+                $rebuilt .= mb_substr($piece, $cursor, $span['start'] - $cursor, 'UTF-8').'['.$span['label'].']';
+                $cursor = $span['end'];
+                $spans[] = ['start' => $span['start'], 'end' => $span['end'], 'label' => $span['label'], 'source' => $span['source'], 'score' => (float) $span['score'], 'model' => $batch->model];
+            }
+
+            $rebuilt .= mb_substr($piece, $cursor, null, 'UTF-8');
+
+            if ($rebuilt !== $result->text) {
                 return MaskOutcome::quarantined(RowReason::MaskInvalidAnswer);
             }
 
-            $rebuilt .= mb_substr($piece, $cursor, $span['start'] - $cursor, 'UTF-8').'['.$span['label'].']';
-            $cursor = $span['end'];
-            $spans[] = ['start' => $span['start'], 'end' => $span['end'], 'label' => $span['label'], 'source' => $span['source'], 'score' => (float) $span['score'], 'model' => $result->model];
+            $answers[] = [$rebuilt, $spans];
         }
 
-        $rebuilt .= mb_substr($piece, $cursor, null, 'UTF-8');
-
-        if ($rebuilt !== $result->text) {
-            return MaskOutcome::quarantined(RowReason::MaskInvalidAnswer);
-        }
-
-        return MaskOutcome::masked($rebuilt, $spans);
+        return $answers;
     }
 
     /**
-     * What a failure of the client means for the retry: `busy` (no job was made), `transient`
-     * (the bridge could not be reached or answered in time), `slow` (the local wait ran out),
-     * `lost` (the job is gone), `refused` (the request), `down` (the bridge's own fault, its
-     * setting, or something else answering at its address), or `invalid` (an answer about a
-     * job that breaks the protocol). A submission that is answered 404, or not as a job, did
-     * not reach a bridge: that says nothing about the text.
+     * Spans from pieces and windows, in whole-text offsets, as disjoint spans: overlapping or
+     * touching ones become one over both, with the label of the wider, or on a tie of the earlier text's.
+     *
+     * @param  list<array{start: int, end: int, label: string, source: string, score: float, model: string, order: int}>  $spans
+     * @return list<array{start: int, end: int, label: string, source: string, score: float, model: string}>
+     */
+    private static function merge(array $spans): array
+    {
+        usort($spans, fn (array $a, array $b): int => [$a['start'], -$a['end'], $a['order']] <=> [$b['start'], -$b['end'], $b['order']]);
+        // Each group: its range, and the span whose label it takes.
+        $groups = [];
+
+        foreach ($spans as $span) {
+            $last = count($groups) - 1;
+
+            if ($last < 0 || $span['start'] > $groups[$last][1]) {
+                $groups[] = [$span['start'], $span['end'], $span];
+
+                continue;
+            }
+
+            [$start, $end, $chosen] = $groups[$last];
+            $width = $span['end'] - $span['start'];
+            $chosenWidth = $chosen['end'] - $chosen['start'];
+
+            if ($width > $chosenWidth || ($width === $chosenWidth && $span['order'] < $chosen['order'])) {
+                $chosen = $span;
+            }
+
+            $groups[$last] = [$start, max($end, $span['end']), $chosen];
+        }
+
+        return array_map(fn (array $group): array => [
+            'start' => $group[0], 'end' => $group[1], 'label' => $group[2]['label'],
+            'source' => $group[2]['source'], 'score' => $group[2]['score'], 'model' => $group[2]['model'],
+        ], $groups);
+    }
+
+    /**
+     * @param  list<array{start: int, end: int, label: string}>  $spans
+     */
+    private static function rebuild(string $text, array $spans): string
+    {
+        $masked = '';
+        $cursor = 0;
+
+        foreach ($spans as $span) {
+            $masked .= mb_substr($text, $cursor, $span['start'] - $cursor, 'UTF-8').'['.$span['label'].']';
+            $cursor = $span['end'];
+        }
+
+        return $masked.mb_substr($text, $cursor, null, 'UTF-8');
+    }
+
+    /**
+     * What a failure of the client means: `busy` (no job was made), `transient` (the bridge
+     * could not be reached or answered in time), `slow` (the local wait ran out), `lost` (the
+     * job is gone), `refused` (the bridge refused the texts), or `down`: anything else, which
+     * says nothing about the texts (its own fault, a refused token or header, a setting, or
+     * something else answering at its address).
      */
     private static function kindOf(BridgeException $e, bool $submitting): string
     {
         return match (true) {
             $e->errorCode === 'transport_error' => 'transient',
             $e->errorCode === 'wait_timeout' => 'slow',
-            $e->errorCode !== 'http_error' => $submitting ? 'down' : 'invalid',
+            $e->errorCode !== 'http_error' => 'down',
             in_array($e->httpStatus, [429, 503], true) => 'busy',
             $e->httpStatus === 408 => 'transient',
             $e->httpStatus === 404 => $submitting ? 'down' : 'lost',
-            in_array($e->httpStatus, [400, 413, 431], true) => $submitting ? 'refused' : 'invalid',
+            in_array($e->httpStatus, [400, 413], true) && $submitting => 'refused',
             default => 'down',
         };
     }

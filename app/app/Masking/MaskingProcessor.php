@@ -22,10 +22,10 @@ use Illuminate\Support\Facades\Log;
 
 /**
  * The work of the masking job for one parsed import. A run reads a batch of pending rows from
- * the upload by line number, masks each text through the bridge, and stores each answer as a
- * comment with its spans, in one transaction with the row's new status. A row the bridge cannot
- * mask is quarantined with a code. When no row is pending the import is finished and its upload
- * deleted. Nothing of a row's text is written anywhere but, masked, to `comments`.
+ * the upload by line number, masks each row's texts through the bridge, and stores each answer
+ * as a comment with its spans, in one transaction with the row's new status. A row the bridge
+ * cannot mask is quarantined with a code. When no row is pending the import is finished and its
+ * upload deleted. Nothing of a row's text is written anywhere but, masked, to `comments`.
  */
 final readonly class MaskingProcessor
 {
@@ -34,8 +34,13 @@ final readonly class MaskingProcessor
     // The run's time is up with rows still pending; the next run goes on at once.
     public const string MORE = 'more';
 
-    // The bridge is out of reach or full; the next run waits.
+    // The bridge is out of reach, full or failing; the next run waits.
     public const string PAUSED = 'paused';
+
+    // The extra text that holds the external id; a label's is its name after this prefix.
+    private const string EXTERNAL_ID = 'external_id';
+
+    private const string LABEL = 'label:';
 
     public function __construct(private ImportFile $file, private ImportLifecycle $lifecycle, private Masker $masker) {}
 
@@ -57,12 +62,18 @@ final readonly class MaskingProcessor
             ->where('status', RowStatus::Pending)
             ->orderBy('line_number')
             ->limit(max(1, Config::integer('masking.batch_rows')))
-            ->get(['id', 'line_number', 'dedup_key']);
+            ->get(['id', 'line_number', 'dedup_key', 'mask_faults']);
 
         if ($pending->isEmpty()) {
             $this->lifecycle->finishWhenMasked($import->id);
 
             return [self::DONE, 0];
+        }
+
+        $provenance = ModelProvenance::redact();
+
+        if ($provenance === null) {
+            return $this->stop($import, MaskOutcome::paused(MaskOutcome::PROVENANCE_MISSING, Config::integer('masking.pause_seconds')), false);
         }
 
         try {
@@ -73,33 +84,43 @@ final readonly class MaskingProcessor
             return [self::DONE, 0];
         }
 
+        $moved = false;
+        $stored = 0;
+        $faulted = false;
+        $stop = null;
+
         foreach ($pending as $row) {
             if (microtime(true) >= $until) {
-                return [self::MORE, 0];
+                $stop = MaskOutcome::later();
+                break;
             }
 
             $mapped = $rows[$row->line_number] ?? null;
 
             if ($mapped === null) {
                 // The file no longer reads this line as a good row; there is nothing to mask.
-                $this->quarantine($import->id, $row->id, RowReason::MalformedRow);
+                $moved = $this->quarantine($import->id, $row->id, RowReason::MalformedRow) || $moved;
 
                 continue;
             }
 
-            $outcome = $this->masker->mask($mapped->text, self::keyOf($row), $deadline);
+            $outcome = $this->masker->mask($mapped->text, self::extras($mapped), self::keyOf($row), $row->mask_faults, $deadline);
 
-            switch ($outcome->kind) {
-                case MaskOutcome::MASKED:
-                    $this->store($import, $row->id, $mapped, $outcome);
-                    break;
-                case MaskOutcome::QUARANTINED:
-                    $this->quarantine($import->id, $row->id, $outcome->reason ?? RowReason::MaskFailed);
-                    break;
-                case MaskOutcome::PAUSED:
-                    return $this->pause($import, $outcome);
-                default:
-                    return [self::MORE, 0];
+            if ($outcome->kind === MaskOutcome::MASKED) {
+                if ($this->store($import, $row->id, $mapped, $outcome, $provenance)) {
+                    $moved = true;
+                    $stored++;
+                }
+            } elseif ($outcome->kind === MaskOutcome::QUARANTINED) {
+                $moved = $this->quarantine($import->id, $row->id, $outcome->reason ?? RowReason::MaskFailed) || $moved;
+            } elseif ($outcome->kind === MaskOutcome::FAULTED) {
+                // Left pending for a later run; the rows after it may show whether the bridge or the text is at fault.
+                $quarantined = $this->fault($import->id, $row->id, $outcome->reason ?? RowReason::MaskFailed);
+                $moved = $quarantined || $moved;
+                $faulted = $faulted || ! $quarantined;
+            } else {
+                $stop = $outcome;
+                break;
             }
         }
 
@@ -107,9 +128,64 @@ final readonly class MaskingProcessor
             return [self::DONE, 0];
         }
 
-        $left = ImportRow::query()->where('import_id', $import->id)->where('status', RowStatus::Pending)->exists();
+        if ($stop === null) {
+            if (! ImportRow::query()->where('import_id', $import->id)->where('status', RowStatus::Pending)->exists()) {
+                return [self::DONE, 0];
+            }
 
-        return [$left ? self::MORE : self::DONE, 0];
+            // Jobs ended without an answer and no row was masked: the bridge, not a text, is the likelier fault.
+            $stop = $faulted && $stored === 0
+                ? MaskOutcome::paused(MaskOutcome::BRIDGE_FAILING, Config::integer('masking.pause_seconds'))
+                : MaskOutcome::later();
+        }
+
+        return $this->stop($import, $stop, $moved);
+    }
+
+    /**
+     * The end of a run that leaves rows pending. One that moved nothing counts toward the stall
+     * rule: an import that has not moved for the hours an upload is kept after a failure fails,
+     * decided under its lock, so a row another run stored meanwhile counts.
+     *
+     * @return array{string, int}
+     */
+    private function stop(Import $import, MaskOutcome $outcome, bool $moved): array
+    {
+        $since = now()->utc()->subHours(Config::integer('imports.failed_upload_hours'));
+        // The timestamp only moves forward: one that was fresh when the run began still is, and needs no lock.
+        $mayHaveStalled = $import->updated_at === null || $import->updated_at->lte($since);
+
+        if (! $moved && $mayHaveStalled && $this->lifecycle->failIfStalled($import->id, $since)) {
+            return [self::DONE, 0];
+        }
+
+        if ($outcome->kind !== MaskOutcome::PAUSED) {
+            return [self::MORE, 0];
+        }
+
+        Log::warning('Masking paused.', ['import' => $import->id, 'reason' => $outcome->pauseReason, 'seconds' => $outcome->delaySeconds]);
+
+        return [self::PAUSED, $outcome->delaySeconds];
+    }
+
+    /**
+     * The row's texts besides the comment that are stored: its label values and its external id.
+     *
+     * @return array<string, string>
+     */
+    private static function extras(MappedRow $mapped): array
+    {
+        $extras = [];
+
+        foreach ($mapped->labels as $name => $value) {
+            $extras[self::LABEL.$name] = $value;
+        }
+
+        if ($mapped->externalId !== null) {
+            $extras[self::EXTERNAL_ID] = $mapped->externalId;
+        }
+
+        return $extras;
     }
 
     // The idempotency key of a row at the bridge: its id and part of its keyed hash, so a reused id never meets an old job.
@@ -119,33 +195,47 @@ final readonly class MaskingProcessor
     }
 
     /**
-     * An import that waits for the bridge. One that has not moved for the hours an upload is
-     * kept after a failure fails as stalled, so its upload does not stay for ever.
-     *
-     * @return array{string, int}
+     * A job of the row that ended without an answer. The row is quarantined only once its jobs
+     * have ended so more than the retries allow and other rows of the import were masked since
+     * the first: a text the bridge cannot get through. Otherwise it stays pending, counted, and
+     * the next attempt has a new key. True when it was quarantined.
      */
-    private function pause(Import $import, MaskOutcome $outcome): array
+    private function fault(int $importId, int $rowId, RowReason $reason): bool
     {
-        $hours = Config::integer('imports.failed_upload_hours');
-        $since = $import->updated_at ?? now()->utc();
+        return DB::transaction(function () use ($importId, $rowId, $reason): bool {
+            $current = $this->lifecycle->lock($importId);
+            $row = $current === null ? null : ImportRow::query()->lockForUpdate()->find($rowId);
 
-        if ($since->lessThan(now()->utc()->subHours($hours))) {
-            $this->lifecycle->fail($import->id, ImportLifecycle::STALLED);
+            if ($current === null || $current->status !== ImportStatus::Parsed || $row === null || $row->status !== RowStatus::Pending) {
+                return false;
+            }
 
-            return [self::DONE, 0];
-        }
+            $masked = ImportRow::query()->where('import_id', $importId)->where('status', RowStatus::Stored)->count();
+            $faults = $row->mask_faults + 1;
+            $mark = $row->mask_fault_mark ?? $masked;
 
-        Log::warning('Masking paused.', ['import' => $import->id, 'reason' => $outcome->pauseReason, 'seconds' => $outcome->delaySeconds]);
+            if ($faults > max(0, Config::integer('masking.retries')) && $masked > $mark) {
+                $row->update(['status' => RowStatus::Quarantined, 'reason' => $reason, 'mask_faults' => $faults]);
+                $current->update(ImportProcessor::counts($current->id));
+                $current->touch();
 
-        return [self::PAUSED, $outcome->delaySeconds];
+                return true;
+            }
+
+            $row->update(['mask_faults' => $faults, 'mask_fault_mark' => $mark]);
+
+            return false;
+        });
     }
 
     /**
      * The comment, its spans and the row's new status, in one transaction under the import's
      * locks. A row another run has stored meanwhile, or an import that has ended or is gone, is
-     * left as it is.
+     * left as it is. True when the row moved on (stored, or marked a duplicate).
+     *
+     * @param  array{revision: string, file_hash: string}  $provenance
      */
-    private function store(Import $import, int $rowId, MappedRow $mapped, MaskOutcome $outcome): void
+    private function store(Import $import, int $rowId, MappedRow $mapped, MaskOutcome $outcome, array $provenance): bool
     {
         $models = [];
 
@@ -155,37 +245,47 @@ final readonly class MaskingProcessor
                 $models[$span['model']] = RegisteredModel::query()->createOrFirst([
                     'task' => 'redact',
                     'name' => $span['model'],
-                    'revision' => Config::string('masking.model_revision'),
-                    'file_hash' => Config::string('masking.model_file_hash'),
+                    'revision' => $provenance['revision'],
+                    'file_hash' => $provenance['file_hash'],
                 ])->id;
             }
         }
 
-        DB::transaction(function () use ($import, $rowId, $mapped, $outcome, $models): void {
+        $labels = [];
+
+        foreach ($mapped->labels as $name => $value) {
+            $labels[$name] = $outcome->extras[self::LABEL.$name]['text'] ?? $value;
+        }
+
+        // An id in which the bridge found anything is not kept; the dedup key was made before and stays.
+        $externalId = ($outcome->extras[self::EXTERNAL_ID]['found'] ?? false) ? null : $mapped->externalId;
+
+        return DB::transaction(function () use ($import, $rowId, $mapped, $outcome, $models, $labels, $externalId): bool {
             $current = $this->lifecycle->lock($import->id);
             $row = $current === null ? null : ImportRow::query()->lockForUpdate()->find($rowId);
 
             if ($current === null || $current->status !== ImportStatus::Parsed || $row === null || $row->status !== RowStatus::Pending) {
-                return;
+                return false;
             }
 
             // Two rows of one key are never both pending; a comment of that key from elsewhere makes this one a copy.
             if (Comment::query()->where('dedup_key', $row->dedup_key)->exists()) {
                 $row->update(['status' => RowStatus::Duplicate]);
                 $current->update(ImportProcessor::counts($current->id));
+                $current->touch();
 
-                return;
+                return true;
             }
 
             $comment = Comment::query()->create([
                 'source_id' => $current->source_id,
                 'masked_text' => $outcome->maskedText,
-                'external_id' => $mapped->externalId,
+                'external_id' => $externalId,
                 'dedup_key' => $row->dedup_key,
                 'commented_at' => $mapped->date === null ? null : Carbon::parse($mapped->date)->utc(),
                 'rating' => $mapped->rating,
                 'language' => $mapped->language,
-                'labels' => json_encode((object) $mapped->labels, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
+                'labels' => json_encode((object) $labels, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
             ]);
 
             foreach ($outcome->spans as $span) {
@@ -205,22 +305,27 @@ final readonly class MaskingProcessor
             $row->update(['status' => RowStatus::Stored]);
             // A step forward: an import that waits for the bridge counts its hours from here.
             $current->touch();
+
+            return true;
         });
     }
 
-    private function quarantine(int $importId, int $rowId, RowReason $reason): void
+    // True when the row was quarantined by this call.
+    private function quarantine(int $importId, int $rowId, RowReason $reason): bool
     {
-        DB::transaction(function () use ($importId, $rowId, $reason): void {
+        return DB::transaction(function () use ($importId, $rowId, $reason): bool {
             $current = $this->lifecycle->lock($importId);
             $row = $current === null ? null : ImportRow::query()->lockForUpdate()->find($rowId);
 
             if ($current === null || $current->status !== ImportStatus::Parsed || $row === null || $row->status !== RowStatus::Pending) {
-                return;
+                return false;
             }
 
             $row->update(['status' => RowStatus::Quarantined, 'reason' => $reason]);
             $current->update(ImportProcessor::counts($current->id));
             $current->touch();
+
+            return true;
         });
     }
 }

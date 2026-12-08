@@ -1,6 +1,7 @@
 <?php
 
 use App\Console\Commands\CleanUploadsCommand;
+use App\Console\Commands\ResumeMaskingCommand;
 use App\Http\Controllers\HealthController;
 use App\Http\Middleware\AuthenticateApiToken;
 use App\Http\Middleware\EnsureWorkspaceMatchesToken;
@@ -8,6 +9,7 @@ use App\Http\Middleware\ThrottleByTokenOrCredentials;
 use App\Imports\UploadCleanup;
 use App\Jobs\JobFailures;
 use App\Logging\SecretRedactor;
+use App\Masking\MaskingResume;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Database\DeadlockException;
@@ -45,6 +47,8 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withSchedule(function (Schedule $schedule): void {
         // Uploads that are due; run by `php artisan schedule:run` every minute. The interval is the one the sweep allows for.
         $schedule->command(CleanUploadsCommand::class)->cron('*/'.UploadCleanup::SWEEP_MINUTES.' * * * *')->withoutOverlapping();
+        // Masking that no queued run carries on: after an upgrade, a lost dispatch, or the synchronous queue.
+        $schedule->command(ResumeMaskingCommand::class)->cron('*/'.MaskingResume::MINUTES.' * * * *')->withoutOverlapping();
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         // The application has no pages: every error is JSON.

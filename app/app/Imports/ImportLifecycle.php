@@ -11,6 +11,7 @@ use App\Models\ImportRow;
 use App\Models\Source;
 use App\Support\Audit;
 use App\Support\WorkspaceLocks;
+use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -54,6 +55,27 @@ final readonly class ImportLifecycle
             if ($import !== null && ! $import->status->hasEnded()) {
                 $this->end($import, ImportStatus::Failed, $reason);
             }
+        });
+    }
+
+    /**
+     * For the masking stage: a parsed import that has not moved since the given time fails as
+     * stalled and its upload goes. Decided under the import's lock on the row as it is now, so
+     * a row stored by another run meanwhile keeps it going. True when it failed.
+     */
+    public function failIfStalled(int $importId, CarbonInterface $since): bool
+    {
+        return DB::transaction(function () use ($importId, $since): bool {
+            $import = $this->lock($importId);
+
+            if ($import === null || $import->status !== ImportStatus::Parsed || ($import->updated_at !== null && $import->updated_at->gt($since))) {
+                return false;
+            }
+
+            $this->end($import, ImportStatus::Failed, self::STALLED);
+            $this->release($import);
+
+            return true;
         });
     }
 

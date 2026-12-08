@@ -35,6 +35,12 @@ UPLOADS_USERS = {"app", "worker", "scheduler"}
 # The services that refuse a placeholder key or equal tokens before they start, and the script that does it.
 GUARDED = {"app", "worker"}
 GUARD = "docker/settings-guard.sh"
+# The bridge worker's admission (results kept / seconds kept), docs/design.md, "Bridge additions": the
+# product's worker keeps results a shorter time and more of them than the bridge's defaults (300 s, 384).
+BRIDGE_ADMISSION = {"BRIDGE_RETENTION_SECONDS": "120", "BRIDGE_RESULT_CAPACITY": "1024"}
+# The model files: written by the fetch alone, read by the bridge and, for their manifests, by the worker.
+MODELS_VOLUME = "bridge_models"
+MODELS_WRITER = "models"
 
 
 def _memory_limit(service):
@@ -94,6 +100,27 @@ def findings(config, production):
     if PROXY in services and not services[PROXY].get("ports"):
         found.append(f"{PROXY}: publishes nothing")
     found.extend(_isolation(config, services))
+    found.extend(_models_volume(services))
+    if production:
+        found.extend(_admission(services))
+    return found
+
+
+def _admission(services):
+    """The bridge holds the stack's admission settings, as strings with exactly those values."""
+    if "bridge" not in services:
+        return []
+    environment = services["bridge"].get("environment") or {}
+    return [f"bridge: {name} is not {value}" for name, value in BRIDGE_ADMISSION.items() if str(environment.get(name, "")) != value]
+
+
+def _models_volume(services):
+    """Only the fetch writes the model files; every other mount of them is read-only."""
+    found = []
+    for name, service in sorted(services.items()):
+        for mount in service.get("volumes") or []:
+            if isinstance(mount, dict) and mount.get("source") == MODELS_VOLUME and name != MODELS_WRITER and not mount.get("read_only"):
+                found.append(f"{name}: mounts the {MODELS_VOLUME} volume writable, which only {MODELS_WRITER} may")
     return found
 
 

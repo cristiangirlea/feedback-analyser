@@ -218,6 +218,35 @@ class FindingsTest(unittest.TestCase):
         config["services"]["analyst"]["networks"] = {"other": None}
         self.assertEqual(rules.findings(config, False), [])
 
+    def test_the_bridge_keeps_the_admission_settings_of_the_design(self):
+        config = good_config()
+        config["services"]["bridge"] = service(environment={"BRIDGE_RETENTION_SECONDS": "120", "BRIDGE_RESULT_CAPACITY": "1024"})
+        self.assertEqual(rules.findings(config, True), [])
+        config["services"]["bridge"]["environment"] = {"BRIDGE_RESULT_CAPACITY": "384"}
+        self.assertEqual(rules.findings(config, True), [
+            "bridge: BRIDGE_RETENTION_SECONDS is not 120",
+            "bridge: BRIDGE_RESULT_CAPACITY is not 1024",
+        ])
+
+    def test_the_real_compose_file_gives_the_bridge_the_admission_settings(self):
+        compose = read("compose.yaml")
+        self.assertEqual(re.findall(r'BRIDGE_RETENTION_SECONDS: "(\d+)"', compose), ["120"])
+        self.assertEqual(re.findall(r'BRIDGE_RESULT_CAPACITY: "(\d+)"', compose), ["1024"])
+
+    def test_only_the_fetch_writes_the_model_files(self):
+        config = good_config()
+        mount = {"type": "volume", "source": "bridge_models", "target": "/srv/bridge-models"}
+        config["services"]["models"] = one_off(volumes=[dict(mount, target="/cache")])
+        config["services"]["reader"] = service(volumes=[dict(mount, read_only=True)])
+        self.assertEqual(rules.findings(config, False), [])
+        config["services"]["reader"]["volumes"] = [mount]
+        self.assertEqual(rules.findings(config, False), ["reader: mounts the bridge_models volume writable, which only models may"])
+
+    def test_the_worker_reads_the_model_manifests_where_the_fetch_writes_them(self):
+        compose = read("compose.yaml")
+        self.assertEqual(re.findall(r"MASK_MODEL_MANIFEST_DIR: (\S+)", compose), ["/srv/bridge-models/models"])
+        self.assertIn("      - bridge_models:/cache\n", compose)
+
     def test_the_api_trusts_the_range_of_a_private_network_of_the_proxy_and_nothing_else(self):
         config = good_config()
         config["services"]["app"]["environment"]["TRUSTED_PROXIES"] = "10.9.9.0/24"
@@ -872,6 +901,7 @@ class CheckDeployScriptTest(unittest.TestCase):
             config["services"][name]["volumes"] = [{"type": "volume", "source": "uploads", "target": "/srv/uploads"}]
         config["services"]["analyst"]["networks"] = {"analyst_net": None}
         config["services"]["bridge"]["networks"] = {"bridge_net": None}
+        config["services"]["bridge"]["environment"] = dict(rules.BRIDGE_ADMISSION)
         for name in ("db-init", "models"):
             config["services"][name] = one_off()
         return config
