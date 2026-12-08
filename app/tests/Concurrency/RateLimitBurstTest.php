@@ -26,16 +26,18 @@ beforeEach(function () {
      *
      * @param  array<string, int>  $limits  environment name => value
      * @param  list<string>  $tokens  given out in turn
+     * @param  list<string>  $addresses  client addresses, given out in turn
+     * @param  (Closure(): void)|null  $whileWaiting  runs once every worker has been released, before any answer is read
      * @return list<int>
      */
-    $this->burst = function (array $limits, string $method, string $uri, array $body, array $tokens = ['']): array {
+    $this->burst = function (array $limits, string $method, string $uri, array $body, array $tokens = [''], array $addresses = ['127.0.0.1'], int $count = BURST_WORKERS, ?Closure $whileWaiting = null): array {
         $environment = array_merge(getenv(), array_map(strval(...), $limits));
         $workers = [];
 
         try {
-            foreach (range(0, BURST_WORKERS - 1) as $n) {
+            foreach (range(0, $count - 1) as $n) {
                 $command = [PHP_BINARY, __DIR__.'/rate_limit_worker.php', $method, $uri, json_encode($body, JSON_THROW_ON_ERROR)];
-                $own = $environment + ['BURST_TOKEN' => $tokens[$n % count($tokens)]];
+                $own = $environment + ['BURST_TOKEN' => $tokens[$n % count($tokens)], 'BURST_ADDRESS' => $addresses[$n % count($addresses)]];
                 $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $own);
                 expect($process)->toBeResource();
                 stream_set_timeout($pipes[1], 60);
@@ -58,6 +60,10 @@ beforeEach(function () {
             foreach ($workers as $worker) {
                 fwrite($worker['pipes'][0], "go\n");
                 fflush($worker['pipes'][0]);
+            }
+
+            if ($whileWaiting !== null) {
+                $whileWaiting();
             }
 
             $statuses = [];
@@ -109,8 +115,8 @@ it('lets exactly the token limit through', function (int $before) {
     $statuses = ($this->burst)($limits, 'GET', '/api/v1/me', [], [$this->person->token]);
 
     expect(($this->tally)($statuses))->toBe([200 => BURST_LIMIT - $before, 429 => BURST_WORKERS - BURST_LIMIT + $before])
-        // Every request counted, the refused ones too.
-        ->and($this->limiter->attempts(md5('api'.'token:'.$this->person->tokenId)))->toBe($before + BURST_WORKERS);
+        // The admitted ones only: a refused request uses up no budget.
+        ->and($this->limiter->attempts(md5('api'.'token:'.$this->person->tokenId)))->toBe(BURST_LIMIT);
 })->with('moments');
 
 it('lets exactly the person limit through across their tokens', function (int $before) {
@@ -181,9 +187,100 @@ it('restarts the count when the window rolls over, without carrying the old one'
 
     expect($burst())->toBe([200 => BURST_LIMIT, 429 => BURST_WORKERS - BURST_LIMIT]);
 
-    // The window ends: its end is moved to this second, which is what a minute's wait comes to.
-    asOwner()->update('update rate_limits set resets_at = ?', [time()]);
+    // The window ends: its end is moved to the database's now, which is what a minute's wait comes to.
+    asOwner()->update('update rate_limits set resets_at = clock_timestamp()');
 
     expect($burst())->toBe([200 => BURST_LIMIT, 429 => BURST_WORKERS - BURST_LIMIT])
-        ->and($this->limiter->attempts(md5('api'.'token:'.$this->person->tokenId)))->toBe(BURST_WORKERS);
+        ->and($this->limiter->attempts(md5('api'.'token:'.$this->person->tokenId)))->toBe(BURST_LIMIT);
+});
+
+it('admits exactly one when the token and the person each have one slot left, and charges neither for the rest', function (int $count) {
+    $limits = ['LIMIT_API_PER_TOKEN' => 3, 'LIMIT_API_PER_USER' => 5];
+    config(['limits.api.per_token' => 3, 'limits.api.per_user' => 5]);
+    $second = tokenFor($this->person->workspace, $this->person->user, 'second')->plainText;
+
+    // The token at 2 of 3, the person at 4 of 5.
+    foreach ([$this->person->token, $this->person->token, $second, $second] as $token) {
+        call($token, 'GET', 'api/v1/me')->assertOk();
+    }
+
+    $statuses = ($this->burst)($limits, 'GET', '/api/v1/me', [], [$this->person->token], ['127.0.0.1'], $count);
+
+    expect(($this->tally)($statuses))->toBe([200 => 1, 429 => $count - 1])
+        ->and($this->limiter->attempts(md5('api'.'token:'.$this->person->tokenId)))->toBe(3)
+        ->and($this->limiter->attempts(md5('api'.'user:'.$this->person->user->id)))->toBe(5);
+})->with(['two at once' => [2], 'a burst' => [BURST_WORKERS]]);
+
+it('keeps one address from using up an email for the others beyond its own budget, and holds the email cap across addresses', function () {
+    $limits = ['LIMIT_AUTH_PER_EMAIL_AND_ADDRESS' => 2, 'LIMIT_AUTH_PER_ADDRESS' => PLENTY, 'LIMIT_AUTH_PER_EMAIL' => 6];
+    config(['limits.auth.per_email_and_address' => 2, 'limits.auth.per_address' => PLENTY, 'limits.auth.per_email' => 6]);
+    $wrong = ['email' => 'person@example.test', 'password' => 'not-the-password'];
+    $email = fn (string $address): int => $this->limiter->attempts(md5('auth'.'email:person@example.test|'.$address));
+    $address = fn (string $address): int => $this->limiter->attempts(md5('auth'.'address:'.$address));
+    $everywhere = fn (): int => $this->limiter->attempts(md5('auth'.'email-anywhere:person@example.test'));
+
+    // One address at full speed: its own two credential checks, and no more of the email's six.
+    $statuses = ($this->burst)($limits, 'POST', '/api/v1/login', $wrong, [''], ['203.0.113.10']);
+    expect(($this->tally)($statuses))->toBe([401 => 2, 429 => BURST_WORKERS - 2])
+        ->and($everywhere())->toBe(2)
+        ->and($address('203.0.113.10'))->toBe(BURST_WORKERS);
+
+    // Eight more addresses, two requests each: their own budgets would take sixteen, the email has four left.
+    $spread = array_map(fn (int $n): string => '203.0.113.'.(20 + $n), range(0, 7));
+    $statuses = ($this->burst)($limits, 'POST', '/api/v1/login', $wrong, [''], $spread);
+
+    expect(($this->tally)($statuses))->toBe([401 => 4, 429 => BURST_WORKERS - 4])
+        ->and($everywhere())->toBe(6)
+        ->and(array_sum(array_map($email, $spread)))->toBe(4)
+        ->and(max(array_map($email, $spread)))->toBeLessThanOrEqual(2)
+        // Every request passed the address budget, which is charged on its own.
+        ->and(array_sum(array_map($address, $spread)))->toBe(BURST_WORKERS)
+        ->and($email('203.0.113.10'))->toBe(2);
+});
+
+it('opens the next window from when a held counter is released, not from when the requests arrived', function () {
+    $limits = ['LIMIT_API_PER_TOKEN' => BURST_LIMIT, 'LIMIT_API_PER_USER' => PLENTY];
+    config(['limits.api.per_token' => BURST_LIMIT, 'limits.api.per_user' => PLENTY]);
+    $stored = hash_hmac('sha256', md5('api'.'token:'.$this->person->tokenId), config('app.key'));
+    $micros = fn (string $sql, array $bindings = []): int => (int) asOwner()->selectOne($sql, $bindings)->n;
+
+    foreach (range(1, BURST_LIMIT) as $n) {
+        call($this->person->token, 'GET', 'api/v1/me')->assertOk();
+    }
+
+    // The full window ends two seconds from now; the counter is held until after that.
+    asOwner()->update("update rate_limits set resets_at = clock_timestamp() + interval '2 seconds' where key = ?", [$stored]);
+    asOwner()->beginTransaction();
+    $moment = new stdClass;
+
+    try {
+        asOwner()->select('select 1 from rate_limits where key = ? for update', [$stored]);
+
+        $statuses = ($this->burst)($limits, 'GET', '/api/v1/me', [], [$this->person->token], ['127.0.0.1'], BURST_WORKERS, function () use ($stored, $micros, $moment): void {
+            $until = microtime(true) + 30;
+
+            // Every worker waits on a lock, then the window ends while they wait.
+            while ($micros('select count(distinct pid) as n from pg_locks where not granted') < BURST_WORKERS
+                || $micros('select (clock_timestamp() > resets_at + interval \'500 milliseconds\')::int as n from rate_limits where key = ?', [$stored]) === 0) {
+                if (microtime(true) > $until) {
+                    throw new RuntimeException('the workers did not all wait on the held counter');
+                }
+                usleep(50_000);
+            }
+
+            $moment->released = $micros('select (extract(epoch from clock_timestamp()) * 1000000)::bigint as n');
+            asOwner()->commit();
+        });
+    } finally {
+        if (asOwner()->transactionLevel() > 0) {
+            asOwner()->rollBack();
+        }
+    }
+
+    $row = asOwner()->selectOne('select hits, (extract(epoch from resets_at) * 1000000)::bigint as resets_at from rate_limits where key = ?', [$stored]);
+
+    expect(($this->tally)($statuses))->toBe([200 => BURST_LIMIT, 429 => BURST_WORKERS - BURST_LIMIT])
+        ->and((int) $row->hits)->toBe(BURST_LIMIT)
+        // A full minute from the release, by the database's clock.
+        ->and((int) $row->resets_at)->toBeGreaterThanOrEqual($moment->released + 60_000_000);
 });

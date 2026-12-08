@@ -249,7 +249,7 @@ it('answers the same, with the same work, for an unknown email and a wrong passw
         $queries = 0;
         // The rate limits count every sign-in alike; what is compared is the sign-in's own work.
         DB::listen(function (QueryExecuted $query) use (&$queries): void {
-            if (! str_contains($query->sql, 'rate_limits')) {
+            if (! str_contains($query->sql, 'rate_limits') && ! str_contains($query->sql, 'clock_timestamp()')) {
                 $queries++;
             }
         });

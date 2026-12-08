@@ -17,7 +17,7 @@ Health, outside the API prefix and never rate limited:
 | Route | Answers |
 | --- | --- |
 | `GET /healthz` | 200 while the process runs |
-| `GET /readyz` | 200 when the database answers, 503 otherwise |
+| `GET /readyz` | 200 when the database answers, the rate limits' table is there and writable, and `APP_KEY` is usable; 503 otherwise |
 
 Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <token>`;
 `POST /invitations/accept` takes either that or an email and password.
@@ -703,20 +703,29 @@ most 72 bytes, the length bcrypt reads.
 
 **How limits are counted.** Every limit (sign-in, per token, per person, uploads, bad tokens per
 address) is counted in the `rate_limits` table of the application's database, one row per key,
-whatever `CACHE_STORE` says. A request first adds itself to the count of each of its limits, in
-one statement per limit that also returns the new count, and is refused when any count is over
-its limit; so requests that arrive together, in any number of PHP processes, let exactly the limit
-through. A refused request counts against every limit of the group that refused it (`api`,
-`auth` or `uploads`; an upload refused by the API's limits never reaches the upload limit): it can
-only lower what is left, never raise it, and a client that keeps sending into a full limit does
-not lengthen the wait. The price: one address that keeps sending sign-ins for one email fills
-that email's limit from any address on its own, and a token kept at its limit uses up its
-person's limit too. A window starts with a key's first request and lasts a minute; the first
-request after it starts the next window at 1. `Retry-After` is the wait of the refusing limit
-that frees up last, and `X-RateLimit-Remaining` what this request left of the tightest limit.
-Keys are stored as an HMAC under `APP_KEY`, not in clear (a new key starts every count again);
-the table holds nothing of a workspace and has no policy. The scheduler deletes the rows of
-windows that have ended every ten minutes (`rate-limits:prune`).
+whatever `CACHE_STORE` says, always on the write connection. A request reserves a slot of its
+limits before its handler runs: in one short transaction the counters are locked in a fixed
+order, the database's clock is read once, and the request is added to every counter only if
+every one has room; otherwise nothing is added and the answer is 429. So requests that arrive
+together, in any number of PHP processes, let exactly the limit through, and a refused request
+uses up no budget. A database error part-way leaves nothing charged. The API's token and person
+limits are reserved together (an upload refused by them never reaches the upload limit).
+Sign-in and register first take a slot of the address limit on its own (an address at its limit
+is refused before any counter of an email is made or touched), then the email-and-address and
+email limits together; every credential check let through counts, a wrong password too. So one
+address adds at most its own budget to an email's count, while guesses spread over many
+addresses still share the email's limit. A window starts with a key's first admitted request and
+lasts a minute by the database's clock, to the microsecond; the first request after it starts
+the next one. On a 429, `X-RateLimit-Reset` is the latest end of the counters that stay full,
+and `Retry-After` the seconds from the moment the answer is written to that end;
+`X-RateLimit-Remaining` on a served request is what it left of the tightest limit. Sign-in
+answers show the address limit's numbers only, never those of an email's counters. A refusal by
+the email limit is still a 429, so it tells a client that the email has had many attempts
+lately, from anywhere; changing that would change the public answer. Keys are stored as an HMAC
+under `APP_KEY`, not in clear (a new key starts every count again); the app does not serve, and
+`/readyz` answers 503, while `APP_KEY` is empty or not a valid key. The table holds nothing of a
+workspace and has no policy. The scheduler deletes the rows of windows that have ended every ten
+minutes (`rate-limits:prune`), leaving a row a request holds at that moment for the next sweep.
 
 ## Security notes
 

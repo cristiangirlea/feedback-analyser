@@ -80,6 +80,12 @@ function asOwner(): ConnectionInterface
     return DB::connection(TestCase::OWNER_CONNECTION);
 }
 
+// Rate-limit windows run on the database's clock, which a test cannot move: each window is moved back instead, as waiting would.
+function passRateLimitTime(float $seconds, ?ConnectionInterface $connection = null): void
+{
+    ($connection ?? DB::connection())->update('update rate_limits set resets_at = resets_at - make_interval(secs => ?)', [$seconds]);
+}
+
 /**
  * Takes the database's layer away for one test, so the application's scope and write guard
  * stand alone: a policy that lets the application role see and write every row, made before

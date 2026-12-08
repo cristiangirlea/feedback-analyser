@@ -2,6 +2,7 @@
 
 namespace App\Support;
 
+use Illuminate\Encryption\Encrypter;
 use Illuminate\Log\LogManager;
 use RuntimeException;
 use Throwable;
@@ -35,6 +36,25 @@ final class BootChecks
         }
 
         self::requireResolves($logChannel, $logs);
+    }
+
+    // The limiter's stored keys and the framework's encryption are only as secret as this key.
+    public static function requireApplicationKey(mixed $key, string $cipher): void
+    {
+        if (! self::applicationKeyIsValid($key, $cipher)) {
+            throw new RuntimeException('APP_KEY is empty or not a valid key; `php artisan key:generate --show` prints one.');
+        }
+    }
+
+    public static function applicationKeyIsValid(mixed $key, string $cipher): bool
+    {
+        if (! is_string($key) || $key === '') {
+            return false;
+        }
+
+        $raw = str_starts_with($key, 'base64:') ? base64_decode(substr($key, 7), true) : $key;
+
+        return is_string($raw) && Encrypter::supported($raw, $cipher);
     }
 
     /**

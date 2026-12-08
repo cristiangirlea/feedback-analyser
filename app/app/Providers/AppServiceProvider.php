@@ -3,7 +3,7 @@
 namespace App\Providers;
 
 use App\Http\Middleware\AuthenticateApiToken;
-use App\Http\Middleware\CountFirstThrottle;
+use App\Http\Middleware\ReservingThrottle;
 use App\Jobs\DispatchGuard;
 use App\Jobs\GuardedDispatcher;
 use App\Jobs\JobFailures;
@@ -16,6 +16,7 @@ use App\Support\BootChecks;
 use App\Support\ConnectionName;
 use App\Support\DatabaseRateLimiter;
 use App\Support\EmailAddress;
+use App\Support\GateLimit;
 use App\Support\MigrationConnection;
 use App\Support\RequestBody;
 use App\Support\WorkspaceContext;
@@ -66,7 +67,7 @@ class AppServiceProvider extends ServiceProvider
             fn (): ?int => $app->make(WorkspaceContext::class)->id(),
         ));
 
-        // Limits are counted in the database, one statement per count, and decided from that count.
+        // Limits are reserved in the database: all of a request's at once, or none.
         $this->app->extend(FrameworkRateLimiter::class, fn (FrameworkRateLimiter $limiter, Application $app): DatabaseRateLimiter => new DatabaseRateLimiter(
             $app->make('cache')->store(),
             $app->make(DatabaseManager::class),
@@ -74,7 +75,7 @@ class AppServiceProvider extends ServiceProvider
             ConnectionName::base(Config::string('database.default')),
         ));
         $this->app->singleton(DatabaseRateLimiter::class, fn (Application $app): DatabaseRateLimiter => $app->make(FrameworkRateLimiter::class));
-        $this->app->bind(ThrottleRequests::class, CountFirstThrottle::class);
+        $this->app->bind(ThrottleRequests::class, ReservingThrottle::class);
 
         $this->app->singleton(MigrationConnection::class);
         $this->app->singleton(DispatchGuard::class);
@@ -107,6 +108,11 @@ class AppServiceProvider extends ServiceProvider
             Config::array('logging.channels'),
             $this->app->make(LogManager::class),
         );
+
+        // Only what serves needs the key: a build or a console command runs without one.
+        if (! $this->app->runningInConsole()) {
+            BootChecks::requireApplicationKey(Config::get('app.key'), Config::string('app.cipher'));
+        }
     }
 
     public function boot(): void
@@ -274,8 +280,9 @@ class AppServiceProvider extends ServiceProvider
         $email = EmailAddress::fromBody(RequestBody::of($request));
 
         $limits = [
+            // First and on its own: an address at its limit reaches no email's counter, and the answer shows only this one.
+            GateLimit::perMinute(Config::integer('limits.auth.per_address'))->by('address:'.$request->ip()),
             Limit::perMinute(Config::integer('limits.auth.per_email_and_address'))->by('email:'.$email.'|'.$request->ip()),
-            Limit::perMinute(Config::integer('limits.auth.per_address'))->by('address:'.$request->ip()),
         ];
 
         // Holds across addresses, so a spread-out guesser is slowed too. The price: someone who

@@ -163,7 +163,7 @@ it('limits uploads per person, with Retry-After, apart from the limit of the API
     expect(everywhere('imports')->count())->toBe(3)
         ->and(Storage::disk('uploads')->allFiles())->toHaveCount(3);
 
-    $this->travel(61)->seconds();
+    passRateLimitTime(61);
     upload($this->editor, $this->source, "comment\nfour\n")->assertCreated();
 });
 

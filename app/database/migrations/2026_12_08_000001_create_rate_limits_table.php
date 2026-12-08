@@ -14,8 +14,8 @@ return new class extends Migration
             // An HMAC of the limit's key under the application key, never the key in clear.
             $table->char('key', 64)->primary();
             $table->integer('hits');
-            // Unix seconds at which the window ends; the next hit starts a new one.
-            $table->bigInteger('resets_at')->index();
+            // When the window ends, by the database's clock to the microsecond; the next hit starts a new one.
+            $table->timestampTz('resets_at', 6)->index();
         });
 
         RowSecurity::grant('rate_limits');

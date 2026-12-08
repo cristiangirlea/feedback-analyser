@@ -7,6 +7,7 @@ use App\Models\Membership;
 use App\Models\User;
 use App\Services\ApiTokens;
 use App\Support\DatabaseRateLimiter;
+use App\Support\RateBudget;
 use App\Support\WorkspaceContext;
 use Closure;
 use Illuminate\Auth\AuthenticationException;
@@ -78,10 +79,11 @@ final class AuthenticateApiToken
     // Failures are counted per address before the answer is chosen; past the budget it is 429 until it frees up.
     private function refuse(Request $request): never
     {
-        $count = $this->limiter->count('failed-auth:'.$request->ip(), 60);
+        $failures = new RateBudget('failed-auth:'.$request->ip(), Config::integer('limits.api.failed_auth_per_address'), 60);
+        $reservation = $this->limiter->reserve([$failures]);
 
-        if ($count->isOver(Config::integer('limits.api.failed_auth_per_address'))) {
-            throw new ThrottleRequestsException('Too Many Attempts.', null, ['Retry-After' => $count->retryAfter()]);
+        if (! $reservation->admitted) {
+            throw new ThrottleRequestsException('Too Many Attempts.', null, ['Retry-After' => $reservation->counts[0]->retryAfter()]);
         }
 
         throw new AuthenticationException;

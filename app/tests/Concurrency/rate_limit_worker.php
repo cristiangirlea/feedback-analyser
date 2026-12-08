@@ -6,8 +6,9 @@
  * `ready`, and sends the request only when a line arrives on its input, so every worker of a
  * burst goes at the same moment. It prints `status <code>` and nothing else.
  *
- * Arguments: method, uri, JSON body. The limits, and the bearer token in BURST_TOKEN (empty for
- * none), come from the environment, so no token is on a command line.
+ * Arguments: method, uri, JSON body. The limits, the bearer token in BURST_TOKEN (empty for
+ * none) and the client address in BURST_ADDRESS come from the environment, so no token is on a
+ * command line.
  */
 
 use Illuminate\Contracts\Http\Kernel;
@@ -15,6 +16,7 @@ use Illuminate\Http\Request;
 
 [, $method, $uri, $body] = $argv;
 $token = (string) getenv('BURST_TOKEN');
+$address = (string) (getenv('BURST_ADDRESS') ?: '127.0.0.1');
 
 require __DIR__.'/../../vendor/autoload.php';
 
@@ -30,7 +32,7 @@ if (fgets(STDIN) === false) {
     exit(1);
 }
 
-$server = ['HTTP_ACCEPT' => 'application/json', 'CONTENT_TYPE' => 'application/json', 'REMOTE_ADDR' => '127.0.0.1'];
+$server = ['HTTP_ACCEPT' => 'application/json', 'CONTENT_TYPE' => 'application/json', 'REMOTE_ADDR' => $address];
 if ($token !== '') {
     $server['HTTP_AUTHORIZATION'] = 'Bearer '.$token;
 }

@@ -3,22 +3,31 @@
 namespace App\Support;
 
 use Closure;
+use DateInterval;
+use DateTimeImmutable;
+use DateTimeInterface;
 use Illuminate\Cache\RateLimiter;
 use Illuminate\Contracts\Cache\Repository as Cache;
-use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
+use InvalidArgumentException;
+use LogicException;
+use Throwable;
 
 /**
- * The framework's limiter, counted in the `rate_limits` table. A count is one statement that
- * adds the hit and returns the new total, so a caller decides from its own count and two
- * requests can never both take the last attempt. A window starts with its first hit and lasts
- * its decay; the first hit after it ends starts the next one at 1.
+ * The framework's limiter, counted in the `rate_limits` table on the write connection. A request
+ * reserves one slot of each of its limits in one short transaction: the counters are locked in a
+ * fixed order, the database clock is read once, and the request is added to every counter only
+ * if every one has room; otherwise nothing is written. A window starts with its first admitted
+ * request and lasts its decay; the first request after it ends starts the next one.
  *
  * Keys are stored as an HMAC-SHA-256 under a secret, not in clear: a plain hash of an address
  * or an email could be found again by hashing every candidate.
  */
 class DatabaseRateLimiter extends RateLimiter
 {
+    private const MICROSECONDS = 1_000_000;
+
     /**
      * @param  Closure(): string  $secret  read at use, so the application boots without one (a build does)
      */
@@ -32,23 +41,85 @@ class DatabaseRateLimiter extends RateLimiter
     }
 
     /**
-     * Adds to the key's count and returns the count with the end of its window, in one step.
+     * Takes one slot (or `$amount`) of every budget, or of none. The counts come back by the
+     * budgets' own indexes: after the charge when admitted, as they stand when refused.
+     *
+     * @param  array<array-key, RateBudget>  $budgets  each on a key of its own
      */
-    public function count(string $key, \DateTimeInterface|\DateInterval|int $decaySeconds = 60, int $amount = 1): RateCount
+    public function reserve(array $budgets, int $amount = 1): Reservation
     {
-        $now = $this->currentTime();
+        $ids = array_map(fn (RateBudget $budget): string => $this->id($budget->key), $budgets);
 
-        // The old row is read under its lock; a window that has ended starts again from this hit.
-        $row = $this->db()->selectOne(<<<'SQL'
-            insert into rate_limits as counter (key, hits, resets_at)
-            values (?, ?, ?)
-            on conflict (key) do update set
-                hits = case when counter.resets_at <= ? then excluded.hits else counter.hits + excluded.hits end,
-                resets_at = case when counter.resets_at <= ? then excluded.resets_at else counter.resets_at end
-            returning hits, resets_at
-            SQL, [$this->id($key), $amount, $this->availableAt($decaySeconds), $now, $now]);
+        if (count(array_unique($ids)) !== count($ids)) {
+            throw new LogicException('Two limits of one reservation share a key.');
+        }
 
-        return new RateCount((int) $row->hits, (int) $row->resets_at, $now);
+        // One order of locks for every reservation, so two of them never wait on each other in a circle.
+        asort($ids);
+        $db = $this->db();
+        $db->beginTransaction();
+
+        try {
+            $rows = [];
+
+            // A new key gets a window that has already ended; a refusal rolls the row back with the rest.
+            foreach ($ids as $i => $id) {
+                $rows[$i] = $db->selectOne(<<<'SQL'
+                    insert into rate_limits as counter (key, hits, resets_at) values (?, 0, 'epoch')
+                    on conflict (key) do update set hits = counter.hits
+                    returning hits, (extract(epoch from resets_at) * 1000000)::bigint as resets_at
+                    SQL, [$id], false);
+            }
+
+            // Read once, after every lock is held: a wait for a lock never ages the decision.
+            $now = (int) $db->selectOne('select (extract(epoch from clock_timestamp()) * 1000000)::bigint as now', [], false)->now;
+
+            $counts = [];
+            $admitted = true;
+
+            foreach ($budgets as $i => $budget) {
+                $ended = (int) $rows[$i]->resets_at <= $now;
+                $hits = $ended ? 0 : (int) $rows[$i]->hits;
+                $end = $ended ? $now + $budget->decaySeconds * self::MICROSECONDS : (int) $rows[$i]->resets_at;
+                $counts[$i] = new RateCount($hits, $budget->maxAttempts, $end);
+                $admitted = $admitted && $hits + $amount <= $budget->maxAttempts;
+            }
+
+            if (! $admitted) {
+                $db->rollBack();
+
+                // As they stand: an ended window holds nothing until a request is admitted to it.
+                return new Reservation(false, array_map(
+                    fn (RateCount $count): RateCount => $count->hits === 0 ? new RateCount(0, $count->maxAttempts, $now) : $count,
+                    $counts,
+                ));
+            }
+
+            foreach ($ids as $i => $id) {
+                $counts[$i] = new RateCount($counts[$i]->hits + $amount, $counts[$i]->maxAttempts, $counts[$i]->resetsAtMicroseconds);
+                $db->update(
+                    "update rate_limits set hits = ?, resets_at = timestamptz 'epoch' + ? * interval '1 microsecond' where key = ?",
+                    [$counts[$i]->hits, $counts[$i]->resetsAtMicroseconds, $id],
+                );
+            }
+
+            $db->commit();
+        } catch (Throwable $e) {
+            // Nothing of a reservation stays charged when part of it fails.
+            $db->rollBack();
+
+            throw $e;
+        }
+
+        return new Reservation(true, $counts);
+    }
+
+    /**
+     * Adds to the key's count with no limit and returns the count with the end of its window.
+     */
+    public function count(string $key, DateTimeInterface|DateInterval|int $decaySeconds = 60, int $amount = 1): RateCount
+    {
+        return $this->reserve([new RateBudget($key, PHP_INT_MAX, $this->seconds($decaySeconds))], $amount)->counts[0];
     }
 
     public function hit($key, $decaySeconds = 60)
@@ -61,17 +132,17 @@ class DatabaseRateLimiter extends RateLimiter
         return $this->count($key, $decaySeconds, $amount)->hits;
     }
 
-    // Counts first, like the middleware: a refused attempt counts.
+    // Like the middleware: a refused attempt is not counted.
     public function attempt($key, $maxAttempts, Closure $callback, $decaySeconds = 60)
     {
-        if ($this->hit($key, $decaySeconds) > $maxAttempts) {
+        if (! $this->reserve([new RateBudget($key, $maxAttempts, $this->seconds($decaySeconds))])->admitted) {
             return false;
         }
 
         return $callback() ?? true;
     }
 
-    // A read for callers that only look; a decision to let a request through goes through count().
+    // A read for callers that only look; a decision to let a request through goes through reserve().
     public function tooManyAttempts($key, $maxAttempts)
     {
         return $this->attempts($key) >= $maxAttempts;
@@ -89,9 +160,7 @@ class DatabaseRateLimiter extends RateLimiter
 
     public function availableIn($key)
     {
-        $row = $this->current($key);
-
-        return $row === null ? 0 : max(0, (int) $row->resets_at - $this->currentTime());
+        return (int) ($this->current($key)->seconds_left ?? 0);
     }
 
     // The count goes back to 0 and the window keeps its end, as the framework's does.
@@ -107,15 +176,42 @@ class DatabaseRateLimiter extends RateLimiter
         $this->db()->delete('delete from rate_limits where key = ?', [$this->id($key)]);
     }
 
-    // On the schedule. An ended window holds nothing a count needs: the next hit would start it again.
+    // On the schedule. A row a reservation holds is left for the next sweep, so the sweep never waits on one.
     public function prune(): int
     {
-        return $this->db()->delete('delete from rate_limits where resets_at <= ?', [$this->currentTime()]);
+        return $this->db()->delete(<<<'SQL'
+            delete from rate_limits where key in (
+                select key from rate_limits where resets_at <= clock_timestamp() for update skip locked
+            )
+            SQL);
+    }
+
+    // Whether the table is there and the connection's role holds every right a count needs (one list would ask for any of them).
+    public function ready(): bool
+    {
+        return (bool) $this->db()->selectOne(
+            "select coalesce(bool_and(has_table_privilege(current_user, to_regclass('rate_limits'), privilege)), false) as writable from unnest(array['select', 'insert', 'update', 'delete']) as privilege",
+            [],
+            false,
+        )->writable;
     }
 
     private function current(string $key): ?object
     {
-        return $this->db()->selectOne('select hits, resets_at from rate_limits where key = ? and resets_at > ?', [$this->id($key), $this->currentTime()]);
+        return $this->db()->selectOne(<<<'SQL'
+            select hits, ceil(extract(epoch from resets_at - clock_timestamp()))::bigint as seconds_left
+            from rate_limits where key = ? and resets_at > clock_timestamp()
+            SQL, [$this->id($key)], false);
+    }
+
+    private function seconds(mixed $decay): int
+    {
+        return match (true) {
+            is_int($decay) => $decay,
+            $decay instanceof DateInterval => (new DateTimeImmutable('@0'))->add($decay)->getTimestamp(),
+            // A moment is read from this server's clock; windows are timed by the database's.
+            default => throw new InvalidArgumentException('A rate-limit decay is a number of seconds or an interval.'),
+        };
     }
 
     private function id(string $key): string
@@ -123,7 +219,7 @@ class DatabaseRateLimiter extends RateLimiter
         return hash_hmac('sha256', $key, ($this->secret)());
     }
 
-    private function db(): ConnectionInterface
+    private function db(): Connection
     {
         return $this->database->connection($this->connection);
     }

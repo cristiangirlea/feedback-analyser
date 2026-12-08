@@ -26,7 +26,7 @@ it('limits sign-in per email and address, with Retry-After, without locking out 
 
     call(null, 'POST', 'api/v1/login', ['email' => 'grace@example.test', 'password' => UserFactory::PASSWORD])->assertOk();
 
-    $this->travel(61)->seconds();
+    passRateLimitTime(61);
     call(null, 'POST', 'api/v1/login', ['email' => 'ada@example.test', 'password' => UserFactory::PASSWORD])->assertOk();
 });
 
@@ -120,7 +120,7 @@ it('stops a flood of bad tokens from one address without ever counting or blocki
     call($actor->token, 'GET', 'api/v1/me')->assertOk();
     call($actor->token, 'GET', "api/v1/workspaces/{$actor->workspace->id}/members")->assertOk();
 
-    $this->travel(61)->seconds();
+    passRateLimitTime(61);
     call($bad, 'GET', 'api/v1/me')->assertUnauthorized();
 });
 
