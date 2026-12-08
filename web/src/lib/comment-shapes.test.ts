@@ -58,7 +58,7 @@ test('the filter goes from the address to the API and back unchanged', () => {
     'label[1][value]': 'web shop',
   });
   assert.deepEqual(filter, {
-    q: 'late parcel',
+    q: ' late parcel ',
     source: 2,
     import: 9,
     from: '2026-11-01',
@@ -115,7 +115,7 @@ test('what cannot be read from the address is left out of the filter, and named'
   // An empty field of the form is no filter at all.
   assert.equal(unreadableField({ source: '', rating: '', q: '' }), null);
 
-  assert.deepEqual(filterFromAddress({ source: 'web', import: '0', from: '1 May', rating: 'good', q: '   ' }), NO_FILTER);
+  assert.deepEqual(filterFromAddress({ source: 'web', import: '0', from: '1 May', rating: 'good', q: '' }), NO_FILTER);
   const many = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [[`label[${i}][name]`, `c${i}`], [`label[${i}][value]`, 'v']]).flat());
   assert.equal(filterFromAddress(many).labels.length, 5);
   assert.equal(unreadableField(many), 'label');
@@ -131,6 +131,37 @@ test('a link that writes one pair twice is not read, and no pair is lost to anot
   assert.deepEqual(filterFromAddress({ 'label[0][name]': ['product', 'channel'], 'label[0][value]': 'web' }).labels, []);
   // Indices keep their own pairs, in the order of their numbers.
   assert.deepEqual(filterFromAddress({ 'label[10][name]': 'b', 'label[10][value]': '2', 'label[9][name]': 'a', 'label[9][value]': '1' }).labels, [['a', '1'], ['b', '2']]);
+});
+
+test('search words go to the API exactly as sent, so it validates what was written', () => {
+  // 1,001 characters: the API refuses them, so the page must not trim them down to a search it would run.
+  const padded = `${' '.repeat(997)}late`;
+  assert.equal(filterFromAddress({ q: padded }).q, padded);
+  assert.equal(unreadableField({ q: padded }), null);
+  assert.equal(filterQuery(filterFromAddress({ q: padded })).get('q'), padded);
+  assert.equal(filterFromAddress({ q: '   ' }).q, '   ');
+  // Only words no UTF-8 can carry are refused here: a half of a surrogate pair.
+  assert.equal(unreadableField({ q: 'late\uD800' }), 'q');
+  assert.equal(unreadableField({ q: '\uDC00late' }), 'q');
+  assert.equal(unreadableField({ q: 'late \u{1F61E}' }), null);
+});
+
+test('label indices are read as the API reads them: any canonical number within its range', () => {
+  assert.deepEqual(filterFromAddress({ 'label[100][name]': 'product', 'label[100][value]': 'Bags' }).labels, [['product', 'Bags']]);
+  assert.equal(unreadableField({ 'label[100][name]': 'product', 'label[100][value]': 'Bags' }), null);
+  const highest = '9223372036854775807';
+  assert.equal(unreadableField({ [`label[${highest}][name]`]: 'product', [`label[${highest}][value]`]: 'Bags' }), null);
+  // Ordered by their numbers, held as text: shorter first, then by digits.
+  const ordered = { 'label[100][name]': 'c', 'label[100][value]': '3', 'label[9][name]': 'a', 'label[9][value]': '1', [`label[${highest}][name]`]: 'd', [`label[${highest}][value]`]: '4', 'label[10][name]': 'b', 'label[10][value]': '2' };
+  assert.deepEqual(filterFromAddress(ordered).labels, [['a', '1'], ['b', '2'], ['c', '3'], ['d', '4']]);
+  // A leading zero, a sign or a number PHP would key as text: the API refuses each, and so does the page.
+  for (const index of ['01', '00', '-1', '+1', '9223372036854775808', '10000000000000000000']) {
+    assert.equal(unreadableField({ [`label[${index}][name]`]: 'product', [`label[${index}][value]`]: 'Bags' }), 'label', index);
+    assert.deepEqual(filterFromAddress({ [`label[${index}][name]`]: 'product', [`label[${index}][value]`]: 'Bags' }).labels, [], index);
+  }
+  // Six pairs are one more than either side takes, wherever their indices are.
+  const six = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [[`label[${i * 100}][name]`, `c${i}`], [`label[${i * 100}][value]`, 'v']]).flat());
+  assert.equal(unreadableField(six), 'label');
 });
 
 test('a label name and value go to the API exactly as sent, so it validates what was written', () => {

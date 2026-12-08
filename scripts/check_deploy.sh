@@ -868,20 +868,37 @@ echo "deploy: 20 MiB uploads pass to the API and the web handler; 21 MiB and lar
 echo "-- deploy: no log records a search's words"
 # A word no other step writes, searched through the API and through the web page, also sent as a
 # Referer, and once more while the web server is stopped, so the proxy logs an upstream error for
-# the request. Then every container's log is read for it.
+# the request. Then every container's log is read for it. The web page gets a word of its own, and
+# the app keeps a keyed digest of each search for this step only, so the record shows which words
+# the page sent; digests are off in the product's settings.
 search_word="quokka$suffix"
+web_word="numbat$suffix"
+digest_key="$("$PY" -c 'import secrets; print(secrets.token_hex(32))')"
+printf 'services:\n  app:\n    environment:\n      RETRIEVAL_QUERY_DIGEST: "true"\n      RETRIEVAL_QUERY_DIGEST_KEY: ${PROBE_DIGEST_KEY:?}\n' >"$scratch/digest.yaml"
+PROBE_DIGEST_KEY="$digest_key" cap=$((WAIT_SECONDS + 120)) compose -f "$(native "$scratch/digest.yaml")" up -d --no-deps --force-recreate \
+  --wait --wait-timeout "$WAIT_SECONDS" app >"$scratch/compose.log" 2>&1 || fail "the app did not restart with query digests on"
 search_referer="Referer: $base/comments?workspace=$workspace&q=$search_word"
 [ "$(api "$v1/comments?q=$search_word" --header "$search_referer")" = "200" ] || fail "the API search answered $(cat "$scratch/answer.json")"
 [ "$(field meta.search.outcome)" = "no_match" ] || fail "the API search was not run: $(cat "$scratch/answer.json")"
 search_records() {
   printf 'select count(*) from retrieval_searches;\n' | dbsql | tr -d '[:space:]'
 }
+# How many records of the probed workspace carry the digest of the given words.
+records_with_digest() {
+  local expected
+  expected="$(PROBE_DIGEST_KEY="$digest_key" "$PY" -c 'import hashlib, hmac, os, sys
+print(hmac.new(os.environ["PROBE_DIGEST_KEY"].encode(), sys.argv[1].encode(), hashlib.sha256).hexdigest())' "$1")"
+  printf "select count(*) from retrieval_searches where corpus = 'comments' and scope_column = 'workspace_id' and scope_value = '%s' and query_digest = '%s';\n" \
+    "$workspace" "$expected" | dbsql | tr -d '[:space:]'
+}
+[ "$(records_with_digest "$search_word")" = "1" ] || fail "the API search left no record with the digest of its words, so digests are not on"
 records_before="$(search_records)"
-answer="$(status_of --header "@$(native "$scratch/cookie.hdr")" --header "$search_referer" "$base/comments?workspace=$workspace&q=$search_word")"
+answer="$(status_of --header "@$(native "$scratch/cookie.hdr")" --header "$search_referer" "$base/comments?workspace=$workspace&q=$web_word")"
 [ "$answer" = "200" ] || fail "the comments page with search words answered $answer"
-# The page ran a search of its own, so its words went through the path whose logs are read below.
+# The page ran one search of its own, with the words it was given, through the path whose logs are read below.
 records_after="$(search_records)"
 [ "$records_after" = "$((records_before + 1))" ] || fail "the comments page with search words added $((records_after - records_before)) search records, not 1"
+[ "$(records_with_digest "$web_word")" = "1" ] || fail "the comments page's search record does not carry the digest of the words the page was given"
 cap=60 compose stop web >"$scratch/compose.log" 2>&1 || fail "the web server did not stop"
 answer="$(status_of --header "@$(native "$scratch/cookie.hdr")" --header "$search_referer" "$base/comments?workspace=$workspace&q=$search_word")"
 [ "$answer" = "502" ] || fail "the comments page answered $answer with the web server stopped, not 502"
@@ -889,7 +906,7 @@ cap=$((WAIT_SECONDS + 60)) compose up --detach --wait --wait-timeout "$WAIT_SECO
   || fail "the web server did not come back"
 stack_logs="$(cap=60 compose logs --no-color 2>&1)"
 case "$stack_logs" in
-  *"$search_word"*) fail "a log holds the search words: $(printf '%s\n' "$stack_logs" | grep -F "$search_word" | head -n 3)" ;;
+  *"$search_word"* | *"$web_word"*) fail "a log holds the search words: $(printf '%s\n' "$stack_logs" | grep -F -e "$search_word" -e "$web_word" | head -n 3)" ;;
 esac
 # The logs that could have held them were written: the proxy's upstream error and PHP-FPM's access lines.
 proxy_log="$(cap=60 compose logs --no-color proxy 2>&1)"
@@ -906,8 +923,12 @@ case "$app_log" in
   *'"GET /index.php" 200'*) ;;
   *) fail "PHP-FPM logged no request, so the check proves nothing" ;;
 esac
-echo "deploy: a search's words reach no log, also through a Referer and an upstream error"
-rm -f "$scratch/auth.hdr" "$scratch/cookie.hdr" "$scratch"/*.csv "$scratch"/status-* "$scratch/large.json" "$scratch/answer.json"
+echo "deploy: a search's words reach no log, also through a Referer and an upstream error, and the page searched the words it was given"
+# The app goes back to the product's settings, without digests, for the steps that follow.
+cap=$((WAIT_SECONDS + 120)) compose up -d --no-deps --force-recreate --wait --wait-timeout "$WAIT_SECONDS" app >"$scratch/compose.log" 2>&1 \
+  || fail "the app did not restart without query digests"
+digest_key=""
+rm -f "$scratch/digest.yaml" "$scratch/auth.hdr" "$scratch/cookie.hdr" "$scratch"/*.csv "$scratch"/status-* "$scratch/large.json" "$scratch/answer.json"
 
 echo "-- deploy: forwarded headers a client writes are overwritten"
 # The real Caddyfile in front of an upstream that echoes what it received, on a network of its own.

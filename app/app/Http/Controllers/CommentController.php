@@ -40,7 +40,12 @@ final class CommentController extends Controller
     {
         $workspaceRow = $this->currentWorkspace();
         Gate::authorize('view', $workspaceRow);
-        $filter = CommentFilter::fromRequest($request);
+        try {
+            // Search words are checked against the package's settings, so a bad setting can show here first.
+            $filter = CommentFilter::fromRequest($request);
+        } catch (InvalidConfiguration $e) {
+            self::notSetUp($e);
+        }
 
         if ($filter->words === null) {
             return $this->page(
@@ -166,9 +171,7 @@ final class CommentController extends Controller
         } catch (InvalidQuery) {
             throw ValidationException::withMessages(['q' => ['The search words must be text without control characters.']]);
         } catch (InvalidConfiguration $e) {
-            // Its message names a setting, never a value, so the log tells a maintainer which one.
-            report($e);
-            self::unavailable('Search is not set up correctly.');
+            self::notSetUp($e);
         } catch (SearchFailed $e) {
             self::unavailable($e->timedOut() ? 'The search took too long. Narrow the filter and try again.' : 'The search could not be run. Try again.');
         }
@@ -276,6 +279,13 @@ final class CommentController extends Controller
             ->all();
 
         return array_values($comments->map(fn (Comment $comment): array => Present::comment($comment, $imports[$comment->dedup_key] ?? null))->all());
+    }
+
+    private static function notSetUp(InvalidConfiguration $e): never
+    {
+        // Its message names a setting, never a value, so the log tells a maintainer which one.
+        report($e);
+        self::unavailable('Search is not set up correctly.');
     }
 
     // A 503 that says why; the general handler would say only "Server Error". The text names no value.

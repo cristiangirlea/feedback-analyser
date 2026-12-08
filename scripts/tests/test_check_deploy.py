@@ -399,18 +399,33 @@ def docker_compose_renders():
     return done.returncode == 0
 
 
-def render(profile):
+def render(profile, development=False):
     """The real compose.yaml as Compose renders it, with the caller's settings out of the way: no
     inherited LLM_ or COMPOSE_ variable, and an empty settings file in place of the checkout's own."""
     env = {name: value for name, value in os.environ.items() if not name.startswith(("LLM_", "COMPOSE_"))}
     with tempfile.TemporaryDirectory(prefix="render-test-") as folder:
         empty = os.path.join(folder, "empty.vars")
         open(empty, "w", encoding="utf-8").close()
-        command = ["docker", "compose", "--env-file", empty, "-f", "compose.yaml"] + (["--profile", "llm"] if profile else []) + ["config", "--format", "json"]
+        files = ["-f", "compose.yaml"] + (["-f", "compose.dev.yaml"] if development else [])
+        command = ["docker", "compose", "--env-file", empty] + files + (["--profile", "llm"] if profile else []) + ["config", "--format", "json"]
         done = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
     if done.returncode != 0:
         raise AssertionError(done.stderr)
     return json.loads(done.stdout)
+
+
+@unittest.skipUnless(docker_compose_renders(), "docker compose is not available here")
+class RealDevelopmentRenderTest(unittest.TestCase):
+    """What Compose makes of the development override: its web server's trace goes to /dev/null."""
+
+    def test_the_web_trace_file_is_dev_null_on_top_of_the_build_volume(self):
+        config = render(False, development=True)
+        web = config["services"]["web"]
+        self.assertIn("dev", web["command"])
+        by_target = {m["target"]: m for m in web["volumes"]}
+        self.assertEqual((by_target[rules.WEB_DEV_TRACE]["type"], by_target[rules.WEB_DEV_TRACE]["source"]), ("bind", "/dev/null"))
+        self.assertEqual(by_target["/app/.next"]["type"], "volume")
+        self.assertNotIn("web: the development server's trace", " ".join(rules.findings(config, False)))
 
 
 @unittest.skipUnless(docker_compose_renders(), "docker compose is not available here")
@@ -713,6 +728,40 @@ class DevServerLogsTest(unittest.TestCase):
     def test_the_web_server_logs_no_request_or_fetch_address(self):
         self.assertRegex(read("web", "next.config.ts"), r"\n  logging: false,\n")
         self.assertIn('"npm", "run", "dev"', read("compose.dev.yaml"))
+
+    def test_the_web_development_trace_is_pointed_at_dev_null(self):
+        dev_web = service(command=["npm", "run", "dev", "--", "--hostname", "0.0.0.0"], volumes=[
+            {"type": "volume", "source": "web_next", "target": "/app/.next"},
+            {"type": "bind", "source": "/dev/null", "target": rules.WEB_DEV_TRACE},
+        ])
+        config = good_config()
+        config["services"]["web"] = copy.deepcopy(dev_web)
+        self.assertEqual(rules.findings(config, False), [])
+        expected = ["web: the development server's trace (/app/.next/dev/trace) is not pointed at /dev/null, so request addresses would be kept"]
+        for change in (
+            lambda volumes: volumes.pop(),
+            lambda volumes: volumes[1].update(source="/tmp/trace"),
+            lambda volumes: volumes[1].update(type="volume", source="web_trace"),
+        ):
+            config["services"]["web"] = copy.deepcopy(dev_web)
+            change(config["services"]["web"]["volumes"])
+            self.assertEqual(rules.findings(config, False), expected)
+        # The production server writes no request trace, so it needs no such mount.
+        config["services"]["web"] = service(command=["node", "server.js"])
+        self.assertEqual(rules.findings(config, False), [])
+
+    def test_the_readme_says_the_development_trace_is_not_kept(self):
+        self.assertIn("Its trace, which\nrecords each request's address, is not kept", read("deploy", "README.md"))
+
+    def test_the_probe_checks_the_web_page_searched_its_own_word_with_digests_on_for_that_step_only(self):
+        script = read("scripts", "check_deploy.sh")
+        self.assertIn('web_word="numbat$suffix"', script)
+        self.assertIn('"$base/comments?workspace=$workspace&q=$web_word"', script)
+        self.assertIn('[ "$(records_with_digest "$web_word")" = "1" ]', script)
+        # Turned on through an override of the probe's own, and the app goes back without it.
+        self.assertIn('RETRIEVAL_QUERY_DIGEST: "true"', script)
+        self.assertNotIn("RETRIEVAL_QUERY_DIGEST", read("compose.yaml"))
+        self.assertLess(script.index('records_with_digest "$web_word"'), script.index("the app did not restart without query digests"))
 
     def test_the_readme_no_longer_leaves_the_development_servers_out(self):
         readme = read("deploy", "README.md")

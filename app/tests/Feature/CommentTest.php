@@ -160,6 +160,8 @@ it('filters by each field, and the count always equals the rows listed', functio
     'a label value' => fn () => [labelQuery(['product' => 'Shoes']), ['parcel', 'shoes']],
     'two label values' => fn () => [labelQuery(['product' => 'Shoes', 'channel' => 'web']), ['parcel']],
     'a label value nobody has' => fn () => [labelQuery(['product' => 'Hats']), []],
+    // Any canonical index names a pair, as the web page reads it too.
+    'a label filter at index 100' => ['label[100][name]=product&label[100][value]=Bags', ['depot']],
     'several fields' => fn () => ['source='.$this->mail->id.'&rating=2&language=en', ['depot']],
     'a source of no comment' => ['source=999999', []],
 ]);
@@ -308,6 +310,9 @@ it('refuses a filter it cannot read, naming the field only', function (string $q
     'one column twice' => ['label[0][name]=secret-column&label[0][value]=secret-value&label[1][name]=secret-column&label[1][value]=x', 'label'],
     // The web reads both spellings as one index; the API refuses the second, so the two never differ.
     'one index spelt twice' => ['label[0][name]=secret-column&label[0][value]=secret-value&label[00][name]=other&label[00][value]=x', 'label'],
+    'an index with a leading zero' => ['label[01][name]=secret-column&label[01][value]=secret-value', 'label'],
+    'an index past the integer range' => ['label[9223372036854775808][name]=secret-column&label[9223372036854775808][value]=secret-value', 'label'],
+    'a negative index' => ['label[-1][name]=secret-column&label[-1][value]=secret-value', 'label'],
     'an index that is no number' => ['label[x][name]=secret-column&label[x][value]=secret-value', 'label'],
     // Read as sent: no trimming takes the NUL off before the value is validated.
     'a label value ending in a NUL' => ['label[0][name]=secret-column&label[0][value]=secret-value%00', 'label'],
@@ -321,6 +326,8 @@ it('refuses a filter it cannot read, naming the field only', function (string $q
     'a label column with a NUL' => ['label[0][name]=secret%00column&label[0][value]=secret-value', 'label'],
     'a label value with a NUL, searched' => ['q=late&label[0][name]=secret-column&label[0][value]=secret%00value', 'label'],
     'search words too long' => ['q='.str_repeat('a', 1001), 'q'],
+    // Counted as sent: the spaces are not trimmed off before the length is checked.
+    'search words too long with leading spaces' => ['q='.str_repeat('%20', 997).'late', 'q'],
     // Inside the words, where no trimming reaches it.
     'search words with a NUL' => ['q=la%00te', 'q'],
 ]);
@@ -426,7 +433,7 @@ it('answers 503 when a search fails, runs out of time or is not set up, and the 
     };
 
     $failWith('08006');
-    call($this->owner->token, 'GET', "{$this->base}?q=parcel")->assertStatus(503)->assertExactJson(['message' => 'The search could not be run. Try again.']);
+    call($this->owner->token, 'GET', "{$this->base}?q=parcel")->assertStatus(503)->assertHeader('Retry-After', '5')->assertExactJson(['message' => 'The search could not be run. Try again.']);
 
     // 57014 is the statement timeout.
     $failWith('57014');
@@ -438,6 +445,21 @@ it('answers 503 when a search fails, runs out of time or is not set up, and the 
     config(['retrieval.query_digest' => true, 'retrieval.query_digest_key' => null]);
 
     call($this->owner->token, 'GET', "{$this->base}?q=parcel")->assertStatus(503)->assertExactJson(['message' => 'Search is not set up correctly.']);
+    call($this->owner->token, 'GET', $this->base)->assertOk()->assertJsonPath('meta.total', 5);
+});
+
+it('answers 503 with Retry-After on every search path when a search setting is invalid, as RETRIEVAL_TIMEOUT_MS=0 is', function () {
+    app()->forgetInstance(Retriever::class);
+    app()->forgetInstance(Settings::class);
+    // What config/retrieval.php reads from RETRIEVAL_TIMEOUT_MS=0.
+    config(['retrieval.timeout_ms' => 0]);
+
+    foreach (['q=late', 'q=late&label[0][name]=product&label[0][value]=Bags', 'q=late&cursor=not-one', 'q=late&source=1&per_page=5'] as $query) {
+        call($this->owner->token, 'GET', "{$this->base}?{$query}")
+            ->assertStatus(503)
+            ->assertHeader('Retry-After', '5')
+            ->assertExactJson(['message' => 'Search is not set up correctly.']);
+    }
     call($this->owner->token, 'GET', $this->base)->assertOk()->assertJsonPath('meta.total', 5);
 });
 

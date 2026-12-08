@@ -45,6 +45,9 @@ UPLOADS_USERS = {"app", "worker", "scheduler"}
 # The services that refuse a placeholder key or equal tokens before they start, and the script that does it.
 GUARDED = {"app", "worker"}
 GUARD = "docker/settings-guard.sh"
+# The web framework's development server traces each request with its address, which can carry search
+# words, to this file; the development stack points it at /dev/null so nothing is kept.
+WEB_DEV_TRACE = "/app/.next/dev/trace"
 
 
 def _positive(value):
@@ -143,6 +146,7 @@ def findings(config, production):
             found.append(f"{name}: no log size limit")
     found.extend(_uploads(services))
     found.extend(_guarded(services))
+    found.extend(_web_dev_trace(services))
     if PROXY in services and not services[PROXY].get("ports"):
         found.append(f"{PROXY}: publishes nothing")
     found.extend(_isolation(config, services))
@@ -177,6 +181,19 @@ def _guarded(services):
         if not any(GUARD in str(word) for word in words):
             found.append(f"{name}: does not start through {GUARD}")
     return found
+
+
+def _web_dev_trace(services):
+    """A web service that runs the framework's development server writes its trace to /dev/null."""
+    web = services.get("web") or {}
+    command = web.get("command") or []
+    words = command.split() if isinstance(command, str) else [str(word) for word in command]
+    if "dev" not in words:
+        return []
+    mounts = [m for m in web.get("volumes") or [] if isinstance(m, dict) and m.get("target") == WEB_DEV_TRACE]
+    if [(m.get("type"), m.get("source")) for m in mounts] != [("bind", "/dev/null")]:
+        return [f"web: the development server's trace ({WEB_DEV_TRACE}) is not pointed at /dev/null, so request addresses would be kept"]
+    return []
 
 
 def _isolation(config, services):

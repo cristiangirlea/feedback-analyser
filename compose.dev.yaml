@@ -39,7 +39,8 @@ services:
   web:
     build: { context: ./web, target: check }
     image: ${IMAGE_PREFIX:-feedback-analyser}/web-dev:local
-    # next.config.ts turns the server's request and fetch lines off, here as in production.
+    # next.config.ts turns the server's request and fetch lines off, here as in production. The
+    # server's trace records each request's address, so its file is /dev/null and nothing is kept.
     command: ["npm", "run", "dev", "--", "--hostname", "0.0.0.0"]
     environment:
       NODE_ENV: development
@@ -49,6 +50,7 @@ services:
       - ./web:/app
       - web_node_modules:/app/node_modules
       - web_next:/app/.next
+      - /dev/null:/app/.next/dev/trace
     healthcheck:
       start_period: 120s
 

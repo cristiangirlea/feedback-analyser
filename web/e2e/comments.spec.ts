@@ -229,3 +229,39 @@ test('a comment that does not exist, and an address the list cannot read, say so
   await page.goto(`/comments?workspace=${own}&label%5Bchannel%5D=web`);
   await expect(page.getByTestId('filter-problem')).toHaveText('The label filters cannot be read: at most five, each a column and a value.');
 });
+
+// The status and the fields the API names for a query, asked directly.
+async function apiRefusal(query: string): Promise<{ status: number; fields: string[] }> {
+  const api = await apiContext();
+  try {
+    const response = await api.get(`/api/v1/workspaces/${own}/comments?${query}`, { headers: { Authorization: `Bearer ${token}` } });
+    const body = (await response.json()) as { errors?: Record<string, unknown> };
+    return { status: response.status(), fields: Object.keys(body.errors ?? {}) };
+  } finally {
+    await api.dispose();
+  }
+}
+
+test('search words reach the API as sent: 997 spaces before a word are too long there, and the page shows that refusal', async ({ page }) => {
+  const q = `q=${encodeURIComponent(`${' '.repeat(997)}late`)}`;
+  expect(await apiRefusal(q)).toEqual({ status: 422, fields: ['q'] });
+
+  await page.goto(`/comments?workspace=${own}&${q}`);
+  await expect(page.getByTestId('filter-problem')).toHaveText('The search words cannot be searched for: keep them under 1,000 characters of plain text.');
+  await expect(page.getByTestId('comments')).toHaveCount(0);
+  await expect(page.getByTestId('comments-total')).toHaveCount(0);
+});
+
+test('the page and the API take the same label indices: 100 lists the API\'s rows, a leading zero is refused by both', async ({ page }) => {
+  const hundred = label(100, 'channel', 'app');
+  const expected = (await apiList(hundred)).total;
+  expect(expected).toBeGreaterThan(0);
+  await page.goto(`/comments?workspace=${own}&${hundred}`);
+  await agreesWithApi(page, hundred, expected);
+  await expect(page.getByTestId('active-filters')).toContainText('channel: app');
+
+  const leadingZero = 'label%5B01%5D%5Bname%5D=channel&label%5B01%5D%5Bvalue%5D=app';
+  expect(await apiRefusal(leadingZero)).toEqual({ status: 422, fields: ['label'] });
+  await page.goto(`/comments?workspace=${own}&${leadingZero}`);
+  await expect(page.getByTestId('filter-problem')).toHaveText('The label filters cannot be read: at most five, each a column and a value.');
+});

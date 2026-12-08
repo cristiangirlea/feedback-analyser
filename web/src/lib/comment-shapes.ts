@@ -91,13 +91,32 @@ const DAY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 const ID = /^[1-9][0-9]{0,17}$/;
 // One part of a label filter: label[n][name] or label[n][value]. The column is a value, so any name travels.
 // The index is written as PHP keys a list, so no two spellings of one index can name two pairs.
-const LABEL_PART = /^label\[(0|[1-9][0-9]?)\]\[(name|value)\]$/;
+const LABEL_PART = /^label\[(0|[1-9][0-9]*)\]\[(name|value)\]$/;
+// The largest index PHP keys as a number; past it the API reads the index as text and refuses it.
+const MAX_LABEL_INDEX = '9223372036854775807';
+// A UTF-16 half without its other half: no UTF-8 can carry it, so the words could not be sent as written.
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 type Query = Record<string, string | string[] | undefined>;
 
 function one(value: string | string[] | undefined): string | null {
   const given = Array.isArray(value) ? value[0] : value;
   return given === undefined || given.trim() === '' ? null : given.trim();
+}
+
+// A field the API validates as sent: neither trimmed nor changed here, and absent only when empty.
+function asSent(value: string | string[] | undefined): string | null {
+  const given = Array.isArray(value) ? value[0] : value;
+  return given === undefined || given === '' ? null : given;
+}
+
+// Indices as text, so no size of number is lost: shorter first, then in the order of their digits.
+function byIndex(a: string, b: string): number {
+  return a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
+}
+
+function indexInRange(index: string): boolean {
+  return index.length < MAX_LABEL_INDEX.length || (index.length === MAX_LABEL_INDEX.length && index <= MAX_LABEL_INDEX);
 }
 
 function idOf(value: string | null): number | null {
@@ -112,7 +131,7 @@ function labelsOf(query: Query): { labels: [string, string][]; complete: boolean
   for (const [key, value] of Object.entries(query)) {
     if (key !== 'label' && !key.startsWith('label[')) continue;
     const match = LABEL_PART.exec(key);
-    if (!match || typeof value !== 'string' || value === '') {
+    if (!match || !indexInRange(match[1]) || typeof value !== 'string' || value === '') {
       complete = false;
       continue;
     }
@@ -121,7 +140,9 @@ function labelsOf(query: Query): { labels: [string, string][]; complete: boolean
     pairs.set(match[1], pair);
   }
   const labels: [string, string][] = [];
-  for (const n of [...pairs.keys()].sort((a, b) => Number(a) - Number(b))) {
+  // More pairs than the API takes are refused there, so they are not read whole here either.
+  if (pairs.size > MAX_LABEL_FILTERS) complete = false;
+  for (const n of [...pairs.keys()].sort(byIndex)) {
     const { name, value } = pairs.get(n) ?? {};
     const usable = name !== undefined && value !== undefined && !labels.some(([column]) => column === name);
     if (usable && labels.length < MAX_LABEL_FILTERS) labels.push([name, value]);
@@ -143,7 +164,7 @@ export function filterFromAddress(query: Query): CommentFilter {
     rating: rating !== null && /^-?[0-9]{1,5}$/.test(rating) ? Number(rating) : null,
     language: one(query.language),
     labels: labelsOf(query).labels,
-    q: one(query.q),
+    q: asSent(query.q),
   };
 }
 
@@ -154,9 +175,10 @@ export function workspaceFromAddress(query: Query): number | null {
 
 // The first part of the address that names a filter the page cannot read, so the page can say so
 // instead of showing an unfiltered list under it; null when every part was read.
-export function unreadableField(query: Query): 'workspace' | 'source' | 'import' | 'from' | 'to' | 'rating' | 'label' | null {
+export function unreadableField(query: Query): 'workspace' | 'q' | 'source' | 'import' | 'from' | 'to' | 'rating' | 'label' | null {
   if (one(query.workspace) !== null && workspaceFromAddress(query) === null) return 'workspace';
   const filter = filterFromAddress(query);
+  if (filter.q !== null && LONE_SURROGATE.test(filter.q)) return 'q';
   for (const field of ['source', 'import', 'from', 'to', 'rating'] as const) {
     if (one(query[field]) !== null && filter[field] === null) return field;
   }
