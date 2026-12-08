@@ -142,7 +142,8 @@ it('rolls the upload migration back while rows carry its newer reason codes, whi
         return array_column($database->select('select reason from import_rows order by line_number'), 'reason');
     };
 
-    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--step' => 1])->assertSuccessful();
+    // The masking migration came after it and goes first.
+    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--step' => 2])->assertSuccessful();
 
     // The rows are kept: a reason the older list does not have becomes the general one.
     expect($reasons())->toBe(['malformed_row', 'malformed_row', 'missing_text'])
@@ -153,4 +154,27 @@ it('rolls the upload migration back while rows carry its newer reason codes, whi
 
     $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
     expect($reasons())->toBe(['malformed_row', 'malformed_row', 'missing_text']);
+});
+
+it('rolls the masking migration back while rows carry its reason codes, which then read as the general one', function () {
+    $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
+    $database = DB::connection('round_trip');
+
+    $database->select("select set_config('app.workspace_id', '7', false)");
+    $database->insert("insert into workspaces (id, name, created_at, updated_at) values (7, 'W', now(), now())");
+    $database->insert("insert into sources (workspace_id, name) values (7, 'S')");
+    $database->insert('insert into imports (workspace_id, source_id, file_hash, status) values (7, (select id from sources), ?, ?)', [str_repeat('a', 64), 'finished']);
+
+    foreach (['mask_failed', 'mask_timed_out', 'mask_refused', 'mask_invalid_answer', 'line_too_long'] as $line => $reason) {
+        $database->insert("insert into import_rows (workspace_id, import_id, line_number, status, reason) values (7, (select id from imports), ?, 'quarantined', ?)", [$line + 1, $reason]);
+    }
+
+    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--step' => 1])->assertSuccessful();
+
+    expect(array_column($database->select('select reason from import_rows order by line_number'), 'reason'))
+        ->toBe(['malformed_row', 'malformed_row', 'malformed_row', 'malformed_row', 'line_too_long'])
+        ->and(fn () => $database->insert("insert into import_rows (workspace_id, import_id, line_number, status, reason) values (7, (select id from imports), 9, 'quarantined', 'mask_failed')"))
+        ->toThrow(QueryException::class, 'import_rows_reason_check')
+        ->and($database->scalar("select relforcerowsecurity from pg_class where oid = 'import_rows'::regclass"))->toBeTrue()
+        ->and($database->scalar("select count(*) from pg_constraint where conrelid = 'mask_spans'::regclass and conname in ('mask_spans_label_check', 'mask_spans_rule_check')"))->toBe(0);
 });

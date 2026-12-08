@@ -2,6 +2,7 @@
 
 namespace Tests;
 
+use App\Jobs\MaskImportJob;
 use Illuminate\Console\Events\CommandFinished;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Contracts\Foundation\Application as ApplicationContract;
@@ -9,6 +10,7 @@ use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Bootstrap\LoadEnvironmentVariables;
 use Illuminate\Foundation\Testing\TestCase as BaseTestCase;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use RuntimeException;
@@ -24,6 +26,9 @@ abstract class TestCase extends BaseTestCase
     protected function setUp(): void
     {
         parent::setUp();
+
+        // An import's masking waits for a test that asks for it (withMasking()); the others see their imports stay parsed.
+        Bus::fake([MaskImportJob::class]);
 
         // After every migration a test runs, and now, for the one the set-up above may have run.
         Event::listen(CommandFinished::class, function (CommandFinished $event): void {

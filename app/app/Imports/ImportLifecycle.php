@@ -5,6 +5,7 @@ namespace App\Imports;
 use App\Enums\ImportStatus;
 use App\Enums\RowStatus;
 use App\Jobs\ImportFileJob;
+use App\Jobs\MaskImportJob;
 use App\Models\Import;
 use App\Models\ImportRow;
 use App\Models\Source;
@@ -13,8 +14,8 @@ use App\Support\WorkspaceLocks;
 use Illuminate\Support\Facades\DB;
 
 /**
- * The locks and the endings of an import, for the worker, the clean-up and later the masking
- * stage alike. Every one of them takes its locks in the order the requests do: the workspace
+ * The locks and the endings of an import, for the worker, the clean-up and the masking stage
+ * alike. Every one of them takes its locks in the order the requests do: the workspace
  * row, then the source, then the import. A worker that took the source first would wait for a
  * deletion that holds the workspace, while that deletion waits for the worker.
  */
@@ -113,6 +114,11 @@ final readonly class ImportLifecycle
 
         if ($status === ImportStatus::Finished) {
             $this->release($import);
+        }
+
+        // Queued only if this transaction commits: the database queue writes on the same connection.
+        if ($status === ImportStatus::Parsed) {
+            MaskImportJob::dispatch($import->workspace_id, $import->id);
         }
 
         $waiting = $hadItsPlace ? $this->nextWaiting($import->source_id) : null;

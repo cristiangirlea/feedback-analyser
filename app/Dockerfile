@@ -9,10 +9,11 @@
 FROM composer:2.11.3 AS composer
 
 # The CLI base, shared by the check image and the dependency build.
+# intl: the ICU sentence rules that split a long comment for masking.
 FROM php:8.4.28-cli-alpine3.24 AS cli
-RUN apk add --no-cache libpq \
-    && apk add --no-cache --virtual .build-deps $PHPIZE_DEPS postgresql-dev \
-    && docker-php-ext-install pdo_pgsql \
+RUN apk add --no-cache libpq icu-libs \
+    && apk add --no-cache --virtual .build-deps $PHPIZE_DEPS postgresql-dev icu-dev \
+    && docker-php-ext-install pdo_pgsql intl \
     && apk del .build-deps
 COPY --from=composer /usr/bin/composer /usr/local/bin/composer
 ENV COMPOSER_ALLOW_SUPERUSER=1
@@ -37,9 +38,10 @@ RUN rm -rf tests phpunit.xml phpstan.neon pint.json \
 FROM php:8.4.28-fpm-alpine3.24
 # fcgi: cgi-fcgi, which the health check uses to ping php-fpm directly.
 # pcntl: lets the queue worker finish its job when told to stop, and end a job that overruns.
-RUN apk add --no-cache libpq fcgi \
-    && apk add --no-cache --virtual .build-deps $PHPIZE_DEPS postgresql-dev \
-    && docker-php-ext-install pdo_pgsql opcache pcntl \
+# intl: the ICU sentence rules that split a long comment for masking.
+RUN apk add --no-cache libpq fcgi icu-libs \
+    && apk add --no-cache --virtual .build-deps $PHPIZE_DEPS postgresql-dev icu-dev \
+    && docker-php-ext-install pdo_pgsql opcache pcntl intl \
     && apk del .build-deps \
     && cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
 COPY docker/php.ini "$PHP_INI_DIR/conf.d/zz-app.ini"

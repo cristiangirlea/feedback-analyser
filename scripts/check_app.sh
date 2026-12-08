@@ -5,6 +5,7 @@
 # as a queue worker. The database has the two roles of app/database/roles.sql: the tests
 # and the booted containers connect as the application's role and migrate as the owning one.
 # Called by scripts/check.sh. CHECK_REQUIRE_DOCKER=1 makes a missing docker a failure.
+# CHECK_BRIDGE=1 adds masking against the real bridge worker, which downloads its models.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -53,6 +54,7 @@ db_owner_password="check-only-owner-not-a-secret"
 created_containers=()
 created_networks=()
 created_images=()
+created_volumes=()
 
 cleanup() {
   status=$?
@@ -73,6 +75,9 @@ cleanup() {
   for name in ${created_images[@]+"${created_images[@]}"}; do
     docker image rm -f "$name" >/dev/null 2>&1
   done
+  for name in ${created_volumes[@]+"${created_volumes[@]}"}; do
+    docker volume rm -f "$name" >/dev/null 2>&1
+  done
 
   # Removal is not trusted: what still carries the label is looked up and reported.
   left=""
@@ -90,6 +95,11 @@ cleanup() {
     left="$left images (could not be listed)"
   elif [ -n "$images" ]; then
     left="$left images: $(echo "$images" | tr '\n' ' ')"
+  fi
+  if ! volumes="$(docker volume ls -q --filter "label=$label" 2>&1)"; then
+    left="$left volumes (could not be listed)"
+  elif [ -n "$volumes" ]; then
+    left="$left volumes: $(echo "$volumes" | tr '\n' ' ')"
   fi
 
   if [ -n "$left" ]; then
@@ -321,5 +331,74 @@ if ! docker exec "$worker" sh docker/healthcheck.sh; then
   exit 1
 fi
 echo "queue worker: ran a job in its workspace, a job without one read no rows, health check passes"
+
+# Opt-in: masking against the real bridge worker, which needs its model files (about 742 MiB).
+# CHECK_BRIDGE_MODELS names a host folder to keep them in between runs; without it they go into
+# a volume of this run, removed with it.
+if [ "${CHECK_BRIDGE:-0}" = "1" ]; then
+  echo "-- app: the real bridge (CHECK_BRIDGE=1)"
+  # The one pin, read from the stack's definition.
+  bridge_image="$(sed -n 's/^ *image: \(ghcr\.io\/cristiangirlea\/php-python-ai-bridge-worker-onnx@sha256:[0-9a-f]\{64\}\).*/\1/p' compose.yaml | head -n 1)"
+  if [ -z "$bridge_image" ]; then
+    echo "compose.yaml names no pinned bridge image" >&2
+    exit 1
+  fi
+  if [ -n "${CHECK_BRIDGE_MODELS:-}" ]; then
+    models="$CHECK_BRIDGE_MODELS"
+  else
+    models="$run-models"
+    created_volumes+=("$models")
+    docker volume create --label "$label" "$models" >/dev/null
+  fi
+  bridge="$run-bridge"
+  # Only ever used by the bridge of this run.
+  bridge_token="check-only-bridge-token-$suffix-0123456789abcdef"
+
+  fetch_started="$(date +%s)"
+  docker run --rm --label "$label" --volume "$models:/cache" --read-only \
+    --cap-drop ALL --security-opt no-new-privileges:true \
+    --tmpfs /tmp:rw,noexec,nosuid,size=512m,uid=65532,gid=65532 \
+    "$bridge_image" fetch >/dev/null
+  echo "bridge models fetched in $(( $(date +%s) - fetch_started )) s"
+
+  created_containers+=("$bridge")
+  # As the stack runs it: read-only, no capabilities, its memory limit, on the run's network.
+  docker run --detach --name "$bridge" --label "$label" --network "$network" \
+    --env BRIDGE_TOKEN="$bridge_token" --env BRIDGE_TRUST_NETWORK=1 \
+    --volume "$models:/cache:ro" --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --memory 2048m --pids-limit 128 \
+    --tmpfs /tmp:rw,noexec,nosuid,size=64m,uid=65532,gid=65532 \
+    "$bridge_image" >/dev/null
+
+  ready_started="$(date +%s)"
+  bridge_ready=0
+  for _ in $(seq 1 300); do
+    if docker exec "$bridge" python -c "import os, urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:8090/readyz', headers={'Authorization': 'Bearer ' + os.environ['BRIDGE_TOKEN']}), timeout=4)" >/dev/null 2>&1; then
+      bridge_ready=1
+      break
+    fi
+    sleep 1
+  done
+  if [ "$bridge_ready" -ne 1 ]; then
+    echo "the bridge did not become ready" >&2
+    docker logs --tail 20 "$bridge" >&2 || true
+    exit 1
+  fi
+  echo "bridge ready in $(( $(date +%s) - ready_started )) s"
+
+  step "masking against the real bridge" \
+    --env DB_HOST="$database" \
+    --env DB_PORT=5432 \
+    --env DB_DATABASE="$db_name" \
+    --env DB_USERNAME="$db_app" \
+    --env DB_PASSWORD="$db_password" \
+    --env DB_MIGRATION_USERNAME="$db_owner" \
+    --env DB_MIGRATION_PASSWORD="$db_owner_password" \
+    --env BRIDGE_URL="http://$bridge:8090" \
+    --env BRIDGE_TOKEN="$bridge_token" \
+    --env BRIDGE_REQUEST_TIMEOUT_MS=10000 \
+    "$check_image" vendor/bin/pest --colors=never tests/Bridge \
+    --fail-on-skipped --fail-on-incomplete --fail-on-risky --fail-on-warning
+fi
 
 echo "-- app: passed"

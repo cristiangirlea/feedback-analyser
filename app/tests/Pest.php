@@ -1,6 +1,7 @@
 <?php
 
 use App\Enums\Role;
+use App\Masking\MaskingProcessor;
 use App\Models\Import;
 use App\Models\Invitation;
 use App\Models\Membership;
@@ -14,22 +15,27 @@ use App\Support\WorkspaceContext;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Routing\Route as RoutingRoute;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Testing\Fakes\BusFake;
 use Illuminate\Testing\TestResponse;
+use PhpAiBridge\Client;
 use Tests\AcrossWorkspaces;
 use Tests\RefreshDatabaseAsOwner;
+use Tests\Support\StubBridge;
+use Tests\Support\StubTransport;
 use Tests\TestCase;
 
 // The tables are migrated as the role that owns them; every test runs as the application's role.
-pest()->extend(TestCase::class)->use(RefreshDatabaseAsOwner::class)->in('Feature', 'Unit');
+pest()->extend(TestCase::class)->use(RefreshDatabaseAsOwner::class)->in('Feature', 'Unit', 'Bridge');
 
 // These tests commit, on two connections or as the owning role, so they clean up themselves instead of rolling back.
 pest()->extend(TestCase::class)->in('Concurrency', 'Database');
 
 // Uploads go to a disk of the tests' own, emptied before each test.
-pest()->beforeEach(fn () => Storage::fake('uploads'))->in('Feature');
+pest()->beforeEach(fn () => Storage::fake('uploads'))->in('Feature', 'Bridge');
 
 // The routes that take no token. Every other registered route must refuse a request without one.
 const PUBLIC_ROUTES = [
@@ -228,4 +234,43 @@ function rowsOf(int $importId): array
 function importOf(object $actor, int $importId): Import
 {
     return app(WorkspaceContext::class)->run($actor->workspace->id, fn (): Import => Import::query()->findOrFail($importId));
+}
+
+// Lets the masking job be queued again, which the tests' set-up holds back.
+function withMasking(): void
+{
+    $fake = Bus::getFacadeRoot();
+
+    if ($fake instanceof BusFake) {
+        Bus::swap($fake->dispatcher);
+    }
+}
+
+/**
+ * A stub bridge for this test, with the client bound to it in this process, and short waits.
+ * The state file is in the system's temporary folder and goes when the run ends.
+ */
+function stubBridge(?StubTransport &$transport = null): StubBridge
+{
+    $path = tempnam(sys_get_temp_dir(), 'stub-bridge-');
+    $bridge = StubBridge::create($path);
+    register_shutdown_function(fn () => @unlink($path));
+
+    config(['masking.retry_base_ms' => 1, 'masking.retry_max_ms' => 20, 'masking.pause_seconds' => 30]);
+    $transport = new StubTransport($bridge);
+    app()->instance(Client::class, new Client('http://bridge.invalid:8090', StubBridge::TOKEN, 2000, $transport));
+
+    return $bridge;
+}
+
+// Runs the masking of an import in its workspace, run after run, as the queue would, until it is done or paused.
+function maskImport(int $workspaceId, int $importId, int $runs = 10): string
+{
+    $outcome = MaskingProcessor::MORE;
+
+    for ($run = 0; $run < $runs && $outcome === MaskingProcessor::MORE; $run++) {
+        [$outcome] = app(WorkspaceContext::class)->run($workspaceId, fn (): array => app(MaskingProcessor::class)->run($importId, microtime(true) + 30, microtime(true) + 50));
+    }
+
+    return $outcome;
 }
