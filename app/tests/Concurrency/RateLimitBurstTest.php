@@ -1,7 +1,9 @@
 <?php
 
 use App\Support\DatabaseRateLimiter;
+use App\Support\RateBudget;
 use Database\Factories\UserFactory;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\DB;
 
 /*
@@ -77,6 +79,13 @@ beforeEach(function () {
             }
 
             return $statuses;
+        } catch (Throwable $e) {
+            // Ended before they are joined: a worker waiting on a lock the caller still holds would never return.
+            foreach ($workers as $worker) {
+                proc_terminate($worker['process']);
+            }
+
+            throw $e;
         } finally {
             foreach ($workers as $worker) {
                 foreach ($worker['pipes'] as $pipe) {
@@ -329,4 +338,72 @@ it('leaves nothing charged or locked when PostgreSQL rejects a counter part-way,
     } finally {
         $drop();
     }
+});
+
+it('locks a counter whose winning row is swept between the lost insert and the second look, or names the fault past its tries', function (int $vanishings, bool $locked) {
+    config(['database.connections.second' => config('database.connections.pgsql')]);
+    $other = DB::connection('second');
+    $stored = hash_hmac('sha256', 'swept', config('app.key'));
+    $state = 'look';
+
+    // Another session inserts the row after the first look, and deletes it after the lost insert.
+    DB::listen(function (QueryExecuted $query) use ($other, $stored, &$state, &$vanishings): void {
+        if ($query->connectionName === 'second' || ($query->bindings[0] ?? null) !== $stored) {
+            return;
+        }
+
+        $sql = trim($query->sql);
+        if ($state === 'look' && $vanishings > 0 && str_starts_with($sql, 'select hits')) {
+            $other->insert("insert into rate_limits (key, hits, resets_at) values (?, 1, clock_timestamp() - interval '1 second')", [$stored]);
+            $state = 'inserted';
+        } elseif ($state === 'inserted' && str_starts_with($sql, 'insert into rate_limits')) {
+            $other->delete('delete from rate_limits where key = ?', [$stored]);
+            $vanishings--;
+            $state = 'swept';
+        } elseif ($state === 'swept' && str_starts_with($sql, 'select hits')) {
+            $state = 'look';
+        }
+    });
+
+    $reserve = fn () => $this->limiter->reserve([new RateBudget('swept', 5, 60)]);
+
+    if ($locked) {
+        expect($reserve()->admitted)->toBeTrue();
+    } else {
+        expect($reserve)->toThrow(RuntimeException::class, 'could not be locked');
+    }
+
+    expect(DB::connection()->transactionLevel())->toBe(0)
+        ->and($vanishings)->toBe(0)
+        ->and(asOwner()->table('rate_limits')->where('key', $stored)->value('hits'))->toBe($locked ? 1 : null);
+})->with([
+    'once, then locked on the next try' => [1, true],
+    'on every try' => [3, false],
+]);
+
+it('ends every worker of a burst when it fails while they wait on a held lock, so the lock can be released', function () {
+    // A worker that was not ended gives up on its own after this, and the test sees how long that took.
+    $limits = ['LIMIT_API_PER_TOKEN' => PLENTY, 'LIMIT_API_PER_USER' => PLENTY, 'PGOPTIONS' => '-c lock_timeout=20000'];
+    $stored = hash_hmac('sha256', md5('api'.'token:'.$this->person->tokenId), config('app.key'));
+    call($this->person->token, 'GET', 'api/v1/me')->assertOk();
+
+    asOwner()->beginTransaction();
+    $started = microtime(true);
+
+    try {
+        asOwner()->select('select 1 from rate_limits where key = ? for update', [$stored]);
+
+        expect(fn () => ($this->burst)($limits, 'GET', '/api/v1/me', [], [$this->person->token], ['127.0.0.1'], 4, function (): void {
+            $until = microtime(true) + 15;
+            while ((int) asOwner()->selectOne('select count(distinct pid) as n from pg_locks where not granted')->n < 4 && microtime(true) < $until) {
+                usleep(50_000);
+            }
+
+            throw new RuntimeException('failed while the workers wait');
+        }))->toThrow(RuntimeException::class, 'failed while the workers wait');
+    } finally {
+        asOwner()->rollBack();
+    }
+
+    expect(microtime(true) - $started)->toBeLessThan(15);
 });

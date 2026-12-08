@@ -1,6 +1,8 @@
+import { createHash, createHmac } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import http, { type IncomingHttpHeaders } from 'node:http';
 import { request as playwrightRequest, type APIRequestContext, type Page, expect } from '@playwright/test';
+import pg from 'pg';
 
 function required(name: string): string {
   const value = process.env[name];
@@ -16,11 +18,38 @@ export const TOKEN_TTL_MINUTES = Number(required('TOKEN_TTL_MINUTES'));
 export const LIST_PAGE_SIZE = Number(required('LIST_PAGE_SIZE'));
 // An address no part of the stack has; the check script looks for it in the API proxy's log.
 export const CLAIMED_ADDRESS = required('CLAIMED_ADDRESS');
+export const ADDRESS_SIGN_IN_LIMIT = Number(required('ADDRESS_SIGN_IN_LIMIT'));
 export const SESSION_COOKIE = 'fa_session';
 // Visibly fake; the API wants 12 characters or more.
 export const PASSWORD = 'not-a-real-password-1';
 // A browser kept signed in for the checks that run after the API has been stopped.
 export const STOPPED_STATE_FILE = '/tmp/fa-e2e-stopped-state.json';
+
+/**
+ * Sets the sign-in budget of the address the API sees this site's requests from to full, ending
+ * the given seconds from now by the database's clock, so a test starts from a known state. The
+ * key is the one the API stores: an HMAC under its application key of the throttle's hashed key.
+ */
+export async function fillAddressBudget(limit: number, seconds: number): Promise<void> {
+  const throttleKey = createHash('md5').update(`authaddress:${required('SITE_ADDRESS_AT_API')}`).digest('hex');
+  const key = createHmac('sha256', required('RATE_LIMIT_SECRET')).update(throttleKey).digest('hex');
+  const client = new pg.Client({
+    host: required('FIXTURE_DB_HOST'),
+    database: required('FIXTURE_DB_NAME'),
+    user: required('FIXTURE_DB_USER'),
+    password: required('FIXTURE_DB_PASSWORD'),
+  });
+  await client.connect();
+  try {
+    await client.query(
+      `insert into rate_limits (key, hits, resets_at) values ($1, $2, clock_timestamp() + make_interval(secs => $3))
+       on conflict (key) do update set hits = excluded.hits, resets_at = excluded.resets_at`,
+      [key, limit, seconds],
+    );
+  } finally {
+    await client.end();
+  }
+}
 
 export type Person = {
   name: string;

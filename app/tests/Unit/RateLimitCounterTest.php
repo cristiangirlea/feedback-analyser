@@ -3,6 +3,7 @@
 use App\Http\Middleware\ReservingThrottle;
 use App\Support\BootChecks;
 use App\Support\DatabaseRateLimiter;
+use App\Support\GateLimit;
 use App\Support\RateBudget;
 use App\Support\RateCount;
 use Illuminate\Cache\RateLimiting\Limit;
@@ -11,6 +12,7 @@ use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Events\TransactionRolledBack;
 use Illuminate\Database\QueryException;
+use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Artisan;
@@ -378,6 +380,24 @@ it('counts every admitted credential check, wrong passwords too', function () {
     expect($this->limiter->attempts(md5('auth'.'email:ada@example.test|127.0.0.1')))->toBe(3)
         ->and($this->limiter->attempts(md5('auth'.'email-anywhere:ada@example.test')))->toBe(3)
         ->and($this->limiter->attempts(md5('auth'.'address:127.0.0.1')))->toBe(3);
+});
+
+it('keeps the address budget by its own index when a hidden limit comes before it', function () {
+    RateLimiter::for('gate-second', fn () => [Limit::perMinute(1)->by('hidden'), GateLimit::perMinute(3)->by('address')]);
+    $handle = fn () => app(ThrottleRequests::class)->handle(Request::create('/'), fn () => new Response, 'gate-second');
+
+    $served = $handle();
+
+    expect($served->headers->get('X-RateLimit-Limit'))->toBe('3')
+        ->and($served->headers->get('X-RateLimit-Remaining'))->toBe('2');
+
+    try {
+        $handle();
+        $this->fail('the hidden budget did not refuse');
+    } catch (ThrottleRequestsException $refused) {
+        // The address took its slot and shows it; the hidden budget's time stays hidden.
+        expect($refused->getHeaders())->toBe(['X-RateLimit-Limit' => 3, 'X-RateLimit-Remaining' => 1]);
+    }
 });
 
 it('refuses a limit that would count only after the answer', function () {

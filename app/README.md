@@ -708,12 +708,14 @@ whatever `CACHE_STORE` says, always on the write connection. A request reserves 
 limits before its handler runs: in one short transaction the counters are locked in a fixed
 order, the database's clock is read once, and the request is added to every counter only if
 every one has room; otherwise nothing is added and the answer is 429. So requests that arrive
-together, in any number of PHP processes, let exactly the limit through, and a refused request
-uses up no budget. A database error part-way leaves nothing charged. The API's token and person
-limits are reserved together (an upload refused by them never reaches the upload limit).
+together, in any number of PHP processes, let exactly the limit through, and a refused
+reservation charges none of its counters. A database error part-way leaves nothing charged. The
+API's token and person limits are reserved together (an upload refused by them never reaches the upload limit).
 Sign-in and register first take a slot of the address limit on its own (an address at its limit
 is refused before any counter of an email is made or touched), then the email-and-address and
-email limits together; every credential check let through counts, a wrong password too. So one
+email limits together; every credential check let through counts, a wrong password too. A
+sign-in that passed the address limit keeps that charge when an email limit refuses it, so
+refusals for one email still use up the address's budget for everyone behind it. So one
 address adds at most its own budget to an email's count, while guesses spread over many
 addresses still share the email's limit. A window starts with a key's first admitted request and
 lasts a minute by the database's clock, to the microsecond; the first request after it starts

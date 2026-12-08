@@ -73,7 +73,8 @@ it('answers both when the sign-in holds its first lock as the sign-out starts', 
     // reach its own first lock attempt before the sign-in goes on to insert its token.
     $started = false;
     DB::listen(function (QueryExecuted $query) use (&$started): void {
-        if (! $started && str_ends_with($query->sql, 'for update')) {
+        // The workspace row, not a rate-limit counter, which is locked before it.
+        if (! $started && str_contains($query->sql, 'from "workspaces"') && str_ends_with($query->sql, 'for update')) {
             $started = true;
             ($this->startSignOut)(0);
             ($this->waitFor)('started');

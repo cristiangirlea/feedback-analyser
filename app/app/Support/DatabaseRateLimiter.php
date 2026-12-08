@@ -12,6 +12,7 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
 use InvalidArgumentException;
 use LogicException;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -27,6 +28,9 @@ use Throwable;
 class DatabaseRateLimiter extends RateLimiter
 {
     private const MICROSECONDS = 1_000_000;
+
+    // Enough for a row the sweep deletes between the steps; a loop past it would hide a fault.
+    private const LOCK_TRIES = 3;
 
     /**
      * @param  Closure(): string  $secret  read at use, so the application boots without one (a build does)
@@ -115,14 +119,23 @@ class DatabaseRateLimiter extends RateLimiter
     {
         $select = 'select hits, (extract(epoch from resets_at) * 1000000)::bigint as resets_at from rate_limits where key = ? for update';
 
-        $row = $db->selectOne($select, [$id], false) ?? $db->selectOne(<<<'SQL'
-            insert into rate_limits (key, hits, resets_at) values (?, 0, 'epoch')
-            on conflict (key) do nothing
-            returning hits, (extract(epoch from resets_at) * 1000000)::bigint as resets_at
-            SQL, [$id], false);
+        for ($try = 0; $try < self::LOCK_TRIES; $try++) {
+            $row = $db->selectOne($select, [$id], false) ?? $db->selectOne(<<<'SQL'
+                insert into rate_limits (key, hits, resets_at) values (?, 0, 'epoch')
+                on conflict (key) do nothing
+                returning hits, (extract(epoch from resets_at) * 1000000)::bigint as resets_at
+                SQL, [$id], false);
 
-        // Another transaction inserted it first: its row is waited for and locked like any other.
-        return $row ?? $db->selectOne($select, [$id], false);
+            // Another transaction inserted it first: its row is waited for and locked like any other.
+            $row ??= $db->selectOne($select, [$id], false);
+
+            // Still none: the sweep deleted the winner's ended row in between, so the key is tried again.
+            if ($row !== null) {
+                return $row;
+            }
+        }
+
+        throw new RuntimeException('A rate-limit counter could not be locked: its row kept disappearing.');
     }
 
     // The write connection's clock in microseconds, which every window is timed by.

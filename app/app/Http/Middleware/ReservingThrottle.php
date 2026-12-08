@@ -19,8 +19,9 @@ use Symfony\Component\HttpFoundation\Response;
 /**
  * The framework's throttle, bound in its place, deciding by reservation: a request takes a slot
  * of every limit of its group before the handler runs, or of none, so requests that arrive
- * together cannot all pass on one remaining attempt and a refused request uses up no budget.
- * Gate limits are reserved first and on their own; the rest together.
+ * together cannot all pass on one remaining attempt and a refused reservation charges none of its
+ * counters. Gate limits are reserved first and on their own, and keep their charge when the rest
+ * refuse.
  */
 class ReservingThrottle extends ThrottleRequests
 {

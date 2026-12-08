@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import {
+  ADDRESS_SIGN_IN_LIMIT,
   CLAIMED_ADDRESS,
   LIST_PAGE_SIZE,
   PASSWORD,
@@ -12,6 +13,7 @@ import {
   apiTokens,
   createPerson,
   createWorkspace,
+  fillAddressBudget,
   loadFirstAccount,
   openSignIn,
   rawRequest,
@@ -259,35 +261,22 @@ test('too many attempts for one email says to try again later, with no time the 
 });
 
 test('too many attempts from one address says to wait, with the delay the API gives', async ({ page }) => {
-  // The address budget is filled, perhaps twice, measured, and then waited out, so the tests after this one can sign in.
-  test.setTimeout(240_000);
+  // The address budget is set full, measured, and then waited out, so the tests after this one can sign in.
+  test.setTimeout(120_000);
   await openSignIn(page);
 
-  // Different emails, so only the address budget fills; through this site, so they come from the browser's address.
+  // Through this site, so they come from the address the API sees the browser's requests from.
   const scripted = (email: string) =>
     page.request.post(`${WEB_ORIGIN}/session/login`, {
       headers: { Origin: WEB_ORIGIN },
       data: { email, password: 'wrong-password-again-1' },
       maxRedirects: 0,
     });
-  // Fills the address budget and returns the delay of its first refusal.
-  const fill = async () => {
-    for (let tries = 0; tries < 40; tries += 1) {
-      const answers = await Promise.all(Array.from({ length: 8 }, () => scripted(`${unique('nobody')}@example.test`)));
-      for (const answer of answers) expect([401, 429]).toContain(answer.status());
-      const refused = answers.find((answer) => answer.status() === 429);
-      if (refused) return Number(refused.headers()['retry-after']);
-    }
-    throw new Error('the address budget never refused');
-  };
-  // The suite's earlier sign-ins opened the address's window at some unknown time. When it ends
-  // soon, it is waited out and filled again, so the new window lasts through the measurement.
-  const first = await fill();
-  expect(first).toBeGreaterThan(0);
-  if (first < 30) {
-    await page.waitForTimeout((first + 1) * 1000);
-    expect(await fill()).toBeGreaterThanOrEqual(30);
-  }
+
+  // A known state, whatever the suite did before: the budget full, ending this many seconds from now.
+  const FULL_FOR = 40;
+  const set = performance.now();
+  await fillAddressBudget(ADDRESS_SIGN_IN_LIMIT, FULL_FOR);
 
   await page.getByLabel('Email').fill(`${unique('nobody')}@example.test`);
   await page.getByLabel('Password').fill('wrong-password-again-1');
@@ -303,8 +292,9 @@ test('too many attempts from one address says to wait, with the delay the API gi
 
   let earlier = await attemptSignIn(page);
   let shownEarlier = await shownFor(earlier);
-  expect(shownEarlier).toBeGreaterThan(0);
-  expect(shownEarlier).toBeLessThanOrEqual(60);
+  // No more than the fixture set, and less by no more than the time since; a second is allowed for whole seconds.
+  expect(shownEarlier).toBeLessThanOrEqual(FULL_FOR);
+  expect(shownEarlier).toBeGreaterThanOrEqual(FULL_FOR - Math.ceil((earlier.received - set) / 1000) - 1);
 
   // A form posted without script goes to a sign-in page whose address carries the wait.
   const posted = await page.request.post(`${WEB_ORIGIN}/session/login`, {
