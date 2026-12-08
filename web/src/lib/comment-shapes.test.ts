@@ -120,3 +120,26 @@ test('what cannot be read from the address is left out of the filter, and named'
   assert.equal(filterFromAddress(many).labels.length, 5);
   assert.equal(unreadableField(many), 'label');
 });
+
+test('a link that writes one pair twice is not read, and no pair is lost to another', () => {
+  // Two spellings of one index would be one pair here and two in the API.
+  const twoSpellings = { 'label[0][name]': 'product', 'label[0][value]': 'Bags', 'label[00][name]': 'channel', 'label[00][value]': 'web' };
+  assert.equal(unreadableField(twoSpellings), 'label');
+  assert.deepEqual(filterFromAddress(twoSpellings).labels, [['product', 'Bags']]);
+  // A name given twice for one index.
+  assert.equal(unreadableField({ 'label[0][name]': ['product', 'channel'], 'label[0][value]': 'web' }), 'label');
+  assert.deepEqual(filterFromAddress({ 'label[0][name]': ['product', 'channel'], 'label[0][value]': 'web' }).labels, []);
+  // Indices keep their own pairs, in the order of their numbers.
+  assert.deepEqual(filterFromAddress({ 'label[10][name]': 'b', 'label[10][value]': '2', 'label[9][name]': 'a', 'label[9][value]': '1' }).labels, [['a', '1'], ['b', '2']]);
+});
+
+test('a label name and value go to the API exactly as sent, so it validates what was written', () => {
+  const sent = { 'label[0][name]': ' product', 'label[0][value]': 'Bags\u0000' };
+  assert.deepEqual(filterFromAddress(sent).labels, [[' product', 'Bags\u0000']]);
+  assert.equal(unreadableField(sent), null);
+  const query = filterQuery(filterFromAddress(sent));
+  assert.equal(query.get('label[0][name]'), ' product');
+  assert.equal(query.get('label[0][value]'), 'Bags\u0000');
+  // An empty part is still no part.
+  assert.equal(unreadableField({ 'label[0][name]': '', 'label[0][value]': 'Bags' }), 'label');
+});

@@ -697,6 +697,29 @@ class ModelPinTest(unittest.TestCase):
         self.assertIn("/slots", readme)
 
 
+class DevServerLogsTest(unittest.TestCase):
+    """The development servers keep a search's words out of their logs, as the production stack does."""
+
+    def test_the_app_server_output_goes_through_the_query_filter(self):
+        dev = read("compose.dev.yaml")
+        app = dev[dev.index("\n  app:\n"):]
+        command = re.search(r"\n    command: (.+)\n", app).group(1)
+        self.assertIn("php artisan serve --host=0.0.0.0 --port=8000 2>&1 | php docker/strip-query.php", command)
+        # No other copy of the server's output, and a stop reaches both sides of the pipe.
+        self.assertEqual(dev.count("php artisan serve"), 1)
+        self.assertIn("kill 0", command)
+        self.assertTrue(os.path.isfile(os.path.join(ROOT, "app", "docker", "strip-query.php")))
+
+    def test_the_web_server_logs_no_request_or_fetch_address(self):
+        self.assertRegex(read("web", "next.config.ts"), r"\n  logging: false,\n")
+        self.assertIn('"npm", "run", "dev"', read("compose.dev.yaml"))
+
+    def test_the_readme_no_longer_leaves_the_development_servers_out(self):
+        readme = read("deploy", "README.md")
+        self.assertNotIn("are not covered.", readme)
+        self.assertIn("strip-query.php", readme)
+
+
 class VariablesTest(unittest.TestCase):
     def test_every_variable_read_is_found_and_an_escaped_dollar_is_not(self):
         text = "a: ${ONE:-x}\nb: ${TWO}\nc: $${NOT_A_VARIABLE}\nd: \"$$HOME\"\n"

@@ -94,8 +94,11 @@ about a request (an upstream error, for one) has the query string cut from the a
 neither the web server nor the app logs request addresses. The check searches a word of its own
 through the API and the web page, with that address as `Referer`, and once more with the web
 server stopped so the proxy logs an error for it, then reads the log of every container and fails
-if the word is there. The development proxy filters its lines the same way; the development
-servers (`php artisan serve`, `next dev`) print the address of each request and are not covered.
+if the word is there. The development proxy filters its lines the same way. Of the development
+servers, `next dev` is set in `next.config.ts` to log no request or fetch lines, and the output of
+`php artisan serve`, which has no such setting, goes through `app/docker/strip-query.php`, which
+cuts the query string from every address. The check reads both settings and runs the filter; it
+does not start the development stack.
 
 ## Backup and restore
 

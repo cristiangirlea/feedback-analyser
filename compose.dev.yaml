@@ -39,6 +39,7 @@ services:
   web:
     build: { context: ./web, target: check }
     image: ${IMAGE_PREFIX:-feedback-analyser}/web-dev:local
+    # next.config.ts turns the server's request and fetch lines off, here as in production.
     command: ["npm", "run", "dev", "--", "--hostname", "0.0.0.0"]
     environment:
       NODE_ENV: development
@@ -53,8 +54,10 @@ services:
 
   app:
     <<: *dev-app
-    # The same refusals as in production, before the framework's server.
-    command: ["sh", "-c", "settings=\"$$(sh docker/settings-guard.sh)\" || exit 1; eval \"$$settings\"; exec php artisan serve --host=0.0.0.0 --port=8000"]
+    # The same refusals as in production, before the framework's server. Its request lines go
+    # through a filter that cuts the query string, which can hold search words; it has no setting
+    # for that. A stop ends both sides of the pipe.
+    command: ["sh", "-c", "settings=\"$$(sh docker/settings-guard.sh)\" || exit 1; eval \"$$settings\"; trap 'trap - TERM INT; kill 0' TERM INT; php artisan serve --host=0.0.0.0 --port=8000 2>&1 | php docker/strip-query.php & wait $$!"]
     environment:
       <<: *dev-env
       PHP_CLI_SERVER_WORKERS: "4"

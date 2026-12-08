@@ -115,11 +115,31 @@ final class CommentController extends Controller
     /**
      * Runs the search inside the whole filter. Label filters reach the package as the ids of the
      * comments that carry the labels, within its limit on such a list; beyond it the search is
-     * refused, never cut short.
+     * refused, never cut short. Both run in one repeatable-read transaction on the application's
+     * connection, the package's too, which it joins under a savepoint of its own.
      *
      * @return array{id: string|null, keys: list<int>, outcome: string, ranking_version: string, limit: int}
      */
     private function runSearch(CommentFilter $filter, int $workspaceId): array
+    {
+        // The comments' own connection, which the package uses too: its connection setting is pinned to the default.
+        $connection = (new Comment)->getConnection();
+        $outermost = $connection->transactionLevel() === 0;
+
+        // The labelled ids and the search read one snapshot, so the ids are all the search could rank.
+        return $connection->transaction(function () use ($connection, $outermost, $filter, $workspaceId): array {
+            if ($outermost) {
+                $connection->statement('set transaction isolation level repeatable read');
+            }
+
+            return $this->searchInSnapshot($filter, $workspaceId);
+        });
+    }
+
+    /**
+     * @return array{id: string|null, keys: list<int>, outcome: string, ranking_version: string, limit: int}
+     */
+    private function searchInSnapshot(CommentFilter $filter, int $workspaceId): array
     {
         $labelled = null;
         if ($filter->labels !== []) {

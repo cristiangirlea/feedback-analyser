@@ -306,6 +306,15 @@ it('refuses a filter it cannot read, naming the field only', function (string $q
     'a label filter without a column' => ['label[0][value]=secret-value', 'label'],
     'a label filter with a field more' => ['label[0][name]=secret-column&label[0][value]=secret-value&label[0][other]=x', 'label'],
     'one column twice' => ['label[0][name]=secret-column&label[0][value]=secret-value&label[1][name]=secret-column&label[1][value]=x', 'label'],
+    // The web reads both spellings as one index; the API refuses the second, so the two never differ.
+    'one index spelt twice' => ['label[0][name]=secret-column&label[0][value]=secret-value&label[00][name]=other&label[00][value]=x', 'label'],
+    'an index that is no number' => ['label[x][name]=secret-column&label[x][value]=secret-value', 'label'],
+    // Read as sent: no trimming takes the NUL off before the value is validated.
+    'a label value ending in a NUL' => ['label[0][name]=secret-column&label[0][value]=secret-value%00', 'label'],
+    'search words ending in a NUL' => ['q=late%00', 'q'],
+    'search words that are no UTF-8' => ['q=late%FF', 'q'],
+    // Refused before the shortcut that runs no search for labels no comment carries.
+    'search words with a NUL and labels nobody has' => fn () => ['q=la%00te&'.labelQuery(['product' => 'Hats']), 'q'],
     // The import would refuse these as text, and the database could not compare them.
     'a label value with a NUL' => ['label[0][name]=secret-column&label[0][value]=secret%00value', 'label'],
     'a label value that is no UTF-8' => ['label[0][name]=secret-column&label[0][value]=secret%FFvalue', 'label'],
@@ -563,4 +572,82 @@ it('reads a page and its count in one statement, also when the page is empty', f
     expect(call($this->owner->token, 'GET', "{$this->base}?source={$this->mail->id}&per_page=2&cursor=".urlencode($past))->json())
         ->toMatchArray(['data' => []])
         ->and(call($this->owner->token, 'GET', "{$this->base}?source={$this->mail->id}&per_page=2&cursor=".urlencode($past))->json('meta.total'))->toBe(2);
+});
+
+it('reads a label name and value exactly as sent: a name with a leading space selects only that name', function () {
+    $spaced = commentIn($this->workspace, $this->mail, 'Spaced column, late.', [], ['labels' => [' product' => 'Bags']]);
+
+    foreach (['', '&q=late'] as $search) {
+        expect(array_column(call($this->owner->token, 'GET', "{$this->base}?".labelQuery([' product' => 'Bags']).$search)->assertOk()->json('data'), 'id'))->toBe([$spaced->id], $search)
+            ->and(array_column(call($this->owner->token, 'GET', "{$this->base}?".labelQuery(['product' => 'Bags']).$search)->assertOk()->json('data'), 'id'))->toBe(($this->id)('depot'), $search)
+            ->and(call($this->owner->token, 'GET', "{$this->base}?".labelQuery(['product' => 'Bags ']).$search)->assertOk()->json('data'))->toBe([], $search);
+    }
+});
+
+it('refuses search words that are no text before it reads a cursor, naming the words only', function () {
+    $cursor = urlencode(call($this->owner->token, 'GET', "{$this->base}?q=late&per_page=1")->assertOk()->json('meta.next_cursor'));
+
+    foreach (['%FF', 'la%00te', 'late%00'] as $words) {
+        $answer = call($this->owner->token, 'GET', "{$this->base}?q={$words}&per_page=1&cursor={$cursor}")->assertUnprocessable();
+        expect(array_keys($answer->json('errors')))->toBe(['q'], $words);
+    }
+    // No search ran for any of them.
+    expect(app(WorkspaceContext::class)->run($this->workspace->id, fn () => DB::table('retrieval_searches')->count()))->toBe(1);
+});
+
+it('keeps a search cursor valid for the same label filters in another order, also with names that read as one number', function () {
+    foreach (range(1, 2) as $n) {
+        commentIn($this->workspace, $this->mail, 'Late in the west.', [], ['labels' => ['01' => 'west', '1' => 'west']]);
+    }
+    $ordered = labelQuery(['01' => 'west', '1' => 'west']);
+    $swapped = 'label[0][name]=1&label[0][value]=west&label[1][name]=01&label[1][value]=west';
+
+    foreach ([[$ordered, $swapped], [$swapped, $ordered]] as [$first, $then]) {
+        $page = call($this->owner->token, 'GET', "{$this->base}?q=late&per_page=1&{$first}")->assertOk();
+        expect($page->json('meta.total'))->toBe(2);
+        $next = call($this->owner->token, 'GET', "{$this->base}?q=late&per_page=1&{$then}&cursor=".urlencode($page->json('meta.next_cursor')))->assertOk();
+        expect($next->json('data'))->toHaveCount(1)
+            ->and($next->json('data.0.id'))->not->toBe($page->json('data.0.id'));
+    }
+});
+
+it('gives a comment the first import that stored its row, in the list, the search and the answer alike', function () {
+    // A later import with a stored row of the same key, as a restored database could hold.
+    $later = importFile($this->owner, $this->web, "comment\nthird\n");
+    app(WorkspaceContext::class)->run($this->workspace->id, fn () => ImportRow::query()->where('import_id', $later)->sole()
+        ->update(['dedup_key' => $this->c['parcel']->dedup_key, 'status' => RowStatus::Stored]));
+
+    foreach (['', '&q=late'] as $search) {
+        expect(call($this->owner->token, 'GET', "{$this->base}?import={$later}{$search}")->assertOk()->json('data'))->toBe([], $search)
+            ->and(array_column(call($this->owner->token, 'GET', "{$this->base}?import={$this->import}{$search}")->assertOk()->json('data'), 'id'))
+            ->toContain($this->c['parcel']->id);
+    }
+    expect(call($this->owner->token, 'GET', "{$this->base}/{$this->c['parcel']->id}")->json('data.import_id'))->toBe($this->import)
+        ->and(call($this->owner->token, 'GET', "{$this->base}?q=late&import={$this->import}")->json('data.0.import_id'))->toBe($this->import);
+});
+
+it('pages a search past a slice that has gone: the page is empty, the total drops and the next cursor still leads on', function () {
+    $third = commentIn($this->workspace, sourceIn($this->workspace, 'Phone notes'), 'Late, and late again.');
+
+    $first = call($this->owner->token, 'GET', "{$this->base}?q=late&per_page=1")->assertOk();
+    expect($first->json('meta.total'))->toBe(3);
+    $keys = app(WorkspaceContext::class)->run($this->workspace->id, fn (): array => array_map(
+        fn (array $hit): int => (int) $hit['key'],
+        json_decode((string) DB::table('retrieval_searches')->where('id', $first->json('meta.search.id'))->value('results'), true),
+    ));
+    expect($keys)->toEqualCanonicalizing([...($this->id)('parcel', 'depot'), $third->id]);
+
+    // The second hit's source goes, with it.
+    $secondSource = call($this->owner->token, 'GET', "{$this->base}/{$keys[1]}")->assertOk()->json('data.source_id');
+    call($this->owner->token, 'DELETE', "api/v1/workspaces/{$this->workspace->id}/sources/{$secondSource}")->assertNoContent();
+
+    $empty = call($this->owner->token, 'GET', "{$this->base}?q=late&per_page=1&cursor=".urlencode($first->json('meta.next_cursor')))->assertOk();
+    expect($empty->json('data'))->toBe([])
+        ->and($empty->json('meta.total'))->toBe(2)
+        ->and($empty->json('meta.next_cursor'))->not->toBeNull();
+
+    $last = call($this->owner->token, 'GET', "{$this->base}?q=late&per_page=1&cursor=".urlencode($empty->json('meta.next_cursor')))->assertOk();
+    expect(array_column($last->json('data'), 'id'))->toBe([$keys[2]])
+        ->and($last->json('meta.total'))->toBe(2)
+        ->and($last->json('meta.next_cursor'))->toBeNull();
 });

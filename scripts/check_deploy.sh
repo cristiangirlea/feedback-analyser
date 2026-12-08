@@ -873,8 +873,15 @@ search_word="quokka$suffix"
 search_referer="Referer: $base/comments?workspace=$workspace&q=$search_word"
 [ "$(api "$v1/comments?q=$search_word" --header "$search_referer")" = "200" ] || fail "the API search answered $(cat "$scratch/answer.json")"
 [ "$(field meta.search.outcome)" = "no_match" ] || fail "the API search was not run: $(cat "$scratch/answer.json")"
+search_records() {
+  printf 'select count(*) from retrieval_searches;\n' | dbsql | tr -d '[:space:]'
+}
+records_before="$(search_records)"
 answer="$(status_of --header "@$(native "$scratch/cookie.hdr")" --header "$search_referer" "$base/comments?workspace=$workspace&q=$search_word")"
 [ "$answer" = "200" ] || fail "the comments page with search words answered $answer"
+# The page ran a search of its own, so its words went through the path whose logs are read below.
+records_after="$(search_records)"
+[ "$records_after" = "$((records_before + 1))" ] || fail "the comments page with search words added $((records_after - records_before)) search records, not 1"
 cap=60 compose stop web >"$scratch/compose.log" 2>&1 || fail "the web server did not stop"
 answer="$(status_of --header "@$(native "$scratch/cookie.hdr")" --header "$search_referer" "$base/comments?workspace=$workspace&q=$search_word")"
 [ "$answer" = "502" ] || fail "the comments page answered $answer with the web server stopped, not 502"
@@ -1127,8 +1134,7 @@ cap=$((WAIT_SECONDS + 60)) compose up --detach --wait --wait-timeout "$WAIT_SECO
 cap=60 compose run --rm --no-deps -T db-init >"$scratch/compose.log" 2>&1 || fail "the roles were not made in the new database"
 # The documented import: the archive goes in on standard input and comes out owned by the restore user.
 cap=60 compose run --rm --no-deps -T backup import.sh "$dump" < "$scratch/$dump" >"$scratch/compose.log" 2>&1 || fail "the dump could not be imported into the new volume"
-listed="$(cap=60 compose run --rm --no-deps -T backup restore.sh | tr -d '
-' | sed -n 1p)"
+listed="$(cap=60 compose run --rm --no-deps -T backup restore.sh | tr -d '\r' | sed -n 1p)"
 [ "$listed" = "$dump" ] || fail "the imported dump is not listed: '$listed'"
 cap=120 compose run --rm --no-deps -T backup restore.sh "$dump" "--replace=feedback" 2>&1 || fail "the restore failed"
 # Before anything migrates: what the restore made is what was dumped.

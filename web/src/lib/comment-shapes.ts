@@ -90,7 +90,8 @@ export const MAX_LABEL_FILTERS = 5;
 const DAY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 const ID = /^[1-9][0-9]{0,17}$/;
 // One part of a label filter: label[n][name] or label[n][value]. The column is a value, so any name travels.
-const LABEL_PART = /^label\[([0-9]{1,2})\]\[(name|value)\]$/;
+// The index is written as PHP keys a list, so no two spellings of one index can name two pairs.
+const LABEL_PART = /^label\[(0|[1-9][0-9]?)\]\[(name|value)\]$/;
 
 type Query = Record<string, string | string[] | undefined>;
 
@@ -104,23 +105,23 @@ function idOf(value: string | null): number | null {
 }
 
 // The label filters of an address in their order, and whether every label part of it was read.
+// A name and a value are kept exactly as sent, as the API validates them; a part given twice is not read.
 function labelsOf(query: Query): { labels: [string, string][]; complete: boolean } {
-  const pairs = new Map<number, { name?: string; value?: string }>();
+  const pairs = new Map<string, { name?: string; value?: string }>();
   let complete = true;
   for (const [key, value] of Object.entries(query)) {
     if (key !== 'label' && !key.startsWith('label[')) continue;
     const match = LABEL_PART.exec(key);
-    const given = one(value);
-    if (!match || given === null) {
+    if (!match || typeof value !== 'string' || value === '') {
       complete = false;
       continue;
     }
-    const pair = pairs.get(Number(match[1])) ?? {};
-    pair[match[2] as 'name' | 'value'] = given;
-    pairs.set(Number(match[1]), pair);
+    const pair = pairs.get(match[1]) ?? {};
+    pair[match[2] as 'name' | 'value'] = value;
+    pairs.set(match[1], pair);
   }
   const labels: [string, string][] = [];
-  for (const n of [...pairs.keys()].sort((a, b) => a - b)) {
+  for (const n of [...pairs.keys()].sort((a, b) => Number(a) - Number(b))) {
     const { name, value } = pairs.get(n) ?? {};
     const usable = name !== undefined && value !== undefined && !labels.some(([column]) => column === name);
     if (usable && labels.length < MAX_LABEL_FILTERS) labels.push([name, value]);

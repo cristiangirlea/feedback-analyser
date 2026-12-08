@@ -5,11 +5,11 @@ namespace App\Comments;
 use App\Enums\RowStatus;
 use App\Imports\Reading\Text;
 use App\Models\Comment;
-use App\Models\ImportRow;
 use App\Search\CommentCorpus;
 use Carbon\CarbonImmutable;
 use Citable\Retrieval\Operator;
 use Citable\Retrieval\Scope;
+use Citable\Retrieval\Settings;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
@@ -26,7 +26,12 @@ final readonly class CommentFilter
 
     public const int MAX_LABEL_VALUE_CHARACTERS = 255;
 
-    public const int MAX_QUERY_CHARACTERS = 1000;
+    // Read exactly as sent: neither trimmed nor turned into null on the way in, so what is validated is what is used.
+    public const array AS_SENT = ['q', 'label.*.name', 'label.*.value'];
+
+    // A comment's import is the first import that stored its row: the same rule as the search view and the answer.
+    private const string FIRST_IMPORT = '(select r.import_id from import_rows r where r.workspace_id = comments.workspace_id'
+        .' and r.dedup_key = comments.dedup_key and r.status = ? order by r.id limit 1)';
 
     // Ids are bounded as in the routes, so an oversized number is refused, not a database error.
     private const string ID = 'regex:/^[1-9][0-9]{0,17}$/';
@@ -54,14 +59,14 @@ final readonly class CommentFilter
             'to' => ['sometimes', 'nullable', 'date_format:Y-m-d'],
             'rating' => ['sometimes', 'nullable', 'integer', 'between:-32768,32767'],
             'language' => ['sometimes', 'nullable', 'string', 'max:35', 'regex:/^[A-Za-z0-9_-]+$/'],
-            'q' => ['sometimes', 'nullable', 'string', 'max:'.self::MAX_QUERY_CHARACTERS],
+            'q' => ['sometimes', 'nullable', 'string'],
         ])->validate();
 
         if (isset($given['from'], $given['to']) && $given['to'] < $given['from']) {
             throw ValidationException::withMessages(['to' => ['The end of the period is before its start.']]);
         }
 
-        $query = isset($given['q']) ? trim((string) $given['q']) : null;
+        $query = isset($given['q']) ? trim(self::words((string) $given['q'])) : null;
 
         return new self(
             isset($given['source']) ? (int) $given['source'] : null,
@@ -91,10 +96,7 @@ final readonly class CommentFilter
             ->when($this->rating !== null, fn (Builder $query) => $query->where('rating', $this->rating))
             ->when($this->language !== null, fn (Builder $query) => $query->where('language', $this->language))
             // The comments an import added: their rows were stored by it, and a comment's dedup key is its row's.
-            ->when($this->import !== null, fn (Builder $query) => $query->whereIn('dedup_key', ImportRow::query()
-                ->select('dedup_key')
-                ->where('import_id', $this->import)
-                ->where('status', RowStatus::Stored)));
+            ->when($this->import !== null, fn (Builder $query) => $query->whereRaw(self::FIRST_IMPORT.' = ?', [RowStatus::Stored->value, $this->import]));
 
         foreach ($this->labels as [$column, $value]) {
             // A containment test on a bound object, also for a column named like a number; nothing sent enters the statement.
@@ -147,7 +149,8 @@ final readonly class CommentFilter
     public function fingerprint(): string
     {
         $labels = $this->labels;
-        sort($labels);
+        // Compared as text, so names that read like equal numbers still sort one way.
+        usort($labels, fn (array $a, array $b): int => strcmp($a[0], $b[0]) ?: strcmp($a[1], $b[1]));
 
         return hash('sha256', json_encode([
             $this->source,
@@ -180,8 +183,9 @@ final readonly class CommentFilter
 
         $labels = [];
         $seen = [];
-        foreach ($given as $pair) {
-            if (! is_array($pair) || count($pair) !== 2 || ! isset($pair['name'], $pair['value'])) {
+        foreach ($given as $index => $pair) {
+            // PHP keys a plain index as a number; `label[00]` stays text and would be a second pair under the same index.
+            if (! is_int($index) || $index < 0 || ! is_array($pair) || count($pair) !== 2 || ! isset($pair['name'], $pair['value'])) {
                 self::refuseLabels();
             }
             [$column, $value] = [$pair['name'], $pair['value']];
@@ -195,6 +199,21 @@ final readonly class CommentFilter
         }
 
         return $labels;
+    }
+
+    /**
+     * The search words as sent, if the retrieval package would take them: refused here, before a
+     * cursor, a shortcut or the search can read them. The refusal names the field only.
+     */
+    private static function words(string $sent): string
+    {
+        $limit = app(Settings::class)->maxQueryLength;
+
+        if (! Text::isValid($sent) || mb_strlen($sent) > $limit) {
+            throw ValidationException::withMessages(['q' => ["The search words must be UTF-8 text without NUL characters, of at most {$limit} characters."]]);
+        }
+
+        return $sent;
     }
 
     private static function refuseLabels(): never

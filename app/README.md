@@ -85,12 +85,12 @@ or model found a part, and its score, are not shown, and neither is the search v
 | Parameter | Keeps |
 | --- | --- |
 | `source` | The comments of that source |
-| `import` | The comments that import added: those whose row it stored |
+| `import` | The comments that import added: those whose row it stored first, the same import a comment, the search and its answer name |
 | `from`, `to` | Dates (`YYYY-MM-DD`, UTC), both days included; a comment without a date is outside any period |
 | `rating` | That rating |
 | `language` | That language code |
-| `label[<n>][name]=<column>&label[<n>][value]=<value>` | A label column with that value; up to five, one per column, all must hold. The column travels as a value, so any column name (`0`, `a]b`) reads back as itself |
-| `q` | Search words, at most 1,000 characters (see below) |
+| `label[<n>][name]=<column>&label[<n>][value]=<value>` | A label column with that value; up to five, one per column, all must hold. `<n>` is a plain index (`0`, `1`, never `00`). The column travels as a value, so any column name (`0`, `a]b`) reads back as itself; name and value are taken exactly as sent, neither trimmed nor emptied |
+| `q` | Search words, at most 1,000 characters of UTF-8 without a NUL, checked as sent before a cursor or a search reads them (see below) |
 
 A value that cannot be read answers 422 naming the parameter, never repeating a column or a value
 that was sent. A label column must be a name an import would read, and a label value text the
@@ -121,7 +121,8 @@ may only read it. Key `id`, text `masked_text`, vector `search_vector`, the requ
 - runs inside the whole filter, so the term statistics, the ranking and the limit of 100 matches
   are all of the filtered comments: the workspace, source, period, rating, language and import
   go to the package as its scope, and label filters as an `in` filter on the ids of the comments
-  that carry the labels. The package takes at most 100 such ids; when the label filters leave
+  that carry the labels, read with the search in one repeatable-read transaction so both see one
+  moment. The package takes at most 100 such ids; when the label filters leave
   more, the search answers 422 on `label` naming that limit, and when they leave none, no search
   runs and none is recorded (`outcome` `no_match`, `id` null). The ranking version is
   `keyword-en-v1`. The page and `meta.total` come from one statement. `meta.search` gives the
