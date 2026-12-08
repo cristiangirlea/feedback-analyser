@@ -258,14 +258,14 @@ it('keeps the marker out of every table, every payload pushed, and the worker\'s
         'crashed',                  // line 9: left pending
         'bad_span',                 // line 10: quarantined
         'crashed',                  // line 11: left pending
-        'timed_out',                // line 4: its second ending, a row stored since its first
+        'timed_out',                // line 4: its second ending
         // The third run, at once since rows were stored; the rows that ended so, the least recently tried first.
         'ok',                       // line 9: stored under a new key
         'crashed',                  // line 11: its second ending
-        'timed_out',                // line 4: its third, a row stored since its second
+        'timed_out',                // line 4: its third
         // The fourth run.
         'ok',                       // line 11: stored
-        'timed_out',                // line 4: past the retries, a row stored since its third: quarantined
+        'timed_out',                // line 4: past the retries; the probe after it is masked, so line 4 is quarantined
     ]);
     $import = ($this->upload)(10);
 
@@ -283,8 +283,8 @@ it('keeps the marker out of every table, every payload pushed, and the worker\'s
         ->and(DB::table('failed_jobs')->count())->toBe(0)
         // The first run, the delayed one after the pause, and the two queued at once after it.
         ->and(asOwner()->table('test_pushed_jobs')->where('payload', 'like', '%MaskImportJob%')->count())->toBe(4)
-        // One job per key: refusals made none, the lost answer's retry found its job, and each ending without an answer gave the row a new key.
-        ->and($this->bridge->made())->toBe(15)
+        // One job per key and the probe's: refusals made none, the lost answer's retry found its job, and each ending without an answer gave the row a new key.
+        ->and($this->bridge->made())->toBe(16)
         // The stub printed its request lines, which the search below reads.
         ->and(($this->bridgeOutput)())->toContain('/v1/jobs');
 

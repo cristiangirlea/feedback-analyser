@@ -5,6 +5,7 @@ namespace App\Masking;
 use App\Enums\RowReason;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Str;
 use InvalidArgumentException;
 use JsonException;
 use PhpAiBridge\BridgeException;
@@ -28,6 +29,9 @@ final class Masker
     // White space as the bridge strips it (Unicode spaces, separators and the C0 and C1 ones), which PHP's trim() does not.
     private const string BLANK = '[\s\p{Z}\x{1C}-\x{1F}\x{85}]';
 
+    // The text of a probe: short, and nothing in it is personal.
+    public const string PROBE_TEXT = 'The parcel arrived on time and the box was intact.';
+
     public function __construct(private readonly Container $container) {}
 
     /**
@@ -44,14 +48,9 @@ final class Masker
             return MaskOutcome::paused(MaskOutcome::BRIDGE_NOT_CONFIGURED, Config::integer('masking.pause_seconds'));
         }
 
-        try {
-            $client = $this->container->make(Client::class);
-        } catch (Throwable $e) {
-            // The provider refuses a missing or malformed BRIDGE_* setting; its message names the setting, and the code says enough.
-            if (! $e instanceof InvalidArgumentException) {
-                throw $e;
-            }
+        $client = $this->client();
 
+        if ($client === null) {
             return MaskOutcome::paused(MaskOutcome::BRIDGE_NOT_CONFIGURED, Config::integer('masking.pause_seconds'));
         }
 
@@ -65,6 +64,7 @@ final class Masker
 
         $texts = self::texts($text, $pieces, $splitter, $extras);
         $spans = [];
+        $windowSpans = [];
         $found = [];
 
         foreach (self::jobs($texts, $settings['limit']) as $index => $job) {
@@ -90,17 +90,18 @@ final class Masker
                     $start = $span['start'] + $item['offset'];
                     $end = $span['end'] + $item['offset'];
 
-                    // A window is for what crosses its cut; a span wholly on one side lost its context at the window's edge, and that side's piece saw it whole.
-                    if ($item['cut'] !== null && ($end < $item['cut'] || $start > $item['cut'])) {
-                        continue;
-                    }
+                    $whole = ['start' => $start, 'end' => $end, 'order' => $item['order']] + $span;
 
-                    $spans[] = ['start' => $start, 'end' => $end, 'order' => $item['order']] + $span;
+                    if ($item['cut'] === null) {
+                        $spans[] = $whole;
+                    } else {
+                        $windowSpans[] = [$item['cut'], $whole];
+                    }
                 }
             }
         }
 
-        $merged = self::merge($spans);
+        $merged = self::merge(self::withWindowSpans($spans, $windowSpans));
         $extrasOut = [];
 
         foreach ($extras as $name => $value) {
@@ -109,6 +110,48 @@ final class Masker
         }
 
         return MaskOutcome::masked(self::rebuild($text, $merged), $merged, $extrasOut);
+    }
+
+    /**
+     * Whether the bridge masks a text of the app's own now, as its own job under a fresh key, so no
+     * earlier answer stands in for it. Null when it does; otherwise the pause to take, as the bridge
+     * and not the row is then at fault.
+     */
+    public function probe(float $deadline): ?MaskOutcome
+    {
+        $settings = self::settings();
+
+        if ($settings === null) {
+            return MaskOutcome::paused(MaskOutcome::BRIDGE_NOT_CONFIGURED, Config::integer('masking.pause_seconds'));
+        }
+
+        $client = $this->client();
+
+        if ($client === null) {
+            return MaskOutcome::paused(MaskOutcome::BRIDGE_NOT_CONFIGURED, Config::integer('masking.pause_seconds'));
+        }
+
+        $answer = $this->job($client, [self::PROBE_TEXT], 'fa-probe-'.Str::uuid()->toString(), 0, $deadline, $settings);
+
+        if (is_array($answer)) {
+            return null;
+        }
+
+        return $answer->kind === MaskOutcome::PAUSED ? $answer : MaskOutcome::paused(MaskOutcome::BRIDGE_FAILING, Config::integer('masking.pause_seconds'));
+    }
+
+    // The bridge's client, or null when the provider refuses a missing or malformed BRIDGE_* setting; its message names the setting, and the code says enough.
+    private function client(): ?Client
+    {
+        try {
+            return $this->container->make(Client::class);
+        } catch (Throwable $e) {
+            if (! $e instanceof InvalidArgumentException) {
+                throw $e;
+            }
+
+            return null;
+        }
     }
 
     /**
@@ -376,6 +419,37 @@ final class Masker
         }
 
         return $answers;
+    }
+
+    /**
+     * The pieces' spans and the windows' spans worth keeping: one that meets its window's cut, or
+     * overlaps or touches a span kept already, directly or through others. A window span apart from
+     * both lost its context at the window's edge, and its side's piece saw that text whole.
+     *
+     * @template T of array{start: int, end: int}
+     *
+     * @param  list<T>  $spans
+     * @param  list<array{int, T}>  $windowSpans  each with its window's cut
+     * @return list<T>
+     */
+    private static function withWindowSpans(array $spans, array $windowSpans): array
+    {
+        do {
+            $added = false;
+
+            foreach ($windowSpans as $index => [$cut, $candidate]) {
+                $meetsCut = $candidate['start'] <= $cut && $candidate['end'] >= $cut;
+                $joins = array_any($spans, fn (array $kept): bool => $candidate['start'] <= $kept['end'] && $candidate['end'] >= $kept['start']);
+
+                if ($meetsCut || $joins) {
+                    $spans[] = $candidate;
+                    unset($windowSpans[$index]);
+                    $added = true;
+                }
+            }
+        } while ($added);
+
+        return $spans;
     }
 
     /**

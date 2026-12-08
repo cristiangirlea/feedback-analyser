@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Imports\ImportLifecycle;
 use App\Imports\ImportProcessor;
+use App\Masking\MaskingLease;
 use App\Masking\MaskingProcessor;
 use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
 use Illuminate\Queue\Jobs\SyncJob;
@@ -36,10 +37,16 @@ final class MaskImportJob extends WorkspaceJob implements ShouldBeUniqueUntilPro
         return (string) $this->importId;
     }
 
-    // As long as a queued run can usefully wait: an import that does not move for this long fails as stalled.
+    // A little over a run and the longest pause a queued run waits out; the lease keeps a second run out, and a lost run's lock holds the resume back only this long.
     public function uniqueFor(): int
     {
-        return Config::integer('imports.failed_upload_hours') * 3600 + 2 * Config::integer('masking.job_timeout');
+        return Config::integer('masking.job_timeout') + self::longestPause() + MaskingLease::MARGIN_SECONDS;
+    }
+
+    // A pause is the bridge's Retry-After, at most 300 seconds, or MASK_PAUSE_SECONDS.
+    private static function longestPause(): int
+    {
+        return max(300, Config::integer('masking.pause_seconds'));
     }
 
     public function handle(MaskingProcessor $processor): void

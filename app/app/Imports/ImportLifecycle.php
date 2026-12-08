@@ -6,6 +6,7 @@ use App\Enums\ImportStatus;
 use App\Enums\RowStatus;
 use App\Jobs\ImportFileJob;
 use App\Jobs\MaskImportJob;
+use App\Masking\MaskingLease;
 use App\Models\Import;
 use App\Models\ImportRow;
 use App\Models\Source;
@@ -47,10 +48,15 @@ final readonly class ImportLifecycle
         return Import::query()->lockForUpdate()->find($importId);
     }
 
-    public function fail(int $importId, string $reason): void
+    // A masking run passes its lease's token: one that no longer holds the lease fails nothing.
+    public function fail(int $importId, string $reason, ?string $lease = null): void
     {
-        DB::transaction(function () use ($importId, $reason): void {
+        DB::transaction(function () use ($importId, $reason, $lease): void {
             $import = $this->lock($importId);
+
+            if ($import !== null && $lease !== null) {
+                MaskingLease::hold($import, $lease);
+            }
 
             if ($import !== null && ! $import->status->hasEnded()) {
                 $this->end($import, ImportStatus::Failed, $reason);
@@ -63,10 +69,14 @@ final readonly class ImportLifecycle
      * stalled and its upload goes. Decided under the import's lock on the row as it is now, so
      * a row stored by another run meanwhile keeps it going. True when it failed.
      */
-    public function failIfStalled(int $importId, CarbonInterface $since): bool
+    public function failIfStalled(int $importId, CarbonInterface $since, ?string $lease = null): bool
     {
-        return DB::transaction(function () use ($importId, $since): bool {
+        return DB::transaction(function () use ($importId, $since, $lease): bool {
             $import = $this->lock($importId);
+
+            if ($import !== null && $lease !== null) {
+                MaskingLease::hold($import, $lease);
+            }
 
             if ($import === null || $import->status !== ImportStatus::Parsed || ($import->updated_at !== null && $import->updated_at->gt($since))) {
                 return false;
@@ -82,11 +92,16 @@ final readonly class ImportLifecycle
     /**
      * For the masking stage, after it stored or quarantined rows of an import: when no row is
      * pending any more, the import is finished and its upload deleted. True when that happened.
+     * A masking run passes its lease's token, as for fail().
      */
-    public function finishWhenMasked(int $importId): bool
+    public function finishWhenMasked(int $importId, ?string $lease = null): bool
     {
-        return DB::transaction(function () use ($importId): bool {
+        return DB::transaction(function () use ($importId, $lease): bool {
             $import = $this->lock($importId);
+
+            if ($import !== null && $lease !== null) {
+                MaskingLease::hold($import, $lease);
+            }
 
             if ($import === null || $import->status !== ImportStatus::Parsed) {
                 return false;

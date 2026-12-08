@@ -266,8 +266,12 @@ class FindingsTest(unittest.TestCase):
             "worker: the bridge_models mount at MASK_MODEL_MANIFEST_DIR is not read-only",
         ])
         config["services"]["worker"]["volumes"] = [mount]
+        # The review's path resolves outside the mount it starts with; the others are not in their plainest form.
+        for folder in ("", "models", "/srv/bridge-models/../uploads", "/srv/bridge-models/./models", "/srv/bridge-models/models/", "/srv/bridge-models//models", "//srv/bridge-models/models"):
+            config["services"]["worker"]["environment"] = {"MASK_MODEL_MANIFEST_DIR": folder}
+            self.assertEqual(models(), ["worker: MASK_MODEL_MANIFEST_DIR is not a normalised absolute path"], folder)
         config["services"]["worker"]["environment"] = {}
-        self.assertEqual(models(), ["worker: MASK_MODEL_MANIFEST_DIR is not an absolute path"])
+        self.assertEqual(models(), ["worker: MASK_MODEL_MANIFEST_DIR is not a normalised absolute path"])
         # The whole stack the deploy check passes holds the rule too.
         self.assertEqual(rules.findings(CheckDeployScriptTest.passing_config(), True), [])
 

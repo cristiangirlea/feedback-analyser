@@ -15,7 +15,9 @@ use Illuminate\Support\Str;
  * an expired unique lock, never touches its rows at the same time. The lease ends a few seconds
  * after the worker would end the run, so a run the worker killed holds the next back only that
  * long. A pause is kept on the import, so a run queued before it began waits it out too. Neither
- * write moves the import's timestamp, which the stall rule reads.
+ * write moves the import's timestamp, which the stall rule reads. Every write of a run checks,
+ * under the import's lock, that the run still holds the lease, so a run that outlived it writes
+ * nothing.
  */
 final class MaskingLease
 {
@@ -42,9 +44,27 @@ final class MaskingLease
         Import::withoutTimestamps(fn (): int => Import::query()->whereKey($importId)->where('mask_lease', $token)->update(['mask_lease' => null, 'mask_lease_until' => null]));
     }
 
-    public function pause(int $importId, int $seconds): void
+    // One conditional statement, which takes the import's row lock: a run whose lease has passed to another pauses nothing.
+    public function pause(int $importId, string $token, int $seconds): void
     {
-        Import::withoutTimestamps(fn (): int => Import::query()->whereKey($importId)->update(['mask_paused_until' => now()->utc()->addSeconds(max(1, $seconds))]));
+        $paused = Import::withoutTimestamps(fn (): int => Import::query()->whereKey($importId)->where('mask_lease', $token)->update(['mask_paused_until' => now()->utc()->addSeconds(max(1, $seconds))]));
+
+        if ($paused !== 1) {
+            throw new LeaseLost;
+        }
+    }
+
+    /**
+     * For a write of a run, on the import it has locked: the run must still hold the lease. Under
+     * that lock no other run can take it before the write commits.
+     *
+     * @throws LeaseLost
+     */
+    public static function hold(Import $locked, string $token): void
+    {
+        if ($locked->mask_lease !== $token) {
+            throw new LeaseLost;
+        }
     }
 
     // Seconds until a run may take the lease: the later of the pause's end and the lease's; 0 when it may now.

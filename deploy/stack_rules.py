@@ -11,6 +11,7 @@ Each command exits 0 when it is satisfied, 1 with its findings on stderr, 2 on a
 """
 import ipaddress
 import json
+import posixpath
 import random
 import re
 import socket
@@ -130,10 +131,11 @@ def _models_volume(services):
 
 
 def _manifest_mount(service):
-    """The worker's manifest folder is set, absolute, and inside a read-only mount of the models volume."""
+    """The worker's manifest folder is set, a normalised absolute path, and inside a read-only mount of the models volume."""
     folder = str((service.get("environment") or {}).get(MANIFEST_SETTING, ""))
-    if not folder.startswith("/"):
-        return [f"{MODELS_READER}: {MANIFEST_SETTING} is not an absolute path"]
+    # No ".." or "." segment, so a folder that starts with the mount's path is inside it.
+    if not folder.startswith("/") or folder.startswith("//") or posixpath.normpath(folder) != folder:
+        return [f"{MODELS_READER}: {MANIFEST_SETTING} is not a normalised absolute path"]
     mounts = [m for m in service.get("volumes") or [] if isinstance(m, dict) and m.get("source") == MODELS_VOLUME]
     target = lambda m: str(m.get("target", "")).rstrip("/")
     inside = [m for m in mounts if target(m) and (folder == target(m) or folder.startswith(target(m) + "/"))]

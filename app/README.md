@@ -598,14 +598,18 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   recently, so one such row never holds healthy rows back. It starts no new row after
   `MASK_JOB_SECONDS`, every wait for the bridge ends before `MASK_JOB_TIMEOUT`, and then it queues
   the next run. The job is tried three times (fixed in the job class); then the import is
-  `failed` with `job_failed`. At most one run of an import waits in the queue (a unique job, by
-  import id, until it starts; the lock lasts `IMPORT_FAILED_UPLOAD_HOURS`, as long as an import
-  may wait before it fails as stalled, and is taken only once the transaction that parsed the
-  import commits).
+  `failed` with `job_failed`. At most one run of an import waits in the queue: a unique job, by
+  import id, until it starts. Its lock is taken only once the transaction that parsed the import
+  commits, and lasts a little over a run and the longest pause (`MASK_JOB_TIMEOUT`, plus
+  `MASK_PAUSE_SECONDS` or the 300 seconds a `Retry-After` may ask, plus 5 seconds), since the
+  lease, not the lock, keeps a second run off the import.
 - **One run at a time.** A run takes the import's lease (`imports.mask_lease`, until
   `mask_lease_until`: `MASK_JOB_TIMEOUT` plus 5 seconds) for its whole length and gives it back at
-  the end. A run that finds the lease held ends at once without touching a row or a count; the
-  run that holds it queues the next.
+  the end. A run that finds the lease held ends at once without touching a row or a count, and
+  queues itself for when the lease ends. Every write of a run (a store, a fault, a quarantine, a
+  pause, the end of the import) checks in its transaction, under the import's lock, that the run
+  still holds the lease by its token: a run that outlived its lease and lost it to another writes
+  nothing and ends.
 - **What is sent.** A row's texts go to the bridge several to a job (`redact` with `texts`, up to
   32, at most `MASK_MAX_TEXT_CHARS` characters to a job, a longer text alone): the comment, in
   pieces when it is long; a window around every cut inside a sentence; the value of each mapped
@@ -637,13 +641,13 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   none, after the last whole grapheme: every cut is between graphemes. A comment with one grapheme
   longer than the limit is quarantined. A value can straddle a cut inside a sentence, so the 256
   characters on each side of such a cut are masked again as a text of their own. The spans of
-  pieces and windows are moved to their place in the whole, spans that overlap or touch become one
-  (with the label of the wider, on a tie that of the earlier text), and the app writes the masked
-  comment from those spans. A window's span counts only where it crosses or touches the cut: one
-  wholly on one side may only match because the window's edge cut away the text before it, and
-  that side's piece saw it with its context. When spans overlap, the merged span takes the label and
-  source of a rule's span over a model's, then of the wider, then of the earlier text's. Text of
-  white space alone is kept as it is.
+  pieces and windows are moved to their place in the whole, and the app writes the masked comment
+  from them. A window's span is kept when it meets the cut, or overlaps or touches a span kept
+  from a piece, directly or through other kept spans; one apart from both may only match because
+  the window's edge cut away the text before it, and that side's piece saw it with its context.
+  Spans that overlap or touch become one over all of them, with the label and source of a rule's
+  span over a model's, then of the wider, then of the earlier text's. Text of white space alone is
+  kept as it is.
 - **Retries.** Each job has an idempotency key per attempt, made of the row's id, part of its
   dedup key, the job's place, count of texts and length, and a short hash of the settings: the
   bridge answers a repeated key without comparing the text, so a key names exactly one request. A
@@ -659,14 +663,14 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   of the run's time left.
 - **A job that ends without an answer** (it crashed, timed out, was cancelled, or the bridge
   restarted under it) may say nothing about the text. The row stays pending, its count of such
-  endings goes up (`import_rows.mask_faults`, which also gives its next job a new key), the
-  import's count of stored rows at that ending is kept beside it (`mask_fault_mark`, with
-  `mask_fault_at`), and the run goes on to the next row. The row is quarantined only when that
-  count is above `MASK_RETRIES` and another row of the import was stored since its previous such
-  ending, so the bridge worked between the two: a text the bridge cannot get through. In an
-  outage nothing is stored between endings, so nothing is quarantined, whatever was stored
-  before it. A run in which jobs ended so and no row was stored pauses the import
-  (`bridge_failing`).
+  endings goes up (`import_rows.mask_faults`, which also gives its next job a new key, with
+  `mask_fault_at`), and the run goes on to the next row. Once that count would be above
+  `MASK_RETRIES`, the run sends the bridge a probe: a short fixed text of the app's own with
+  nothing personal in it, as a job of its own under a fresh key. If the bridge masks it, the row
+  is a text the bridge cannot get through and is quarantined. If the probe fails in any way, the
+  bridge is at fault: the row stays pending, nothing is quarantined, and the import pauses
+  (`bridge_failing`, or the probe's own pause code). A run in which jobs ended so and no row was
+  stored pauses the import too.
 - **Pause.** Whatever says nothing about the text pauses the import rather than quarantining its
   rows: a bridge that stays busy or out of reach past the retries or asks to wait longer than
   `MASK_RETRY_MAX_MS`; a submission answered with a server error, 401, 404, 431 (a header the
@@ -688,10 +692,11 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   upload clean-up applies the same rule to a parsed import that no run reaches.
 - **Resume.** `php artisan imports:resume-masking`, on the schedule every five minutes, queues the
   masking of every parsed import with pending rows that no run holds the lease of and that is not
-  paused; one already waiting is not queued twice. It
-  picks up imports parsed before an upgrade, a lost dispatch, and the synchronous queue
-  (`QUEUE_CONNECTION=sync`), where a run never queues the next itself, since it would run inside
-  the current one at once.
+  paused; one already waiting is not queued twice. It picks up imports parsed before an upgrade,
+  the synchronous queue (`QUEUE_CONNECTION=sync`), where a run never queues the next itself since
+  it would run inside the current one at once, and a lost dispatch. A dispatch lost before it took
+  the unique lock is queued again at the next resume; a job the queue lost after its lock was
+  taken holds the resume back until that lock ends (see above), and is queued again then.
 - **Settings refused at boot.** The app does not start when `MASK_JOB_SECONDS` is not above
   `BRIDGE_REQUEST_TIMEOUT_MS` plus 2 seconds, when `MASK_JOB_TIMEOUT` is less than
   `MASK_JOB_SECONDS` plus 5, when `QUEUE_RETRY_AFTER` is not above `MASK_JOB_TIMEOUT`, or when
@@ -701,8 +706,8 @@ the names in hard social-media text. It is not anonymisation and not a complianc
 
 | Reason | When |
 | --- | --- |
-| `mask_timed_out` | The bridge's jobs for the row ran out of time more than `MASK_RETRIES` times while other rows were stored |
-| `mask_failed` | A job failed in its task (`task_failed`, `result_too_large`), or crashed more than `MASK_RETRIES` times while other rows were stored |
+| `mask_timed_out` | The bridge's jobs for the row ran out of time more than `MASK_RETRIES` times, and the bridge then masked a probe |
+| `mask_failed` | A job failed in its task (`task_failed`, `result_too_large`), or crashed more than `MASK_RETRIES` times and the bridge then masked a probe |
 | `mask_refused` | The bridge, or its client, refused the texts as a request (400, 413) |
 | `mask_invalid_answer` | The answer was not a masking of the texts |
 | `mask_grapheme_too_long` | One grapheme of the comment is longer than one text may be |
@@ -841,7 +846,7 @@ Everything comes from the environment. No value below is a real one.
 | `MASK_TASK_TIMEOUT_MS` | `20000` | The bridge's deadline for one text, its queue time included |
 | `MASK_BATCH_ROWS` | `100` | Pending rows one run reads from the upload in one pass |
 | `MASK_JOB_SECONDS`, `MASK_JOB_TIMEOUT` | `40`, `55` | How long one run of the masking job starts new rows, and when the worker ends it (the job's own timeout, in place of the worker's `--timeout`). The app refuses to boot unless the first is above `BRIDGE_REQUEST_TIMEOUT_MS` plus 2 seconds, the second at least the first plus 5, and `QUEUE_RETRY_AFTER` above the second |
-| `MASK_RETRIES` | `3` | Retries of one bridge job on a busy, unreachable or slow bridge before the import pauses, and how many of a row's jobs may end without an answer before it is quarantined. The masking job's own attempts are fixed at three |
+| `MASK_RETRIES` | `3` | Retries of one bridge job on a busy, unreachable or slow bridge before the import pauses, and how many of a row's jobs may end without an answer before a probe decides whether it is quarantined. The masking job's own attempts are fixed at three |
 | `MASK_RETRY_BASE_MS`, `MASK_RETRY_MAX_MS` | `250`, `4000` | The first wait before a retry, doubling up to the second; a bridge that asks for longer pauses the import |
 | `MASK_PAUSE_SECONDS` | `60` | How long a paused import waits before its next run, when the bridge gave no `Retry-After` |
 | `MASK_MODEL_MANIFEST_DIR` | empty | The folder of the bridge's model files (`models` in its cache volume), whose `manifest.json` files give the revision and file hashes the `models` registry records; the stack mounts it read-only into the worker. Empty pauses masking |
