@@ -62,17 +62,13 @@ class DatabaseRateLimiter extends RateLimiter
         try {
             $rows = [];
 
-            // A new key gets a window that has already ended; a refusal rolls the row back with the rest.
+            // Each counter is locked, not rewritten: a refusal leaves no row version behind.
             foreach ($ids as $i => $id) {
-                $rows[$i] = $db->selectOne(<<<'SQL'
-                    insert into rate_limits as counter (key, hits, resets_at) values (?, 0, 'epoch')
-                    on conflict (key) do update set hits = counter.hits
-                    returning hits, (extract(epoch from resets_at) * 1000000)::bigint as resets_at
-                    SQL, [$id], false);
+                $rows[$i] = $this->lockCounter($db, $id);
             }
 
             // Read once, after every lock is held: a wait for a lock never ages the decision.
-            $now = (int) $db->selectOne('select (extract(epoch from clock_timestamp()) * 1000000)::bigint as now', [], false)->now;
+            $now = $this->now();
 
             $counts = [];
             $admitted = true;
@@ -112,6 +108,27 @@ class DatabaseRateLimiter extends RateLimiter
         }
 
         return new Reservation(true, $counts);
+    }
+
+    // A missing key gets a window that has already ended; a refusal rolls the new row back with the rest.
+    private function lockCounter(Connection $db, string $id): object
+    {
+        $select = 'select hits, (extract(epoch from resets_at) * 1000000)::bigint as resets_at from rate_limits where key = ? for update';
+
+        $row = $db->selectOne($select, [$id], false) ?? $db->selectOne(<<<'SQL'
+            insert into rate_limits (key, hits, resets_at) values (?, 0, 'epoch')
+            on conflict (key) do nothing
+            returning hits, (extract(epoch from resets_at) * 1000000)::bigint as resets_at
+            SQL, [$id], false);
+
+        // Another transaction inserted it first: its row is waited for and locked like any other.
+        return $row ?? $db->selectOne($select, [$id], false);
+    }
+
+    // The write connection's clock in microseconds, which every window is timed by.
+    public function now(): int
+    {
+        return (int) $this->db()->selectOne('select (extract(epoch from clock_timestamp()) * 1000000)::bigint as now', [], false)->now;
     }
 
     /**
@@ -186,11 +203,11 @@ class DatabaseRateLimiter extends RateLimiter
             SQL);
     }
 
-    // Whether the table is there and the connection's role holds every right a count needs (one list would ask for any of them).
+    // Whether the table is there, the connection's role holds every right a count needs (one list would ask for any of them), and its session may write.
     public function ready(): bool
     {
         return (bool) $this->db()->selectOne(
-            "select coalesce(bool_and(has_table_privilege(current_user, to_regclass('rate_limits'), privilege)), false) as writable from unnest(array['select', 'insert', 'update', 'delete']) as privilege",
+            "select coalesce(bool_and(has_table_privilege(current_user, to_regclass('rate_limits'), privilege)), false) and current_setting('transaction_read_only') = 'off' as writable from unnest(array['select', 'insert', 'update', 'delete']) as privilege",
             [],
             false,
         )->writable;

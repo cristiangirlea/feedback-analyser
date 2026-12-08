@@ -75,7 +75,11 @@ class ReservingThrottle extends ThrottleRequests
         $shown = $gates === [] ? $limits : $gates;
         $counts = [];
 
-        $stages = array_map(fn (object $gate): array => [$gate], $gates);
+        // Each stage keeps the limits' own indexes, which the counts come back by.
+        $stages = [];
+        foreach ($gates as $i => $gate) {
+            $stages[] = [$i => $gate];
+        }
         $stages[] = $rest;
 
         foreach ($stages as $stage) {
@@ -90,7 +94,7 @@ class ReservingThrottle extends ThrottleRequests
             $counts += $reservation->counts;
 
             if (! $reservation->admitted) {
-                $this->refuse($request, $shown, $counts);
+                $this->refuse($request, $shown, $counts, $reservation->counts);
             }
         }
 
@@ -106,21 +110,29 @@ class ReservingThrottle extends ThrottleRequests
     }
 
     /**
-     * Answers with the latest end among the shown counters that stay full, since an earlier retry
-     * would be refused again; when none is full (only a hidden limit refused), the latest end shown.
+     * Answers with the latest end among the shown counters of the refused reservation that stay
+     * full, since an earlier retry would be refused again. When none of them is (only a hidden
+     * limit refused), the answer gives no time at all: any time it gave would be one the hidden
+     * counter may still refuse at.
      *
      * @param  array<int, object>  $shown
-     * @param  array<int, RateCount>  $counts
+     * @param  array<int, RateCount>  $counts  every count so far, by limit
+     * @param  array<int, RateCount>  $refused  the counts of the reservation that was refused
      */
-    private function refuse(Request $request, array $shown, array $counts): never
+    private function refuse(Request $request, array $shown, array $counts, array $refused): never
     {
+        /** @var DatabaseRateLimiter $limiter */
+        $limiter = $this->limiter;
         $visible = array_intersect_key($counts, $shown);
-        $full = array_filter($visible, fn (RateCount $count): bool => $count->isFull());
+        $full = array_filter(array_intersect_key($refused, $shown), fn (RateCount $count): bool => $count->isFull());
         $candidates = $full === [] ? $visible : $full;
 
         $named = array_key_first($candidates);
         foreach ($candidates as $i => $count) {
-            if ($count->resetsAtMicroseconds > $candidates[$named]->resetsAtMicroseconds) {
+            $later = $count->resetsAtMicroseconds > $candidates[$named]->resetsAtMicroseconds;
+            $tighter = $count->remaining() < $candidates[$named]->remaining();
+
+            if ($full === [] ? $tighter : $later) {
                 $named = $i;
             }
         }
@@ -130,9 +142,12 @@ class ReservingThrottle extends ThrottleRequests
         $headers = [
             'X-RateLimit-Limit' => $limit->maxAttempts,
             'X-RateLimit-Remaining' => $count->remaining(),
-            'Retry-After' => $count->retryAfter(),
-            'X-RateLimit-Reset' => $count->resetsAt(),
         ];
+
+        if ($full !== []) {
+            $headers['Retry-After'] = $count->retryAfter($limiter->now());
+            $headers['X-RateLimit-Reset'] = $count->resetsAt();
+        }
 
         throw is_callable($limit->responseCallback)
             ? new HttpResponseException(($limit->responseCallback)($request, $headers))

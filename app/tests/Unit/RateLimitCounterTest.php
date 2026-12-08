@@ -4,15 +4,18 @@ use App\Http\Middleware\ReservingThrottle;
 use App\Support\BootChecks;
 use App\Support\DatabaseRateLimiter;
 use App\Support\RateBudget;
+use App\Support\RateCount;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\Events\TransactionRolledBack;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\RateLimiter;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -97,7 +100,8 @@ it('takes every slot of a reservation or none, and a refused one creates no row'
 it('locks the counters in one order whatever the order of the limits', function () {
     $locked = [];
     DB::listen(function (QueryExecuted $query) use (&$locked): void {
-        if (str_starts_with(trim($query->sql), 'insert into rate_limits')) {
+        // Each counter's first lock; a new key is inserted after it and locked by that.
+        if (str_ends_with(trim($query->sql), 'for update')) {
             $locked[] = $query->bindings[0];
         }
     });
@@ -263,14 +267,54 @@ it('gives the retry time from when the answer is built, not from when the reques
     $actor = actor();
 
     call($actor->token, 'GET', 'api/v1/me')->assertOk();
-    // The window has 20 seconds left by the time the refusal is written.
+    // The window has 20 seconds left when the request is decided.
     passRateLimitTime(40);
+    $end = windowEnd(md5('api'.'token:'.$actor->tokenId));
 
+    // Two seconds pass between the refusal and the answer; a time taken at the decision would still say 20.
+    $paused = false;
+    Event::listen(TransactionRolledBack::class, function () use (&$paused): void {
+        if (! $paused) {
+            $paused = true;
+            usleep(2_000_000);
+        }
+    });
     $refused = call($actor->token, 'GET', 'api/v1/me')->assertStatus(429);
-    $reset = (int) $refused->headers->get('X-RateLimit-Reset');
 
-    expect((int) $refused->headers->get('Retry-After'))->toBeGreaterThanOrEqual(19)->toBeLessThanOrEqual(20)
-        ->and($reset - time())->toBeGreaterThanOrEqual(19)->toBeLessThanOrEqual(21);
+    expect((int) $refused->headers->get('Retry-After'))->toBeGreaterThanOrEqual(17)->toBeLessThanOrEqual(18)
+        ->and((int) $refused->headers->get('X-RateLimit-Reset'))->toBe(intdiv($end + 999_999, 1_000_000));
+});
+
+it('counts the retry time on the clock it is given, and never below 0', function () {
+    $count = new RateCount(1, 1, 50_000_000);
+
+    expect($count->retryAfter(40_000_000))->toBe(10)
+        ->and($count->retryAfter(40_000_001))->toBe(10)
+        ->and($count->retryAfter(49_999_999))->toBe(1)
+        ->and($count->retryAfter(50_000_000))->toBe(0)
+        ->and($count->retryAfter(60_000_000))->toBe(0);
+});
+
+it('writes nothing for a refused request: its counters are locked, none is rewritten', function () {
+    $this->limiter->reserve([new RateBudget('full', 1, 60), new RateBudget('room', 5, 60)]);
+    $versions = fn (): array => array_map(fn (object $row): array => [$row->key, $row->version], DB::select('select key, xmin::text as version from rate_limits order by key'));
+    $writes = fn (): int => (int) DB::selectOne("select n_tup_ins + n_tup_upd + n_tup_del as n from pg_stat_xact_user_tables where relname = 'rate_limits'")->n;
+    $before = $versions();
+    $written = $writes();
+
+    // Read inside the refused reservation, before its rollback hides what it did.
+    $inside = null;
+    DB::listen(function (QueryExecuted $query) use (&$inside, $versions): void {
+        if ($inside === null && str_contains($query->sql, 'clock_timestamp()')) {
+            $inside = [];
+            $inside = $versions();
+        }
+    });
+
+    expect($this->limiter->reserve([new RateBudget('full', 1, 60), new RateBudget('room', 5, 60)])->admitted)->toBeFalse()
+        ->and($inside)->toBe($before)
+        ->and($versions())->toBe($before)
+        ->and($writes())->toBe($written);
 });
 
 it('shows only the address budget on a sign-in answer, never the email-wide counters', function () {
@@ -280,11 +324,25 @@ it('shows only the address budget on a sign-in answer, never the email-wide coun
     $attempt('203.0.113.1')->assertUnauthorized();
     $attempt('203.0.113.1')->assertUnauthorized();
 
-    // From a fresh address the email's own budget is spent, and nothing of it shows.
+    // From a fresh address the email's own budget is spent, and nothing of it shows, not even when it frees up.
     $attempt('203.0.113.2')->assertStatus(429)
-        ->assertHeader('X-RateLimit-Limit', 10)->assertHeader('X-RateLimit-Remaining', 9)->assertHeader('Retry-After');
+        ->assertHeader('X-RateLimit-Limit', 10)->assertHeader('X-RateLimit-Remaining', 9)
+        ->assertHeaderMissing('Retry-After')->assertHeaderMissing('X-RateLimit-Reset');
     $this->withHeader('X-Forwarded-For', '203.0.113.2')->postJson('/api/v1/login', ['email' => 'grace@example.test', 'password' => 'wrong-password'])
         ->assertUnauthorized()->assertHeader('X-RateLimit-Limit', 10)->assertHeader('X-RateLimit-Remaining', 8);
+});
+
+it('gives no retry time when a hidden counter refuses, even with the address budget used up by that request', function () {
+    config(['limits.auth.per_address' => 3, 'limits.auth.per_email_and_address' => 100, 'limits.auth.per_email' => 2]);
+    $attempt = fn () => call(null, 'POST', 'api/v1/login', ['email' => 'ada@example.test', 'password' => 'wrong-password']);
+
+    $attempt()->assertUnauthorized();
+    $attempt()->assertUnauthorized();
+
+    // The address takes its last slot and is full; the email's cap refuses, and only it knows when it frees up.
+    $attempt()->assertStatus(429)
+        ->assertHeader('X-RateLimit-Limit', 3)->assertHeader('X-RateLimit-Remaining', 0)
+        ->assertHeaderMissing('Retry-After')->assertHeaderMissing('X-RateLimit-Reset');
 });
 
 it('refuses an address at its limit before any email counter is made or touched', function () {
@@ -296,8 +354,14 @@ it('refuses an address at its limit before any email counter is made or touched'
     $attempt(2)->assertUnauthorized();
     $rows = DB::table('rate_limits')->count();
 
+    $end = windowEnd(md5('auth'.'address:127.0.0.1'));
+
     foreach (range(3, 12) as $n) {
-        $attempt($n)->assertStatus(429);
+        // Refused by the budget it shows, so the answer says when that one frees up.
+        $refused = $attempt($n)->assertStatus(429)
+            ->assertHeader('X-RateLimit-Limit', 2)->assertHeader('X-RateLimit-Remaining', 0)
+            ->assertHeader('X-RateLimit-Reset', intdiv($end + 999_999, 1_000_000));
+        expect((int) $refused->headers->get('Retry-After'))->toBeGreaterThanOrEqual(1)->toBeLessThanOrEqual(60);
     }
 
     expect(DB::table('rate_limits')->count())->toBe($rows)

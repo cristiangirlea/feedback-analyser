@@ -83,7 +83,12 @@ final class AuthenticateApiToken
         $reservation = $this->limiter->reserve([$failures]);
 
         if (! $reservation->admitted) {
-            throw new ThrottleRequestsException('Too Many Attempts.', null, ['Retry-After' => $reservation->counts[0]->retryAfter()]);
+            $count = $reservation->counts[0];
+
+            throw new ThrottleRequestsException('Too Many Attempts.', null, [
+                'Retry-After' => $count->retryAfter($this->limiter->now()),
+                'X-RateLimit-Reset' => $count->resetsAt(),
+            ]);
         }
 
         throw new AuthenticationException;

@@ -32,7 +32,7 @@ export type Person = {
 };
 
 let counter = 0;
-function unique(label: string): string {
+export function unique(label: string): string {
   counter += 1;
   return `${label}-${Date.now().toString(36)}-${counter}`;
 }

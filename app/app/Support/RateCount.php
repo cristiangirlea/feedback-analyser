@@ -29,9 +29,9 @@ final readonly class RateCount
         return intdiv($this->resetsAtMicroseconds + 999_999, 1_000_000);
     }
 
-    // From the moment the answer is built, not the moment of the decision.
-    public function retryAfter(): int
+    // Seconds from the given moment on the database's clock, read when the answer is built; never this host's clock.
+    public function retryAfter(int $nowMicroseconds): int
     {
-        return max(0, (int) ceil($this->resetsAtMicroseconds / 1_000_000 - microtime(true)));
+        return max(0, intdiv($this->resetsAtMicroseconds - $nowMicroseconds + 999_999, 1_000_000));
     }
 }

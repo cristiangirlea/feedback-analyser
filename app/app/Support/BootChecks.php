@@ -2,6 +2,7 @@
 
 namespace App\Support;
 
+use App\Exceptions\UnusableApplicationKey;
 use Illuminate\Encryption\Encrypter;
 use Illuminate\Log\LogManager;
 use RuntimeException;
@@ -42,7 +43,7 @@ final class BootChecks
     public static function requireApplicationKey(mixed $key, string $cipher): void
     {
         if (! self::applicationKeyIsValid($key, $cipher)) {
-            throw new RuntimeException('APP_KEY is empty or not a valid key; `php artisan key:generate --show` prints one.');
+            throw new UnusableApplicationKey;
         }
     }
 

@@ -17,7 +17,7 @@ Health, outside the API prefix and never rate limited:
 | Route | Answers |
 | --- | --- |
 | `GET /healthz` | 200 while the process runs |
-| `GET /readyz` | 200 when the database answers, the rate limits' table is there and writable, and `APP_KEY` is usable; 503 otherwise |
+| `GET /readyz` | 200 when the database answers, the rate limits' table is there and writable by a session that is not read-only, and `APP_KEY` is usable; 503 otherwise |
 
 Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <token>`;
 `POST /invitations/accept` takes either that or an email and password.
@@ -698,7 +698,8 @@ Everything comes from the environment. No value below is a real one.
 | `LIMIT_UPLOADS_PER_USER` | `10` | File uploads per minute for one person, on top of the API's limits |
 | `MIGRATE_ON_START` | `0` | `1` on one container or a one-off run: it runs the migrations at start, as the owning role |
 
-A request over a limit answers 429 with `Retry-After`. Passwords are 12 characters or more and at
+A request over a limit answers 429, with `Retry-After` except where a hidden sign-in limit refused it
+(see below). Passwords are 12 characters or more and at
 most 72 bytes, the length bcrypt reads.
 
 **How limits are counted.** Every limit (sign-in, per token, per person, uploads, bad tokens per
@@ -717,11 +718,15 @@ address adds at most its own budget to an email's count, while guesses spread ov
 addresses still share the email's limit. A window starts with a key's first admitted request and
 lasts a minute by the database's clock, to the microsecond; the first request after it starts
 the next one. On a 429, `X-RateLimit-Reset` is the latest end of the counters that stay full,
-and `Retry-After` the seconds from the moment the answer is written to that end;
-`X-RateLimit-Remaining` on a served request is what it left of the tightest limit. Sign-in
-answers show the address limit's numbers only, never those of an email's counters. A refusal by
-the email limit is still a 429, so it tells a client that the email has had many attempts
-lately, from anywhere; changing that would change the public answer. Keys are stored as an HMAC
+and `Retry-After` the seconds from the moment the answer is written to that end, both by the
+database's clock; `X-RateLimit-Remaining` on a served request is what it left of the tightest
+limit. A refused bad token gets both headers too. Sign-in answers show the address limit's
+numbers only, never those of an email's counters. A refusal by the email limits is still a 429
+with the address limit's `X-RateLimit-Limit` and `X-RateLimit-Remaining`, but without
+`Retry-After` and `X-RateLimit-Reset`: the only true time is the email counter's, which stays
+hidden, and the address's would invite a retry that is refused again. So such a 429 tells a
+client that the email has had many attempts lately, from anywhere, and not when that ends;
+changing that would change the public answer. Keys are stored as an HMAC
 under `APP_KEY`, not in clear (a new key starts every count again); the app does not serve, and
 `/readyz` answers 503, while `APP_KEY` is empty or not a valid key. The table holds nothing of a
 workspace and has no policy. The scheduler deletes the rows of windows that have ended every ten

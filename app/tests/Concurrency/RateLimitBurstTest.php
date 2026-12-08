@@ -2,6 +2,7 @@
 
 use App\Support\DatabaseRateLimiter;
 use Database\Factories\UserFactory;
+use Illuminate\Support\Facades\DB;
 
 /*
  * Every limit is exact when requests arrive together. Each burst is many more separate
@@ -263,6 +264,9 @@ it('opens the next window from when a held counter is released, not from when th
             while ($micros('select count(distinct pid) as n from pg_locks where not granted') < BURST_WORKERS
                 || $micros('select (clock_timestamp() > resets_at + interval \'500 milliseconds\')::int as n from rate_limits where key = ?', [$stored]) === 0) {
                 if (microtime(true) > $until) {
+                    // Released before the workers are joined, so a failure reports instead of waiting on this lock for ever.
+                    asOwner()->rollBack();
+
                     throw new RuntimeException('the workers did not all wait on the held counter');
                 }
                 usleep(50_000);
@@ -283,4 +287,46 @@ it('opens the next window from when a held counter is released, not from when th
         ->and((int) $row->hits)->toBe(BURST_LIMIT)
         // A full minute from the release, by the database's clock.
         ->and((int) $row->resets_at)->toBeGreaterThanOrEqual($moment->released + 60_000_000);
+});
+
+it('leaves nothing charged or locked when PostgreSQL rejects a counter part-way, so the next process reserves the same pair', function () {
+    $limits = ['LIMIT_API_PER_TOKEN' => PLENTY, 'LIMIT_API_PER_USER' => PLENTY];
+    config(['limits.api.per_token' => PLENTY, 'limits.api.per_user' => PLENTY]);
+    $keys = [md5('api'.'token:'.$this->person->tokenId), md5('api'.'user:'.$this->person->user->id)];
+    $hits = fn (): array => array_map(fn (string $key): int => $this->limiter->attempts($key), $keys);
+    // The counter locked and updated second; the first one's update goes through before this one fails.
+    $second = max(array_map(fn (string $key): string => hash_hmac('sha256', $key, config('app.key')), $keys));
+    $drop = function (): void {
+        asOwner()->statement('drop trigger if exists test_reject_counter on rate_limits');
+        asOwner()->statement('drop function if exists test_reject_counter()');
+    };
+
+    call($this->person->token, 'GET', 'api/v1/me')->assertOk();
+    expect($hits())->toBe([1, 1]);
+
+    try {
+        asOwner()->statement(sprintf(<<<'SQL'
+            create function test_reject_counter() returns trigger language plpgsql as $$
+            begin
+                if new.key = '%s' then
+                    raise exception 'rejected for the test';
+                end if;
+                return new;
+            end $$
+            SQL, $second));
+        asOwner()->statement('create trigger test_reject_counter before update on rate_limits for each row execute function test_reject_counter()');
+
+        call($this->person->token, 'GET', 'api/v1/me')->assertStatus(500);
+
+        expect($hits())->toBe([1, 1])
+            ->and(DB::connection()->transactionLevel())->toBe(0);
+
+        $drop();
+
+        // Another process takes both locks and commits: nothing was left held.
+        expect(($this->burst)($limits, 'GET', '/api/v1/me', [], [$this->person->token], ['127.0.0.1'], 1))->toBe([200])
+            ->and($hits())->toBe([2, 2]);
+    } finally {
+        $drop();
+    }
 });

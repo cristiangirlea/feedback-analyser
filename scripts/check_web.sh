@@ -244,11 +244,12 @@ docker exec --interactive --env DB_MIGRATION_PASSWORD="$db_owner_password" --env
   --file=- < app/database/roles.sql >/dev/null
 
 # Registration stays closed: the first account is the installation's first person, as in production.
-# The sign-in limits are raised for the address, since every browser here comes from one address, and
-# for email and address, since invited registrations carry no email and share one count. The per-email
-# limit stays at its default and one test runs into it. The life of a sign-in token and the size of a
-# list page differ from the defaults: one test reads the first from the cookie, others need more
-# memberships than one page holds.
+# The sign-in limit for the address is raised, since every browser here comes from one address, but
+# only so far that one test can fill it in seconds while the rest of the suite stays below it. The
+# limit for email and address is raised too, since invited registrations carry no email and share
+# one count. The per-email limit stays at its default and one test runs into it. The life of a
+# sign-in token and the size of a list page differ from the defaults: one test reads the first from
+# the cookie, others need more memberships than one page holds.
 created_containers+=("$app")
 docker run --detach --name "$app" --label "$label" --network "$network" \
   --env APP_ENV=production \
@@ -259,7 +260,7 @@ docker run --detach --name "$app" --label "$label" --network "$network" \
   --env DB_MIGRATION_USERNAME="$db_owner" \
   --env DB_MIGRATION_PASSWORD="$db_owner_password" \
   --env DB_PASSWORD="$db_password" \
-  --env LIMIT_AUTH_PER_ADDRESS=10000 --env LIMIT_AUTH_PER_EMAIL_AND_ADDRESS=60 \
+  --env LIMIT_AUTH_PER_ADDRESS=150 --env LIMIT_AUTH_PER_EMAIL_AND_ADDRESS=60 \
   --env TOKEN_SIGN_IN_TTL_MINUTES="$token_ttl_minutes" \
   --env LIST_DEFAULT_PAGE_SIZE="$list_page_size" --env LIST_MAX_PAGE_SIZE="$list_page_size" \
   --env LIMIT_API_FAILED_AUTH_PER_ADDRESS=10000 \
