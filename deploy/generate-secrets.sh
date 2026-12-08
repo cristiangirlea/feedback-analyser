@@ -24,7 +24,7 @@ random_key() {
 secret_line() {
   case "$1" in
     APP_KEY=change-me*) printf 'APP_KEY=%s\n' "$(random_key)" ;;
-    POSTGRES_PASSWORD=change-me* | DB_PASSWORD=change-me* | DB_MIGRATION_PASSWORD=change-me* | BRIDGE_TOKEN=change-me* | ANALYST_TOKEN=change-me* | IMPORT_DEDUP_KEY=change-me*)
+    POSTGRES_PASSWORD=change-me* | DB_PASSWORD=change-me* | DB_MIGRATION_PASSWORD=change-me* | BRIDGE_TOKEN=change-me* | ANALYST_TOKEN=change-me* | IMPORT_DEDUP_KEY=change-me* | LLM_API_KEY=change-me*)
       printf '%s=%s\n' "${1%%=*}" "$(random_hex)" ;;
   esac
 }
