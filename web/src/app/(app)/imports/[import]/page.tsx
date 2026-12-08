@@ -85,24 +85,39 @@ export default async function ImportReportPage({ params, searchParams }: { param
         <Alert testId="import-failure">
           {importFailureText(report.failure)}
           {held ? ` The row it was held at is line ${held.line}: ${heldReasonText(held.reason)}.` : null}
+          {held?.until ? (
+            <>
+              {' '}
+              The hold ran out at <span data-testid="held-until">{held.until}</span>.
+            </>
+          ) : null}
         </Alert>
       ) : null}
       {holdShown !== 'none' && held ? (
         <section aria-label="Masking is held" className="mt-4 max-w-xl">
           <Alert testId="import-held">
             Masking is held at line <span data-testid="held-line">{held.line}</span>: {heldReasonText(held.reason)}. No more rows are masked until
-            someone who may manage sources skips this row or tries it again. If nobody does within a day, the import fails and its upload is deleted.
+            someone who may manage sources skips this row or tries it again.{' '}
+            {held.until ? (
+              <>
+                If nobody does by <span data-testid="held-until">{held.until}</span>, the import fails and its upload is deleted.
+              </>
+            ) : (
+              'If nobody does in time, the import fails and its upload is deleted.'
+            )}
           </Alert>
           {holdShown === 'hold-and-actions' ? (
             <div className="mt-3 flex flex-wrap gap-3">
               <form method="post" action={`/actions/imports/${report.id}/skip`}>
                 <input type="hidden" name="confirm" value="1" />
+                <input type="hidden" name="hold" value={held.id ?? ''} />
                 <button type="submit" data-testid="hold-skip" className={BUTTON}>
                   Skip this row
                 </button>
               </form>
               <form method="post" action={`/actions/imports/${report.id}/resume`}>
                 <input type="hidden" name="confirm" value="1" />
+                <input type="hidden" name="hold" value={held.id ?? ''} />
                 <button type="submit" data-testid="hold-resume" className={BUTTON}>
                   Try this row again
                 </button>

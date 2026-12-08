@@ -33,6 +33,7 @@ use Illuminate\Support\Facades\Config;
  * @property string|null $mask_lease the token of the masking run that holds the import
  * @property string|null $mask_lease_until
  * @property string|null $mask_paused_until
+ * @property string|null $mask_hold_id a new id for each hold, so an action meant for an earlier one is refused
  * @property int|null $mask_held_line the line of the row that holds the import until a maintainer acts
  * @property string|null $mask_held_reason
  * @property Carbon|null $mask_held_at
@@ -46,7 +47,7 @@ class Import extends Model
     protected $fillable = [
         'source_id', 'file_hash', 'rows_read', 'rows_new', 'rows_duplicate', 'rows_rejected', 'status', 'report',
         'stored_name', 'format', 'size_bytes', 'has_header', 'column_mapping', 'resume_offset', 'resume_line', 'queued_at', 'finished_at',
-        'mask_held_line', 'mask_held_reason', 'mask_held_at',
+        'mask_hold_id', 'mask_held_line', 'mask_held_reason', 'mask_held_at',
     ];
 
     /**
@@ -72,10 +73,16 @@ class Import extends Model
         return $this->mask_held_line !== null;
     }
 
-    // A hold nobody acted on ends after the hours an upload is kept after a failure.
-    public function holdRanOut(): bool
+    // When a hold nobody acts on fails the import: the hours an upload is kept after a failure from its start.
+    public function holdEndsAt(): ?Carbon
     {
         return $this->isHeld() && $this->mask_held_at !== null
-            && $this->mask_held_at->copy()->addHours(Config::integer('imports.failed_upload_hours'))->lte(now()->utc());
+            ? $this->mask_held_at->copy()->utc()->addHours(Config::integer('imports.failed_upload_hours'))
+            : null;
+    }
+
+    public function holdRanOut(): bool
+    {
+        return $this->holdEndsAt()?->lte(now()->utc()) ?? false;
     }
 }

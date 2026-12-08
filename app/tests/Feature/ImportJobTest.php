@@ -118,8 +118,10 @@ it('keeps three identical answers as three, and adds nothing when the same rows 
         ->and(everywhere('import_rows')->where('import_id', $first)->pluck('dedup_key')->unique()->count())->toBe(3)
         ->and(($this->counts)($first))->toBe(['read' => 3, 'new' => 3, 'duplicate' => 0, 'rejected' => 0]);
 
-    // The same file is answered with the first import; the same rows in another file are all seen before.
+    // The same file is answered with the first import; once its rows are stored, the same rows in another file are all seen before.
     upload($this->editor, $this->source, $content)->assertOk()->assertJsonPath('data.id', $first);
+    stubBridge();
+    maskImport($this->editor->workspace->id, $first);
     $second = importFile($this->editor, $this->source, $content."\n", name: 'again.csv');
 
     expect(($this->counts)($second))->toBe(['read' => 3, 'new' => 0, 'duplicate' => 3, 'rejected' => 0])
@@ -293,7 +295,9 @@ it('takes a crashed run up where it stopped, without counting a row twice or los
         ->and(DB::table('jobs')->count())->toBe(0)
         ->and(DB::table('failed_jobs')->count())->toBe(0);
 
-    // The keys are the ones an uninterrupted run makes: the same rows in another file are all seen before.
+    // The keys are the ones an uninterrupted run makes: once stored, the same rows in another file are all seen before.
+    stubBridge();
+    maskImport($this->editor->workspace->id, $import);
     config(['queue.default' => 'sync']);
     $again = importFile($this->editor, $this->source, $content."\n", name: 'again.csv');
 

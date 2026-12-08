@@ -234,6 +234,9 @@ it('keeps three identical dated rows as three, and adds nothing when they come a
 
     expect(rowsOf($first))->toBe([2 => ['pending', null], 3 => ['pending', null], 4 => ['pending', null]]);
 
+    // Once they are stored, the same rows in another file are all seen before.
+    stubBridge();
+    maskImport($this->editor->workspace->id, $first);
     $second = importFile($this->editor, $this->source, $content."\n", $mapping, 'again.csv');
 
     expect(($this->report)($second)->json('data.rows'))->toBe(['read' => 3, 'new' => 0, 'duplicate' => 3, 'rejected' => 0]);
@@ -325,6 +328,10 @@ it('goes on from the place in the file where the last run stopped, without readi
         ->and(everywhere('import_rows')->where('import_id', $id)->pluck('dedup_key')->unique()->count())->toBe(8)
         ->and(importOf($this->editor, $id)->status)->toBe(ImportStatus::Parsed);
 
+    // As if each row were stored: the upload was changed above, so its rows are not masked from it.
+    ($this->inWorkspace)(fn () => DB::table('comments')->insert(everywhere('import_rows')->where('import_id', $id)->pluck('dedup_key')->map(fn (string $key): array => [
+        'workspace_id' => $this->editor->workspace->id, 'source_id' => $this->source->id, 'masked_text' => 'stored', 'dedup_key' => $key,
+    ])->all()));
     config(['queue.default' => 'sync']);
     $again = importFile($this->editor, $this->source, $content."\n", name: 'again.csv');
 

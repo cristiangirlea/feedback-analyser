@@ -104,7 +104,11 @@ final readonly class ImportLifecycle
             return false;
         }
 
-        $this->end($locked, ImportStatus::Failed, self::HELD_UNRESOLVED, ['held' => ['line' => $locked->mask_held_line, 'reason' => $locked->mask_held_reason]]);
+        $this->end($locked, ImportStatus::Failed, self::HELD_UNRESOLVED, ['held' => [
+            'line' => $locked->mask_held_line,
+            'reason' => $locked->mask_held_reason,
+            'until' => $locked->holdEndsAt()?->toIso8601ZuluString(),
+        ]]);
         $this->release($locked);
 
         return true;

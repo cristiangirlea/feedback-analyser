@@ -157,7 +157,7 @@ final readonly class ImportProcessor
             $tooMany = count($batch) > $room;
             $batch = array_slice($batch, 0, $room);
             $rowKeys = $keys->forBatch($batch);
-            $known = $this->knownKeys(array_values(array_filter($rowKeys)));
+            $known = $this->knownKeys($current->id, array_values(array_filter($rowKeys)));
 
             foreach ($batch as $index => $row) {
                 $key = $rowKeys[$index];
@@ -212,23 +212,23 @@ final readonly class ImportProcessor
     }
 
     /**
-     * The keys of the batch that a stored comment already carries, or a row that can still
-     * become one: pending or stored, in an import that did not fail. Imports of one source are
-     * read one at a time, so no import that could still fail holds such a row.
+     * The keys of the batch that a stored comment already carries, or an earlier row of this
+     * file. A pending row of another import is no such key: it may still be skipped, so the row
+     * stays pending and masking leaves it until that row is decided.
      *
      * @param  list<string>  $keys
      * @return array<string, true>
      */
-    private function knownKeys(array $keys): array
+    private function knownKeys(int $importId, array $keys): array
     {
         if ($keys === []) {
             return [];
         }
 
         $inRows = ImportRow::query()
+            ->where('import_id', $importId)
             ->whereIn('dedup_key', $keys)
             ->whereIn('status', [RowStatus::Pending, RowStatus::Stored])
-            ->whereIn('import_id', Import::query()->select('id')->where('status', '!=', ImportStatus::Failed))
             ->pluck('dedup_key')
             ->all();
         $inComments = Comment::query()->whereIn('dedup_key', $keys)->pluck('dedup_key')->all();

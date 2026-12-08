@@ -39,7 +39,7 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   | `/actions/sources/{id}/delete` | a form post with the box ticked | a redirect to `/sources`, or back to the question with `?error=...` |
   | `/actions/upload/{id}` | a multipart form post with one file | a redirect to the column chooser, to the earlier import of the same file, or back with `?error=...` |
   | `/actions/imports/{id}/start` | a form post that names each column by its place in the preview, or asks for the columns saved on the source | a redirect to the report, or back to the chooser with `?error=...` |
-  | `/actions/imports/{id}/skip`, `/actions/imports/{id}/resume` | a form post from the report of a held import | a redirect to the report with a notice, or with `?error=not-held` when the hold had already ended, `forbidden` or `unreachable` |
+  | `/actions/imports/{id}/skip`, `/actions/imports/{id}/resume` | a form post from the report of a held import | a redirect to the report with a notice, or with `?error=not-held` when the hold had already ended, `changed` when another hold holds the import now, `expired` when the hold ran out and the import failed, `forbidden` or `unreachable`. The form carries the id of the hold the page showed |
 
   Each one refuses a request whose `Origin` header is not exactly `SITE_ORIGIN` (403), a content
   type it does not take (415), a body over 8 KB (413) and a body that cannot be read (400), which
@@ -142,8 +142,11 @@ Masking holds an import when one row's jobs keep ending without an answer (see t
 member who may manage sources (an editor or an owner) sees two buttons: **Skip this row**, which
 quarantines it with its reason and lets masking go on with the next rows (the row is then listed
 as a bad row skipped by a maintainer), and **Try this row again**, which starts it again with a
-fresh count of retries. A viewer sees the hold without the buttons. If nobody acts within
-`IMPORT_FAILED_UPLOAD_HOURS` (a day by default), the import fails and its upload is deleted.
+fresh count of retries. A viewer sees the hold without the buttons. The report shows the time
+the API gives for the hold's end (`IMPORT_FAILED_UPLOAD_HOURS` after it began): if nobody acts by
+then, the import fails and its upload is deleted, and the failure shows that time too. Each button
+sends the id of the hold the page showed, so a press from a page loaded before the hold changed is
+refused and changes nothing.
 
 ## Image
 
@@ -174,8 +177,13 @@ speaks FastCGI, so a front proxy has to give this server an HTTP address for it.
    site and read by the real worker. The worker masks through a stub bridge served from the app's
    check image, with fake model manifests in a volume and no retries: every job answers with a
    server error, so masking pauses, except a text holding the suite's marker, whose job runs out
-   of time, which holds its import, so the suite can press skip and see the import finish. The API runs with a list page of 2 and a sign-in token life of 14 days, so the tests can
-   tell paging and the token's expiry from the defaults;
+   of time, which holds its import, so the suite can press skip and see the import finish, and a
+   text holding the second marker, whose job runs out of time once and is masked after that, so
+   the suite can press **Try this row again** and see the row stored, and a text holding the third,
+   which is masked at once, so a file's rows are stored before the same rows come again in another
+   file and are seen before. The API runs with a list page
+   of 2, a sign-in token life of 14 days and 30 hours for a failed upload, so the tests can tell
+   paging, the token's expiry and a hold's deadline from the defaults;
 5. reads the front proxy's log: every call from this server carries the connection's address, and
    an address a test wrote into its own `X-Forwarded-For` appears nowhere;
 6. stops the API and runs the tests that need it stopped.

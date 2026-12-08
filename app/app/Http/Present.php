@@ -2,6 +2,7 @@
 
 namespace App\Http;
 
+use App\Enums\ImportStatus;
 use App\Enums\Role;
 use App\Imports\ColumnMapping;
 use App\Models\ApiToken;
@@ -126,18 +127,26 @@ final class Present
     }
 
     /**
-     * @return array{line: int, reason: string, since: string|null}|null
+     * The id names the hold for a skip or a resume; `until` is when the import fails if nobody acts.
+     *
+     * @return array{id: string|null, line: int, reason: string, since: string|null, until: string|null}|null
      */
     private static function held(Import $import): ?array
     {
-        if ($import->isHeld()) {
-            return ['line' => (int) $import->mask_held_line, 'reason' => (string) $import->mask_held_reason, 'since' => $import->mask_held_at?->toIso8601ZuluString()];
+        if ($import->status === ImportStatus::Parsed && $import->isHeld()) {
+            return [
+                'id' => $import->mask_hold_id,
+                'line' => (int) $import->mask_held_line,
+                'reason' => (string) $import->mask_held_reason,
+                'since' => $import->mask_held_at?->toIso8601ZuluString(),
+                'until' => $import->holdEndsAt()?->toIso8601ZuluString(),
+            ];
         }
 
         $held = $import->report['held'] ?? null;
 
         return is_array($held) && is_int($held['line'] ?? null) && is_string($held['reason'] ?? null)
-            ? ['line' => $held['line'], 'reason' => $held['reason'], 'since' => null]
+            ? ['id' => null, 'line' => $held['line'], 'reason' => $held['reason'], 'since' => null, 'until' => is_string($held['until'] ?? null) ? $held['until'] : null]
             : null;
     }
 }

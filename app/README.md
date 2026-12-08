@@ -50,11 +50,11 @@ Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <
 | `DELETE /workspaces/{workspace}/sources/{source}` | owner | Deletes the source with its imports, their rows, its comments and the uploads still kept |
 | `GET /workspaces/{workspace}/sources/{source}/imports` | viewer | Lists the imports of a source |
 | `POST /workspaces/{workspace}/sources/{source}/imports` | editor | Takes one file as multipart field `file`, and `has_header` (`0` when the first row of a CSV file is not column names). 201 with the import; 200 with the earlier import when this source had the same file before; 422 with a `reason` code for a file that cannot be read |
-| `GET /workspaces/{workspace}/imports/{import}` | viewer | The report: when the file was uploaded, its format and size, status, a failure code if it failed, the counts read, new, duplicate and rejected, and `held`: the line and reason code of the row masking holds the import for, and since when (see "Masking") |
+| `GET /workspaces/{workspace}/imports/{import}` | viewer | The report: when the file was uploaded, its format and size, status, a failure code if it failed, the counts read, new, duplicate and rejected, and `held`: the id of the hold, the line and reason code of the row masking holds the import for, since when, and `until`, when the import fails if nobody acts (see "Masking"). For an import that failed as `held_unresolved`, the line, reason and deadline with no id |
 | `GET /workspaces/{workspace}/imports/{import}/preview` | editor | The columns, and for the first records the kind of each cell and a rough length of a text cell. Never a value, and never an exact length |
 | `POST /workspaces/{workspace}/imports/{import}/start` | editor | Starts the import with `column_mapping`, or with the one saved on the source; 202. The mapping is saved on the source |
-| `POST /workspaces/{workspace}/imports/{import}/skip` | editor | For an import masking holds: quarantines the held row with its reason, marks it skipped, and masking goes on with the next rows. 409 with `reason` `import_not_held` otherwise |
-| `POST /workspaces/{workspace}/imports/{import}/resume` | editor | For an import masking holds: ends the hold and tries the held row again with a fresh count of retries. 409 with `reason` `import_not_held` otherwise |
+| `POST /workspaces/{workspace}/imports/{import}/skip` | editor | With `hold`, the id the report gave: quarantines the held row with its reason, marks it skipped, and masking goes on with the next rows. 409 with `reason` `import_not_held` when nothing holds the import, `hold_changed` when another hold does, and `held_unresolved` when the hold ran out (the import has then failed) |
+| `POST /workspaces/{workspace}/imports/{import}/resume` | editor | With `hold`, as above: ends the hold and tries the held row again with a fresh count of retries. The same 409s |
 | `GET /workspaces/{workspace}/imports/{import}/rows` | viewer | The rows behind a count as line, status, reason code and whether a person skipped it: `show` is `rejected` (the default), `read`, `new` or `duplicate`, and `reason` narrows it. `meta.total` comes from the same filter and the same statement as the list |
 
 - A workspace always keeps one owner: removing or demoting the last one answers 409.
@@ -496,10 +496,13 @@ import id) reads the file as a stream and writes one `import_rows` row per row o
   ends, whichever job reaches a worker first. When an import leaves the queue, well or badly,
   it wakes the one that was started next, in the same transaction: a job is queued for it, and
   its hours begin.
-- **A row is a duplicate only of a row that can still become a comment**: its key is on a stored
-  comment, or on a pending or stored row of an import that did not fail. Because imports of a
-  source take turns, no import that could still fail holds such a row, so a row is never called
-  a copy of one that is then lost. The rows of a failed import count for nothing.
+- **A row is a duplicate only of what is stored**: its key is on a stored comment, or on an
+  earlier row of the same file. A row whose key only a pending row of another import carries
+  (one that masking holds for a person, say) stays pending: masking leaves it until that row is
+  stored, when it becomes a duplicate without being sent, or is quarantined or its import fails,
+  when it is masked like any row. So no row is called a copy of one that is then skipped. While
+  only such rows are left, its import pauses and counts as moving, so it keeps its upload until
+  the other import's row is decided, which that import's own end bounds.
 - **The failure threshold is a share of the whole file.** At the end of the file the import
   fails with `too_many_bad_rows` when more than `IMPORT_FAILURE_SHARE` of its rows are bad.
   Before the end it stops only once the bad rows alone are more than that share of
@@ -665,29 +668,37 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   answer was lost is answered with the job it made, so a text is never masked twice. A 429's
   `Retry-After` is waited for. The bridge's client keeps `Retry-After` for a 429 only, so a 503's
   is not seen and the doubling wait applies. A job that is gone when it is read (404) is tried
-  under the next key, and past `MASK_RETRIES` the import pauses. A run that starts again walks the
-  same keys, so a job the bridge still keeps is read, not run again. No submission starts that
+  under the next key, and past `MASK_RETRIES` the import pauses. A key carries two counts apart:
+  how many of the row's jobs ended without an answer on earlier runs (`import_rows.mask_attempts`),
+  and how many vanished in this run, so no key is used for two jobs, a resumed row's included. A
+  run that starts again walks the same keys, so a job the bridge still keeps is read, not run again. No submission starts that
   could outlast the run: one needs the request timeout (`BRIDGE_REQUEST_TIMEOUT_MS`) and a second
   of the run's time left.
-- **A job that ends without an answer** (it crashed, timed out, was cancelled, or the bridge
-  restarted under it) may say nothing about the text. The row stays pending, its count of such
-  endings goes up (`import_rows.mask_faults`, which also gives its next job a new key, with
-  `mask_fault_at`), and the run goes on to the next row. Masking never decides by itself that such
+- **A job the bridge as a whole ended** (it restarted under it, its worker never started, or the
+  job was cancelled) says nothing about the row: the row is not charged, its next job gets a new
+  key (`mask_attempts`), and the import pauses (`bridge_interrupted`), however often that happens.
+- **A job that ends without an answer of its own** (it timed out, or its worker crashed) may still
+  say nothing about the text. The row stays pending, its count of such endings goes up
+  (`import_rows.mask_faults`, with `mask_fault_at`; its next job has a new key too), and the run
+  goes on to the next row. Masking never decides by itself that such
   a row is at fault: once its count since its last resume would be above `MASK_RETRIES`, the run
-  counts it, **holds the import** and ends. The hold (`imports.mask_held_line`,
-  `mask_held_reason`, `mask_held_at`) is written under the lease like every other write, names
-  the row by its line and the reason (`mask_timed_out` or `mask_failed`), and never anything of
+  counts it, **holds the import** and ends. The hold (`imports.mask_hold_id`, `mask_held_line`,
+  `mask_held_reason`, `mask_held_at`, all four or none, by constraint) is written under the lease
+  like every other write, has a new id each time, names the row by its line and the reason (`mask_timed_out` or `mask_failed`), and never anything of
   its content; the row stays pending. So one row that keeps timing out holds its whole import
   until someone acts. While an import is held no run does row work and the resume queues none.
   The report shows the hold, and a member who may manage sources (an editor or an owner) either
   **skips** the row, which is quarantined with its reason and shown as skipped, after which
   masking goes on with the next rows, or **resumes**, which ends the hold and tries the row again
   with a fresh count of retries (`import_rows.mask_retry_from`; its next key still follows on
-  from all its jobs, so the bridge never answers with an old one). Both take the import's locks,
-  write the audit log, queue the next run, and are refused with 409 when the import is not held,
-  so a second press changes nothing. A hold nobody acts on ends `IMPORT_FAILED_UPLOAD_HOURS`
-  after it began: the import fails as `held_unresolved`, its upload is deleted at once, and its
-  report keeps the held row's line and reason. The stall rule leaves a held import alone until
+  from all its jobs, so the bridge never answers with an old one). Each names the hold it is meant
+  for by the id the report gave. Both take the import's locks, write the audit log, queue the next
+  run, and are refused with 409 when the import is not held, so a second press changes nothing,
+  and when another hold holds it, so a press from a page that showed an earlier hold changes
+  nothing either. A hold nobody acts on ends `IMPORT_FAILED_UPLOAD_HOURS` after it began (the
+  report's `until`): the import fails as `held_unresolved`, its upload is deleted at once, and its
+  report keeps the held row's line, reason and deadline. A skip or a resume after the deadline
+  does that itself, under the import's lock, before any sweep, and answers 409. The stall rule leaves a held import alone until
   then. A run in which jobs ended so and no row was stored pauses the import (`bridge_failing`).
   A bridge that is busy, unreachable, unavailable or not configured only ever pauses: it never
   holds an import and never quarantines a row.
@@ -731,7 +742,7 @@ the names in hard social-media text. It is not anonymisation and not a complianc
 | Reason | When |
 | --- | --- |
 | `mask_timed_out` | The bridge's jobs for the row ran out of time more than `MASK_RETRIES` times, the import was held, and a person skipped the row |
-| `mask_failed` | A job failed in its task (`task_failed`, `result_too_large`), or crashed more than `MASK_RETRIES` times, the import was held, and a person skipped the row |
+| `mask_failed` | A job failed in its task (`task_failed`, `result_too_large`), or its worker crashed more than `MASK_RETRIES` times, the import was held, and a person skipped the row |
 | `mask_refused` | The bridge, or its client, refused the texts as a request (400, 413) |
 | `mask_invalid_answer` | The answer was not a masking of the texts |
 | `mask_grapheme_too_long` | One grapheme of the comment is longer than one text may be |

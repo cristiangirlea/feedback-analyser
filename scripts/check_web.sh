@@ -53,6 +53,8 @@ runner="$run-e2e"
 site_origin="http://localhost:3000"
 # Set on the API to values other than its defaults, so a test can tell them from a fallback.
 token_ttl_minutes=20160
+# Not the default, so the tests see that a hold's deadline comes from this setting.
+failed_upload_hours=30
 list_page_size=2
 # An address no part of the stack has; a test writes it into a forwarded header.
 claimed_address="203.0.113.77"
@@ -68,8 +70,12 @@ db_owner_password="check-only-owner-not-a-secret"
 dedup_key="check-only-not-a-secret-dedup-key-0123456789"
 # The stub bridge's own fake token. It answers every job with a server error, so masking pauses,
 # except one whose text holds the marker, which runs out of time; with no retries that holds the import.
+# A text with the second marker runs out of time once and is masked after that, as after a resume;
+# one with the third is masked at once, so a file's rows can be stored.
 bridge_token="stub-bridge-token-not-a-secret-0123456789"
 hold_marker="stub-hold-marker"
+resume_marker="stub-resume-marker"
+stored_marker="stub-stored-marker"
 
 created_containers=()
 created_networks=()
@@ -281,6 +287,7 @@ docker run --detach --name "$app" --label "$label" --network "$network" \
   --env LIST_DEFAULT_PAGE_SIZE="$list_page_size" --env LIST_MAX_PAGE_SIZE="$list_page_size" \
   --env LIMIT_API_FAILED_AUTH_PER_ADDRESS=10000 \
   --env IMPORT_DEDUP_KEY="$dedup_key" \
+  --env IMPORT_FAILED_UPLOAD_HOURS="$failed_upload_hours" \
   --env MIGRATE_ON_START=1 \
   --volume /srv/app/storage/app/uploads \
   "$app_image" >/dev/null
@@ -303,8 +310,10 @@ docker run --detach --name "$bridge" --label "$label" --network "$network" \
   --volume "$manifests:/srv/manifests" \
   --env STUB_BRIDGE_STATE=/tmp/stub-bridge-state \
   --env HOLD_MARKER="$hold_marker" \
+  --env RESUME_MARKER="$resume_marker" \
+  --env STORED_MARKER="$stored_marker" \
   "$bridge_image" \
-  sh -c 'php tests/Support/stub_bridge_stack.php /tmp/stub-bridge-state /srv/manifests error "$HOLD_MARKER" timed_out && exec php -S 0.0.0.0:8090 tests/Support/stub_bridge_server.php' >/dev/null
+  sh -c 'php tests/Support/stub_bridge_stack.php /tmp/stub-bridge-state /srv/manifests error "$HOLD_MARKER" timed_out "$RESUME_MARKER" timed_out_once "$STORED_MARKER" ok && exec php -S 0.0.0.0:8090 tests/Support/stub_bridge_server.php' >/dev/null
 wait_for "the stub bridge" docker exec "$bridge" php -r 'exit(@fsockopen("127.0.0.1", 8090) === false ? 1 : 0);'
 
 # The queue worker reads the uploads: the same image, started once the API has migrated, as the
@@ -319,6 +328,7 @@ docker run --detach --name "$worker" --label "$label" --network "$network" --sto
   --env DB_USERNAME="$db_app" \
   --env DB_PASSWORD="$db_password" \
   --env IMPORT_DEDUP_KEY="$dedup_key" \
+  --env IMPORT_FAILED_UPLOAD_HOURS="$failed_upload_hours" \
   --env BRIDGE_URL="http://$bridge:8090" \
   --env BRIDGE_TOKEN="$bridge_token" \
   --env MASK_MODEL_MANIFEST_DIR=/srv/manifests \
@@ -356,9 +366,12 @@ docker run --detach --name "$runner" --label "$label" --network "container:$web"
   --env API_ORIGIN="http://$front:8080" \
   --env UNREACHABLE_WEB_ORIGIN="http://$web_down:3000" \
   --env TOKEN_TTL_MINUTES="$token_ttl_minutes" \
+  --env FAILED_UPLOAD_HOURS="$failed_upload_hours" \
   --env LIST_PAGE_SIZE="$list_page_size" \
   --env CLAIMED_ADDRESS="$claimed_address" \
   --env HOLD_MARKER="$hold_marker" \
+  --env RESUME_MARKER="$resume_marker" \
+  --env STORED_MARKER="$stored_marker" \
   "$e2e_image" sleep infinity >/dev/null
 
 echo "-- web: end-to-end tests"

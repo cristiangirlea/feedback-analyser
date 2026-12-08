@@ -77,7 +77,7 @@ export const IMPORT_FAILURES: Record<string, string> = {
   stalled: 'The import made no progress for a day, so it was stopped and its upload deleted. Upload the file again.',
   no_mapping: 'No columns were chosen for this file.',
   not_started: 'No columns were chosen within a day, so the upload was deleted. Upload the file again.',
-  held_unresolved: 'Masking was held at one row, and nobody skipped the row or tried it again within a day, so the import was stopped and its upload deleted. Upload the file again.',
+  held_unresolved: 'Masking was held at one row, and nobody skipped the row or tried it again before the hold ran out, so the import was stopped and its upload deleted. Upload the file again.',
 };
 
 export function importFailureText(failure: string | null): string {
@@ -167,6 +167,8 @@ export const MAPPING_PROBLEMS: Record<string, string> = {
 // Problems of the skip and resume buttons of a held import, by the code in the page address.
 export const HOLD_PROBLEMS: Record<string, string> = {
   'not-held': 'Masking no longer waits on this row: someone acted on it already, or the import has ended.',
+  changed: 'Masking is held at another row now, or the hold began again since this page was loaded. Look at the hold below before you act.',
+  expired: 'The hold ran out before this reached the service, so the import was stopped and its upload deleted.',
   forbidden: FORBIDDEN_TEXT,
   unreachable: UNREACHABLE_TEXT,
 };

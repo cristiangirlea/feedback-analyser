@@ -20,11 +20,12 @@ export type Import = {
   sizeBytes: number | null;
   status: string;
   failure: string | null;
-  // The row masking waits on a person for, or waited on when the import failed: its line and a reason code.
+  // The row masking waits on a person for, or waited on when the import failed: its line, a reason code, the hold's id and its deadline.
   held: Held | null;
   rows: Counts;
 };
-export type Held = { line: number; reason: string };
+// The id names the hold a skip or a resume is meant for; `until` is when the import fails if nobody acts.
+export type Held = { id: string | null; line: number; reason: string; until: string | null };
 export type Column = { name: string; personal: boolean; freeText: boolean };
 export type Preview = { columns: Column[]; hasHeader: boolean; recordsRead: number };
 export type Row = { line: number; status: string; reason: string | null; skipped: boolean };
@@ -35,6 +36,12 @@ export const SHOWN = ['read', 'new', 'duplicate', 'rejected'] as const;
 export type Shown = (typeof SHOWN)[number];
 
 const CODE = /^[a-z][a-z0-9_]{0,31}$/;
+const HOLD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+// The id of a hold as the API writes it; anything else is not sent back.
+export function holdId(value: unknown): string | null {
+  return typeof value === 'string' && HOLD_ID.test(value) ? value : null;
+}
 
 function text(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
@@ -110,7 +117,7 @@ export function publicHeld(value: unknown): Held | null {
   const raw = record(value);
   const line = positiveInteger(raw?.line);
   const reason = code(raw?.reason);
-  return line === null || reason === null ? null : { line, reason };
+  return line === null || reason === null ? null : { id: holdId(raw?.id), line, reason, until: moment(raw?.until) };
 }
 
 // Only the columns: the kinds and lengths of the first rows are not shown, and no value was ever sent.

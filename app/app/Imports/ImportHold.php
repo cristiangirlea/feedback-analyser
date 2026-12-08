@@ -15,27 +15,32 @@ use Illuminate\Support\Facades\DB;
 /**
  * What a person does about an import that masking holds for one row whose jobs kept ending
  * without an answer: skip that row, which is quarantined with its reason, or resume, which tries
- * it again with a fresh count of retries. Each runs under the import's locks, which every masking
- * write takes too, ends the hold, writes the audit log and queues the next run once committed.
- * The caller holds the workspace's row already, the first lock of the one lock order.
- * Both are refused unless the import is held, so a second call changes nothing.
+ * it again with a fresh count of retries. Each names the hold it was meant for and runs under the
+ * import's locks, which every masking write takes too; it ends the hold, writes the audit log and
+ * queues the next run once committed. The caller holds the workspace's row already, the first
+ * lock of the one lock order. Both are refused unless the import is held, by that hold, so a
+ * second call or one from an older page changes nothing. A hold past its deadline is not acted
+ * on: the import fails then and there, and the caller is given it failed.
  */
 final readonly class ImportHold
 {
-    private const array NO_HOLD = ['mask_held_line' => null, 'mask_held_reason' => null, 'mask_held_at' => null];
+    private const array NO_HOLD = ['mask_hold_id' => null, 'mask_held_line' => null, 'mask_held_reason' => null, 'mask_held_at' => null];
+
+    public function __construct(private ImportLifecycle $lifecycle) {}
 
     /**
-     * @return Import|null the import, or null when it or its source is gone
+     * @return Import|null the import, failed when its hold had run out; null when it or its source is gone
      *
      * @throws ImportNotHeld
+     * @throws HoldChanged
      */
-    public function skip(int $importId, int $userId): ?Import
+    public function skip(int $importId, string $holdId, int $userId): ?Import
     {
-        return DB::transaction(function () use ($importId, $userId): ?Import {
-            $import = $this->held($importId);
+        return DB::transaction(function () use ($importId, $holdId, $userId): ?Import {
+            $import = $this->held($importId, $holdId);
 
-            if ($import === null) {
-                return null;
+            if ($import === null || $import->status === ImportStatus::Failed) {
+                return $import;
             }
 
             $row = $this->heldRow($import);
@@ -53,22 +58,23 @@ final readonly class ImportHold
     }
 
     /**
-     * @return Import|null the import, or null when it or its source is gone
+     * @return Import|null the import, failed when its hold had run out; null when it or its source is gone
      *
      * @throws ImportNotHeld
+     * @throws HoldChanged
      */
-    public function resume(int $importId, int $userId): ?Import
+    public function resume(int $importId, string $holdId, int $userId): ?Import
     {
-        return DB::transaction(function () use ($importId, $userId): ?Import {
-            $import = $this->held($importId);
+        return DB::transaction(function () use ($importId, $holdId, $userId): ?Import {
+            $import = $this->held($importId, $holdId);
 
-            if ($import === null) {
-                return null;
+            if ($import === null || $import->status === ImportStatus::Failed) {
+                return $import;
             }
 
             $row = $this->heldRow($import);
 
-            // The retries count again from here; the row's next key still follows on from all its jobs, so the bridge never answers with an old one.
+            // The retries count again from here; the row's next key goes on from all its jobs, so the bridge never answers with an old one.
             $row?->update(['mask_retry_from' => $row->mask_faults]);
             $import->update(self::NO_HOLD);
             Audit::record(Audit::IMPORT_RESUMED, Audit::SUBJECT_IMPORT, $import->id, $userId);
@@ -78,16 +84,32 @@ final readonly class ImportHold
         });
     }
 
-    // The import under the locks of its source and itself, after the workspace's, when it is held.
-    private function held(int $importId): ?Import
+    /**
+     * The import under the locks of its source and itself, after the workspace's, when it is held
+     * by the hold named; failed, and its upload released once committed, when that hold has run out.
+     */
+    private function held(int $importId, string $holdId): ?Import
     {
         // Read without a lock, only to learn which source to lock; the import is read again under its own.
         $sourceId = Import::query()->whereKey($importId)->value('source_id');
         $source = $sourceId === null ? null : Source::query()->lockForUpdate()->find($sourceId);
         $import = $source === null ? null : Import::query()->lockForUpdate()->find($importId);
 
-        if ($import !== null && ($import->status !== ImportStatus::Parsed || ! $import->isHeld())) {
+        if ($import === null) {
+            return null;
+        }
+
+        if ($import->status !== ImportStatus::Parsed || ! $import->isHeld()) {
             throw new ImportNotHeld;
+        }
+
+        // Its deadline is decided here, under the lock, not by the next sweep.
+        if ($this->lifecycle->failIfHoldRanOut($import)) {
+            return $import;
+        }
+
+        if ($import->mask_hold_id !== $holdId) {
+            throw new HoldChanged;
         }
 
         return $import;

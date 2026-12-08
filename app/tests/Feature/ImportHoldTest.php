@@ -1,6 +1,7 @@
 <?php
 
 use App\Enums\Role;
+use App\Imports\HoldChanged;
 use App\Imports\ImportHold;
 use App\Imports\ImportLifecycle;
 use App\Imports\ImportNotHeld;
@@ -11,6 +12,7 @@ use App\Masking\MaskingProcessor;
 use App\Masking\MaskingResume;
 use App\Support\WorkspaceContext;
 use App\Support\WorkspaceLocks;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -21,13 +23,16 @@ use Illuminate\Support\Facades\Storage;
  * in this process, as in MaskingTest.
  */
 
+// An id of no hold, for a call that must be refused before any hold is compared.
+const NO_SUCH_HOLD = '00000000-0000-4000-8000-000000000000';
+
 // A skip as the endpoint makes it, after the workspace's row: the first lock of the one lock order.
-function holdSkip(int $importId, int $userId): mixed
+function holdSkip(int $importId, string $holdId, int $userId): mixed
 {
-    return DB::transaction(function () use ($importId, $userId): mixed {
+    return DB::transaction(function () use ($importId, $holdId, $userId): mixed {
         app(WorkspaceLocks::class)->workspace();
 
-        return app(ImportHold::class)->skip($importId, $userId);
+        return app(ImportHold::class)->skip($importId, $holdId, $userId);
     });
 }
 
@@ -40,12 +45,13 @@ beforeEach(function () {
     $this->run = fn (int $import): array => app(WorkspaceContext::class)->run($this->workspace, fn (): array => app(MaskingProcessor::class)->run($import, microtime(true) + 30, microtime(true) + 50));
     $this->uri = fn (int $import, string $action): string => "api/v1/workspaces/{$this->workspace}/imports/{$import}/{$action}";
     $this->audit = fn (): array => everywhere('audit_log')->whereIn('action', ['import.row_skipped', 'import.resumed'])->orderBy('id')->get(['user_id', 'action', 'subject_type', 'subject_id'])->map(fn (object $e): array => (array) $e)->all();
+    $this->hold = fn (int $import): array => (array) everywhere('imports')->where('id', $import)->first(['mask_hold_id', 'mask_held_line', 'mask_held_reason', 'mask_held_at']);
 
     // Line 2 times out with no retries left, so the first run holds the import before line 3 is tried.
-    $this->held = function (array $texts = ['Ada Lovelace poison', 'Ada Lovelace healthy']): int {
+    $this->held = function (array $texts = ['Ada Lovelace poison', 'Ada Lovelace healthy'], string $header = 'comment', array $mapping = ['text' => 'comment']): int {
         config(['masking.retries' => 0]);
         $this->bridge->script(['timed_out']);
-        $import = importFile($this->editor, $this->source, "comment\n".implode("\n", $texts)."\n");
+        $import = importFile($this->editor, $this->source, "{$header}\n".implode("\n", $texts)."\n", $mapping);
         // The worker let go of the queued run's lock when it took the run that held the import.
         releaseMaskingLock($import);
         expect(($this->run)($import)[0])->toBe(MaskingProcessor::DONE);
@@ -54,21 +60,61 @@ beforeEach(function () {
     };
 });
 
-it('shows the hold in the report, by line and reason since when, and nothing of the row', function () {
+it('shows the hold in the report, by its id, line and reason, since when and until when, and nothing of the row', function () {
     $import = ($this->held)();
     $shown = call($this->editor->token, 'GET', "api/v1/workspaces/{$this->workspace}/imports/{$import}")->assertOk()->json('data');
+    $since = importOf($this->editor, $import)->mask_held_at;
 
     expect($shown['status'])->toBe('parsed')
-        ->and($shown['held'])->toBe(['line' => 2, 'reason' => 'mask_timed_out', 'since' => importOf($this->editor, $import)->mask_held_at->toIso8601ZuluString()])
+        ->and($shown['held'])->toBe([
+            'id' => importOf($this->editor, $import)->mask_hold_id,
+            'line' => 2,
+            'reason' => 'mask_timed_out',
+            'since' => $since->toIso8601ZuluString(),
+            'until' => $since->copy()->addHours(config('imports.failed_upload_hours'))->toIso8601ZuluString(),
+        ])
+        ->and($shown['held']['id'])->toMatch('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/')
         ->and(json_encode($shown))->not->toContain('Ada', 'poison')
         ->and(rowsOf($import))->toBe([2 => ['pending', null], 3 => ['pending', null]]);
+});
+
+it('gives the deadline of the hours set for an upload kept after a failure, in the hold and in the failure', function () {
+    config(['imports.failed_upload_hours' => 2]);
+    $import = ($this->held)();
+    $since = importOf($this->editor, $import)->mask_held_at;
+    $until = $since->copy()->addHours(2)->toIso8601ZuluString();
+
+    expect(call($this->editor->token, 'GET', "api/v1/workspaces/{$this->workspace}/imports/{$import}")->json('data.held.until'))->toBe($until);
+
+    $this->travelTo($since->copy()->addHours(2)->addSecond());
+    app(UploadCleanup::class)->sweep();
+    $shown = call($this->editor->token, 'GET', "api/v1/workspaces/{$this->workspace}/imports/{$import}")->assertOk()->json('data');
+
+    expect($shown['failure'])->toBe(ImportLifecycle::HELD_UNRESOLVED)
+        ->and($shown['held'])->toBe(['id' => null, 'line' => 2, 'reason' => 'mask_timed_out', 'since' => null, 'until' => $until]);
+});
+
+it('gives every hold an id of its own, also a second hold of the same row', function () {
+    $import = ($this->held)(['Ada Lovelace poison']);
+    $first = importOf($this->editor, $import)->mask_hold_id;
+    Bus::fake([MaskImportJob::class]);
+
+    call($this->editor->token, 'POST', ($this->uri)($import, 'resume'), ['hold' => $first])->assertOk();
+    expect(importOf($this->editor, $import)->mask_hold_id)->toBeNull();
+
+    $this->bridge->script(['timed_out']);
+    releaseMaskingLock($import);
+    ($this->run)($import);
+
+    expect(importOf($this->editor, $import)->mask_held_line)->toBe(2)
+        ->and(importOf($this->editor, $import)->mask_hold_id)->not->toBeNull()->not->toBe($first);
 });
 
 it('quarantines the held row when it is skipped, shows it as skipped, logs who did it, and goes on with the next rows', function () {
     $import = ($this->held)();
     Bus::fake([MaskImportJob::class]);
 
-    $answer = call($this->editor->token, 'POST', ($this->uri)($import, 'skip'))->assertOk()->json('data');
+    $answer = call($this->editor->token, 'POST', ($this->uri)($import, 'skip'), holdOf($import))->assertOk()->json('data');
 
     expect($answer['held'])->toBeNull()
         ->and($answer['rows']['rejected'])->toBe(1)
@@ -89,7 +135,7 @@ it('ends the hold on resume, starts the held row again with a fresh count of ret
     $import = ($this->held)();
     Bus::fake([MaskImportJob::class]);
 
-    $answer = call($this->editor->token, 'POST', ($this->uri)($import, 'resume'))->assertOk()->json('data');
+    $answer = call($this->editor->token, 'POST', ($this->uri)($import, 'resume'), holdOf($import))->assertOk()->json('data');
     $row = everywhere('import_rows')->where('import_id', $import)->where('line_number', 2)->first(['status', 'mask_faults', 'mask_retry_from']);
 
     expect($answer['held'])->toBeNull()
@@ -107,13 +153,14 @@ it('ends the hold on resume, starts the held row again with a fresh count of ret
 it('refuses a skip or a resume with a 409 and a code when the import is not held, so a second call changes nothing', function (string $action) {
     $import = ($this->held)();
     Bus::fake([MaskImportJob::class]);
+    $hold = holdOf($import);
 
-    call($this->editor->token, 'POST', ($this->uri)($import, $action))->assertOk();
+    call($this->editor->token, 'POST', ($this->uri)($import, $action), $hold)->assertOk();
     $rows = rowsOf($import);
     $audit = ($this->audit)();
 
     foreach (['skip', 'resume'] as $again) {
-        call($this->editor->token, 'POST', ($this->uri)($import, $again))->assertStatus(409)->assertJsonPath('reason', ImportNotHeld::CODE);
+        call($this->editor->token, 'POST', ($this->uri)($import, $again), $hold)->assertStatus(409)->assertJsonPath('reason', ImportNotHeld::CODE);
     }
 
     expect(rowsOf($import))->toBe($rows)
@@ -125,42 +172,106 @@ it('refuses a skip or a resume of an import that was never held, or that has end
     Bus::fake([MaskImportJob::class]);
     $uploaded = upload($this->editor, $this->source, "comment\none\n")->assertCreated()->json('data.id');
     $import = ($this->held)();
-    call($this->editor->token, 'POST', ($this->uri)($import, 'skip'))->assertOk();
+    call($this->editor->token, 'POST', ($this->uri)($import, 'skip'), holdOf($import))->assertOk();
     releaseMaskingLock($import);
     ($this->run)($import);
 
     expect(importOf($this->editor, $import)->status->value)->toBe('finished');
 
     foreach ([$uploaded, $import] as $id) {
-        call($this->editor->token, 'POST', ($this->uri)($id, $action))->assertStatus(409)->assertJsonPath('reason', ImportNotHeld::CODE);
+        call($this->editor->token, 'POST', ($this->uri)($id, $action), ['hold' => NO_SUCH_HOLD])->assertStatus(409)->assertJsonPath('reason', ImportNotHeld::CODE);
     }
 })->with(['skip', 'resume']);
+
+it('refuses a skip or a resume that names no hold, or not as an id', function (string $action, array $body) {
+    $import = ($this->held)();
+    Bus::fake([MaskImportJob::class]);
+    $before = ($this->hold)($import);
+
+    call($this->editor->token, 'POST', ($this->uri)($import, $action), $body)->assertStatus(422)->assertJsonValidationErrors('hold');
+
+    expect(($this->hold)($import))->toEqual($before)
+        ->and(($this->audit)())->toBe([]);
+    Bus::assertNotDispatched(MaskImportJob::class);
+})->with(['skip', 'resume'])->with([
+    'nothing' => [[]],
+    'not an id' => [['hold' => 'line-2']],
+]);
+
+it('refuses with its own code, and changes nothing, a skip from a page that showed an earlier hold, as when two people act on one hold', function () {
+    $import = ($this->held)(['Ada Lovelace poison', 'Ada Lovelace poison too', 'Ada Lovelace healthy']);
+    Bus::fake([MaskImportJob::class]);
+    // Both people open the report while line 2 holds the import.
+    $seen = holdOf($import);
+
+    // The first skips line 2; the run after it holds the import at line 3.
+    call($this->editor->token, 'POST', ($this->uri)($import, 'skip'), $seen)->assertOk();
+    $this->bridge->script(['timed_out']);
+    releaseMaskingLock($import);
+    ($this->run)($import);
+    $now = ($this->hold)($import);
+
+    expect($now['mask_held_line'])->toBe(3);
+
+    // The second presses Skip on the page that showed line 2.
+    $other = actor(Role::Editor, $this->editor->workspace);
+    call($other->token, 'POST', ($this->uri)($import, 'skip'), $seen)->assertStatus(409)->assertJsonPath('reason', HoldChanged::CODE);
+
+    expect(($this->hold)($import))->toEqual($now)
+        ->and(rowsOf($import))->toBe([2 => ['quarantined', 'mask_timed_out'], 3 => ['pending', null], 4 => ['pending', null]])
+        ->and(array_column(($this->audit)(), 'user_id'))->toBe([$this->editor->user->id]);
+    Bus::assertDispatchedTimes(MaskImportJob::class, 1);
+});
+
+it('refuses a resume sent again for an earlier hold of the same line, and the new hold stays', function () {
+    $import = ($this->held)(['Ada Lovelace poison']);
+    Bus::fake([MaskImportJob::class]);
+    $first = holdOf($import);
+
+    call($this->editor->token, 'POST', ($this->uri)($import, 'resume'), $first)->assertOk();
+    $this->bridge->script(['timed_out']);
+    releaseMaskingLock($import);
+    ($this->run)($import);
+    $now = ($this->hold)($import);
+
+    expect($now['mask_held_line'])->toBe(2);
+
+    foreach (['resume', 'skip'] as $replayed) {
+        call($this->editor->token, 'POST', ($this->uri)($import, $replayed), $first)->assertStatus(409)->assertJsonPath('reason', HoldChanged::CODE);
+    }
+
+    expect(($this->hold)($import))->toEqual($now)
+        ->and((array) everywhere('import_rows')->where('import_id', $import)->where('line_number', 2)->first(['status', 'mask_retry_from']))->toBe(['status' => 'pending', 'mask_retry_from' => 1])
+        ->and(count(($this->audit)()))->toBe(1);
+    Bus::assertDispatchedTimes(MaskImportJob::class, 1);
+});
 
 it('lets only a member who may manage sources in the import\'s own workspace skip or resume', function (string $action) {
     $import = ($this->held)();
     Bus::fake([MaskImportJob::class]);
     $viewer = actor(Role::Viewer, $this->editor->workspace);
     $elsewhere = actor(Role::Owner);
-    $before = everywhere('imports')->where('id', $import)->first(['mask_held_line', 'mask_held_reason', 'mask_held_at']);
+    $before = ($this->hold)($import);
+    $hold = holdOf($import);
 
     // A viewer of the workspace is refused; an owner of another workspace is told it does not exist, with its own workspace or this one in the address.
-    call($viewer->token, 'POST', ($this->uri)($import, $action))->assertForbidden();
-    call($elsewhere->token, 'POST', "api/v1/workspaces/{$elsewhere->workspace->id}/imports/{$import}/{$action}")->assertNotFound();
-    call($elsewhere->token, 'POST', ($this->uri)($import, $action))->assertNotFound();
+    call($viewer->token, 'POST', ($this->uri)($import, $action), $hold)->assertForbidden();
+    call($elsewhere->token, 'POST', "api/v1/workspaces/{$elsewhere->workspace->id}/imports/{$import}/{$action}", $hold)->assertNotFound();
+    call($elsewhere->token, 'POST', ($this->uri)($import, $action), $hold)->assertNotFound();
 
-    expect(everywhere('imports')->where('id', $import)->first(['mask_held_line', 'mask_held_reason', 'mask_held_at']))->toEqual($before)
+    expect(($this->hold)($import))->toEqual($before)
         ->and(rowsOf($import))->toBe([2 => ['pending', null], 3 => ['pending', null]])
         ->and(($this->audit)())->toBe([]);
     Bus::assertNotDispatched(MaskImportJob::class);
 
     // An owner of the workspace may.
-    call(actor(Role::Owner, $this->editor->workspace)->token, 'POST', ($this->uri)($import, $action))->assertOk();
+    call(actor(Role::Owner, $this->editor->workspace)->token, 'POST', ($this->uri)($import, $action), $hold)->assertOk();
 })->with(['skip', 'resume']);
 
 it('lets the lease and the import\'s lock decide when a skip races a run for the held row, so no row is both stored and quarantined', function () {
     $import = ($this->held)();
     Bus::fake([MaskImportJob::class]);
-    call($this->editor->token, 'POST', ($this->uri)($import, 'resume'))->assertOk();
+    call($this->editor->token, 'POST', ($this->uri)($import, 'resume'), holdOf($import))->assertOk();
     releaseMaskingLock($import);
     $refused = null;
     $taken = null;
@@ -172,7 +283,7 @@ it('lets the lease and the import\'s lock decide when a skip races a run for the
     $this->transport->afterFirstSubmission(function () use ($import, &$taken): void {
         $this->travel(config('masking.job_timeout') + MaskingLease::MARGIN_SECONDS + 1)->seconds();
         $taken = ($this->run)($import);
-        app(WorkspaceContext::class)->run($this->workspace, fn () => holdSkip($import, $this->editor->user->id));
+        app(WorkspaceContext::class)->run($this->workspace, fn () => holdSkip($import, (string) holdOf($import)['hold'], $this->editor->user->id));
     });
 
     // A's answer for line 3 comes back, but A no longer holds the lease: B stored it, once.
@@ -184,12 +295,13 @@ it('lets the lease and the import\'s lock decide when a skip races a run for the
 
     // The other order: a resumed run has the held row with the bridge when a skip comes; nothing holds the import then, so the skip is refused and the run stores the row.
     $second = ($this->held)(['Grace Hopper poison']);
-    call($this->editor->token, 'POST', ($this->uri)($second, 'resume'))->assertOk();
+    $hold = (string) holdOf($second)['hold'];
+    call($this->editor->token, 'POST', ($this->uri)($second, 'resume'), ['hold' => $hold])->assertOk();
     releaseMaskingLock($second);
     $this->bridge->script(['ok']);
-    $this->transport->afterFirstSubmission(function () use ($second, &$refused): void {
+    $this->transport->afterFirstSubmission(function () use ($second, $hold, &$refused): void {
         try {
-            app(WorkspaceContext::class)->run($this->workspace, fn () => holdSkip($second, $this->editor->user->id));
+            app(WorkspaceContext::class)->run($this->workspace, fn () => holdSkip($second, $hold, $this->editor->user->id));
         } catch (ImportNotHeld $e) {
             $refused = $e;
         }
@@ -204,6 +316,7 @@ it('lets the lease and the import\'s lock decide when a skip races a run for the
 it('fails a hold nobody acted on once the hours an upload is kept after a failure are over, names the held row, and deletes the upload at once', function (string $by) {
     $import = ($this->held)();
     $began = importOf($this->editor, $import)->mask_held_at;
+    $hold = holdOf($import);
     $end = function () use ($by, $import): void {
         if ($by === 'the clean-up') {
             app(UploadCleanup::class)->sweep();
@@ -234,15 +347,153 @@ it('fails a hold nobody acted on once the hours an upload is kept after a failur
     $this->travelTo($began->copy()->addHours(config('imports.failed_upload_hours'))->addSecond());
     $end();
     $shown = call($this->editor->token, 'GET', "api/v1/workspaces/{$this->workspace}/imports/{$import}")->assertOk()->json('data');
+    $until = $began->copy()->addHours(config('imports.failed_upload_hours'))->toIso8601ZuluString();
 
     expect($shown['status'])->toBe('failed')
         ->and($shown['failure'])->toBe(ImportLifecycle::HELD_UNRESOLVED)
-        ->and(importOf($this->editor, $import)->report)->toEqual(['reason' => ImportLifecycle::HELD_UNRESOLVED, 'held' => ['line' => 2, 'reason' => 'mask_timed_out']])
-        ->and([$shown['held']['line'], $shown['held']['reason']])->toBe([2, 'mask_timed_out'])
+        ->and(importOf($this->editor, $import)->report)->toEqual(['reason' => ImportLifecycle::HELD_UNRESOLVED, 'held' => ['line' => 2, 'reason' => 'mask_timed_out', 'until' => $until]])
+        ->and($shown['held'])->toBe(['id' => null, 'line' => 2, 'reason' => 'mask_timed_out', 'since' => null, 'until' => $until])
         ->and(importOf($this->editor, $import)->stored_name)->toBeNull()
         ->and(Storage::disk('uploads')->allFiles())->toBe([])
         ->and(rowsOf($import))->toBe([2 => ['pending', null], 3 => ['pending', null]]);
 
     // Too late for a person now.
-    call($this->editor->token, 'POST', ($this->uri)($import, 'skip'))->assertStatus(409);
+    call($this->editor->token, 'POST', ($this->uri)($import, 'skip'), $hold)->assertStatus(409);
 })->with(['the clean-up', 'the scheduled resume']);
+
+it('fails the import instead of acting when the hold ran out a second before, though no sweep has run yet', function (string $action) {
+    $import = ($this->held)();
+    Bus::fake([MaskImportJob::class]);
+    $began = importOf($this->editor, $import)->mask_held_at;
+    $hold = holdOf($import);
+
+    $this->travelTo($began->copy()->addHours(config('imports.failed_upload_hours'))->addSecond());
+
+    call($this->editor->token, 'POST', ($this->uri)($import, $action), $hold)->assertStatus(409)->assertJsonPath('reason', ImportLifecycle::HELD_UNRESOLVED);
+
+    $after = importOf($this->editor, $import);
+
+    // The failure was committed with the refusal: failed, the upload deleted, the row neither skipped nor tried again.
+    expect($after->status->value)->toBe('failed')
+        ->and($after->report['reason'])->toBe(ImportLifecycle::HELD_UNRESOLVED)
+        ->and($after->stored_name)->toBeNull()
+        ->and(Storage::disk('uploads')->allFiles())->toBe([])
+        ->and(rowsOf($import))->toBe([2 => ['pending', null], 3 => ['pending', null]])
+        ->and((array) everywhere('import_rows')->where('import_id', $import)->where('line_number', 2)->first(['mask_retry_from', 'mask_skipped']))->toBe(['mask_retry_from' => 0, 'mask_skipped' => false])
+        ->and(($this->audit)())->toBe([])
+        ->and(everywhere('audit_log')->where('action', 'import.failed')->where('subject_id', $import)->count())->toBe(1);
+    Bus::assertNotDispatched(MaskImportJob::class);
+})->with(['skip', 'resume']);
+
+it('refuses a hold whose fields are not all set together, or all empty, by constraint', function (array $fields) {
+    $import = ($this->held)();
+    $held = ($this->hold)($import);
+    $partial = [];
+
+    foreach (array_keys($held) as $field) {
+        $partial[$field] = in_array($field, $fields, true) ? $held[$field] : null;
+    }
+
+    expect(fn () => DB::transaction(fn () => everywhere('imports')->where('id', $import)->update($partial)))->toThrow(QueryException::class)
+        ->and(($this->hold)($import))->toEqual($held);
+})->with(function (): array {
+    $all = ['mask_hold_id', 'mask_held_line', 'mask_held_reason', 'mask_held_at'];
+    $cases = [];
+
+    // Every set of the four but none and all.
+    for ($mask = 1; $mask < 15; $mask++) {
+        $kept = array_values(array_filter($all, fn (string $field, int $index): bool => ($mask & (1 << $index)) !== 0, ARRAY_FILTER_USE_BOTH));
+        $cases['only '.implode(', ', $kept)] = [$kept];
+    }
+
+    return $cases;
+});
+
+it('lets a later import\'s row of a key that a held row carries wait, and masks and stores it once that row is skipped', function () {
+    $mapping = ['text' => 'comment', 'external_id' => 'ticket'];
+    $first = ($this->held)(['42,Ada Lovelace poison'], 'ticket,comment', $mapping);
+    Bus::fake([MaskImportJob::class]);
+
+    // A second file of the source has a row of the same id, and another.
+    $second = importFile($this->editor, $this->source, "ticket,comment\n42,Ada Lovelace again\n7,Grace Hopper\n", $mapping);
+
+    expect(rowsOf($second))->toBe([2 => ['pending', null], 3 => ['pending', null]]);
+
+    // Its run masks line 3 and leaves line 2, sending none of it; the next run pauses, keeping the upload.
+    releaseMaskingLock($second);
+    expect(($this->run)($second)[0])->toBe(MaskingProcessor::MORE)
+        ->and(($this->run)($second)[0])->toBe(MaskingProcessor::PAUSED)
+        ->and(rowsOf($second))->toBe([2 => ['pending', null], 3 => ['stored', null]])
+        ->and($this->bridge->submissions())->toBe(2)
+        ->and(importOf($this->editor, $second)->status->value)->toBe('parsed')
+        ->and(Storage::disk('uploads')->allFiles())->toHaveCount(2);
+
+    // The held row is skipped: the second import's row is masked like any other and stored.
+    call($this->editor->token, 'POST', ($this->uri)($first, 'skip'), holdOf($first))->assertOk();
+    $this->travel(config('masking.pause_seconds') + 1)->seconds();
+
+    expect(($this->run)($second)[0])->toBe(MaskingProcessor::DONE)
+        ->and(rowsOf($second))->toBe([2 => ['stored', null], 3 => ['stored', null]])
+        ->and(rowsOf($first))->toBe([2 => ['quarantined', 'mask_timed_out']])
+        ->and(importOf($this->editor, $second)->rows_duplicate)->toBe(0)
+        ->and(importOf($this->editor, $second)->status->value)->toBe('finished')
+        ->and($this->bridge->submissions())->toBe(3)
+        ->and(everywhere('comments')->where('dedup_key', everywhere('import_rows')->where('import_id', $second)->where('line_number', 2)->value('dedup_key'))->count())->toBe(1);
+});
+
+it('keeps a waiting row\'s import from stalling while the earlier row is held, and its upload with it', function () {
+    $mapping = ['text' => 'comment', 'external_id' => 'ticket'];
+    $first = ($this->held)(['42,Ada Lovelace poison'], 'ticket,comment', $mapping);
+    $second = importFile($this->editor, $this->source, "ticket,comment\n42,Ada Lovelace again\n", $mapping);
+    $began = importOf($this->editor, $first)->mask_held_at;
+    releaseMaskingLock($second);
+
+    // Every pause of the second import counts as moving, up to just before the hold runs out.
+    $this->travelTo($began->copy()->addHours(config('imports.failed_upload_hours'))->subMinutes(30));
+    expect(($this->run)($second)[0])->toBe(MaskingProcessor::PAUSED);
+    $this->travelTo($began->copy()->addHours(config('imports.failed_upload_hours'))->subSecond());
+    app(UploadCleanup::class)->sweep();
+
+    expect(importOf($this->editor, $second)->status->value)->toBe('parsed')
+        ->and(importOf($this->editor, $second)->stored_name)->not->toBeNull();
+
+    // The hold runs out and the first import fails: the waiting row is masked like any other.
+    $this->travelTo($began->copy()->addHours(config('imports.failed_upload_hours'))->addSecond());
+    app(UploadCleanup::class)->sweep();
+
+    expect(importOf($this->editor, $first)->status->value)->toBe('failed')
+        ->and(($this->run)($second)[0])->toBe(MaskingProcessor::DONE)
+        ->and(rowsOf($second))->toBe([2 => ['stored', null]]);
+});
+
+it('marks a later import\'s row a duplicate at once when a comment of its key is stored, and without sending it when the earlier row is stored while it waits', function () {
+    $mapping = ['text' => 'comment', 'external_id' => 'ticket'];
+    Bus::fake([MaskImportJob::class]);
+
+    // Stored already: a duplicate as the file is read.
+    $stored = importFile($this->editor, $this->source, "ticket,comment\n41,Ada Lovelace kept\n", $mapping);
+    releaseMaskingLock($stored);
+    ($this->run)($stored);
+    $copy = importFile($this->editor, $this->source, "ticket,comment\n41,Ada Lovelace kept again\n", $mapping);
+
+    expect(rowsOf($copy))->toBe([2 => ['duplicate', null]])
+        ->and(importOf($this->editor, $copy)->status->value)->toBe('finished');
+
+    // Held, then resumed and stored while a later row of its key waits: that row is a duplicate, never sent.
+    $first = ($this->held)(['42,Ada Lovelace poison'], 'ticket,comment', $mapping);
+    $second = importFile($this->editor, $this->source, "ticket,comment\n42,Ada Lovelace again\n", $mapping);
+    releaseMaskingLock($second);
+    expect(($this->run)($second)[0])->toBe(MaskingProcessor::PAUSED);
+    $sent = $this->bridge->submissions();
+
+    call($this->editor->token, 'POST', ($this->uri)($first, 'resume'), holdOf($first))->assertOk();
+    releaseMaskingLock($first);
+    expect(($this->run)($first)[0])->toBe(MaskingProcessor::DONE)
+        ->and(rowsOf($first))->toBe([2 => ['stored', null]]);
+    $this->travel(config('masking.pause_seconds') + 1)->seconds();
+
+    expect(($this->run)($second)[0])->toBe(MaskingProcessor::DONE)
+        ->and(rowsOf($second))->toBe([2 => ['duplicate', null]])
+        ->and(importOf($this->editor, $second)->rows_duplicate)->toBe(1)
+        ->and($this->bridge->submissions())->toBe($sent + 1);
+});

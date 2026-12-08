@@ -53,13 +53,21 @@ test('an import keeps its named fields; the name of the file, the fingerprint an
   });
 });
 
-test('a hold keeps its line and reason code, and nothing else of the row', () => {
+test('a hold keeps its id, line, reason code and deadline, and nothing else of the row', () => {
   const good = { id: 5, source_id: 3, status: 'parsed', rows: { read: 2, new: 2, duplicate: 0, rejected: 0 } };
-  assert.deepEqual(publicImport({ ...good, held: { line: 4, reason: 'mask_timed_out', since: '2026-12-07T11:29:27Z', text: 'x' } })?.held, { line: 4, reason: 'mask_timed_out' });
+  const id = '0b0f6c1e-2a54-4c1d-9a4e-5d6f7a8b9c0d';
+  assert.deepEqual(publicImport({ ...good, held: { id, line: 4, reason: 'mask_timed_out', since: '2026-12-07T11:29:27Z', until: '2026-12-07T13:29:27Z', text: 'x' } })?.held, {
+    id,
+    line: 4,
+    reason: 'mask_timed_out',
+    until: '2026-12-07 13:29 UTC',
+  });
+  // An id or a deadline that is not one is not kept; the hold of a failed import has neither id nor, from an older report, a deadline.
+  assert.deepEqual(publicHeld({ id: 'line-4"><b>', line: 4, reason: 'mask_failed', until: 'tomorrow' }), { id: null, line: 4, reason: 'mask_failed', until: null });
   for (const held of [null, { line: 0, reason: 'mask_failed' }, { line: 4, reason: 'Masking <b>failed</b>' }, { line: '4', reason: 'mask_failed' }, 'line 4']) {
     assert.equal(publicImport({ ...good, held })?.held, null, JSON.stringify(held));
   }
-  assert.deepEqual(publicHeld({ line: 2, reason: 'mask_failed' }), { line: 2, reason: 'mask_failed' });
+  assert.deepEqual(publicHeld({ line: 2, reason: 'mask_failed' }), { id: null, line: 2, reason: 'mask_failed', until: null });
 });
 
 test('an import whose status or counts are not what they should be is dropped', () => {

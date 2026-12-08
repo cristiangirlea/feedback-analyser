@@ -21,6 +21,10 @@ return new class extends Migration
         DB::statement('alter table import_rows add column mask_faults smallint not null default 0, add column mask_fault_at timestamp(6)');
         DB::statement('alter table import_rows add constraint import_rows_mask_faults_check check (mask_faults >= 0)');
 
+        // How many of the row's jobs ended without an answer for any reason, bridge-wide ones included: each next job's key goes on from it.
+        DB::statement('alter table import_rows add column mask_attempts smallint not null default 0');
+        DB::statement('alter table import_rows add constraint import_rows_mask_attempts_check check (mask_attempts >= mask_faults)');
+
         // Where the count toward the retries starts: a maintainer's resume begins it again, while the keys go on from the total.
         DB::statement('alter table import_rows add column mask_retry_from smallint not null default 0');
         DB::statement('alter table import_rows add constraint import_rows_mask_retry_from_check check (mask_retry_from between 0 and mask_faults)');
@@ -32,9 +36,10 @@ return new class extends Migration
         // The one masking run that may work on an import until its lease ends, and a pause no run goes past.
         DB::statement('alter table imports add column mask_lease uuid, add column mask_lease_until timestamp(0), add column mask_paused_until timestamp(0)');
 
-        // A hold: the line of the row that keeps ending without an answer, why, and since when; all three or none.
-        DB::statement('alter table imports add column mask_held_line integer, add column mask_held_reason varchar(32), add column mask_held_at timestamp(0)');
-        DB::statement("alter table imports add constraint imports_mask_held_check check ((mask_held_line is null and mask_held_reason is null and mask_held_at is null) or (mask_held_line > 0 and mask_held_reason in ('mask_failed', 'mask_timed_out') and mask_held_at is not null))");
+        // A hold: its own id, the line of the row that keeps ending without an answer, why, and since when; all or none.
+        DB::statement('alter table imports add column mask_hold_id uuid, add column mask_held_line integer, add column mask_held_reason varchar(32), add column mask_held_at timestamp(0)');
+        // Each field is tested for null on its own: a comparison with a null passes a check.
+        DB::statement("alter table imports add constraint imports_mask_held_check check ((mask_hold_id is null and mask_held_line is null and mask_held_reason is null and mask_held_at is null) or (mask_hold_id is not null and mask_held_line is not null and mask_held_reason is not null and mask_held_at is not null and mask_held_line > 0 and mask_held_reason in ('mask_failed', 'mask_timed_out')))");
 
         // The SHA-256 of every model file behind a span, by file.
         DB::statement('alter table models alter column file_hash type varchar(1024)');
@@ -46,10 +51,12 @@ return new class extends Migration
         DB::statement("update models set file_hash = encode(sha256(convert_to(file_hash, 'UTF8')), 'hex') where length(file_hash) > 128");
         DB::statement('alter table models alter column file_hash type varchar(128)');
         DB::statement('alter table imports drop constraint imports_mask_held_check');
-        DB::statement('alter table imports drop column mask_held_at, drop column mask_held_reason, drop column mask_held_line');
+        DB::statement('alter table imports drop column mask_held_at, drop column mask_held_reason, drop column mask_held_line, drop column mask_hold_id');
         DB::statement('alter table imports drop column mask_paused_until, drop column mask_lease_until, drop column mask_lease');
         DB::statement('alter table import_rows drop constraint import_rows_mask_skipped_check');
         DB::statement('alter table import_rows drop column mask_skipped');
+        DB::statement('alter table import_rows drop constraint import_rows_mask_attempts_check');
+        DB::statement('alter table import_rows drop column mask_attempts');
         DB::statement('alter table import_rows drop constraint import_rows_mask_retry_from_check');
         DB::statement('alter table import_rows drop column mask_retry_from');
         DB::statement('alter table import_rows drop constraint import_rows_mask_faults_check');

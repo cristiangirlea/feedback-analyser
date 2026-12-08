@@ -100,6 +100,9 @@ it('takes the count of bad rows and their list from one filter, page after page'
 it('lists the rows behind each count of the report, and as many as the count says', function () {
     config(['lists.default_page_size' => 3]);
     $first = importFile($this->editor, $this->source, "ticket,comment\nT-1,one\nT-2,two\nT-3,three\n", ['text' => 'comment', 'external_id' => 'ticket']);
+    // Stored, so the second file's T-1 and T-2 are seen before.
+    stubBridge();
+    maskImport($this->editor->workspace->id, $first);
     $import = importFile($this->editor, $this->source, "ticket,comment\nT-1,one\nT-2,two\nT-4,\nT-5,five\nT-6,six\nT-7,seven\nT-8,eight\n", ['text' => 'comment', 'external_id' => 'ticket'], 'second.csv');
     $counts = call($this->editor->token, 'GET', "{$this->base}/imports/{$import}")->assertOk()->json('data.rows');
 

@@ -16,7 +16,8 @@ use RuntimeException;
  * - busy: 429 with Retry-After, no job made; draining: 503, no job made;
  * - lost_answer: the job is made, but the answer never reaches the client (a timeout);
  * - unreachable: nothing answers; error: 500; refuse: 400; header: 431, as for a header too long;
- * - timed_out, crashed, failed: the job ends so (`deadline_exceeded`, `worker_crashed`, `task_failed`);
+ * - timed_out, crashed, failed, start_failed: the job ends so (`deadline_exceeded`, `worker_crashed`,
+ *   `task_failed`, `worker_start_failed`);
  * - unmasked: succeeds with the spans found, and the original texts as if they were masked;
  * - leak: succeeds with the original texts and no span at all, as a bridge that finds nothing;
  * - bad_span: succeeds with a span past the end of each text;
@@ -26,7 +27,8 @@ use RuntimeException;
  * - vanish: the job is made, and gone (404) when it is read;
  * - slow: the job is made and stays running until finishSlow() or restart().
  * A submission whose texts hold a marker given to byText() meets that marker's step instead, and
- * one the script has no step for meets the step given to otherwise() (`ok` unless set).
+ * one the script has no step for meets the step given to otherwise() (`ok` unless set). A marker's
+ * step ending in `_once` is met by its first submission only, and `ok` by every later one.
  * A text of white space alone, as Python's strip() sees it, is refused, as the bridge does.
  */
 final class StubBridge
@@ -169,7 +171,7 @@ final class StubBridge
     private function answer(array &$state, string $method, string $path, ?string $authorization, ?string $body): array
     {
         if ($method === 'POST' && $path === '/v1/jobs') {
-            $step = self::stepByText($state['by_text'] ?? [], (string) $body) ?? array_shift($state['script']) ?? ($state['default'] ?? 'ok');
+            $step = self::stepByText($state, (string) $body) ?? array_shift($state['script']) ?? ($state['default'] ?? 'ok');
 
             if ($step === 'unreachable') {
                 return self::reply(0, [], 'unreachable');
@@ -265,6 +267,7 @@ final class StubBridge
             'timed_out' => [$job['ending'], $job['error']] = ['timed_out', ['code' => 'deadline_exceeded', 'message' => 'Deadline exceeded']],
             'crashed' => [$job['ending'], $job['error']] = ['failed', ['code' => 'worker_crashed', 'message' => 'Worker crashed']],
             'failed' => [$job['ending'], $job['error']] = ['failed', ['code' => 'task_failed', 'message' => 'Task failed']],
+            'start_failed' => [$job['ending'], $job['error']] = ['failed', ['code' => 'worker_start_failed', 'message' => 'Worker start failed']],
             'vanish', 'slow' => $job['ending'] = $step,
             default => null,
         };
@@ -310,14 +313,23 @@ final class StubBridge
     }
 
     /**
-     * @param  array<string, string>  $steps
+     * @param  array<string, mixed>  $state
      */
-    private static function stepByText(array $steps, string $body): ?string
+    private static function stepByText(array &$state, string $body): ?string
     {
-        foreach ($steps as $marker => $step) {
-            if (str_contains($body, $marker)) {
+        foreach ($state['by_text'] ?? [] as $marker => $step) {
+            if (! str_contains($body, (string) $marker)) {
+                continue;
+            }
+
+            if (! str_ends_with($step, '_once')) {
                 return $step;
             }
+
+            $met = isset($state['once'][$marker]);
+            $state['once'][$marker] = true;
+
+            return $met ? 'ok' : substr($step, 0, -strlen('_once'));
         }
 
         return null;

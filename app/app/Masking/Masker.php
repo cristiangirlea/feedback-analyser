@@ -33,7 +33,7 @@ final class Masker
     /**
      * @param  array<string, string>  $extras  short texts stored beside the comment, by name
      * @param  string  $key  printable ASCII naming this row, the same on every run
-     * @param  int  $attempt  how many of the row's jobs ended without an answer before: a new key for each
+     * @param  int  $attempt  how many of the row's jobs ended without an answer before, on any run: a new key for each
      * @param  float  $deadline  clock time in seconds by which every wait has ended
      */
     public function mask(string $text, array $extras, string $key, int $attempt, float $deadline): MaskOutcome
@@ -264,7 +264,7 @@ final class Masker
             }
 
             try {
-                $job = $client->submitRedactBatch($texts, $settings['entities'], $settings['min_score'], $settings['timeout'], "{$key}-a".($attempt + $lost));
+                $job = $client->submitRedactBatch($texts, $settings['entities'], $settings['min_score'], $settings['timeout'], "{$key}-a{$attempt}.{$lost}");
             } catch (BridgeException $e) {
                 $kind = self::kindOf($e, submitting: true);
 
@@ -327,21 +327,24 @@ final class Masker
                 return self::read($job, $texts);
             }
 
-            $fault = self::fault($job);
-
-            return $fault === null ? MaskOutcome::quarantined(RowReason::MaskFailed) : MaskOutcome::faulted($fault);
+            return self::ending($job);
         }
     }
 
-    // For a job that did not succeed: the reason for an ending that may say nothing about the text, or null for a failure of the task on it.
-    private static function fault(Job $job): ?RowReason
+    /**
+     * For a job that did not succeed. Its deadline or a crash of its worker may come from the
+     * text, so they count against the row; a restart, a worker that never started or a cancelled
+     * job says nothing about it and pauses the import; any other failure of the task is the text's.
+     */
+    private static function ending(Job $job): MaskOutcome
     {
         $code = is_string($job->error['code'] ?? null) ? $job->error['code'] : '';
 
         return match (true) {
-            $job->status === 'timed_out', $code === 'deadline_exceeded' => RowReason::MaskTimedOut,
-            $job->status === 'cancelled', in_array($code, ['service_restarted', 'worker_crashed', 'worker_start_failed'], true) => RowReason::MaskFailed,
-            default => null,
+            $job->status === 'timed_out', $code === 'deadline_exceeded' => MaskOutcome::faulted(RowReason::MaskTimedOut),
+            $code === 'worker_crashed' => MaskOutcome::faulted(RowReason::MaskFailed),
+            $job->status === 'cancelled', in_array($code, ['service_restarted', 'worker_start_failed'], true) => MaskOutcome::interrupted(Config::integer('masking.pause_seconds')),
+            default => MaskOutcome::quarantined(RowReason::MaskFailed),
         };
     }
 

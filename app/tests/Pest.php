@@ -240,6 +240,16 @@ function importOf(object $actor, int $importId): Import
     return app(WorkspaceContext::class)->run($actor->workspace->id, fn (): Import => Import::query()->findOrFail($importId));
 }
 
+/**
+ * The body of a skip or a resume for the import's present hold, as the report names it.
+ *
+ * @return array{hold: string|null}
+ */
+function holdOf(int $importId): array
+{
+    return ['hold' => everywhere('imports')->where('id', $importId)->value('mask_hold_id')];
+}
+
 // Lets the masking job be queued again, which the tests' set-up holds back.
 function withMasking(): void
 {

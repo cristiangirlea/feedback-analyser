@@ -107,8 +107,8 @@ it('refuses every route to a request without a token and to another workspace', 
         'GET api/v1/workspaces/{workspace}/imports/{import}' => [[$theirs, [], [404]], [$mixed, [], [404]]],
         'GET api/v1/workspaces/{workspace}/imports/{import}/preview' => [[$theirs, [], [404]], [$mixed, [], [404]]],
         'POST api/v1/workspaces/{workspace}/imports/{import}/start' => [[$theirs, $mapping, [404]], [$mixed, $mapping, [404]]],
-        'POST api/v1/workspaces/{workspace}/imports/{import}/skip' => [[$theirs, [], [404]], [$mixed, [], [404]]],
-        'POST api/v1/workspaces/{workspace}/imports/{import}/resume' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'POST api/v1/workspaces/{workspace}/imports/{import}/skip' => [[$theirs, ['hold' => '00000000-0000-4000-8000-000000000000'], [404]], [$mixed, ['hold' => '00000000-0000-4000-8000-000000000000'], [404]]],
+        'POST api/v1/workspaces/{workspace}/imports/{import}/resume' => [[$theirs, ['hold' => '00000000-0000-4000-8000-000000000000'], [404]], [$mixed, ['hold' => '00000000-0000-4000-8000-000000000000'], [404]]],
         'GET api/v1/workspaces/{workspace}/imports/{import}/rows' => [[$theirs, [], [404]], [$mixed, [], [404]]],
     ];
 

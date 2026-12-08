@@ -11,6 +11,9 @@ export const HOLD_NOTICES: Record<HoldAction, string> = {
   resume: 'Masking tries the row again.',
 };
 
+// A refusal of the API by its code: the hold changed since the page was loaded, or ran out and failed the import.
+const CONFLICTS: Record<string, string> = { hold_changed: 'changed', held_unresolved: 'expired' };
+
 /**
  * Where the answer of the API sends the person, once a refused token or a limit has been dealt
  * with: the import's page with a notice, the page with a problem code, or the sources when the
@@ -22,7 +25,10 @@ export function afterHold(result: ApiResult, importId: number, action: HoldActio
   if (result.kind !== 'rejected') return `${page}?error=unreachable`;
   if (result.status === 404) return '/sources?error=missing';
   if (result.status === 403) return `${page}?error=forbidden`;
-  if (result.status === 409) return `${page}?error=not-held`;
+  if (result.status === 409) {
+    const reason = String(result.body.reason);
+    return `${page}?error=${Object.hasOwn(CONFLICTS, reason) ? CONFLICTS[reason] : 'not-held'}`;
+  }
   return `${page}?error=unreachable`;
 }
 

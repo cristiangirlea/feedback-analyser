@@ -275,7 +275,7 @@ it('keeps the marker out of every table, every payload pushed, and the worker\'s
     expect(importOf($this->editor, $import)->mask_held_line)->toBe(4)
         ->and(importOf($this->editor, $import)->status->value)->toBe('parsed');
 
-    call($this->editor->token, 'POST', "api/v1/workspaces/{$this->editor->workspace->id}/imports/{$import}/skip")->assertOk();
+    call($this->editor->token, 'POST', "api/v1/workspaces/{$this->editor->workspace->id}/imports/{$import}/skip", holdOf($import))->assertOk();
     ($this->workUntilEnded)($import);
 
     expect(rowsOf($import))->toBe([
@@ -344,9 +344,9 @@ it('stores a row once its job comes back failed from a bridge restarted while th
     expect(($this->finishWorker)($worker))->toBe(0, 'the worker ended badly: '.end($this->outputs));
     ($this->workUntilEnded)($import);
 
-    // Not quarantined: the restart said nothing about the text, and the next key made a new job.
+    // Neither quarantined nor counted against the row: the restart said nothing about the text, and the next key made a new job.
     expect(rowsOf($import))->toBe([2 => ['stored', null]])
-        ->and(everywhere('import_rows')->where('import_id', $import)->value('mask_faults'))->toBe(1)
+        ->and(everywhere('import_rows')->where('import_id', $import)->first(['mask_faults', 'mask_attempts']))->toEqual((object) ['mask_faults' => 0, 'mask_attempts' => 1])
         ->and($this->bridge->made())->toBe(2)
         ->and(importOf($this->editor, $import)->status->value)->toBe('finished')
         ->and(DB::table('failed_jobs')->count())->toBe(0);

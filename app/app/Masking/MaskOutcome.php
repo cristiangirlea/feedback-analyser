@@ -9,8 +9,10 @@ use App\Enums\RowReason;
  * offsets in characters of the whole original, and each extra text masked with whether anything
  * was found in it. Quarantined: a reason code for the row. Faulted: the bridge's job ended in a
  * way that may say nothing about the text (a crash, a restart, its deadline); the caller counts
- * it toward the retries, past which a person decides. Paused: the bridge as a whole is out of reach, full or failing, so
- * the import waits. Later: the run's time is up before an answer came; the next run asks again
+ * it toward the retries, past which a person decides. Interrupted: the job ended for a reason of
+ * the bridge as a whole (a restart, a worker that never started), so the row is not charged, its
+ * next job has a new key, and the import waits. Paused: the bridge as a whole is out of reach,
+ * full or failing, so the import waits. Later: the run's time is up before an answer came; the next run asks again
  * with the same keys. Never the original text.
  */
 final readonly class MaskOutcome
@@ -20,6 +22,8 @@ final readonly class MaskOutcome
     public const string QUARANTINED = 'quarantined';
 
     public const string FAULTED = 'faulted';
+
+    public const string INTERRUPTED = 'interrupted';
 
     public const string PAUSED = 'paused';
 
@@ -36,6 +40,12 @@ final readonly class MaskOutcome
 
     // Every job of the run ended without an answer while no row was masked.
     public const string BRIDGE_FAILING = 'bridge_failing';
+
+    // A job ended for a reason of the bridge as a whole, not of the row.
+    public const string BRIDGE_INTERRUPTED = 'bridge_interrupted';
+
+    // Every pending row left waits for a row of the same key in an earlier import.
+    public const string WAITING_FOR_EARLIER = 'waiting_for_earlier_import';
 
     // The model files' revision and hashes cannot be read, so a span could not say which model made it.
     public const string PROVENANCE_MISSING = 'model_provenance_missing';
@@ -72,6 +82,11 @@ final readonly class MaskOutcome
     public static function faulted(RowReason $reason): self
     {
         return new self(self::FAULTED, reason: $reason);
+    }
+
+    public static function interrupted(int $delaySeconds): self
+    {
+        return new self(self::INTERRUPTED, pauseReason: self::BRIDGE_INTERRUPTED, delaySeconds: $delaySeconds);
     }
 
     public static function paused(string $reason, int $delaySeconds): self

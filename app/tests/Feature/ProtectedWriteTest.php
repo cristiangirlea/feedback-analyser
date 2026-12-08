@@ -33,8 +33,8 @@ function protectedWrites(object $owner, object $target, int $invitationId, strin
         'delete a source' => ['DELETE', "{$base}/sources/{$sourceId}", []],
         'upload a file' => ['POST', "{$base}/sources/{$sourceId}/imports", ['file' => uploadOf("comment\nA new file\n")]],
         'start an import' => ['POST', "{$base}/imports/{$importId}/start", ['column_mapping' => ['text' => 'comment']]],
-        'skip a held row' => ['POST', "{$base}/imports/{$importId}/skip", []],
-        'resume a held import' => ['POST', "{$base}/imports/{$importId}/resume", []],
+        'skip a held row' => ['POST', "{$base}/imports/{$importId}/skip", ['hold' => '00000000-0000-4000-8000-000000000000']],
+        'resume a held import' => ['POST', "{$base}/imports/{$importId}/resume", ['hold' => '00000000-0000-4000-8000-000000000000']],
     ];
 }
 
@@ -122,7 +122,7 @@ it('takes its locks in one order: memberships in a single query by id, then toke
 
     // A skip or a resume needs an import that masking holds.
     if (preg_match('#/imports/(\d+)/(skip|resume)$#', $uri, $held) === 1) {
-        everywhere('imports')->where('id', (int) $held[1])->update(['status' => 'parsed', 'mask_held_line' => 2, 'mask_held_reason' => 'mask_timed_out', 'mask_held_at' => now()->utc()]);
+        everywhere('imports')->where('id', (int) $held[1])->update(['status' => 'parsed', 'mask_hold_id' => '00000000-0000-4000-8000-000000000000', 'mask_held_line' => 2, 'mask_held_reason' => 'mask_timed_out', 'mask_held_at' => now()->utc()]);
     }
 
     $locks = [];
