@@ -3,6 +3,7 @@
 namespace App\Providers;
 
 use App\Http\Middleware\AuthenticateApiToken;
+use App\Http\Middleware\ReservingThrottle;
 use App\Jobs\DispatchGuard;
 use App\Jobs\GuardedDispatcher;
 use App\Jobs\JobFailures;
@@ -13,12 +14,15 @@ use App\Models\FailedJob;
 use App\Queue\SettlingDatabaseConnector;
 use App\Support\BootChecks;
 use App\Support\ConnectionName;
+use App\Support\DatabaseRateLimiter;
 use App\Support\EmailAddress;
+use App\Support\GateLimit;
 use App\Support\MigrationConnection;
 use App\Support\RequestBody;
 use App\Support\WorkspaceContext;
 use App\Support\WorkspaceSession;
 use Illuminate\Bus\Dispatcher;
+use Illuminate\Cache\RateLimiter as FrameworkRateLimiter;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Console\Events\CommandFinished;
 use Illuminate\Console\Events\CommandStarting;
@@ -39,6 +43,7 @@ use Illuminate\Queue\Events\Looping;
 use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Queue\Queue;
 use Illuminate\Queue\QueueManager;
+use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
@@ -61,6 +66,16 @@ class AppServiceProvider extends ServiceProvider
             (string) ConnectionName::base(Config::string('database.default')),
             fn (): ?int => $app->make(WorkspaceContext::class)->id(),
         ));
+
+        // Limits are reserved in the database: all of a request's at once, or none.
+        $this->app->extend(FrameworkRateLimiter::class, fn (FrameworkRateLimiter $limiter, Application $app): DatabaseRateLimiter => new DatabaseRateLimiter(
+            $app->make('cache')->store(),
+            $app->make(DatabaseManager::class),
+            fn (): string => Config::string('app.key'),
+            ConnectionName::base(Config::string('database.default')),
+        ));
+        $this->app->singleton(DatabaseRateLimiter::class, fn (Application $app): DatabaseRateLimiter => $app->make(FrameworkRateLimiter::class));
+        $this->app->bind(ThrottleRequests::class, ReservingThrottle::class);
 
         $this->app->singleton(MigrationConnection::class);
         $this->app->singleton(DispatchGuard::class);
@@ -93,6 +108,11 @@ class AppServiceProvider extends ServiceProvider
             Config::array('logging.channels'),
             $this->app->make(LogManager::class),
         );
+
+        // Only what serves needs the key: a build or a console command runs without one.
+        if (! $this->app->runningInConsole()) {
+            BootChecks::requireApplicationKey(Config::get('app.key'), Config::string('app.cipher'));
+        }
     }
 
     public function boot(): void
@@ -260,8 +280,9 @@ class AppServiceProvider extends ServiceProvider
         $email = EmailAddress::fromBody(RequestBody::of($request));
 
         $limits = [
+            // First and on its own: an address at its limit reaches no email's counter, and the answer shows only this one.
+            GateLimit::perMinute(Config::integer('limits.auth.per_address'))->by('address:'.$request->ip()),
             Limit::perMinute(Config::integer('limits.auth.per_email_and_address'))->by('email:'.$email.'|'.$request->ip()),
-            Limit::perMinute(Config::integer('limits.auth.per_address'))->by('address:'.$request->ip()),
         ];
 
         // Holds across addresses, so a spread-out guesser is slowed too. The price: someone who

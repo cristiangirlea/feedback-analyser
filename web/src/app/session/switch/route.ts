@@ -1,5 +1,6 @@
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
+import { withCode } from '@/lib/action';
 import { clientAddress } from '@/lib/address';
 import { callApi } from '@/lib/api';
 import { SESSION_COOKIE } from '@/lib/config';
@@ -24,7 +25,7 @@ export async function POST(request: Request) {
     clearSessionCookie(response);
     return response;
   }
-  if (identity.kind === 'rate_limited') return see(`/workspaces?error=rate&wait=${identity.retryAfter}`);
+  if (identity.kind === 'rate_limited') return see(withCode('/workspaces', 'rate', identity.retryAfter));
   if (identity.kind === 'unreachable') return see('/workspaces?error=unreachable');
 
   // Whether the workspace is one of the person's is the API's answer at sign-in, not a list read here.
@@ -34,7 +35,7 @@ export async function POST(request: Request) {
   if (typeof password !== 'string' || password === '') return see(`/workspaces?error=password&to=${workspaceId}`);
 
   const outcome = await signIn({ email: identity.user.email, password, workspaceId }, address);
-  if (outcome.kind === 'rate') return see(`/workspaces?error=rate&wait=${outcome.retryAfter}&to=${workspaceId}`);
+  if (outcome.kind === 'rate') return see(withCode(`/workspaces?to=${workspaceId}`, 'rate', outcome.retryAfter));
   if (outcome.kind === 'choose') return see('/workspaces?error=workspace');
   if (outcome.kind === 'problem') {
     const code = outcome.codes[0];

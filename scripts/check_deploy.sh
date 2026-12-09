@@ -5,7 +5,8 @@
 # signs in through the proxy; forwarded headers a client writes are overwritten; the API counts
 # requests by the browser's address; an upload is read by the worker from the volume app, worker
 # and scheduler share, also after a restart; the proxy takes a 20 MiB upload and stops a larger
-# body; the database logs no row; and a backup restores into a new
+# body; a burst at one token gets exactly its limit through; the database logs no row; and a
+# backup restores into a new
 # database volume (a truncated dump is refused and changes nothing), where the catalogue is the
 # source's and the account signs in again. The bridge and its model fetch are not started: they
 # download the model files, which is too much for every run. The `llm` profile's configuration is
@@ -865,6 +866,41 @@ for probe in "imports 22020097 0" "imports 22020097 1" "login 2097153 0"; do
 done
 rm -f "$scratch/auth.hdr" "$scratch/cookie.hdr" "$scratch"/*.csv "$scratch"/status-* "$scratch/large.json" "$scratch/answer.json"
 echo "deploy: 20 MiB uploads pass to the API and the web handler; 21 MiB and large other bodies stop at the proxy"
+
+echo "-- deploy: a burst at one token gets exactly its limit through the PHP-FPM workers"
+burst_started="$(now)"
+# The limits the running app reads, from its cached configuration: per token, then per person.
+limits="$(exec_in app php -r 'require "vendor/autoload.php"; $app = require "bootstrap/app.php"; $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap(); echo config("limits.api.per_token"), " ", config("limits.api.per_user");' | tr -d '\r')"
+per_token="${limits%% *}"
+per_user="${limits#* }"
+case "$per_token:$per_user" in
+  *[!0-9:]* | :* | *:) fail "the app's API limits could not be read: '$limits'" ;;
+esac
+burst=$((per_token + 40))
+# Only the token limit may refuse: the person limit must leave room for the burst and the sign-in.
+if [ "$per_user" -le "$burst" ]; then
+  fail "the person limit ($per_user) does not leave room for a burst of $burst at one token"
+fi
+# A fresh token of the second account, whose person limit is far above the burst and holds nothing yet.
+# The token goes to curl in a file, never on a command line.
+answer="$(http --output "$(native "$scratch/answer.json")" --write-out '%{http_code}' --request POST "$base/api/v1/login" \
+  --header 'Content-Type: application/json' --header 'Accept: application/json' \
+  --data '{"email":"second@example.invalid","password":"not-a-real-password-2"}' || true)"
+[ "$answer" = "200" ] || fail "the second account did not sign in for the burst ($answer)"
+(umask 077; printf 'Authorization: Bearer %s\n' "$(field data.token)" > "$scratch/burst.hdr")
+rm -f "$scratch/answer.json"
+mkdir -p "$scratch/burst"
+# Many at once, more than the workers, so the requests queue at the socket and meet in the limiter.
+statuses="$(bounded 60 curl --silent --max-time 30 --resolve "localhost:$http_port:127.0.0.1" --parallel --parallel-immediate --parallel-max 50 \
+  --header "@$(native "$scratch/burst.hdr")" --header 'Accept: application/json' --write-out '%{http_code}\n' \
+  --output "$(native "$scratch/burst")/#1" "$base/api/v1/me?n=[1-$burst]" || true)"
+rm -rf "$scratch/burst.hdr" "$scratch/burst"
+passed="$(printf '%s\n' "$statuses" | grep -c '^200$' || true)"
+refused="$(printf '%s\n' "$statuses" | grep -c '^429$' || true)"
+if [ "$passed" != "$per_token" ] || [ "$refused" != "$((burst - per_token))" ]; then
+  fail "a burst of $burst at a token with a limit of $per_token: $passed got 200 and $refused got 429 ($(printf '%s\n' "$statuses" | sort | uniq -c | tr -s ' \n' ' '))"
+fi
+echo "deploy: $passed of a burst of $burst got 200 and $refused got 429, in $(seconds_since "$burst_started" .1f)s"
 
 echo "-- deploy: forwarded headers a client writes are overwritten"
 # The real Caddyfile in front of an upstream that echoes what it received, on a network of its own.

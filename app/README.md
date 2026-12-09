@@ -17,7 +17,7 @@ Health, outside the API prefix and never rate limited:
 | Route | Answers |
 | --- | --- |
 | `GET /healthz` | 200 while the process runs |
-| `GET /readyz` | 200 when the database answers, 503 otherwise |
+| `GET /readyz` | 200 when the database answers, the rate limits' table is there and writable by a session that is not read-only, and `APP_KEY` is usable; 503 otherwise |
 
 Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <token>`;
 `POST /invitations/accept` takes either that or an email and password.
@@ -184,7 +184,7 @@ call. It has no truncate, no references and no trigger right anywhere.
 reach, in every schema it can use, counting a privilege on a single column like one on the table.
 A table, view, materialised view or sequence fails it unless it is a workspace table under its
 forced policy or one of the tables above a workspace listed there (`users`, `models`, `jobs`,
-`failed_jobs`, `cache`, `cache_locks`). A sequence must belong, by the catalogue and not by its
+`failed_jobs`, `cache`, `cache_locks`, `rate_limits`). A sequence must belong, by the catalogue and not by its
 name, to a column of such a table. A view over a workspace table fails it unless it is
 `security_invoker`: an ordinary view runs as its owner.
 
@@ -241,8 +241,8 @@ sees no row and can write none. A row cannot be inserted for, or moved to, anoth
 setting that is not a number is an error, never a guess. Forced means the owning role is bound as
 well: connected as it with no setting, a query on a workspace table returns nothing.
 
-`users`, `models`, `cache`, `cache_locks`, `jobs` and `failed_jobs` sit above a workspace and
-have no policy.
+`users`, `models`, `cache`, `cache_locks`, `rate_limits`, `jobs` and `failed_jobs` sit above a
+workspace and have no policy. `rate_limits` holds hashed keys and counts, nothing of a workspace.
 
 A row can also only point at rows of its own workspace: every reference between workspace tables
 is a foreign key on `(workspace_id, id)`, which the database checks whatever the session says.
@@ -669,7 +669,7 @@ Everything comes from the environment. No value below is a real one.
 | `QUEUE_NAME`, `QUEUE_RETRY_AFTER` | `default`, `90` | The queue a job goes to, and the seconds after which a job that was taken but not finished is offered again |
 | `QUEUE_HEARTBEAT_FILE`, `QUEUE_HEARTBEAT_MAX_AGE` | `/tmp/feedback-worker-heartbeat`, `120` | The file the worker's loop touches, and the age in seconds past which the health check calls the worker unhealthy |
 | `LOG_CHANNEL`, `LOG_LEVEL` | `stderr`, `info` | Every channel redacts passwords, tokens and invitation secrets; an unknown channel stops the start |
-| `CACHE_STORE` | `database` | Where rate limits are counted |
+| `CACHE_STORE` | `database` | The framework's cache. Rate limits are not counted there: see below the table |
 | `TRUSTED_PROXIES` | empty | Addresses of the front proxy, comma separated; with none, forwarded headers are ignored |
 | `CORS_ALLOWED_ORIGINS` | empty | Origins a browser may call the API from; with none, same origin only |
 | `REGISTRATION_OPEN` | `false` | See "How people join" |
@@ -698,8 +698,44 @@ Everything comes from the environment. No value below is a real one.
 | `LIMIT_UPLOADS_PER_USER` | `10` | File uploads per minute for one person, on top of the API's limits |
 | `MIGRATE_ON_START` | `0` | `1` on one container or a one-off run: it runs the migrations at start, as the owning role |
 
-A request over a limit answers 429 with `Retry-After`. Passwords are 12 characters or more and at
+A request over a limit answers 429, with `Retry-After` except where a hidden sign-in limit refused it
+(see below). Passwords are 12 characters or more and at
 most 72 bytes, the length bcrypt reads.
+
+**How limits are counted.** Every limit (sign-in, per token, per person, uploads, bad tokens per
+address) is counted in the `rate_limits` table of the application's database, one row per key,
+whatever `CACHE_STORE` says, always on the write connection. A request reserves a slot of its
+limits before its handler runs: in one short transaction the counters are locked in a fixed
+order, the database's clock is read once, and the request is added to every counter only if
+every one has room; otherwise nothing is added and the answer is 429. So requests that arrive
+together, in any number of PHP processes, let exactly the limit through, and a refused
+reservation charges none of its counters. A database error part-way rolls back the reservation in
+progress, so that reservation charges nothing either. The
+API's token and person limits are reserved together (an upload refused by them never reaches the upload limit).
+Sign-in and register first take a slot of the address limit on its own (an address at its limit
+is refused before any counter of an email is made or touched), then the email-and-address and
+email limits together; every credential check let through counts, a wrong password too. The
+address's slot is committed on its own before the email stage, so a sign-in that passed the
+address limit keeps that charge when an email limit then refuses it or the email reservation fails
+with a database error; refusals for one email still use up the address's budget for everyone
+behind it. So one
+address adds at most its own budget to an email's count, while guesses spread over many
+addresses still share the email's limit. A window starts with a key's first admitted request and
+lasts a minute by the database's clock, to the microsecond; the first request after it starts
+the next one. On a 429, `X-RateLimit-Reset` is the latest end of the counters that stay full,
+and `Retry-After` the seconds from the moment the answer is written to that end, both by the
+database's clock; `X-RateLimit-Remaining` on a served request is what it left of the tightest
+limit. A refused bad token gets both headers too. Sign-in answers show the address limit's
+numbers only, never those of an email's counters. A refusal by the email limits is still a 429
+with the address limit's `X-RateLimit-Limit` and `X-RateLimit-Remaining`, but without
+`Retry-After` and `X-RateLimit-Reset`: the only true time is the email counter's, which stays
+hidden, and the address's would invite a retry that is refused again. So such a 429 tells a
+client that the email has had many attempts lately, from anywhere, and not when that ends;
+changing that would change the public answer. Keys are stored as an HMAC
+under `APP_KEY`, not in clear (a new key starts every count again); the app does not serve, and
+`/readyz` answers 503, while `APP_KEY` is empty or not a valid key. The table holds nothing of a
+workspace and has no policy. The scheduler deletes the rows of windows that have ended every ten
+minutes (`rate-limits:prune`), leaving a row a request holds at that moment for the next sweep.
 
 ## Security notes
 

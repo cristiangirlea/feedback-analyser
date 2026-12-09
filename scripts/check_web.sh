@@ -63,6 +63,10 @@ db_app="feedback_test"
 db_owner_password="check-only-owner-not-a-secret"
 # Visibly fake; the API and its worker make the dedup keys of the uploads with it.
 dedup_key="check-only-not-a-secret-dedup-key-0123456789"
+# Visibly fake; a browser test also keys its rate-limit fixture with it, as the API does.
+app_key="base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+# The address's sign-in limit: the API is given it, and the fixture that sets the counter just below it.
+auth_per_address=150
 
 created_containers=()
 created_networks=()
@@ -244,22 +248,23 @@ docker exec --interactive --env DB_MIGRATION_PASSWORD="$db_owner_password" --env
   --file=- < app/database/roles.sql >/dev/null
 
 # Registration stays closed: the first account is the installation's first person, as in production.
-# The sign-in limits are raised for the address, since every browser here comes from one address, and
-# for email and address, since invited registrations carry no email and share one count. The per-email
-# limit stays at its default and one test runs into it. The life of a sign-in token and the size of a
-# list page differ from the defaults: one test reads the first from the cookie, others need more
-# memberships than one page holds.
+# The sign-in limit for the address is raised, since every browser here comes from one address; the
+# test of an address at its limit sets that counter one below it through the database. The
+# limit for email and address is raised too, since invited registrations carry no email and share
+# one count. The per-email limit stays at its default and one test runs into it. The life of a
+# sign-in token and the size of a list page differ from the defaults: one test reads the first from
+# the cookie, others need more memberships than one page holds.
 created_containers+=("$app")
 docker run --detach --name "$app" --label "$label" --network "$network" \
   --env APP_ENV=production \
-  --env APP_KEY=base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \
+  --env APP_KEY="$app_key" \
   --env DB_HOST="$database" \
   --env DB_DATABASE="$db_name" \
   --env DB_USERNAME="$db_app" \
   --env DB_MIGRATION_USERNAME="$db_owner" \
   --env DB_MIGRATION_PASSWORD="$db_owner_password" \
   --env DB_PASSWORD="$db_password" \
-  --env LIMIT_AUTH_PER_ADDRESS=10000 --env LIMIT_AUTH_PER_EMAIL_AND_ADDRESS=60 \
+  --env LIMIT_AUTH_PER_ADDRESS="$auth_per_address" --env LIMIT_AUTH_PER_EMAIL_AND_ADDRESS=60 \
   --env TOKEN_SIGN_IN_TTL_MINUTES="$token_ttl_minutes" \
   --env LIST_DEFAULT_PAGE_SIZE="$list_page_size" --env LIST_MAX_PAGE_SIZE="$list_page_size" \
   --env LIMIT_API_FAILED_AUTH_PER_ADDRESS=10000 \
@@ -283,7 +288,7 @@ wait_for "the API" sh -c "docker exec '$front' wget -qO- http://127.0.0.1:8080/r
 created_containers+=("$worker")
 docker run --detach --name "$worker" --label "$label" --network "$network" --stop-timeout 90 \
   --env APP_ENV=production \
-  --env APP_KEY=base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \
+  --env APP_KEY="$app_key" \
   --env DB_HOST="$database" \
   --env DB_DATABASE="$db_name" \
   --env DB_USERNAME="$db_app" \
@@ -308,6 +313,8 @@ run_web() {
   wait_for "the web server $name" docker exec "$name" wget -qO /dev/null http://127.0.0.1:3000/login
 }
 run_web "$web" "http://$front:8080" "$site_origin"
+# No proxy is trusted, so the API counts the site's requests under the site's own address.
+web_address="$(docker inspect --format "{{(index .NetworkSettings.Networks \"$network\").IPAddress}}" "$web")"
 # A second server whose API address refuses connections, for the unreachable states; to the
 # browser it is also another origin.
 run_web "$web_down" "http://127.0.0.1:9" "http://$web_down:3000"
@@ -323,6 +330,11 @@ docker run --detach --name "$runner" --label "$label" --network "container:$web"
   --env TOKEN_TTL_MINUTES="$token_ttl_minutes" \
   --env LIST_PAGE_SIZE="$list_page_size" \
   --env CLAIMED_ADDRESS="$claimed_address" \
+  --env ADDRESS_SIGN_IN_LIMIT="$auth_per_address" \
+  --env SITE_ADDRESS_AT_API="$web_address" \
+  --env RATE_LIMIT_SECRET="$app_key" \
+  --env FIXTURE_DB_HOST="$database" --env FIXTURE_DB_NAME="$db_name" \
+  --env FIXTURE_DB_USER="$db_app" --env FIXTURE_DB_PASSWORD="$db_password" \
   "$e2e_image" sleep infinity >/dev/null
 
 echo "-- web: end-to-end tests"

@@ -6,9 +6,6 @@ return [
 
     'default' => env('CACHE_STORE', 'database'),
 
-    // The store rate limits count in; the default store when unset.
-    'limiter' => env('CACHE_LIMITER_STORE'),
-
     'stores' => [
 
         'array' => [
