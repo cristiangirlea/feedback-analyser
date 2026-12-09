@@ -65,8 +65,24 @@ case "$1" in
   images)
     [ "$fail_cleanup" = "1" ] && echo "left-image"
     exit 0 ;;
-  rm|image)
+  image)
+    if [ "$2" = "inspect" ]; then
+      [ "${STUB_NO_BRIDGE_IMAGE:-0}" = "1" ] && exit 1
+      exit 0
+    fi
     [ "$fail_cleanup" = "1" ] && exit 1
+    exit 0 ;;
+  rm)
+    [ "$fail_cleanup" = "1" ] && exit 1
+    exit 0 ;;
+  volume)
+    case "$2" in
+      create) echo "$5" ;;
+      rm) [ "$fail_cleanup" = "1" ] && exit 1 ;;
+      ls) [ "$fail_cleanup" = "1" ] && echo "left-volume" ;;
+    esac
+    exit 0 ;;
+  pull)
     exit 0 ;;
   logs)
     # What a worker writes once it has run the two probe jobs.
@@ -113,10 +129,8 @@ class CheckAppScriptTest(unittest.TestCase):
         self.log = os.path.join(self.folder, "calls.log")
 
     def run_script(self, **settings):
-        env = dict(os.environ)
-        for name in list(env):
-            if name.startswith("STUB_") or name in ("CHECK_REQUIRE_DOCKER", "CHECK_APP_WAIT_SECONDS"):
-                del env[name]
+        # Nothing of the calling check's own settings: CHECK_BRIDGE=1 there must not change these runs.
+        env = {name: value for name, value in os.environ.items() if not name.startswith(("STUB_", "CHECK_"))}
         env["PATH"] = self.folder + os.pathsep + env.get("PATH", "")
         env["STUB_LOG"] = self.log
         env["CHECK_APP_WAIT_SECONDS"] = "1"
@@ -150,7 +164,7 @@ class CheckAppScriptTest(unittest.TestCase):
         targets = []
         for call in calls:
             words = call.split()
-            if words[0] == "rm" or words[:2] in (["network", "rm"], ["image", "rm"]):
+            if words[0] == "rm" or words[:2] in (["network", "rm"], ["image", "rm"], ["volume", "rm"]):
                 targets.extend(word for word in words[1:] if not word.startswith("-") and word != "rm")
         return targets
 
@@ -350,6 +364,64 @@ class CheckAppScriptTest(unittest.TestCase):
         done, _ = self.run_script(STUB_FAIL_CLEANUP="1", STUB_FAIL_STEP="vendor/bin/pint")
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("left behind", done.stderr)
+
+    def bridge_image(self):
+        with open(os.path.join(ROOT, "compose.yaml"), encoding="utf-8") as handle:
+            return re.search(r"image: (ghcr\.io/\S+-worker-onnx@sha256:[0-9a-f]{64})", handle.read()).group(1)
+
+    def test_the_settings_of_the_calling_check_do_not_reach_the_runs(self):
+        os.environ["CHECK_BRIDGE"] = "1"
+        self.addCleanup(os.environ.pop, "CHECK_BRIDGE", None)
+        done, calls = self.run_script()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("the real bridge", done.stdout)
+        self.assertFalse(any(" fetch" in c for c in calls))
+
+    def test_the_real_bridge_runs_in_a_volume_of_its_own_that_goes_with_the_run(self):
+        done, calls = self.run_script(CHECK_BRIDGE="1")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("-- app: the real bridge (CHECK_BRIDGE=1)", done.stdout)
+        volumes = [c.split()[-1] for c in calls if c.startswith("volume create ")]
+        self.assertEqual(len(volumes), 1)
+        self.assertRegex(volumes[0], r"^fa-app-check-[0-9a-f]{12}-models$")
+        self.assertTrue(any(c.startswith("volume create --label feedback-analyser.check=") for c in calls))
+        self.assertIn(volumes[0], self.removed(calls))
+        bridge = [c for c in calls if c.startswith("run ") and "--name" in c and c.split()[c.split().index("--name") + 1].endswith("-bridge")]
+        self.assertEqual(len(bridge), 1)
+        self.assertIn(bridge[0].split()[bridge[0].split().index("--name") + 1], self.removed(calls))
+        # The image was here already: it is not pulled, and not removed.
+        self.assertFalse(any(c.startswith("pull ") for c in calls))
+        self.assertNotIn(self.bridge_image(), self.removed(calls))
+        # The masking test reads the manifests from the models, read-only.
+        masking = [c for c in calls if "tests/Bridge" in c]
+        self.assertEqual(len(masking), 1)
+        self.assertIn(f"--volume {volumes[0]}:/bridge-models:ro", masking[0])
+        self.assertIn("MASK_MODEL_MANIFEST_DIR=/bridge-models/models", masking[0])
+
+    def test_an_image_the_run_pulled_is_removed_with_it_even_when_the_run_fails(self):
+        for failing in ("", "tests/Bridge"):
+            done, calls = self.run_script(CHECK_BRIDGE="1", STUB_NO_BRIDGE_IMAGE="1", STUB_FAIL_STEP=failing)
+            self.assertEqual(done.returncode != 0, failing != "", done.stdout + done.stderr)
+            self.assertIn(f"pull --quiet {self.bridge_image()}", calls)
+            self.assertIn(self.bridge_image(), self.removed(calls))
+            self.assertTrue(any(c.startswith("volume rm ") for c in calls))
+
+    def test_a_models_folder_must_be_an_absolute_path(self):
+        for name in ("bridge-check-typo", "models/cache", "./models"):
+            done, calls = self.run_script(CHECK_BRIDGE="1", CHECK_BRIDGE_MODELS=name)
+            self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+            self.assertIn("CHECK_BRIDGE_MODELS must be an absolute path", done.stderr)
+            # Refused before anything was made.
+            self.assertFalse(any(c.startswith(("build ", "run ", "volume create ", "network create ")) for c in calls), calls)
+
+    def test_an_absolute_models_folder_is_used_as_it_is_and_no_volume_is_made(self):
+        folder = "/srv/models-cache"
+        done, calls = self.run_script(CHECK_BRIDGE="1", CHECK_BRIDGE_MODELS=folder)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertFalse(any(c.startswith("volume ") and " create " in f" {c} " for c in calls))
+        self.assertTrue(any(f"--volume {folder}:/cache " in c and c.endswith(" fetch") for c in calls))
+        self.assertTrue(any(f"--volume {folder}:/bridge-models:ro" in c for c in calls if "tests/Bridge" in c))
+        self.assertNotIn(folder, self.removed(calls))
 
     def test_without_docker_the_step_is_skipped_unless_required(self):
         done, calls = self.run_script(STUB_NO_DAEMON="1")

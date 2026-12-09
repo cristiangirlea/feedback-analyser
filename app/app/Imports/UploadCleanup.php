@@ -13,7 +13,7 @@ use Throwable;
  * Deletes uploads that are no longer needed. An upload is kept while rows of its import wait
  * for masking, because they are read from it by line number. It goes when the import is
  * finished; within the configured hours of a failure; and when an import was never started, or
- * stopped moving, for that long, which then fails.
+ * stopped moving (masking included), for that long, which then fails.
  */
 final class UploadCleanup
 {
@@ -124,11 +124,17 @@ final class UploadCleanup
                 return true;
             }
 
-            // Never given its columns, or its turn has come and nothing has moved in all that
-            // time: it fails, with the reason. An import that waits behind another has not
-            // stalled; its hours begin when it becomes the one whose turn it is.
+            // A held import waits for a person: it fails only once its hold has run out.
+            if ($import->status === ImportStatus::Parsed && $import->isHeld()) {
+                return $this->lifecycle->failIfHoldRanOut($import);
+            }
+
+            // Never given its columns, or its turn has come, or its rows wait for masking, and
+            // nothing has moved in all that time: it fails, with the reason. An import that waits
+            // behind another has not stalled; its hours begin when it becomes the one whose turn it is.
             $waiting = $import->status === ImportStatus::Uploaded
                 || $import->status === ImportStatus::Running
+                || $import->status === ImportStatus::Parsed
                 || ($import->status === ImportStatus::Queued && $this->lifecycle->isNext($import));
 
             if ($waiting && ($import->updated_at === null || $import->updated_at->lte($due))) {

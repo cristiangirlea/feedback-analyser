@@ -32,7 +32,7 @@ it('reports an import with its status and counts, and its bad rows as line and r
 
     $report = call($viewer->token, 'GET', "{$this->base}/imports/{$import}")->assertOk();
 
-    expect(array_keys($report->json('data')))->toBe(['id', 'source_id', 'format', 'size_bytes', 'has_header', 'status', 'failure', 'rows', 'created_at', 'finished_at'])
+    expect(array_keys($report->json('data')))->toBe(['id', 'source_id', 'format', 'size_bytes', 'has_header', 'status', 'failure', 'held', 'rows', 'created_at', 'finished_at'])
         ->and($report->json('data.format'))->toBe('csv')
         ->and($report->json('data.size_bytes'))->toBe(strlen($content))
         ->and($report->json('data.created_at'))->not->toBeNull()
@@ -42,8 +42,8 @@ it('reports an import with its status and counts, and its bad rows as line and r
 
     call($viewer->token, 'GET', "{$this->base}/imports/{$import}/rows")->assertOk()->assertExactJson([
         'data' => [
-            ['line' => 3, 'status' => 'quarantined', 'reason' => 'missing_text'],
-            ['line' => 4, 'status' => 'quarantined', 'reason' => 'invalid_rating'],
+            ['line' => 3, 'status' => 'quarantined', 'reason' => 'missing_text', 'skipped' => false],
+            ['line' => 4, 'status' => 'quarantined', 'reason' => 'invalid_rating', 'skipped' => false],
         ],
         'meta' => ['total' => 2, 'per_page' => 50, 'next_cursor' => null],
     ]);
@@ -100,6 +100,9 @@ it('takes the count of bad rows and their list from one filter, page after page'
 it('lists the rows behind each count of the report, and as many as the count says', function () {
     config(['lists.default_page_size' => 3]);
     $first = importFile($this->editor, $this->source, "ticket,comment\nT-1,one\nT-2,two\nT-3,three\n", ['text' => 'comment', 'external_id' => 'ticket']);
+    // Stored, so the second file's T-1 and T-2 are seen before.
+    stubBridge();
+    maskImport($this->editor->workspace->id, $first);
     $import = importFile($this->editor, $this->source, "ticket,comment\nT-1,one\nT-2,two\nT-4,\nT-5,five\nT-6,six\nT-7,seven\nT-8,eight\n", ['text' => 'comment', 'external_id' => 'ticket'], 'second.csv');
     $counts = call($this->editor->token, 'GET', "{$this->base}/imports/{$import}")->assertOk()->json('data.rows');
 
@@ -192,8 +195,9 @@ it('keeps the upload while rows wait for masking, and deletes it once none is pe
     expect(($this->uploads)())->toHaveCount(1)
         ->and(($this->inWorkspace)(fn () => $cleanup->finishWhenMasked($id)))->toBeFalse();
 
-    // The clean-up leaves an unfinished import alone, however often it runs.
-    $this->travel(3)->days();
+    // The clean-up leaves an unfinished import alone within its hours, however often it runs.
+    $this->travel(config('imports.failed_upload_hours') - 1)->hours();
+    Artisan::call('imports:clean-uploads');
     expect(Artisan::call('imports:clean-uploads'))->toBe(0)
         ->and(($this->uploads)())->toHaveCount(1);
 
@@ -223,14 +227,14 @@ it('lets the scheduled clean-up finish an import whose rows were all masked', fu
 
 it('deletes the upload of a failed import after 24 hours at the latest, and not before', function () {
     $failed = importFile($this->editor, $this->source, "comment\n\"\"\n");
-    // Another workspace, with an import that is still waiting: the command walks them all.
-    $other = actor(Role::Editor);
-    $waiting = importFile($other, sourceIn($other->workspace), "comment\nfine\n");
 
     expect(importOf($this->editor, $failed)->status)->toBe(ImportStatus::Failed)
-        ->and(($this->uploads)())->toHaveCount(2);
+        ->and(($this->uploads)())->toHaveCount(1);
 
     $this->travel(23)->hours();
+    // Another workspace, with an import parsed since, whose rows wait for masking: the command walks them all.
+    $other = actor(Role::Editor);
+    $waiting = importFile($other, sourceIn($other->workspace), "comment\nfine\n");
     Artisan::call('imports:clean-uploads');
     expect(($this->uploads)())->toHaveCount(2);
 

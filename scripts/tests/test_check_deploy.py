@@ -226,6 +226,63 @@ class FindingsTest(unittest.TestCase):
         config["services"]["analyst"]["networks"] = {"other": None}
         self.assertEqual(rules.findings(config, False), [])
 
+    def test_the_bridge_keeps_the_admission_settings_of_the_design(self):
+        config = good_config()
+        config["services"]["bridge"] = service(environment={"BRIDGE_RETENTION_SECONDS": "120", "BRIDGE_RESULT_CAPACITY": "1024"})
+        self.assertEqual(rules.findings(config, True), [])
+        config["services"]["bridge"]["environment"] = {"BRIDGE_RESULT_CAPACITY": "384"}
+        self.assertEqual(rules.findings(config, True), [
+            "bridge: BRIDGE_RETENTION_SECONDS is not 120",
+            "bridge: BRIDGE_RESULT_CAPACITY is not 1024",
+        ])
+
+    def test_the_real_compose_file_gives_the_bridge_the_admission_settings(self):
+        compose = read("compose.yaml")
+        self.assertEqual(re.findall(r'BRIDGE_RETENTION_SECONDS: "(\d+)"', compose), ["120"])
+        self.assertEqual(re.findall(r'BRIDGE_RESULT_CAPACITY: "(\d+)"', compose), ["1024"])
+
+    def test_only_the_fetch_writes_the_model_files(self):
+        config = good_config()
+        mount = {"type": "volume", "source": "bridge_models", "target": "/srv/bridge-models"}
+        config["services"]["models"] = one_off(volumes=[dict(mount, target="/cache")])
+        config["services"]["reader"] = service(volumes=[dict(mount, read_only=True)])
+        self.assertEqual(rules.findings(config, False), [])
+        config["services"]["reader"]["volumes"] = [mount]
+        self.assertEqual(rules.findings(config, False), ["reader: mounts the bridge_models volume writable, which only models may"])
+
+    def test_the_worker_reads_the_model_manifests_where_the_fetch_writes_them(self):
+        compose = read("compose.yaml")
+        self.assertEqual(re.findall(r"MASK_MODEL_MANIFEST_DIR: (\S+)", compose), ["/srv/bridge-models/models"])
+        self.assertIn("      - bridge_models:/cache\n", compose)
+        worker = compose.split("\n  worker:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("        source: bridge_models\n        target: /srv/bridge-models\n        read_only: true\n", worker)
+
+    def test_the_worker_mounts_the_model_volume_read_only_at_its_manifests(self):
+        config = good_config()
+        mount = {"type": "volume", "source": "bridge_models", "target": "/srv/bridge-models", "read_only": True}
+        config["services"]["worker"] = service(environment={"MASK_MODEL_MANIFEST_DIR": "/srv/bridge-models/models"}, volumes=[mount])
+        # The worker's other rules (its uploads mount, its guard) have their own tests.
+        models = lambda: [f for f in rules.findings(config, False) if "bridge_models" in f or "MASK_" in f]
+        self.assertEqual(models(), [])
+        outside = ["worker: MASK_MODEL_MANIFEST_DIR is not inside a mount of the bridge_models volume"]
+        for volumes in ([], [dict(mount, target="/srv/other")], [dict(mount, target="/srv/bridge")], [dict(mount, source="uploads")]):
+            config["services"]["worker"]["volumes"] = volumes
+            self.assertEqual(models(), outside, volumes)
+        config["services"]["worker"]["volumes"] = [dict(mount, read_only=False)]
+        self.assertEqual(models(), [
+            "worker: mounts the bridge_models volume writable, which only models may",
+            "worker: the bridge_models mount at MASK_MODEL_MANIFEST_DIR is not read-only",
+        ])
+        config["services"]["worker"]["volumes"] = [mount]
+        # The review's path resolves outside the mount it starts with; the others are not in their plainest form.
+        for folder in ("", "models", "/srv/bridge-models/../uploads", "/srv/bridge-models/./models", "/srv/bridge-models/models/", "/srv/bridge-models//models", "//srv/bridge-models/models"):
+            config["services"]["worker"]["environment"] = {"MASK_MODEL_MANIFEST_DIR": folder}
+            self.assertEqual(models(), ["worker: MASK_MODEL_MANIFEST_DIR is not a normalised absolute path"], folder)
+        config["services"]["worker"]["environment"] = {}
+        self.assertEqual(models(), ["worker: MASK_MODEL_MANIFEST_DIR is not a normalised absolute path"])
+        # The whole stack the deploy check passes holds the rule too.
+        self.assertEqual(rules.findings(CheckDeployScriptTest.passing_config(), True), [])
+
     def test_the_api_trusts_the_range_of_a_private_network_of_the_proxy_and_nothing_else(self):
         config = good_config()
         config["services"]["app"]["environment"]["TRUSTED_PROXIES"] = "10.9.9.0/24"
@@ -245,8 +302,11 @@ def with_model_server(config=None):
     services["worker"] = service(
         command=["sh", "-c", "sh docker/settings-guard.sh || exit 1\nexec php artisan queue:work"],
         networks={"data": None, "llm_net": None},
-        environment={"LLM_API_KEY": "key", "UPLOAD_ROOT": "/srv/uploads"},
-        volumes=[{"type": "volume", "source": "uploads", "target": "/srv/uploads"}],
+        environment={"LLM_API_KEY": "key", "UPLOAD_ROOT": "/srv/uploads", "MASK_MODEL_MANIFEST_DIR": "/srv/bridge-models/models"},
+        volumes=[
+            {"type": "volume", "source": "uploads", "target": "/srv/uploads"},
+            {"type": "volume", "source": "bridge_models", "target": "/srv/bridge-models", "read_only": True},
+        ],
     )
     services["analyst"] = service(networks={"analyst_net": None, "llm_net": None}, environment={"LLM_API_KEY": "key"})
     digest = "ghcr.io/example/server@sha256:" + "a" * 64
@@ -1529,8 +1589,11 @@ class CheckDeployScriptTest(unittest.TestCase):
         for name in ("worker", "scheduler"):
             config["services"][name]["environment"] = {"UPLOAD_ROOT": "/srv/uploads"}
             config["services"][name]["volumes"] = [{"type": "volume", "source": "uploads", "target": "/srv/uploads"}]
+        config["services"]["worker"]["environment"]["MASK_MODEL_MANIFEST_DIR"] = "/srv/bridge-models/models"
+        config["services"]["worker"]["volumes"].append({"type": "volume", "source": "bridge_models", "target": "/srv/bridge-models", "read_only": True})
         config["services"]["analyst"]["networks"] = {"analyst_net": None}
         config["services"]["bridge"]["networks"] = {"bridge_net": None}
+        config["services"]["bridge"]["environment"] = dict(rules.BRIDGE_ADMISSION)
         for name in ("db-init", "models"):
             config["services"][name] = one_off()
         return config

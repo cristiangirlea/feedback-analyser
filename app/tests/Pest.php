@@ -1,6 +1,9 @@
 <?php
 
 use App\Enums\Role;
+use App\Jobs\MaskImportJob;
+use App\Masking\MaskingProcessor;
+use App\Masking\ModelProvenance;
 use App\Models\Comment;
 use App\Models\Import;
 use App\Models\Invitation;
@@ -13,19 +16,26 @@ use App\Services\ApiTokens;
 use App\Services\Invitations;
 use App\Services\IssuedToken;
 use App\Support\WorkspaceContext;
+use Illuminate\Bus\UniqueLock;
+use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Routing\Route as RoutingRoute;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Testing\Fakes\BusFake;
 use Illuminate\Testing\TestResponse;
+use PhpAiBridge\Client;
 use Tests\AcrossWorkspaces;
 use Tests\RefreshDatabaseAsOwner;
+use Tests\Support\StubBridge;
+use Tests\Support\StubTransport;
 use Tests\TestCase;
 
 // The tables are migrated as the role that owns them; every test runs as the application's role.
-pest()->extend(TestCase::class)->use(RefreshDatabaseAsOwner::class)->in('Feature', 'Unit');
+pest()->extend(TestCase::class)->use(RefreshDatabaseAsOwner::class)->in('Feature', 'Unit', 'Bridge');
 
 // These tests commit, on two connections or as the owning role, so they clean up themselves instead of rolling back.
 pest()->extend(TestCase::class)->in('Concurrency', 'Database');
@@ -38,7 +48,7 @@ pest()->afterEach(function (): void {
 })->in('Concurrency', 'Database');
 
 // Uploads go to a disk of the tests' own, emptied before each test.
-pest()->beforeEach(fn () => Storage::fake('uploads'))->in('Feature');
+pest()->beforeEach(fn () => Storage::fake('uploads'))->in('Feature', 'Bridge');
 
 // The routes that take no token. Every other registered route must refuse a request without one.
 const PUBLIC_ROUTES = [
@@ -246,8 +256,93 @@ function importOf(object $actor, int $importId): Import
 }
 
 /**
- * A stored comment as the masking stage would leave it: synthetic, already-masked text and the
- * spans of its masked parts as [start, end, label], in code points. Written through the models.
+ * The body of a skip or a resume for the import's present hold, as the report names it.
+ *
+ * @return array{hold: string|null}
+ */
+function holdOf(int $importId): array
+{
+    return ['hold' => everywhere('imports')->where('id', $importId)->value('mask_hold_id')];
+}
+
+// Lets the masking job be queued again, which the tests' set-up holds back.
+function withMasking(): void
+{
+    // A test that fakes the bus again wraps one fake in another.
+    while (($fake = Bus::getFacadeRoot()) instanceof BusFake) {
+        Bus::swap($fake->dispatcher);
+    }
+}
+
+// Lets go of the lock a queued masking run holds for its import, as the worker does when it takes the run.
+function releaseMaskingLock(int $importId): void
+{
+    (new UniqueLock(app(CacheRepository::class)))->release(new MaskImportJob(null, $importId));
+}
+
+/**
+ * A stub bridge for this test, with the client bound to it in this process, and short waits.
+ * The state file is in the system's temporary folder and goes when the run ends.
+ */
+function stubBridge(?StubTransport &$transport = null): StubBridge
+{
+    $path = tempnam(sys_get_temp_dir(), 'stub-bridge-');
+    $bridge = StubBridge::create($path);
+    register_shutdown_function(fn () => @unlink($path));
+
+    config(['masking.retry_base_ms' => 1, 'masking.retry_max_ms' => 20, 'masking.pause_seconds' => 30, 'masking.model_manifest_dir' => modelManifests()]);
+    $transport = new StubTransport($bridge);
+    app()->instance(Client::class, new Client('http://bridge.invalid:8090', StubBridge::TOKEN, 2000, $transport));
+
+    return $bridge;
+}
+
+/**
+ * A folder of model manifests as the bridge's model fetch writes them, with invented revisions
+ * and hashes. It is in the system's temporary folder and goes when the run ends.
+ */
+function modelManifests(): string
+{
+    $folder = sys_get_temp_dir().'/model-manifests-'.bin2hex(random_bytes(6));
+
+    foreach (array_keys(ModelProvenance::REDACT_FILES) as $index => $name) {
+        mkdir("{$folder}/{$name}", 0700, true);
+        file_put_contents("{$folder}/{$name}/manifest.json", json_encode([
+            'repository' => "Example/stub-ner-{$index}",
+            'revision' => str_repeat((string) ($index + 1), 40),
+            'license' => 'none',
+            'files' => ['tokenizer.json' => ['sha256' => str_repeat('a', 63).$index, 'bytes' => 1], 'model.onnx' => ['sha256' => str_repeat('b', 63).$index, 'bytes' => 1]],
+        ], JSON_THROW_ON_ERROR));
+    }
+
+    register_shutdown_function(function () use ($folder): void {
+        foreach (array_keys(ModelProvenance::REDACT_FILES) as $name) {
+            @unlink("{$folder}/{$name}/manifest.json");
+            @rmdir("{$folder}/{$name}");
+        }
+
+        @rmdir($folder);
+    });
+
+    return $folder;
+}
+
+// Runs the masking of an import in its workspace, run after run, as the queue would, until it is done or paused.
+function maskImport(int $workspaceId, int $importId, int $runs = 10): string
+{
+    $outcome = MaskingProcessor::MORE;
+
+    for ($run = 0; $run < $runs && $outcome === MaskingProcessor::MORE; $run++) {
+        [$outcome] = app(WorkspaceContext::class)->run($workspaceId, fn (): array => app(MaskingProcessor::class)->run($importId, microtime(true) + 30, microtime(true) + 50));
+    }
+
+    return $outcome;
+}
+
+/**
+ * A stored comment: synthetic, already-masked text and the spans of its masked parts as
+ * [start, end, label], in code points of the masked text. Written through the models; with no
+ * original text behind it, the original pair repeats the masked one.
  *
  * @param  list<array{int, int, string}>  $spans
  * @param  array<string, mixed>  $attributes
@@ -265,7 +360,7 @@ function commentIn(Workspace $workspace, Source|int $source, string $maskedText,
         ]);
 
         foreach ($spans as [$start, $end, $label]) {
-            MaskSpan::query()->create(['comment_id' => $comment->id, 'start_offset' => $start, 'end_offset' => $end, 'label' => $label, 'rule' => 'test_rule', 'score' => 0.99]);
+            MaskSpan::query()->create(['comment_id' => $comment->id, 'original_start' => $start, 'original_end' => $end, 'masked_start' => $start, 'masked_end' => $end, 'label' => $label, 'rule' => 'test_rule', 'score' => 0.99]);
         }
 
         return $comment;

@@ -11,6 +11,7 @@ Each command exits 0 when it is satisfied, 1 with its findings on stderr, 2 on a
 """
 import ipaddress
 import json
+import posixpath
 import random
 import re
 import socket
@@ -45,6 +46,15 @@ UPLOADS_USERS = {"app", "worker", "scheduler"}
 # The services that refuse a placeholder key or equal tokens before they start, and the script that does it.
 GUARDED = {"app", "worker"}
 GUARD = "docker/settings-guard.sh"
+# The bridge worker's admission (results kept / seconds kept), docs/design.md, "Bridge additions": the
+# product's worker keeps results a shorter time and more of them than the bridge's defaults (300 s, 384).
+BRIDGE_ADMISSION = {"BRIDGE_RETENTION_SECONDS": "120", "BRIDGE_RESULT_CAPACITY": "1024"}
+# The model files: written by the fetch alone, read by the bridge and, for their manifests, by the worker.
+MODELS_VOLUME = "bridge_models"
+MODELS_WRITER = "models"
+# The masking worker reads the manifests at this setting, which must lie inside its read-only mount of the volume.
+MODELS_READER = "worker"
+MANIFEST_SETTING = "MASK_MODEL_MANIFEST_DIR"
 # The web framework's development server traces each request with its address, which can carry search
 # words, to a file in this folder, and rotates it there; the development stack keeps the folder in a
 # capped tmpfs in a container without swap, so nothing of it reaches a volume or the host's swap.
@@ -151,7 +161,46 @@ def findings(config, production):
     if PROXY in services and not services[PROXY].get("ports"):
         found.append(f"{PROXY}: publishes nothing")
     found.extend(_isolation(config, services))
+    found.extend(_models_volume(services))
+    if production:
+        found.extend(_admission(services))
     return found
+
+
+def _admission(services):
+    """The bridge holds the stack's admission settings, as strings with exactly those values."""
+    if "bridge" not in services:
+        return []
+    environment = services["bridge"].get("environment") or {}
+    return [f"bridge: {name} is not {value}" for name, value in BRIDGE_ADMISSION.items() if str(environment.get(name, "")) != value]
+
+
+def _models_volume(services):
+    """Only the fetch writes the model files; every other mount of them is read-only."""
+    found = []
+    for name, service in sorted(services.items()):
+        for mount in service.get("volumes") or []:
+            if isinstance(mount, dict) and mount.get("source") == MODELS_VOLUME and name != MODELS_WRITER and not mount.get("read_only"):
+                found.append(f"{name}: mounts the {MODELS_VOLUME} volume writable, which only {MODELS_WRITER} may")
+    if MODELS_READER in services:
+        found.extend(_manifest_mount(services[MODELS_READER]))
+    return found
+
+
+def _manifest_mount(service):
+    """The worker's manifest folder is set, a normalised absolute path, and inside a read-only mount of the models volume."""
+    folder = str((service.get("environment") or {}).get(MANIFEST_SETTING, ""))
+    # No ".." or "." segment, so a folder that starts with the mount's path is inside it.
+    if not folder.startswith("/") or folder.startswith("//") or posixpath.normpath(folder) != folder:
+        return [f"{MODELS_READER}: {MANIFEST_SETTING} is not a normalised absolute path"]
+    mounts = [m for m in service.get("volumes") or [] if isinstance(m, dict) and m.get("source") == MODELS_VOLUME]
+    target = lambda m: str(m.get("target", "")).rstrip("/")
+    inside = [m for m in mounts if target(m) and (folder == target(m) or folder.startswith(target(m) + "/"))]
+    if not inside:
+        return [f"{MODELS_READER}: {MANIFEST_SETTING} is not inside a mount of the {MODELS_VOLUME} volume"]
+    if not all(m.get("read_only") for m in inside):
+        return [f"{MODELS_READER}: the {MODELS_VOLUME} mount at {MANIFEST_SETTING} is not read-only"]
+    return []
 
 
 def _uploads(services):

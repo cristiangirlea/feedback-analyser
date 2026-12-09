@@ -3,6 +3,7 @@
 use App\Enums\Role;
 use App\Imports\ImportProcessor;
 use App\Jobs\ImportFileJob;
+use App\Jobs\MaskImportJob;
 use App\Support\WorkspaceContext;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Events\TransactionCommitted;
@@ -29,8 +30,8 @@ beforeEach(function () {
     $this->other = DB::connection('second');
     DB::statement("set lock_timeout = '400ms'");
     Storage::fake('uploads');
-    // The job is run by hand below, as a worker would run it.
-    Bus::fake([ImportFileJob::class]);
+    // The job is run by hand below, as a worker would run it; the masking that follows is not this test's.
+    Bus::fake([ImportFileJob::class, MaskImportJob::class]);
 
     $this->owner = actor(Role::Owner);
     $this->workspace = $this->owner->workspace->id;

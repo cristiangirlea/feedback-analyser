@@ -26,7 +26,7 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   | `/sources/{id}/upload` | The form that uploads one file, with a box, ticked at first, that says its first row holds the column names |
   | `/sources/{id}/delete` | For an owner: the question before a deletion, with a box to tick |
   | `/imports/{id}/mapping` | The column chooser, built from the API's preview of the uploaded file: column names only, never a value. For a file with no rows it offers to start with the columns saved for the source, or says there is nothing to map |
-  | `/imports/{id}` | The report: when the file was uploaded, its format and size, status, the four counts, and the rows behind the count the address names |
+  | `/imports/{id}` | The report: when the file was uploaded, its format and size, status, the four counts, and the rows behind the count the address names. When masking holds the import, the line and reason of the held row, and for an editor or an owner two buttons: skip the row, or try it again |
   | `/comments` | The comments of the filter the address names, the number of them, and a form for the filter and the search words |
   | `/comments/{id}` | One comment: its text with the masked parts as labels, its source, the import that added it, its date, rating, language and labels |
 
@@ -44,6 +44,7 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   | `/actions/sources/{id}/delete` | a form post with the box ticked | a redirect to `/sources`, or back to the question with `?error=...` |
   | `/actions/upload/{id}` | a multipart form post with one file | a redirect to the column chooser, to the earlier import of the same file, or back with `?error=...` |
   | `/actions/imports/{id}/start` | a form post that names each column by its place in the preview, or asks for the columns saved on the source | a redirect to the report, or back to the chooser with `?error=...` |
+  | `/actions/imports/{id}/skip`, `/actions/imports/{id}/resume` | a form post from the report of a held import | a redirect to the report with a notice, or with `?error=not-held` when the hold had already ended, `changed` when another hold holds the import now, `expired` when the hold ran out and the import failed, `forbidden` or `unreachable`. The form carries the id of the hold the page showed |
 
   Each one refuses a request whose `Origin` header is not exactly `SITE_ORIGIN` (403), a content
   type it does not take (415), a body over 8 KB (413) and a body that cannot be read (400), which
@@ -172,6 +173,19 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
 - The comment list offers no field for the import filter and the label filters: they enter the
   address through the links on a comment, and the list keeps them.
 
+## A held import
+
+Masking holds an import when one row's jobs keep ending without an answer (see the app's README,
+"Masking"). The report then says so with the row's line and the reason, never its content. A
+member who may manage sources (an editor or an owner) sees two buttons: **Skip this row**, which
+quarantines it with its reason and lets masking go on with the next rows (the row is then listed
+as a bad row skipped by a maintainer), and **Try this row again**, which starts it again with a
+fresh count of retries. A viewer sees the hold without the buttons. The report shows the time
+the API gives for the hold's end (`IMPORT_FAILED_UPLOAD_HOURS` after it began): if nobody acts by
+then, the import fails and its upload is deleted, and the failure shows that time too. Each button
+sends the id of the hold the page showed, so a press from a page loaded before the hold changed is
+refused and changes nothing.
+
 ## Image
 
 `Dockerfile` has three targets: `check`, `e2e` (the Playwright runner) and the default, the
@@ -198,11 +212,19 @@ speaks FastCGI, so a front proxy has to give this server an HTTP address for it.
    API's upload volume), a front proxy and this server, and runs the Playwright suite (Chromium,
    one worker) in a container that shares the web server's network. The suite registers the first
    account and creates its other data through the API itself; files are uploaded through the
-   site and read by the real worker. The API runs with a list page of 2 and a sign-in token life of 14 days, so the tests can
-   tell paging and the token's expiry from the defaults. Comments are stored by no stage yet, so
-   for the comment pages a set-up run (`e2e/comments.setup.ts`) makes a workspace with two
-   sources, and the check stores synthetic, already-masked comments there through the app's own
-   models (`app/tests/E2e/seed_comments.php`, run inside the app's production image);
+   site and read by the real worker. The worker masks through a stub bridge served from the app's
+   check image, with fake model manifests in a volume and no retries: every job answers with a
+   server error, so masking pauses, except a text holding the suite's marker, whose job runs out
+   of time, which holds its import, so the suite can press skip and see the import finish, and a
+   text holding the second marker, whose job runs out of time once and is masked after that, so
+   the suite can press **Try this row again** and see the row stored, and a text holding the third,
+   which is masked at once, so a file's rows are stored before the same rows come again in another
+   file and are seen before. The API runs with a list page
+   of 2, a sign-in token life of 14 days and 30 hours for a failed upload, so the tests can tell
+   paging, the token's expiry and a hold's deadline from the defaults. The comment pages need
+   comments with known masked parts, so a set-up run (`e2e/comments.setup.ts`) makes a workspace
+   with two sources, and the check stores synthetic, already-masked comments there through the
+   app's own models (`app/tests/E2e/seed_comments.php`, run inside the app's production image);
 5. reads the front proxy's log: every call from this server carries the connection's address, and
    an address a test wrote into its own `X-Forwarded-For` appears nowhere;
 6. stops the API and runs the tests that need it stopped.

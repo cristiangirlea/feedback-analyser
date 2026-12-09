@@ -9,6 +9,7 @@ use App\Jobs\GuardedDispatcher;
 use App\Jobs\JobFailures;
 use App\Jobs\WorkspaceJob;
 use App\Logging\RedactSecrets;
+use App\Masking\MaskingSettings;
 use App\Models\ApiToken;
 use App\Models\FailedJob;
 use App\Queue\SettlingDatabaseConnector;
@@ -125,6 +126,24 @@ class AppServiceProvider extends ServiceProvider
         $this->keepTheDatabaseSessionInStep();
         $this->runQueueJobsInTheirWorkspace();
         $this->letTheWorkerShowItIsAlive();
+        $this->refuseMaskingSettingsThatCannotWork();
+    }
+
+    // Read in boot: the bridge's provider merges its settings in its own register.
+    private function refuseMaskingSettingsThatCannotWork(): void
+    {
+        $problems = MaskingSettings::problems(
+            Config::integer('masking.job_seconds'),
+            Config::integer('masking.job_timeout'),
+            Config::get('ai_bridge.request_timeout_ms'),
+            Config::integer('queue.connections.database.retry_after'),
+            Config::get('ai_bridge.url'),
+            Config::get('ai_bridge.token'),
+        );
+
+        if ($problems !== []) {
+            throw new RuntimeException(implode(' ', $problems));
+        }
     }
 
     // The session is checked and given the setting when it opens, and given it again whenever a transaction's end may have undone it.

@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { SESSION_COOKIE, WEB_ORIGIN, createPerson, loadFirstAccount, rawRequest, type Admin, type Person } from './support';
+import { FAILED_UPLOAD_HOURS, HOLD_MARKER, RESUME_MARKER, SESSION_COOKIE, STORED_MARKER, WEB_ORIGIN, createPerson, loadFirstAccount, rawRequest, type Admin, type Person } from './support';
 
 /*
  * Sources, uploads and the import report, through the site and against the real API with its
@@ -95,6 +95,14 @@ async function waitUntilRead(page: Page, timeout = 20_000): Promise<void> {
     await expect(page.getByTestId('import-status')).not.toHaveAttribute('data-status', /^(queued|running)$/);
     // Not in a hurry: every look costs the API a few calls, and it limits them per minute.
   }).toPass({ timeout, intervals: [500, 1000, 2000, 4000] });
+}
+
+// Until masking has stored every row of the import on the page, and finished it.
+async function waitUntilStored(page: Page): Promise<void> {
+  await expect(async () => {
+    await page.reload();
+    await expect(page.getByTestId('import-status')).toHaveAttribute('data-status', 'finished');
+  }).toPass({ timeout: 30_000, intervals: [1000, 2000, 4000] });
 }
 
 async function counts(page: Page): Promise<Record<string, string>> {
@@ -202,11 +210,13 @@ test('importing the same file twice adds nothing', async ({ page }) => {
   const editor = await createPerson(admin, 'editor');
   await signedIn(page, editor);
   const sourceId = await createSource(page, unique('Survey'));
-  const file = 'comment\nThe parcel was late\nNobody answered the phone\n';
+  const file = `comment\nThe parcel was late ${STORED_MARKER}\nNobody answered the phone ${STORED_MARKER}\n`;
 
   await uploadFile(page, sourceId, 'answers.csv', file);
   const first = await startAndWait(page);
   expect(await counts(page)).toEqual({ read: '2', new: '2', duplicate: '0', rejected: '0' });
+  // A row is seen before once it is stored.
+  await waitUntilStored(page);
 
   // The same bytes again, under another name: the site answers with the first import.
   await uploadFile(page, sourceId, 'answers again.csv', file);
@@ -231,7 +241,8 @@ test('three identical answers stay three', async ({ page }) => {
   await signedIn(page, editor);
   const sourceId = await createSource(page, unique('Pulse survey'));
 
-  await uploadFile(page, sourceId, 'pulse.csv', 'comment\nGreat\nGreat\nGreat\n');
+  const great = `Great ${STORED_MARKER}`;
+  await uploadFile(page, sourceId, 'pulse.csv', ['comment', great, great, great, ''].join('\n'));
   const importId = await startAndWait(page);
 
   expect(await counts(page)).toEqual({ read: '3', new: '3', duplicate: '0', rejected: '0' });
@@ -241,8 +252,9 @@ test('three identical answers stay three', async ({ page }) => {
   const report = await api<{ data: ApiImport }>(editor, `/imports/${importId}`);
   expect(report.data.rows).toEqual({ read: 3, new: 3, duplicate: 0, rejected: 0 });
 
-  // A later file with four of them adds the fourth and no other.
-  await uploadFile(page, sourceId, 'pulse later.csv', 'comment\nGreat\nGreat\nGreat\nGreat\n');
+  // Once those are stored, a later file with four of them adds the fourth and no other.
+  await waitUntilStored(page);
+  await uploadFile(page, sourceId, 'pulse later.csv', ['comment', great, great, great, great, ''].join('\n'));
   await startAndWait(page);
   expect(await counts(page)).toEqual({ read: '4', new: '1', duplicate: '3', rejected: '0' });
 });
@@ -592,4 +604,110 @@ test('a file with no rows is started with the columns saved for its source, and 
   expect(await counts(page)).toEqual({ read: '0', new: '0', duplicate: '0', rejected: '0' });
   const report = await api<{ data: ApiImport }>(editor, `/imports/${importId}`);
   expect([report.data.status, report.data.rows.read]).toEqual(['finished', 0]);
+});
+
+test('a row whose masking keeps running out of time holds its import until an editor skips it, and the import then finishes with that row skipped', async ({ page, browser }) => {
+  const editor = await createPerson(admin, 'editor');
+  const viewer = await createPerson(admin, 'viewer');
+  await signedIn(page, editor);
+  const sourceId = await createSource(page, unique('Held'));
+  await uploadFile(page, sourceId, 'held.csv', ['comment', `"${WRITTEN} ${HOLD_MARKER}"`, ''].join('\n'));
+  const importId = await startAndWait(page);
+
+  // The worker masks it through the stub bridge, where its job runs out of time; with no retries left the import is held.
+  await expect(async () => {
+    await page.reload();
+    await expect(page.getByTestId('import-held')).toBeVisible();
+  }).toPass({ timeout: 30_000, intervals: [1000, 2000, 4000] });
+  await expect(page.getByTestId('import-status')).toHaveAttribute('data-status', 'parsed');
+  await expect(page.getByTestId('held-line')).toHaveText('2');
+  await expect(page.getByTestId('import-held')).toContainText('masking it kept running out of time');
+  expect(await page.content()).not.toContain('Lovelace');
+  // The deadline is the API's, the hours this stack keeps a failed upload after the hold began, not a fixed duration.
+  const shown = await api<{ data: { held: { id: string; since: string; until: string } } }>(editor, `/imports/${importId}`);
+  expect(Date.parse(shown.data.held.until) - Date.parse(shown.data.held.since)).toBe(FAILED_UPLOAD_HOURS * 3_600_000);
+  // The full time, seconds included: the page never shows a deadline earlier than the API's.
+  await expect(page.getByTestId('held-until')).toHaveText(shown.data.held.until.replace(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(\.\d+)?Z$/, '$1 $2 UTC'));
+  await expect(page.getByTestId('held-until')).toHaveText(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC$/);
+  const hold = shown.data.held.id;
+
+  // A viewer sees the hold without the buttons, and the handler refuses one.
+  const viewerContext = await browser.newContext();
+  const viewerPage = await viewerContext.newPage();
+  await signedIn(viewerPage, viewer);
+  await viewerPage.goto(`/imports/${importId}`);
+  await expect(viewerPage.getByTestId('held-line')).toHaveText('2');
+  await expect(viewerPage.getByTestId('hold-skip')).toHaveCount(0);
+  await expect(viewerPage.getByTestId('hold-resume')).toHaveCount(0);
+  const byViewer = await viewerPage.request.post(`/actions/imports/${importId}/skip`, { headers: { Origin: WEB_ORIGIN }, maxRedirects: 0, form: { confirm: '1', hold } });
+  expect(byViewer.headers().location).toBe(`/imports/${importId}?error=forbidden`);
+  await viewerContext.close();
+
+  // The editor skips it; the run that queues finds nothing more to mask and finishes the import.
+  await expect(page.getByTestId('hold-resume')).toBeVisible();
+  await page.getByTestId('hold-skip').click();
+  await expect(page).toHaveURL(new RegExp(`/imports/${importId}\\?notice=skip$`));
+  await expect(page.getByTestId('page-notice')).toHaveText('The row was skipped: it is listed as a bad row, and masking goes on with the next rows.');
+  await expect(async () => {
+    await page.reload();
+    await expect(page.getByTestId('import-status')).toHaveAttribute('data-status', 'finished');
+  }).toPass({ timeout: 30_000, intervals: [1000, 2000, 4000] });
+  await expect(page.getByTestId('import-held')).toHaveCount(0);
+  expect(await counts(page)).toEqual({ read: '1', new: '0', duplicate: '0', rejected: '1' });
+  await expect(page.getByTestId('rows').locator('tbody tr')).toHaveText([/^\s*2\s*Bad row; skipped by a maintainer\s*Masking the text kept running out of time/]);
+
+  // Pressed again from a page loaded before: the hold is over, and the page says so.
+  const again = await page.request.post(`/actions/imports/${importId}/skip`, { headers: { Origin: WEB_ORIGIN }, maxRedirects: 0, form: { confirm: '1', hold } });
+  expect(again.headers().location).toBe(`/imports/${importId}?error=not-held`);
+
+  const report = await api<{ data: { status: string; held: unknown; rows: { rejected: number } } }>(editor, `/imports/${importId}`);
+  expect([report.data.status, report.data.held, report.data.rows.rejected]).toEqual(['finished', null, 1]);
+});
+
+test('a held row an editor tries again is masked and stored, and a viewer cannot try it again', async ({ page, browser }) => {
+  const editor = await createPerson(admin, 'editor');
+  const viewer = await createPerson(admin, 'viewer');
+  await signedIn(page, editor);
+  const sourceId = await createSource(page, unique('Resumed'));
+  await uploadFile(page, sourceId, 'resumed.csv', ['comment', `"${WRITTEN} ${RESUME_MARKER}"`, ''].join('\n'));
+  const importId = await startAndWait(page);
+
+  // Its first job runs out of time at the stub bridge; with no retries left the import is held.
+  await expect(async () => {
+    await page.reload();
+    await expect(page.getByTestId('import-held')).toBeVisible();
+  }).toPass({ timeout: 30_000, intervals: [1000, 2000, 4000] });
+  await expect(page.getByTestId('held-line')).toHaveText('2');
+  const shown = await api<{ data: { held: { id: string } } }>(editor, `/imports/${importId}`);
+
+  // A viewer's direct post to the resume route, with the hold's id, is refused, and the hold stays.
+  const viewerContext = await browser.newContext();
+  const viewerPage = await viewerContext.newPage();
+  await signedIn(viewerPage, viewer);
+  const byViewer = await viewerPage.request.post(`/actions/imports/${importId}/resume`, {
+    headers: { Origin: WEB_ORIGIN },
+    maxRedirects: 0,
+    form: { confirm: '1', hold: shown.data.held.id },
+  });
+  expect(byViewer.headers().location).toBe(`/imports/${importId}?error=forbidden`);
+  await viewerContext.close();
+  const still = await api<{ data: { status: string; held: { id: string } | null } }>(editor, `/imports/${importId}`);
+  expect([still.data.status, still.data.held?.id]).toEqual(['parsed', shown.data.held.id]);
+
+  // The editor tries it again; the bridge answers this time, and the row is stored, not skipped.
+  await page.getByTestId('hold-resume').click();
+  await expect(page).toHaveURL(new RegExp(`/imports/${importId}\\?notice=resume$`));
+  await expect(page.getByTestId('page-notice')).toHaveText('Masking tries the row again.');
+  await expect(async () => {
+    await page.reload();
+    await expect(page.getByTestId('import-status')).toHaveAttribute('data-status', 'finished');
+  }).toPass({ timeout: 30_000, intervals: [1000, 2000, 4000] });
+  await expect(page.getByTestId('import-held')).toHaveCount(0);
+  expect(await counts(page)).toEqual({ read: '1', new: '1', duplicate: '0', rejected: '0' });
+  expect(await page.content()).not.toContain('Lovelace');
+
+  const report = await api<{ data: { status: string; held: unknown; rows: { new: number; rejected: number } } }>(editor, `/imports/${importId}`);
+  expect([report.data.status, report.data.held, report.data.rows.new, report.data.rows.rejected]).toEqual(['finished', null, 1, 0]);
+  const rows = await api<{ data: unknown[] }>(editor, `/imports/${importId}/rows?show=new`);
+  expect(rows.data).toEqual([{ line: 2, status: 'stored', reason: null, skipped: false }]);
 });

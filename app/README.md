@@ -3,11 +3,12 @@
 The Laravel API of the feedback analyser. What exists: accounts, workspaces with memberships, a
 role per person per workspace, invitations, API tokens bound to one workspace, rate limits, the
 tables of the design's data model, row-level security in the database as the second layer of
-workspace isolation, a queue worker that runs every job in its own workspace, and the first stage
-of the pipeline: sources, uploads of CSV and JSON files, and the import job (see "Imports"), and
-the comment browser: stored comments listed by a filter, counted by the same filter, and searched
-through the retrieval package (see "Comments"). The other stages, their endpoints, the tool layer
-and the MCP server come later.
+workspace isolation, a queue worker that runs every job in its own workspace, the first two
+stages of the pipeline: sources, uploads of CSV and JSON files, the import job (see "Imports"),
+and masking through the bridge, which stores the comments (see "Masking"), and the comment
+browser: stored comments listed by a filter, counted by the same filter, and searched through the
+retrieval package (see "Comments"). The other stages, their endpoints, the tool layer and the MCP
+server come later.
 
 Laravel 13 on PHP 8.4, PostgreSQL with the pgvector extension (also in tests; the check runs
 PostgreSQL 16). JSON only; there are no pages.
@@ -51,10 +52,12 @@ Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <
 | `DELETE /workspaces/{workspace}/sources/{source}` | owner | Deletes the source with its imports, their rows, its comments and the uploads still kept |
 | `GET /workspaces/{workspace}/sources/{source}/imports` | viewer | Lists the imports of a source |
 | `POST /workspaces/{workspace}/sources/{source}/imports` | editor | Takes one file as multipart field `file`, and `has_header` (`0` when the first row of a CSV file is not column names). 201 with the import; 200 with the earlier import when this source had the same file before; 422 with a `reason` code for a file that cannot be read |
-| `GET /workspaces/{workspace}/imports/{import}` | viewer | The report: when the file was uploaded, its format and size, status, a failure code if it failed, and the counts read, new, duplicate and rejected |
+| `GET /workspaces/{workspace}/imports/{import}` | viewer | The report: when the file was uploaded, its format and size, status, a failure code if it failed, the counts read, new, duplicate and rejected, and `held`: the id of the hold, the line and reason code of the row masking holds the import for, since when, and `until`, when the import fails if nobody acts (see "Masking"). For an import that failed as `held_unresolved`, the line, reason and deadline with no id |
 | `GET /workspaces/{workspace}/imports/{import}/preview` | editor | The columns, and for the first records the kind of each cell and a rough length of a text cell. Never a value, and never an exact length |
 | `POST /workspaces/{workspace}/imports/{import}/start` | editor | Starts the import with `column_mapping`, or with the one saved on the source; 202. The mapping is saved on the source |
-| `GET /workspaces/{workspace}/imports/{import}/rows` | viewer | The rows behind a count as line, status and reason code: `show` is `rejected` (the default), `read`, `new` or `duplicate`, and `reason` narrows it. `meta.total` comes from the same filter and the same statement as the list |
+| `POST /workspaces/{workspace}/imports/{import}/skip` | editor | With `hold`, the id the report gave: quarantines the held row with its reason, marks it skipped, and masking goes on with the next rows. 409 with `reason` `import_not_held` when nothing holds the import, `hold_changed` when another hold does, and `held_unresolved` when the hold ran out (the import has then failed) |
+| `POST /workspaces/{workspace}/imports/{import}/resume` | editor | With `hold`, as above: ends the hold and tries the held row again with a fresh count of retries. The same 409s |
+| `GET /workspaces/{workspace}/imports/{import}/rows` | viewer | The rows behind a count as line, status, reason code and whether a person skipped it: `show` is `rejected` (the default), `read`, `new` or `duplicate`, and `reason` narrows it. `meta.total` comes from the same filter and the same statement as the list |
 | `GET /workspaces/{workspace}/comments` | viewer | The comments of a filter, with `meta.total` from the same filter; with `q`, the best matches of a keyword search inside it (see "Comments") |
 | `GET /workspaces/{workspace}/comments/{comment}` | viewer | One comment: masked text, its spans, source, import, date, rating, language and labels |
 
@@ -69,14 +72,14 @@ Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <
 ## Comments
 
 A comment is stored masked; its original text has no column, so no answer can hold it. Comments
-are written by the masking stage, which is not built yet: until then the list is empty outside
-tests.
+are written by the masking stage (see "Masking").
 
 **A comment** in an answer is `id`, `source_id`, `import_id` (the import whose row was stored as
 this comment, or null), `masked_text`, `spans`, `commented_at` (UTC), `rating`, `language`,
 `labels` (an object of label column to value, an object also when a column is named like a
 number) and `created_at`. A span is `start`, `end` and
-`label` only: its offsets count Unicode code points of `masked_text`, the end excluded, so a
+`label` only: its offsets are the span's masked pair (`masked_start`, `masked_end`), which count
+Unicode code points of `masked_text`, the end excluded, so a
 client that counts UTF-16 units (JavaScript strings) must count code points instead. Which rule
 or model found a part, and its score, are not shown, and neither is the search vector.
 
@@ -443,9 +446,9 @@ policy. Timestamps without a time zone hold UTC.
 | `users`, `workspaces`, `memberships`, `api_tokens`, `invitations` | As before | The last four now have the policy |
 | `sources` | Name, column mapping (JSON) | |
 | `imports` | Source, file hash, rows read, new, duplicate and rejected, status, report (JSON), its random name on the upload disk (null once the upload is deleted), format, size, whether its first row holds column names, the mapping it started with, when it was started, where the next run goes on, when it ended | Removed with its source. The file hash is a keyed fingerprint (see "Imports"). One import per source and fingerprint, unless the earlier one failed. The name a client gave the file has no column |
-| `import_rows` | Import, line number, dedup key, status (pending, stored, duplicate, quarantined), reason | No content, by constraint and not only by length: the dedup key is 64 hex characters, and the reason is one of `malformed_row`, `invalid_encoding`, `missing_text`, `text_too_long`, `invalid_date`, `invalid_rating`, `line_too_long`, `duplicate_column` |
+| `import_rows` | Import, line number, dedup key, status (pending, stored, duplicate, quarantined), reason | No content, by constraint and not only by length: the dedup key is 64 hex characters, and the reason is one of `malformed_row`, `invalid_encoding`, `missing_text`, `text_too_long`, `invalid_date`, `invalid_rating`, `line_too_long`, `duplicate_column`, and from masking `mask_failed`, `mask_timed_out`, `mask_refused`, `mask_invalid_answer` |
 | `comments` | Source, masked text, external id, dedup key, date at source, rating, language, labels (JSON), search vector | The dedup key is unique in a workspace. The search vector is a `tsvector` with a GIN index |
-| `mask_spans` | Comment, offsets, label, the rule or the model that found it (one of the two), score | |
+| `mask_spans` | Comment, two pairs of offsets, label, the rule or the model that found it (one of the two), score | Offsets are characters (Unicode code points), the end excluded, each start not after its end and none negative by constraint. `masked_start` and `masked_end` place the label in the comment's masked text; the comment API reads only these. `original_start` and `original_end` place the value in the original text, which is not stored: they reveal the length of each masked value and nothing more, and only the masking stage and the evaluation of masking read them. The label and the rule are codes by constraint (`EMAIL`, `email`), so no text fits them |
 | `segments` | Comment, ordinal, offsets, masked text | |
 | `embeddings` | A segment or a comment (one of the two), window ordinal, model, `vector(384)` | One per segment and model; one per comment, window and model |
 | `sentiments` | A segment or a comment (one of the two), label (positive, neutral, negative), score, model | One per target and model |
@@ -466,8 +469,9 @@ down to nothing and up again in a schema of its own, and compares columns, index
 policies, functions, grants and what the schema itself grants. The pgvector extension belongs to the database and is neither
 created nor dropped by a migration.
 
-Models, routes and a job exist for `sources`, `imports` and `import_rows`, a model for `audit_log`,
-and models and read routes for `comments` and `mask_spans`. The other tables have none yet.
+Models, routes and a job exist for `sources`, `imports` and `import_rows`; a model for
+`audit_log`; models for `comments`, `mask_spans` and the `models` registry, which the masking job
+writes, and read routes for `comments` and `mask_spans`. The other tables have none yet.
 
 ### Left out, and why
 
@@ -494,8 +498,6 @@ Each of these is decided by the work that first uses it.
 - **The agent framework's checkpoint tables**: the analyst owns them in a schema of its own.
 - **Retrying a failed job from its record**: the record keeps no payload, so the code that owns
   the work dispatches it again.
-- **The masking stage.** Reading a row back from its upload is provided (see "Imports"); the
-  stage that calls it is not.
 
 ## Imports
 
@@ -608,10 +610,12 @@ import id) reads the file as a stream and writes one `import_rows` row per row o
   ends, whichever job reaches a worker first. When an import leaves the queue, well or badly,
   it wakes the one that was started next, in the same transaction: a job is queued for it, and
   its hours begin.
-- **A row is a duplicate only of a row that can still become a comment**: its key is on a stored
-  comment, or on a pending or stored row of an import that did not fail. Because imports of a
-  source take turns, no import that could still fail holds such a row, so a row is never called
-  a copy of one that is then lost. The rows of a failed import count for nothing.
+- **A row is a duplicate only of what is stored**: its key is on a stored comment, or on an
+  earlier row of the same file. A row whose key only a pending row of another import carries
+  stays pending and is masked like any row; nothing waits for the other import. The comment's
+  unique key (workspace and dedup key) decides when it is stored: whichever row is stored first
+  under the workspace's lock is kept, the other becomes a duplicate in its own import's report,
+  and nothing is stored twice.
 - **The failure threshold is a share of the whole file.** At the end of the file the import
   fails with `too_many_bad_rows` when more than `IMPORT_FAILURE_SHARE` of its rows are bad.
   Before the end it stops only once the bad rows alone are more than that share of
@@ -648,7 +652,7 @@ new.
 
 **No comment text is stored by this stage**: not in a table, a queue payload, a log, an exception,
 the audit log, a cache or the failure record. The text is in the uploaded file only, and rows stay
-`pending` for the masking stage. That stage calls two things:
+`pending` for the masking stage (see "Masking"), which calls two things:
 
 - `App\Imports\ImportFile::rows($import, [line numbers])` gives the mapped fields of those lines
   (`App\Imports\MappedRow`: text, external id, date, rating, language, labels), read from the
@@ -660,10 +664,14 @@ the audit log, a cache or the failure record. The text is in the uploaded file o
 
 **How long an upload is kept.**
 
-- **Until the masking stage exists, a parsed import keeps its upload.** Its pending rows are read
-  from the file by line number, and nothing in this change takes them out of `pending`. That is
-  the design: the upload goes when the import is finished. An import with no new row is finished,
-  and its upload deleted, as soon as it is read.
+- **A parsed import keeps its upload while any row is pending**, because the masking job reads
+  those rows from the file by line number. Once every row is stored or quarantined the import is
+  finished and its upload deleted. An import with no new row is finished, and its upload deleted,
+  as soon as it is read. An import that waits for the bridge keeps its upload until the bridge
+  answers, or until it has gone `IMPORT_FAILED_UPLOAD_HOURS` without a row stored or
+  quarantined; it then fails as `stalled` (see "Masking"). An import that masking holds for a
+  person keeps its upload until someone skips or resumes, or until `IMPORT_FAILED_UPLOAD_HOURS`
+  after the hold began; it then fails as `held_unresolved` and its upload goes at once.
 - The upload of a failed import is deleted within `IMPORT_FAILED_UPLOAD_HOURS` of the failure.
 - An import that has stayed `uploaded` or `running` with no step forward for that many hours
   fails (`not_started` for one that never got its columns, `stalled` otherwise) and its upload
@@ -687,13 +695,208 @@ table added later with such a reference fails until it is named there, and what 
 tables must go with them by a cascading foreign key.
 
 **The audit log** gets `source.created`, `source.updated`, `source.deleted`, `import.created`,
-`import.replaced`, `import.started`, `import.parsed`, `import.finished` and `import.failed`, with the id of the
-source or import and of the person, if one acted.
+`import.replaced`, `import.started`, `import.parsed`, `import.finished`, `import.failed` and
+`import.resumed`, with the id of the source or import and of the person, if one acted; and
+`import.row_skipped` with the id of the row and of the person who skipped it.
 
 **Known limits.** A stray quote in an unquoted CSV cell joins the row to the ones after it until
 a second quote, as one bad row. A JSON object that repeats a key keeps the last value, as the
 decoder does. The log of the database server is outside what the application's tests read; what
 they show is that a refused name or mapping never reaches the database in a statement.
+
+## Masking
+
+The second stage. Once an import is `parsed`, `App\Jobs\MaskImportJob` (a workspace job; its
+payload is the workspace id and the import id) is queued in the same transaction. It sends the
+texts of each pending row to the bridge's `redact` task and stores what comes back. The original
+text goes only to the bridge, over the internal network. Masking is assistive: by the bridge's own
+measurements it hides nearly all card numbers, IBANs, emails and IP addresses and about half of
+the names in hard social-media text. It is not anonymisation and not a compliance control.
+
+- **A run** reads up to `MASK_BATCH_ROWS` pending rows from the upload, by line number, in one
+  pass (`ImportFile::rows()`), and masks them in line order, except that a row whose job ended
+  without an answer comes after every row that has had none, and after other such rows tried less
+  recently, so one such row never holds healthy rows back. It starts no new row after
+  `MASK_JOB_SECONDS`, every wait for the bridge ends before `MASK_JOB_TIMEOUT`, and then it queues
+  the next run. The job is tried three times (fixed in the job class); a run that fails on the
+  third, or on its one attempt on the synchronous queue, which never tries a job again, marks the
+  import `failed` with `job_failed` itself, while it holds the lease. The queue's failure hook holds no lease and writes nothing: a run that died without a word (killed at its
+  timeout) leaves the import to the resume and, in the end, the stall rule. At most one run of an import waits in the queue: a unique job, by
+  import id, until it starts. Its lock is taken only once the transaction that parsed the import
+  commits, and lasts a little over a run and the longest pause (`MASK_JOB_TIMEOUT`, plus
+  `MASK_PAUSE_SECONDS` or the 300 seconds a `Retry-After` may ask, plus 5 seconds), since the
+  lease, not the lock, keeps a second run off the import.
+- **One run at a time.** A run takes the import's lease (`imports.mask_lease`, until
+  `mask_lease_until`: `MASK_JOB_TIMEOUT` plus 5 seconds) for its whole length and gives it back at
+  the end. A run that finds the lease held ends at once without touching a row or a count, and
+  queues itself for when the lease ends. Every write of a run (a store, a fault, a hold, a
+  quarantine, a pause, the end of the import, the model registry) checks in its
+  transaction, under the import's lock, that the run still holds the lease by its token and that
+  the lease has not run out: a run that outlived its lease writes nothing and ends, whether or not
+  another has taken it.
+- **What is sent.** A row's texts go to the bridge several to a job (`redact` with `texts`, up to
+  32, at most `MASK_MAX_TEXT_CHARS` characters to a job, a longer text alone): the comment, in
+  pieces when it is long; a window around every cut inside a sentence; the value of each mapped
+  label; and the external id.
+- **Stored**: for each row, in one transaction under the import's locks (workspace, source,
+  import), the `comments` row (masked text, source, external id, dedup key, date, rating,
+  language, labels masked), one `mask_spans` row per masked part (both pairs of offsets, label, the rule, or the
+  model from the `models` registry, and score), and the row set to `stored`. An external id in
+  which the bridge found anything is stored empty; the row's dedup key, made from it before, stays
+  as it was. A row another run stored meanwhile is left alone; a row whose key a comment already
+  has, from this import or another, becomes `duplicate`. That is looked up under the locks before
+  a fault is counted, a hold is written or the row is quarantined, for a failed job or for a line
+  the upload no longer reads as a good row, so a row whose key was stored meanwhile never charges,
+  holds or quarantines its import.
+- **What an answer must be.** For each text, the spans must lie in it, in order and apart, with a
+  label and a source of the bridge's shape, and the masked text must be exactly the original with
+  each span replaced by `[LABEL]`. Anything else is not stored.
+- **Which model.** The registry row of a model names it as the bridge reports it, with the
+  revision and the SHA-256 of each file it loaded. Those come from the `manifest.json` that the
+  bridge's model fetch (the `models` service, the image's `fetch` command) writes beside the files
+  once it has checked each against the hash pinned in the bridge's own fetch script, the one place
+  the pins are kept. The worker reads them from the models volume, mounted read-only, at
+  `MASK_MODEL_MANIFEST_DIR`. Without readable manifests masking pauses
+  (`model_provenance_missing`) once a row needs the bridge; they are read only then, so a row that
+  turns out a duplicate never waits for them.
+- **Offsets are characters**: Unicode code points of the original text, as PHP's multibyte
+  functions count UTF-8 and as the bridge counts its spans. An emoji of several code points, or a
+  letter with a combining mark, counts each of them.
+- **Long comments.** The bridge takes at most 8,192 characters of one text
+  (`MASK_MAX_TEXT_CHARS`, never above the client's limit). A longer comment is cut at sentence
+  boundaries (ICU's sentence rules, from PHP's intl extension) into pieces within the limit. A
+  sentence longer than the limit is cut after its last white space within the limit, or, with
+  none, after the last whole grapheme: every cut is between graphemes. A comment with one grapheme
+  longer than the limit is quarantined. A value can straddle a cut inside a sentence, so the 256
+  characters on each side of such a cut are masked again as a text of their own. The spans of
+  pieces and windows are moved to their place in the whole, and the app writes the masked comment
+  from them. A window's span is kept when it meets the cut, or overlaps or touches a span kept
+  from a piece, directly or through other kept spans; one apart from both may only match because
+  the window's edge cut away the text before it, and that side's piece saw it with its context.
+  Spans that overlap or touch become one over all of them, with the label and source of a rule's
+  span over a model's, then of the wider, then of the earlier text's. Text of white space alone is
+  kept as it is.
+- **Retries.** Every submission of a row has an idempotency key of its own: the row's id, part of
+  its dedup key and `a` with the row's next number (`import_rows.mask_attempts`), which is counted
+  up and saved under the lease before the submission is sent. Every new submission takes the next
+  number, so the bridge never meets a key twice, not even one whose job it has lost. A row's
+  progress is kept by batch in `import_rows.mask_jobs`, under the batch's place in the row and a
+  fingerprint of the row, the model files (the revision and file hashes the manifests give, read
+  before anything is sent), every masking setting (entities, score, the split limit and the task
+  timeout) and the length of each text. Once a batch's answer passes the checks below, its
+  checkpoint is saved: the offsets, label, source and score of each span and the model's name as
+  the bridge gave it, never text (the column's constraint takes no other shape). A later step or run rebuilds that
+  batch from the original text and its checkpoint, with no call to the bridge. The job the bridge
+  accepted for the batch in flight is saved as soon as it answers, and a later run reads it rather
+  than sending the batch again; if that job is gone or expired, that batch alone is sent again
+  under the next number. A checkpoint or job whose fingerprint differs from the current one (the
+  settings changed, so the cuts may have moved, or the model files did) is dropped and never read.
+  A row's checkpoints always carry one model's name: the write that saves a checkpoint under a
+  name the bridge newly reports removes, in the same statement, every checkpoint of the row saved
+  under another name, and those batches are sent again, so a worker that stops between the two
+  never leaves both names behind. Checkpoints that all carry one name and need no fresh answer
+  are stored under that name: the fingerprint is what detects changed model files, and a name
+  that changes with identical files is the same model. Every change that ends a row (stored,
+  duplicate, quarantined for any reason, skipped by a maintainer) and every end of its import
+  (finished, or failed for any reason, a hold that ran out and a stall among them) empties
+  `mask_jobs` in the same transaction, so no checkpoint outlives the work it was for. A busy bridge (429, or 503 while it drains or is full) or one that
+  cannot be reached is asked again, after a wait that doubles from `MASK_RETRY_BASE_MS` up to
+  `MASK_RETRY_MAX_MS`, up to `MASK_RETRIES` times; a submission whose answer was lost is sent
+  again under the next number, so its text may be masked twice, and only one answer is stored. A
+  wait for a job that fails is retried on the same job. A 429's `Retry-After` is waited for. The
+  bridge's client keeps `Retry-After` for a 429 only, so a 503's is not seen and the doubling wait
+  applies. A job that is gone when it is read (404) is sent again, and past `MASK_RETRIES` the
+  import pauses; a job saved by an earlier run and gone since does not count toward that. A run
+  that ends before its job answers leaves the row pending, and the next run reads the same job. No
+  submission starts that could outlast the run: one needs the request timeout
+  (`BRIDGE_REQUEST_TIMEOUT_MS`) and a second of the run's time left, both before its number is
+  saved and again after.
+- **A job the bridge as a whole ended** (it restarted under it, its worker never started, or the
+  job was cancelled) says nothing about the row: the row is not charged, and the import pauses
+  (`bridge_interrupted`), however often that happens.
+- **A job that ends without an answer of its own** (it timed out, or its worker crashed) may still
+  say nothing about the text. The row stays pending, its count of such endings goes up
+  (`import_rows.mask_faults`, with `mask_fault_at`), and the ended job is taken off the row in the
+  same transaction, under the locks, so a worker that dies before it commits leaves the job to be
+  read and counted again, once. The run
+  goes on to the next row. Masking never decides by itself that such
+  a row is at fault: once its count since its last resume would be above `MASK_RETRIES`, the run
+  counts it, **holds the import** and ends. The hold (`imports.mask_hold_id`, `mask_held_line`,
+  `mask_held_reason`, `mask_held_at`, all four or none, by constraint) is written under the lease
+  like every other write, has a new id each time, names the row by its line and the reason (`mask_timed_out` or `mask_failed`), and never anything of
+  its content; the row stays pending. So one row that keeps timing out holds its whole import
+  until someone acts. While an import is held no run does row work and the resume queues none.
+  The report shows the hold, and a member who may manage sources (an editor or an owner) either
+  **skips** the row, which is quarantined with its reason and shown as skipped, after which
+  masking goes on with the next rows, or **resumes**, which ends the hold and tries the row again
+  with a fresh count of retries (`import_rows.mask_retry_from`). Each names the hold it is meant
+  for by the id the report gave. Both take the import's locks, write the audit log, queue the next
+  run, and are refused with 409 when the import is not held, so a second press changes nothing,
+  and when another hold holds it, so a press from a page that showed an earlier hold changes
+  nothing either. A hold nobody acts on ends `IMPORT_FAILED_UPLOAD_HOURS` after it began (the
+  report's `until`): the import fails as `held_unresolved`, its upload is deleted at once, and its
+  report keeps the held row's line, reason and deadline. A skip or a resume that names the
+  current hold after its deadline does that itself, under the import's lock, before any sweep,
+  and answers 409; one that names an earlier hold is refused as `hold_changed` first and changes
+  nothing. The stall rule leaves a held import alone until
+  then. A run in which jobs ended so and no row was stored pauses the import (`bridge_failing`).
+  A bridge that is busy, unreachable, unavailable or not configured only ever pauses: it never
+  holds an import and never quarantines a row.
+- **Pause.** Whatever says nothing about the text pauses the import rather than quarantining its
+  rows: a bridge that stays busy or out of reach past the retries or asks to wait longer than
+  `MASK_RETRY_MAX_MS`; a submission answered with a server error, 401, 404, 431 (a header the
+  worker refuses), or something that is not a job (another service at that address); a poll
+  answered so; `BRIDGE_*` settings that are missing or malformed; `MASK_ENTITIES`,
+  `MASK_MIN_SCORE` or `MASK_TASK_TIMEOUT_MS` outside what the client takes (`PER`, `ORG`, `LOC`;
+  0 to 1; 100 to 298000); and no model manifests, or one that does not name exactly the files the
+  worker loads (`model.onnx` and `tokenizer.json` in `redact` and `redact-uncased`, at v0.7.0)
+  each with a SHA-256, holds a key the fetch does not write, or is larger than 4 KiB or than the
+  registry's columns. The run ends and the next is queued with a delay (`Retry-After`, or
+  `MASK_PAUSE_SECONDS`). The import keeps the end of the pause (`imports.mask_paused_until`): a
+  run that starts before it, such as one queued before the pause began, sends nothing and queues
+  itself for that time, and the resume leaves the import alone until then. The log line `Masking paused.` carries the import id
+  and a code: `bridge_busy`, `bridge_unreachable`, `bridge_unavailable`, `bridge_failing`,
+  `bridge_not_configured` or `model_provenance_missing`; the line `Masking held for a person.`
+  carries the import id, the line and the reason.
+- **Stalled.** A run that stores or quarantines no row counts toward the stall rule: an import
+  that has gone `IMPORT_FAILED_UPLOAD_HOURS` without a row stored or quarantined fails as
+  `stalled`, decided under its lock on its current timestamp, and its upload goes at once. The
+  upload clean-up applies the same rule to a parsed import that no run reaches. A held import is
+  not stalled: its hold has its own end (above), which the clean-up and a run queued by the
+  resume both apply. A skip or a resume counts as a step forward.
+- **Resume.** `php artisan imports:resume-masking`, on the schedule every five minutes, queues the
+  masking of every parsed import with pending rows that no run holds the lease of and that is
+  neither paused nor held (a held import whose hold has run out is queued, and that run fails
+  it); one already waiting is not queued twice. It picks up imports parsed before an upgrade,
+  the synchronous queue (`QUEUE_CONNECTION=sync`), where a run never queues the next itself since
+  it would run inside the current one at once, and a lost dispatch. A dispatch lost before it took
+  the unique lock is queued again at the next resume; a job the queue lost after its lock was
+  taken holds the resume back until that lock ends (see above), and is queued again then.
+- **Settings refused at boot.** The app does not start when `MASK_JOB_SECONDS` is not above
+  `BRIDGE_REQUEST_TIMEOUT_MS` plus 2 seconds, when `MASK_JOB_TIMEOUT` is less than
+  `MASK_JOB_SECONDS` plus 5, when `QUEUE_RETRY_AFTER` is not above `MASK_JOB_TIMEOUT`, or when
+  `BRIDGE_TOKEN` is longer than the bridge worker takes in its request headers (its 16,384-byte
+  header limit at v0.7.0, less the client's other headers).
+- **Quarantined** with a reason code, and counted with the rejected rows:
+
+| Reason | When |
+| --- | --- |
+| `mask_timed_out` | The bridge's jobs for the row ran out of time more than `MASK_RETRIES` times, the import was held, and a person skipped the row |
+| `mask_failed` | A job failed in its task (`task_failed`, `result_too_large`), or its worker crashed more than `MASK_RETRIES` times, the import was held, and a person skipped the row |
+| `mask_refused` | The bridge, or its client, refused the texts as a request (400, 413) |
+| `mask_invalid_answer` | The answer was not a masking of the texts |
+| `mask_grapheme_too_long` | One grapheme of the comment is longer than one text may be |
+| `malformed_row` | The upload no longer reads the line as a good row |
+
+- **The end.** When no row of the import is pending, `finishWhenMasked` ends it as `finished` and
+  deletes its upload, whether its rows were stored or quarantined. An upload that is gone or
+  changed fails the import with `upload_missing`.
+- **No text anywhere else.** The client's exceptions are caught and reduced to the codes above;
+  the payload holds two ids; the log lines hold ids and codes; a job that fails leaves the class
+  names only. `tests/Concurrency/MaskingWorkerTest.php` runs a real worker process against a stub
+  bridge over HTTP that fails in each of these ways, and searches every table, every queue
+  payload as it was written, the failure record, the worker's output and the stub's output for
+  values planted in the text, including after a database error whose message carries them.
 
 ## Queue and console
 
@@ -753,7 +956,8 @@ docker run --env-file <settings> --stop-timeout 90 <image> php artisan queue:wor
 ```
 
 - It needs the same settings as the web process (`APP_KEY`, `DB_*`, `LOG_*`, `QUEUE_*`,
-  `IMPORT_*`), the same upload volume, and never `MIGRATE_ON_START` or `DB_MIGRATION_*`.
+  `IMPORT_*`), the bridge's (`BRIDGE_*`, `MASK_*`), the same upload volume, and never
+  `MIGRATE_ON_START` or `DB_MIGRATION_*`.
 - **Stop grace period.** A worker that is told to stop finishes its job first, and a job may run
   for 60 seconds (the worker's `--timeout`). Docker waits 10 seconds by default before it kills
   the container, which would cut a job off; `--stop-timeout 90` (`stop_grace_period` in Compose)
@@ -808,8 +1012,19 @@ Everything comes from the environment. No value below is a real one.
 | `IMPORT_FAILURE_SHARE` | `0.5` | The share of bad rows above which an import fails |
 | `IMPORT_JOB_SECONDS`, `IMPORT_JOB_TIMEOUT` | `40`, `55` | How long one run of the import job works before it queues the next, and when the worker ends it. Keep the second below `QUEUE_RETRY_AFTER` |
 | `IMPORT_PREVIEW_ROWS` | `20` | Records the preview reads, and an upload is looked at before it is kept |
-| `IMPORT_FAILED_UPLOAD_HOURS` | `24` | The upload of a failed import is deleted within this many hours of the failure; an import never started, or with no step forward for as long, fails and loses its upload |
+| `IMPORT_FAILED_UPLOAD_HOURS` | `24` | The upload of a failed import is deleted within this many hours of the failure; an import never started, or with no step forward for as long, fails and loses its upload; so does an import masking has held this long with nobody acting |
 | `LIMIT_UPLOADS_PER_USER` | `10` | File uploads per minute for one person, on top of the API's limits |
+| `BRIDGE_URL`, `BRIDGE_TOKEN` | none | The bridge worker's address (an HTTP(S) origin) and its service token, read by the bridge's own Laravel provider. Without them masking pauses (`bridge_not_configured`) |
+| `BRIDGE_REQUEST_TIMEOUT_MS` | `2000` | The longest one HTTP call to the bridge may take |
+| `MASK_MAX_TEXT_CHARS` | `8192` | Longest text sent to the bridge in one piece, in characters; the bridge's own limit, which a longer comment is split to fit |
+| `MASK_ENTITIES`, `MASK_MIN_SCORE` | `PER`, `0.85` | What the bridge's model masks besides its rules (any of `PER`, `ORG`, `LOC`, comma separated; empty for rules only), and its threshold |
+| `MASK_TASK_TIMEOUT_MS` | `20000` | The bridge's deadline for one text, its queue time included |
+| `MASK_BATCH_ROWS` | `100` | Pending rows one run reads from the upload in one pass |
+| `MASK_JOB_SECONDS`, `MASK_JOB_TIMEOUT` | `40`, `55` | How long one run of the masking job starts new rows, and when the worker ends it (the job's own timeout, in place of the worker's `--timeout`). The app refuses to boot unless the first is above `BRIDGE_REQUEST_TIMEOUT_MS` plus 2 seconds, the second at least the first plus 5, and `QUEUE_RETRY_AFTER` above the second |
+| `MASK_RETRIES` | `3` | Retries of one bridge job on a busy, unreachable or slow bridge before the import pauses, and how many of a row's jobs may end without an answer (since its last resume) before the row holds its import for a person. The masking job's own attempts are fixed at three |
+| `MASK_RETRY_BASE_MS`, `MASK_RETRY_MAX_MS` | `250`, `4000` | The first wait before a retry, doubling up to the second; a bridge that asks for longer pauses the import |
+| `MASK_PAUSE_SECONDS` | `60` | How long a paused import waits before its next run, when the bridge gave no `Retry-After` |
+| `MASK_MODEL_MANIFEST_DIR` | empty | The folder of the bridge's model files (`models` in its cache volume), whose `manifest.json` files give the revision and file hashes the `models` registry records; the stack mounts it read-only into the worker. Empty pauses masking |
 | `RETRIEVAL_TIMEOUT_MS` | `5000` | The time budget of one search; a search over it answers 503 and writes no record |
 | `RETRIEVAL_QUERY_DIGEST`, `RETRIEVAL_QUERY_DIGEST_KEY` | `false`, none | With the digest on, each search record keeps an HMAC-SHA-256 of the words, keyed with the secret (at least 32 bytes), so equal searches can be told apart without reading them; with it on and no key, every search is refused |
 | `MIGRATE_ON_START` | `0` | `1` on one container or a one-off run: it runs the migrations at start, as the owning role |
@@ -907,6 +1122,17 @@ the server's environment. As a queue worker: two `workspace:probe` jobs are queu
 worker must run the one with a workspace inside it and the one without reading no rows, empty the
 queue, and pass the image's health check. Everything it created is removed; anything left is
 reported and fails the run.
+
+The masking tests need no model files: a stub bridge in `tests/Support` speaks the protocol (in
+the test process, and over HTTP for the worker test). `CHECK_BRIDGE=1` adds a step against the
+real bridge worker: it fetches the pinned models (about 742 MiB, into a volume of the run, or into
+the folder `CHECK_BRIDGE_MODELS` names by its absolute path, so they are fetched once), starts the
+bridge's published ONNX image on the run's network (pulled if it is missing, and then removed with
+the run), imports a small CSV file with planted fake names, emails and phone numbers through a
+queue worker, and shows the comments stored masked, with the model revisions and file hashes from
+the fetch's manifests in the registry (`vendor/bin/pest tests/Bridge`, a folder `phpunit.xml` does
+not list, so the ordinary run leaves it out). `bash scripts/check.sh` runs it too when
+`CHECK_BRIDGE=1` is set. It is not part of the ordinary check because of that download.
 
 The tests drop every table, so they refuse to run unless the database is named `*_test`.
 `migrate:fresh` drops tables but not functions, and the retrieval package refuses to take over a
