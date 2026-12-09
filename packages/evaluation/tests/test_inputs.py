@@ -343,6 +343,7 @@ def test_a_write_over_a_read_only_output_fails_and_leaves_no_temporary_file(
         assert capsys.readouterr().err.startswith("error: cannot write the output file (")
         assert sorted(f.name for f in tmp_path.iterdir()) == before
         assert out.read_bytes() == b"the output of an earlier run\n"
+        assert not out.stat().st_mode & stat.S_IWRITE
     finally:
         out.chmod(stat.S_IWRITE | stat.S_IREAD)
 

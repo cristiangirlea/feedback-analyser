@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import threading
+import warnings
 from collections.abc import Iterator
 from importlib import import_module
 from importlib.util import find_spec
@@ -270,15 +271,22 @@ def test_an_empty_statement_extraction_is_unscored_never_1(
     assert figure(results, "answer_correctness")["n"] == 1
 
 
+def _ragas(name: str) -> Any:
+    # Imported like the adapter does, so a test run alone does not fail on Ragas' import warnings.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return import_module(name)
+
+
 def _analytics() -> Any:
-    return import_module("ragas._analytics")
+    return _ragas("ragas._analytics")
 
 
 def _ragas_state() -> tuple[object, ...]:
     """Everything of Ragas' analytics a call could change: settings, names and caches."""
     analytics = _analytics()
-    prompts = import_module("ragas.prompt.pydantic_prompt")
-    utils = import_module("ragas.utils")
+    prompts = _ragas("ragas.prompt.pydantic_prompt")
+    utils = _ragas("ragas.utils")
     return (
         dict(os.environ),
         analytics.user_data_dir,

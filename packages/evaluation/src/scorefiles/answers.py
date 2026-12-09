@@ -194,7 +194,7 @@ def _identity(value: Any, source: str) -> str:
     """A judge identity that names a model, never a place on one machine."""
     what = "judge.identity"
     identity = as_text(value, source, what)
-    # Any whitespace ends the name, so a tab cannot carry a path inside it.
+    # Any whitespace ends the name, so no whitespace can carry a path inside it.
     name, *more = _SPACE.split(identity, maxsplit=1)
     rest = more[0] if more else ""
     name, at, version = name.partition("@")

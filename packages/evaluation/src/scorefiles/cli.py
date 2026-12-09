@@ -61,6 +61,8 @@ def _remove(path: Path) -> None:
         try:
             os.unlink(path)
         except PermissionError:
+            if os.name != "nt":
+                raise
             # Windows refuses to delete a read-only file until its read-only attribute is cleared.
             os.chmod(path, stat.S_IWRITE)
             os.unlink(path)
