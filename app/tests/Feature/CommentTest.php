@@ -130,7 +130,7 @@ it('loads no span\'s original pair, neither through the comments\' relation nor 
     call($this->viewer->token, 'GET', "{$this->base}/{$this->c['parcel']->id}")->assertOk();
 
     expect($spanQueries)->not->toBe([])
-        ->and(array_filter($spanQueries, fn (string $sql): bool => str_contains($sql, 'original_') || preg_match('/(^|[\s,])("?mask_spans"?\.)?\*/', $sql) === 1))->toBe([]);
+        ->and(array_filter($spanQueries, fn (string $sql): bool => str_contains($sql, 'original_') || preg_match('/(^|[\s,])("?\w+"?\.)?\*/', $sql) === 1))->toBe([]);
 });
 
 it('lists the comments of the workspace with their masked text, places and labels, and nothing else', function () {
