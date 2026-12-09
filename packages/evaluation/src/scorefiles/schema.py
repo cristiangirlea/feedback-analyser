@@ -12,7 +12,6 @@ from .checks import (
     as_decimal,
     as_filled,
     as_flag,
-    as_format,
     as_int,
     as_list,
     as_object,
@@ -22,6 +21,7 @@ from .checks import (
 )
 
 RESULTS_FORMAT = 1
+ANSWERS_FORMAT = 2
 PACKAGE = "scorefiles"
 STATUSES = ("measured",)
 METHOD = "percentile"
@@ -297,15 +297,10 @@ def _comparisons(value: Any, name: str, systems: list[str], sizes: dict[str, int
         _measures(fields["measures"], name, here, "difference", True, sizes)
 
 
-def validate_results(data: Any, name: str) -> dict[str, Any]:
-    """Return the document when it has the runner's exact shape; raise InputError otherwise."""
-    top = as_object(
-        data,
-        name,
-        "the results",
-        ("format", "package", "design", "bootstrap", "inputs", "counts", "systems", "comparisons"),
-    )
-    as_format(top["format"], name, RESULTS_FORMAT)
+def _header(
+    top: dict[str, Any], name: str, tasks: tuple[str, ...], measures_of: dict[str, tuple[str, ...]]
+) -> list[str]:
+    """Check the package, design and bootstrap fields; return the design's measures."""
     package = as_object(top["package"], name, "package", ("name", "version"))
     as_choice(package["name"], name, "package.name", (PACKAGE,))
     as_filled(package["version"], name, "package.version")
@@ -316,13 +311,11 @@ def validate_results(data: Any, name: str) -> dict[str, Any]:
     as_filled(design["name"], name, "design.name")
     as_filled(design["path"], name, "design.path")
     _hash(design["sha256"], name, "design.sha256")
-    task = as_choice(design["task"], name, "design.task", tuple(MEASURES))
+    task = as_choice(design["task"], name, "design.task", tasks)
     measures = _strings(design["measures"], name, "design.measures")
     for measure in measures:
-        as_choice(measure, name, "an entry of design.measures", MEASURES[task])
+        as_choice(measure, name, "an entry of design.measures", measures_of[task])
     _unique(measures, name, "the design's measure")
-    options = _options(design["options"], name, task)
-    figures = _figure_names(task, measures, options)
 
     boot = as_object(
         top["bootstrap"], name, "bootstrap", ("method", "level", "seed", "repeats", "bit_generator")
@@ -333,6 +326,32 @@ def validate_results(data: Any, name: str) -> dict[str, Any]:
     as_seed(boot["seed"], name, "bootstrap.seed")
     as_int(boot["repeats"], name, "bootstrap.repeats", 1)
     as_choice(boot["bit_generator"], name, "bootstrap.bit_generator", (BIT_GENERATOR,))
+    return measures
+
+
+def validate_results(data: Any, name: str) -> dict[str, Any]:
+    """Return the document when it has the runner's exact shape; raise InputError otherwise.
+
+    Format 1 holds classification, grouping and retrieval; format 2 holds answers.
+    """
+    version = data.get("format") if isinstance(data, dict) else None
+    if type(version) is int and version == ANSWERS_FORMAT:
+        # Imported here: format 1 documents never need the answers reader.
+        from .answer_schema import validate_answers
+
+        return validate_answers(data, name, _header)
+    top = as_object(
+        data,
+        name,
+        "the results",
+        ("format", "package", "design", "bootstrap", "inputs", "counts", "systems", "comparisons"),
+    )
+    if type(top["format"]) is not int or top["format"] != RESULTS_FORMAT:
+        fail(name, f"format must be the whole number {RESULTS_FORMAT} or {ANSWERS_FORMAT}")
+    measures = _header(top, name, tuple(MEASURES), MEASURES)
+    task = top["design"]["task"]
+    options = _options(top["design"]["options"], name, task)
+    figures = _figure_names(task, measures, options)
 
     names: list[str] = []
     first: tuple[list[Any], dict[str, int]] | None = None

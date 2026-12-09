@@ -8,10 +8,13 @@ from importlib import metadata, resources
 from pathlib import Path
 
 import scorefiles
+from scorefiles import baseline
 from support import installed_command, run_cli
 
 SOURCE = Path(__file__).parent.parent / "src" / "scorefiles"
 ALLOWED = {"numpy", "sklearn", "scorefiles"}
+# Only the adapter of the baseline extra imports the extra's libraries.
+EXTRA_ONLY = {"_ragas.py": {"ragas", "langchain_core"}}
 
 
 def test_the_package_imports_only_its_two_dependencies() -> None:
@@ -26,7 +29,8 @@ def test_the_package_imports_only_its_two_dependencies() -> None:
                 names = [node.module]
             for name in names:
                 top = name.split(".")[0]
-                assert top in ALLOWED or top in sys.stdlib_module_names, f"{file.name}: {name}"
+                allowed = ALLOWED | EXTRA_ONLY.get(file.name, set())
+                assert top in allowed or top in sys.stdlib_module_names, f"{file.name}: {name}"
 
 
 def test_the_installed_distribution_is_typed_and_versioned() -> None:
@@ -70,19 +74,35 @@ def test_the_check_image_is_pinned_by_digest_and_hash() -> None:
     bases = [line for line in dockerfile.splitlines() if line.startswith("FROM ")]
     assert len(bases) == 1
     assert re.fullmatch(r"FROM python:3\.12\.\d+-slim@sha256:[0-9a-f]{64}", bases[0])
-    assert "--require-hashes --only-binary :all: --no-deps -r requirements-check.txt" in dockerfile
+    assert "ARG LOCK=requirements-check.txt" in dockerfile
+    assert "--require-hashes --only-binary :all: --no-deps -r /tmp/requirements.txt" in dockerfile
     assert "--no-index --no-deps --no-build-isolation ." in dockerfile
 
-    text = (package / "requirements-check.txt").read_text(encoding="utf-8")
-    entries = [
-        entry
-        for entry in text.replace("\\\n", " ").splitlines()
-        if entry.strip() and not entry.startswith("#")
-    ]
-    assert len(entries) >= 15
-    for entry in entries:
-        requirement, *hashes = entry.split()
-        assert re.fullmatch(r"[A-Za-z0-9_.-]+==[0-9][0-9a-z.]*", requirement), entry
-        assert hashes, entry
-        for value in hashes:
-            assert re.fullmatch(r"--hash=sha256:[0-9a-f]{64}", value), entry
+    pins: dict[str, dict[str, str]] = {}
+    for lock in ("requirements-check.txt", "requirements-baseline.txt"):
+        text = (package / lock).read_text(encoding="utf-8")
+        entries = [
+            entry
+            for entry in text.replace("\\\n", " ").splitlines()
+            if entry.strip() and not entry.startswith("#")
+        ]
+        assert len(entries) >= 15
+        pins[lock] = {}
+        for entry in entries:
+            requirement, *hashes = entry.split()
+            assert re.fullmatch(r"[A-Za-z0-9_.-]+==[0-9][0-9a-z.]*", requirement), entry
+            assert hashes, entry
+            for value in hashes:
+                assert re.fullmatch(r"--hash=sha256:[0-9a-f]{64}", value), entry
+            name, version = requirement.split("==")
+            pins[lock][re.sub(r"[-_.]+", "-", name).lower()] = version
+    # The extra's image holds the default image's tools at the same versions.
+    core, extra = pins["requirements-check.txt"], pins["requirements-baseline.txt"]
+    assert {name: extra.get(name) for name in core} == core
+    assert extra["ragas"] == baseline.RAGAS_VERSION
+
+
+def test_the_extra_pins_the_adapters_ragas_version() -> None:
+    package = Path(__file__).parent.parent
+    manifest = (package / "pyproject.toml").read_text(encoding="utf-8")
+    assert f'baseline = ["ragas=={baseline.RAGAS_VERSION}"]' in manifest

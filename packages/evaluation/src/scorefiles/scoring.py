@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -19,6 +19,8 @@ class Block:
     names: tuple[str, ...]
     n: int
     compute: Callable[[NDArray[np.int64]], NDArray[np.float64]]
+    # Set when a figure may be undefined (NaN): the reason it is then reported absent.
+    undefined: str | None = None
 
 
 @dataclass(frozen=True)
@@ -28,6 +30,8 @@ class Scored:
     figures: dict[str, tuple[str, ...]]
     counts: dict[str, Any]
     items: list[dict[str, Any]]
+    # Figures reported absent, with the reason, instead of computed.
+    absent: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -41,3 +45,5 @@ class TaskKind:
     prediction_fields: tuple[str, ...]
     options: Callable[[dict[str, Any], str], dict[str, Any]]
     score: Callable[[dict[str, Any], Records, Records], Scored]
+    # Fields a system entry of the design may add for this kind.
+    system_fields: tuple[str, ...] = ()

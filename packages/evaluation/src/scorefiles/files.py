@@ -32,14 +32,15 @@ def _whole(text: str) -> int:
     return int(text)
 
 
-def parse_json(text: str, exact_numbers: bool = False) -> Any:
+def parse_json(text: str, exact_numbers: bool = False, exact_fractions: bool = False) -> Any:
     """Parse JSON, refusing NaN, Infinity and repeated keys.
 
-    With exact_numbers a number with a fraction or an exponent keeps its written value.
+    With exact_numbers a number with a fraction or an exponent keeps its written value, and a
+    whole number is held to the same length; exact_fractions does the first only.
     """
     return json.loads(
         text,
-        parse_float=Written if exact_numbers else None,
+        parse_float=Written if exact_numbers or exact_fractions else None,
         parse_int=_whole if exact_numbers else None,
         parse_constant=_reject_constant,
         object_pairs_hook=_unique_keys,
@@ -60,13 +61,15 @@ def read_bytes(path: Path, name: str) -> tuple[str, str]:
     return text, hashlib.sha256(data).hexdigest()
 
 
-def read_json(path: Path, name: str, exact_numbers: bool = False) -> tuple[Any, str]:
-    """Parse a JSON file; with exact_numbers no number is rounded to a float."""
+def read_json(
+    path: Path, name: str, exact_numbers: bool = False, exact_fractions: bool = False
+) -> tuple[Any, str]:
+    """Parse a JSON file; with exact_numbers or exact_fractions no number is rounded to a float."""
     text, digest = read_bytes(path, name)
     if not text.strip():
         fail(name, "the file is empty")
     try:
-        return parse_json(text, exact_numbers), digest
+        return parse_json(text, exact_numbers, exact_fractions), digest
     except (ValueError, RecursionError, ArithmeticError) as err:
         fail(name, f"is not valid JSON ({err or type(err).__name__})")
 

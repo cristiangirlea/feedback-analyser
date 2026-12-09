@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
+import os
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -229,3 +232,146 @@ def test_windows_line_endings_and_separators_inside_strings_are_read(tmp_path: P
     (tmp_path / "a.jsonl").write_bytes("\n".join(reversed(rows)).encode("utf-8"))
     results = run_design(path)
     assert [item["id"] for item in results["systems"][0]["items"]] == ["i0\u2028", "i1\u2028"]
+
+
+class _FullDisk:
+    """A stream that takes half of what it is given, then fails as a full disk would."""
+
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+
+    def __enter__(self) -> _FullDisk:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self._stream.close()
+
+    def write(self, data: bytes) -> int:
+        self._stream.write(data[: len(data) // 2])
+        self._stream.flush()
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+
+@pytest.mark.parametrize("command", ["run", "page"])
+@pytest.mark.parametrize("existing", [True, False], ids=["over a file", "new file"])
+def test_a_write_that_fails_part_way_leaves_the_output_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, existing: bool
+) -> None:
+    from scorefiles import cli
+
+    path = _classification(tmp_path)
+    results = tmp_path / "results.json"
+    results.write_bytes(to_json(run_design(path)).encode("utf-8"))
+    out = tmp_path / "out"
+    if existing:
+        out.write_bytes(b"the output of an earlier run\n")
+    before = sorted(f.name for f in tmp_path.iterdir())
+    opened = os.fdopen
+    monkeypatch.setattr(os, "fdopen", lambda *args, **kwargs: _FullDisk(opened(*args, **kwargs)))
+    source = path if command == "run" else results
+    assert cli.main([command, str(source), "--out", str(out)]) == cli.EXIT_UNUSABLE
+    assert sorted(f.name for f in tmp_path.iterdir()) == before
+    if existing:
+        assert out.read_bytes() == b"the output of an earlier run\n"
+
+
+def _with_lone_surrogate(folder: Path) -> Path:
+    from answer_fixtures import (
+        ANSWERS,
+        CHECKED,
+        REFERENCE,
+        answers_design,
+        write_answers_experiment,
+    )
+
+    reference = [dict(row) for row in REFERENCE]
+    answers = [dict(row) for row in ANSWERS]
+    # Read from an escape in the file; it has no UTF-8 form, so the results cannot be encoded.
+    reference[0]["id"] = answers[0]["id"] = "q\ud800"
+    return write_answers_experiment(folder, answers_design(CHECKED), answers, reference)
+
+
+def test_an_output_that_cannot_be_encoded_leaves_no_file_and_the_old_output(
+    tmp_path: Path,
+) -> None:
+    from scorefiles import cli
+
+    path = _with_lone_surrogate(tmp_path)
+    out = tmp_path / "out.json"
+    out.write_bytes(b"the output of an earlier run\n")
+    before = sorted(f.name for f in tmp_path.iterdir())
+    assert cli.main(["run", str(path), "--out", str(out)]) == cli.EXIT_UNEXPECTED
+    assert sorted(f.name for f in tmp_path.iterdir()) == before
+    assert out.read_bytes() == b"the output of an earlier run\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="file modes are POSIX")
+def test_a_private_output_stays_private_when_it_is_written_again(tmp_path: Path) -> None:
+    from scorefiles import cli
+
+    path = _classification(tmp_path)
+    out = tmp_path / "out.json"
+    out.write_bytes(b"{}\n")
+    out.chmod(0o600)
+    previous = os.umask(0o022)
+    try:
+        assert cli.main(["run", str(path), "--out", str(out)]) == cli.EXIT_OK
+    finally:
+        os.umask(previous)
+    assert out.stat().st_mode & 0o777 == 0o600
+    assert out.read_bytes().startswith(b"{\n")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the read-only attribute is a Windows one")
+@pytest.mark.parametrize("command", ["run", "page"])
+def test_a_write_over_a_read_only_output_fails_and_leaves_no_temporary_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    from scorefiles import cli
+
+    path = _classification(tmp_path)
+    results = tmp_path / "results.json"
+    results.write_bytes(to_json(run_design(path)).encode("utf-8"))
+    out = tmp_path / "out"
+    out.write_bytes(b"the output of an earlier run\n")
+    out.chmod(stat.S_IREAD)
+    before = sorted(f.name for f in tmp_path.iterdir())
+    source = path if command == "run" else results
+    capsys.readouterr()
+    try:
+        assert cli.main([command, str(source), "--out", str(out)]) == cli.EXIT_UNUSABLE
+        assert capsys.readouterr().err.startswith("error: cannot write the output file (")
+        assert sorted(f.name for f in tmp_path.iterdir()) == before
+        assert out.read_bytes() == b"the output of an earlier run\n"
+        assert not out.stat().st_mode & stat.S_IWRITE
+    finally:
+        out.chmod(stat.S_IWRITE | stat.S_IREAD)
+
+
+def test_a_write_leaves_the_process_umask_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scorefiles import cli
+
+    path = _classification(tmp_path)
+    calls: list[int] = []
+    real = os.umask
+
+    def watched(mask: int) -> int:
+        calls.append(mask)
+        return real(mask)
+
+    previous = real(0o027)
+    try:
+        # The mask as this platform reports it; Windows keeps only its write bit.
+        expected = real(0o027)
+        monkeypatch.setattr(os, "umask", watched)
+        assert cli.main(["run", str(path), "--out", str(tmp_path / "out.json")]) == cli.EXIT_OK
+        monkeypatch.undo()
+        assert real(0o027) == expected
+    finally:
+        real(previous)
+    # Read and set back by no one: two writes at once can then never leave a mask behind.
+    assert calls == []
+    if os.name != "nt":
+        assert (tmp_path / "out.json").stat().st_mode & 0o777 == 0o640
