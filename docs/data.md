@@ -150,7 +150,8 @@ not accept different bytes.
 - **What it is:** 26,872 customer support messages with replies, each with a category and an
   intent (27 intents in 11 categories, counted in the pinned file). One CSV file with the columns `instruction`, `category`,
   `intent`, `flags` and `response`.
-- **Use:** the demo corpus of 10,000 or more items.
+- **Use:** the demo corpus of 10,000 or more items. `scripts/demo_seed.sh` loads a sample of it
+  into a demo workspace through the app's import and masking (see `scripts/README.md`).
 - **Licence:** `cdla-sharing-1.0` in the metadata of the publisher's own Hugging Face card
   (<https://huggingface.co/datasets/bitext/Bitext-customer-support-llm-chatbot-training-dataset>);
   the card body has no licence text.

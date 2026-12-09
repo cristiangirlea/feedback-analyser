@@ -1,0 +1,241 @@
+"""The demo seed script, run against a stand-in docker and a stand-in fetch that record every call."""
+import os
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+SCRIPT = os.path.join(ROOT, "scripts", "demo_seed.sh")
+PINNED = "bitext-customer-support/Bitext_Sample_Customer_Support_Training_Dataset_27K_responses-v11.csv"
+CONTENT = "instruction,category,intent,flags,response\nstand-in row,ORDER,cancel_order,B,stand-in reply\n"
+
+# Plays docker compose for a running stack, or one that fails where the STUB_* variables say.
+DOCKER = r"""#!/usr/bin/env bash
+echo "docker $*" >> "$STUB_LOG"
+[ "$1" = "compose" ] || exit 0
+shift
+case "$1" in
+  ps)
+    [ "${STUB_NOT_RUNNING:-0}" = "1" ] || echo "app-container-id"
+    exit 0 ;;
+  exec)
+    case "$*" in
+      *"cat > "*)
+        cat > "$STUB_COPY"
+        [ "${STUB_FAIL_COPY:-0}" = "1" ] && exit 1
+        exit 0 ;;
+      *"demo:seed"*)
+        echo "workspace 7, source 8, import 9: 10 rows sent, status queued"
+        exit "${STUB_SEED_STATUS:-0}" ;;
+      *"rm -f"*)
+        [ "${STUB_FAIL_RM:-0}" = "1" ] && exit 1
+        exit 0 ;;
+    esac ;;
+esac
+exit 0
+"""
+
+# Plays Python for the script: the version probe passes, and the fetch writes the pinned file or fails as on a mismatch.
+PYTHON = r"""#!/usr/bin/env bash
+[ "$1" = "-c" ] && exit 0
+echo "python $*" >> "$STUB_LOG"
+if [ "${STUB_FETCH_FAIL:-0}" = "1" ]; then
+  echo "FAILED           pinned file: sha256 differs from the pin"
+  exit 1
+fi
+mkdir -p "$FEEDBACK_DATA_DIR/bitext-customer-support"
+printf '%s' "$STUB_CONTENT" > "$FEEDBACK_DATA_DIR/$STUB_PINNED"
+exit 0
+"""
+
+
+def find_bash():
+    """A bash that can run the script from this checkout, or None."""
+    bash = shutil.which("bash")
+    if bash is None:
+        return None
+    if os.name == "nt":
+        # Only Git Bash shares this file system and PATH; another bash would run elsewhere.
+        try:
+            kernel = subprocess.run([bash, "-c", "uname -s"], capture_output=True, text=True, timeout=30).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if not kernel.startswith(("MINGW", "MSYS")):
+            return None
+    return bash
+
+
+BASH = find_bash()
+
+
+@unittest.skipIf(BASH is None, "no bash that can run the script here")
+class DemoSeedScriptTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.mkdtemp(prefix="demo-seed-test-")
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.bin = os.path.join(self.folder, "bin")
+        os.mkdir(self.bin)
+        for name, body in (("docker", DOCKER), ("python3", PYTHON), ("python", PYTHON)):
+            path = os.path.join(self.bin, name)
+            with open(path, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(body)
+            os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        self.log = os.path.join(self.folder, "calls.log")
+        self.copy = os.path.join(self.folder, "copy.csv")
+        self.data = os.path.join(self.folder, "data")
+
+    def run_script(self, *args, **settings):
+        # Nothing of the calling shell's own settings reaches these runs.
+        env = {name: value for name, value in os.environ.items()
+               if not name.startswith(("STUB_", "DEMO_SEED_", "COMPOSE_", "FEEDBACK_DATA_DIR"))}
+        env["PATH"] = self.bin + os.pathsep + env.get("PATH", "")
+        env["STUB_LOG"] = self.log
+        env["STUB_COPY"] = self.copy.replace("\\", "/")
+        env["STUB_CONTENT"] = CONTENT
+        env["STUB_PINNED"] = PINNED
+        env["FEEDBACK_DATA_DIR"] = self.data.replace("\\", "/")
+        env.update(settings)
+        for path in (self.log, self.copy):
+            if os.path.exists(path):
+                os.remove(path)
+        # The stubs never wait, so a run that does not end within this is a fault of the script.
+        done = subprocess.run([BASH, SCRIPT, *args], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+        calls = []
+        if os.path.exists(self.log):
+            with open(self.log, encoding="utf-8") as handle:
+                calls = [line.rstrip("\n") for line in handle]
+        return done, calls
+
+    @staticmethod
+    def step(calls, pattern):
+        """The place of the first call that matches, or -1."""
+        for place, call in enumerate(calls):
+            if re.search(pattern, call):
+                return place
+        return -1
+
+    @staticmethod
+    def copy_path(calls):
+        for call in calls:
+            found = re.search(r"cat > \"\$1\" sh (/tmp/demo-seed-source-[0-9a-f]{12}\.csv)$", call)
+            if found:
+                return found.group(1)
+        return None
+
+    def assert_copy_removed(self, calls):
+        path = self.copy_path(calls)
+        self.assertIsNotNone(path, calls)
+        self.assertIn(f"docker compose exec -T app rm -f {path}", calls)
+        # Removed last: nothing runs in the container after it.
+        self.assertEqual(calls[-1], f"docker compose exec -T app rm -f {path}")
+
+    def test_runs_the_steps_in_order(self):
+        done, calls = self.run_script("--owner", "maintainer@example.test", "--rows", "500")
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        fetch = self.step(calls, r"^python scripts/fetch_data\.py fetch --only bitext-customer-support$")
+        running = self.step(calls, r"^docker compose ps --status running --quiet app$")
+        copy = self.step(calls, r"cat > ")
+        seed = self.step(calls, r"demo:seed")
+        remove = self.step(calls, r" rm -f ")
+        self.assertTrue(0 <= fetch < running < copy < seed < remove, calls)
+        path = self.copy_path(calls)
+        self.assertEqual(calls[seed], "docker compose exec -T app php artisan demo:seed --owner=maintainer@example.test "
+                         f"--file={path} --wait --wait-seconds=1800 --rows=500")
+        # The file that went into the container is the one the fetch wrote.
+        with open(self.copy, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), CONTENT)
+        self.assert_copy_removed(calls)
+        self.assertIn("demo seed done", done.stdout)
+
+    def test_leaves_the_number_of_rows_to_the_command_when_none_is_given(self):
+        done, calls = self.run_script("--owner=maintainer@example.test")
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        seed = calls[self.step(calls, r"demo:seed")]
+        self.assertNotIn("--rows", seed)
+        self.assertTrue(seed.endswith("--wait --wait-seconds=1800"), seed)
+
+    def test_a_fetch_that_does_not_match_its_pin_stops_before_anything_runs_in_the_stack(self):
+        done, calls = self.run_script("--owner", "maintainer@example.test", STUB_FETCH_FAIL="1")
+
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("SHA-256", done.stderr)
+        self.assertEqual([call for call in calls if call.startswith("docker")], [])
+
+    def test_a_stack_without_a_running_app_stops_before_any_copy(self):
+        done, calls = self.run_script("--owner", "maintainer@example.test", STUB_NOT_RUNNING="1")
+
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("not running", done.stderr)
+        self.assertEqual(self.step(calls, r"exec"), -1, calls)
+
+    def test_removes_the_copy_on_every_exit(self):
+        for name, settings in (
+            ("success", {}),
+            ("seed failed", {"STUB_SEED_STATUS": "1"}),
+            ("paused", {"STUB_SEED_STATUS": "3"}),
+            ("time limit", {"STUB_SEED_STATUS": "4"}),
+            ("copy failed half-way", {"STUB_FAIL_COPY": "1"}),
+        ):
+            with self.subTest(name):
+                done, calls = self.run_script("--owner", "maintainer@example.test", **settings)
+                self.assert_copy_removed(calls)
+                if settings:
+                    self.assertNotEqual(done.returncode, 0)
+
+    def test_a_copy_that_cannot_be_removed_is_reported_and_fails_the_run(self):
+        done, calls = self.run_script("--owner", "maintainer@example.test", STUB_FAIL_RM="1")
+
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("could not be removed", done.stderr)
+        self.assertIn(self.copy_path(calls), done.stderr)
+
+    def test_bounds_the_wait_by_a_time_limit(self):
+        for args, settings, limit in (
+            ((), {}, "1800"),
+            ((), {"DEMO_SEED_TIMEOUT": "60"}, "60"),
+            (("--timeout", "90"), {"DEMO_SEED_TIMEOUT": "60"}, "90"),
+            (("--timeout=45",), {}, "45"),
+        ):
+            with self.subTest(args=args, settings=settings):
+                done, calls = self.run_script("--owner", "maintainer@example.test", *args, **settings)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn(f"--wait-seconds={limit}", calls[self.step(calls, r"demo:seed")])
+
+    def test_reports_a_wait_past_the_time_limit(self):
+        done, calls = self.run_script("--owner", "maintainer@example.test", "--timeout", "30", STUB_SEED_STATUS="4")
+
+        self.assertEqual(done.returncode, 4)
+        self.assertIn("did not end within 30 seconds", done.stderr)
+
+    def test_reports_a_paused_import_and_fails(self):
+        done, calls = self.run_script("--owner", "maintainer@example.test", STUB_SEED_STATUS="3")
+
+        self.assertEqual(done.returncode, 3)
+        self.assertIn("paused", done.stderr)
+        self.assertIn("bridge", done.stderr)
+        self.assertNotIn("demo seed done", done.stdout)
+
+    def test_refuses_bad_arguments_before_anything_runs(self):
+        for args in (
+            (),
+            ("--owner",),
+            ("--owner", "maintainer@example.test", "--rows", "0"),
+            ("--owner", "maintainer@example.test", "--rows", "ten"),
+            ("--owner", "maintainer@example.test", "--rows", "-5"),
+            ("--owner", "maintainer@example.test", "--timeout", "0"),
+            ("--owner", "maintainer@example.test", "--timeout", "1h"),
+            ("--owner", "maintainer@example.test", "--colour"),
+        ):
+            with self.subTest(args=args):
+                done, calls = self.run_script(*args)
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertEqual(calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

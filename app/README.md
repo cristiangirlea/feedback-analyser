@@ -948,6 +948,32 @@ the names in hard social-media text. It is not anonymisation and not a complianc
 - `php artisan workspace:probe --workspace=<id>` counts the members the command can read and
   queues a job that logs what the worker can read, through the model and with bare SQL. With
   `--without-context` the job carries no workspace and must log zero for both. The check uses it.
+- `php artisan demo:seed --owner=EMAIL --file=PATH [--rows=N] [--wait] [--wait-seconds=S]` loads
+  the demo workspace from the Bitext customer support file (`scripts/demo_seed.sh` fetches it and
+  runs this in the app container; see `scripts/README.md`). It reads the file and refuses one
+  without the columns `instruction`, `category` and `intent`. It takes `N` rows (10,000 unless
+  given, at least 1 and at most the file's rows) with a fixed seed, writes them as a CSV file with
+  a header row to a temporary file, and imports that through `App\Imports\ImportIntake`, the code
+  the upload endpoint uses: the same checks, fingerprint, upload disk, queued job and masking.
+  The temporary file is removed once the upload disk has its copy, and on every exit; the original
+  text is kept nowhere else.
+  - It makes only what a person would make through the API: a workspace with the account of
+    `--owner` as its owner, a source named "Bitext customer support sample" with `instruction` as
+    the text and `category` and `intent` as labels, and one import. The account must exist; the
+    command creates none, sets no password and prints no secret. No id, date, rating or language
+    is mapped: the dataset has none, and none is invented. The text is synthetic.
+  - The demo workspace is found again by `workspaces.demo`, a marker only this command sets, among
+    the workspaces the account owns; a workspace a person made, whatever its name, is never chosen,
+    and neither is another account's demo workspace the account was invited to.
+    The source is found by its name in that workspace, and the import by the upload's own rule:
+    the same file to the same source is answered with the earlier import. So a second run with the
+    same `--rows` adds nothing and queues nothing; another `--rows` is a second import.
+  - It prints ids, counts and status codes, never a row's text. With `--wait` it follows the import
+    and prints the rows stored, quarantined, duplicate and pending. It exits 0 when the import
+    finished, 1 when it failed or the seed stopped, 2 for refused options, an unknown account or a
+    file not in the Bitext layout (nothing is made then), 3 when masking is paused for the bridge
+    or held for a person, and 4 when the import has not ended within `--wait-seconds` (1800 unless
+    given). With 3 or 4 the import goes on in the queue, and a second run follows it.
 
 The worker is the production image with another command:
 

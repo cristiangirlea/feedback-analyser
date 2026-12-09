@@ -222,9 +222,10 @@ it('fills the search vector of comments stored while the trigger was away, in ev
 it('runs the masking migration after the comment search view exists, and rolls it back with the view in place', function () {
     $files = array_map(fn (string $file): string => 'database/migrations/'.basename($file), glob(database_path('migrations/*.php')));
     sort($files, SORT_STRING);
-    // The masking migration sorts after every other one, so a database migrated without it runs it last.
-    expect(end($files))->toBe(MASKING_MIGRATION);
-    $earlier = array_values(array_filter($files, fn (string $file): bool => $file !== MASKING_MIGRATION));
+    // The masking migration comes straight after the search migration, so a database migrated up to there runs it next.
+    $at = array_search(MASKING_MIGRATION, $files, true);
+    expect($at)->toBeInt();
+    $earlier = array_slice($files, 0, (int) $at);
     expect(end($earlier))->toBe(SEARCH_MIGRATION);
 
     $database = DB::connection('round_trip');
@@ -255,7 +256,7 @@ it('runs the masking migration after the comment search view exists, and rolls i
     expect($definition)->not->toBeNull()
         ->and($listed())->toBe([[$comment, $import]]);
 
-    $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
+    $this->artisan('migrate', ['--database' => 'round_trip', '--path' => MASKING_MIGRATION])->assertSuccessful();
     $names = $ran();
     expect(end($names))->toBe(basename(MASKING_MIGRATION, '.php'))
         ->and($maskingColumn())->toBe(1)

@@ -15,6 +15,7 @@ use Illuminate\Support\Carbon;
  *
  * @property int $id
  * @property string $name
+ * @property bool $demo set by the demo seed alone; no request can set it
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  */
@@ -24,6 +25,14 @@ class Workspace extends Model
     use HasFactory;
 
     protected $fillable = ['name'];
+
+    /**
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return ['demo' => 'boolean'];
+    }
 
     /**
      * A new workspace is written inside itself: the database lets a workspace row through only
