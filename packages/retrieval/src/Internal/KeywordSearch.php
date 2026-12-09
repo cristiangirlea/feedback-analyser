@@ -8,7 +8,6 @@ use Citable\Retrieval\Hit;
 use Citable\Retrieval\Outcome;
 use Citable\Retrieval\Ranking\RankingVersion;
 use Illuminate\Database\ConnectionInterface;
-use UnexpectedValueException;
 
 /**
  * The keyword mode: one statement that reads only rows inside the scope, also for its statistics.
@@ -31,32 +30,51 @@ final class KeywordSearch
         string $query,
         int $limit,
     ): array {
-        $words = array_slice($version->querySyntax->words($query), 0, $version->maxTerms);
+        $words = self::words($version, $query);
         if ($words === []) {
             return [[], Outcome::EmptyQuery];
         }
 
         [$sql, $bindings] = $this->statement($corpus, $scope, $version, $words, $limit);
-        $rows = $connection->select($sql, $bindings);
 
+        // On the write connection, inside the search's transaction and time limit.
+        return self::read($connection->select($sql, $bindings, false));
+    }
+
+    /**
+     * The words a version reads from a query, at most its term limit.
+     *
+     * @return list<string>
+     */
+    public static function words(RankingVersion $version, string $query): array
+    {
+        return array_slice($version->querySyntax->words($query), 0, $version->maxTerms);
+    }
+
+    /**
+     * The hits in rank order and the outcome, from the rows of the statement.
+     *
+     * @param  array<array-key, mixed>  $rows
+     * @return array{list<Hit>, Outcome}
+     */
+    public static function read(array $rows): array
+    {
         $liveTerms = 0;
         $commonTerms = 0;
         $candidates = 0;
-        $hits = [];
+        $ranked = [];
         foreach ($rows as $row) {
-            // A host may have set the connection to fetch arrays instead of objects.
-            $values = is_array($row) ? $row : (is_object($row) ? get_object_vars($row) : []);
-            $liveTerms = self::int($values['live_terms'] ?? 0);
-            $commonTerms = self::int($values['common_terms'] ?? 0);
-            $candidates = self::int($values['candidates'] ?? 0);
-            $key = $values['key'] ?? null;
-            $score = $values['score'] ?? null;
-            if ((is_int($key) || is_string($key)) && is_string($score)) {
-                $excerpt = $values['excerpt'] ?? '';
-                $hits[] = new Hit($key, self::double($score), is_string($excerpt) ? $excerpt : '');
+            $values = Row::values($row);
+            $liveTerms = Row::int($values['live_terms'] ?? 0);
+            $commonTerms = Row::int($values['common_terms'] ?? 0);
+            $candidates = Row::int($values['candidates'] ?? 0);
+            $hit = Row::hit($values);
+            if ($hit !== null) {
+                $ranked[] = $hit;
             }
         }
 
+        $hits = Row::inRankOrder($ranked);
         $outcome = match (true) {
             $hits !== [] => Outcome::Hits,
             $candidates > 0 => Outcome::BelowFloor,
@@ -73,7 +91,7 @@ final class KeywordSearch
      * @param  non-empty-list<string>  $words
      * @return array{string, list<int|string>}
      */
-    private function statement(CorpusShape $corpus, ScopeClause $scope, RankingVersion $version, array $words, int $limit): array
+    public function statement(CorpusShape $corpus, ScopeClause $scope, RankingVersion $version, array $words, int $limit): array
     {
         $builder = $version->querySyntax->builder();
         $table = $corpus->table;
@@ -132,7 +150,8 @@ final class KeywordSearch
                 (SELECT count(*) FROM scored) AS candidates,
                 top.k AS key,
                 encode(float8send(top.score), 'hex') AS score,
-                ts_headline(CAST(? AS regconfig), coalesce(d.{$text}, ''), combined.q, CAST(? AS text)) AS excerpt
+                ts_headline(CAST(? AS regconfig), coalesce(d.{$text}, ''), combined.q, CAST(? AS text)) AS excerpt,
+                row_number() OVER (ORDER BY top.score DESC NULLS LAST, top.k ASC) AS rank
             FROM (SELECT 1) AS one
             LEFT JOIN top ON TRUE
             LEFT JOIN combined ON TRUE
@@ -162,22 +181,5 @@ final class KeywordSearch
         ];
 
         return [$sql, $bindings];
-    }
-
-    // The score arrives as the eight bytes of the double in hex, so no output setting can round it.
-    private static function double(string $hex): float
-    {
-        $bytes = strlen($hex) === 16 && ctype_xdigit($hex) ? hex2bin($hex) : false;
-        $parts = $bytes === false ? false : unpack('E', $bytes);
-        if ($parts === false || ! is_float($parts[1] ?? null)) {
-            throw new UnexpectedValueException('PostgreSQL returned a score in an unexpected form.');
-        }
-
-        return $parts[1];
-    }
-
-    private static function int(mixed $value): int
-    {
-        return is_numeric($value) ? (int) $value : 0;
     }
 }

@@ -6,8 +6,8 @@ namespace Citable\Retrieval\Ranking;
 
 use Citable\Retrieval\Exceptions\InvalidIdentifier;
 use Citable\Retrieval\Exceptions\InvalidRanking;
+use Citable\Retrieval\Internal\Floor;
 use Citable\Retrieval\Internal\Identifier;
-use Citable\Retrieval\Internal\Text;
 
 /**
  * One immutable definition of the keyword ranking. A change to any value is a new version with a
@@ -75,6 +75,6 @@ final readonly class RankingVersion
      */
     public function admits(string $score): array
     {
-        return ["{$score} >= CAST(? AS float8)", [Text::double($this->scoreFloor)]];
+        return Floor::admits($score, $this->scoreFloor);
     }
 }

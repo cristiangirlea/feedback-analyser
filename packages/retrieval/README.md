@@ -4,7 +4,7 @@ A Composer package for Laravel 13 on PostgreSQL. It searches a table the host de
 inside a scope the host names, ranks the rows with a named and versioned ranking, and writes one
 record per search.
 
-Version 0.1.0 holds the keyword mode only. See "Not built yet" below.
+Version 0.1.0 has three modes: keyword, vector and fused. See "Not built yet" below.
 
 ## What it does
 
@@ -20,6 +20,10 @@ Version 0.1.0 holds the keyword mode only. See "Not built yet" below.
   how the query is built, which terms are dropped as too common, and the score floor. A row
   scoring at or above the floor is returned. Changing any value means a new version name; the
   registry refuses to redefine a name.
+- **Vector search** (pgvector, cosine) over a vector column the host fills, with a query vector
+  the caller made. The package embeds nothing and calls no model.
+- **Fused search**: the keyword and the vector list merged by reciprocal rank fusion, under a
+  versioned fusion definition.
 - **A record of every search that returns.** One row in `retrieval_searches`, written in the same
   call, with the ranking version, also when the result is empty. The id comes back with the
   results. "The search record" below states where this ends.
@@ -39,6 +43,7 @@ php artisan migrate
 ```
 
 It needs PHP 8.4, `illuminate/database` and `illuminate/support` 13, and a PostgreSQL connection.
+The vector and fused modes also need the pgvector extension.
 
 ## Wire a corpus
 
@@ -83,6 +88,53 @@ DB::statement('CREATE INDEX articles_search_vector ON articles USING gin (search
 The key column must be unique in the table. An index on the scope columns keeps the statistics
 of a search cheap, because they are counted inside the scope.
 
+## Wire a vector corpus
+
+For the vector and fused modes, implement `Citable\Retrieval\VectorCorpus`, which extends
+`Corpus` with the vector column and its dimension count:
+
+```php
+use Citable\Retrieval\VectorCorpus;
+
+final class ArticleCorpus implements VectorCorpus
+{
+    // ... the Corpus methods above ...
+    public function vectorColumn(): string { return 'embedding'; }
+    public function vectorDimensions(): int { return 768; }
+}
+```
+
+The host fills the column with vectors from one model; a row whose vector is null is never found
+by a vector, and a row whose vector is all zeros has no cosine and is never found either. Laravel's
+schema builder makes the column:
+
+```php
+Schema::ensureVectorExtensionExists();
+Schema::table('articles', function (Blueprint $table) {
+    $table->vector('embedding', dimensions: 768)->nullable();
+});
+```
+
+Then register a vector ranking version that names the model, and a fusion version, once at boot:
+
+```php
+use Citable\Retrieval\Ranking\FusionVersion;
+use Citable\Retrieval\Ranking\RankingRegistry;
+use Citable\Retrieval\Ranking\VectorRankingVersion;
+
+$rankings = app(RankingRegistry::class);
+$rankings->register(new VectorRankingVersion(
+    'articles-vector-v1',
+    model: 'some-embedding-model@sha256:...', // a name and a version or hash, as one string
+    dimensions: 768,
+    similarityFloor: 0.3,
+));
+$rankings->register(new FusionVersion('articles-fused-v1', 'keyword-en-v1', 'articles-vector-v1'));
+```
+
+The package ships no vector or fusion version: a vector version belongs to the model the host
+uses. A vector or fused search names its version in the request.
+
 ## Search inside a scope
 
 ```php
@@ -109,6 +161,30 @@ $result->outcome;         // Outcome::Hits, EmptyQuery, NoMatch or BelowFloor
 $result->floorRefused();  // rows matched and the floor refused them all
 ```
 
+A request names its mode; without one it is a keyword search. The result says which mode ran
+(`$result->mode`) and which version (`$result->rankingVersion`). A vector search takes no words,
+only the query vector; a fused search takes both:
+
+```php
+use Citable\Retrieval\Mode;
+use Citable\Retrieval\QueryVector;
+
+$vector = new QueryVector($embedding, 'some-embedding-model@sha256:...');
+
+$nearest = app(Retriever::class)->search(new ArticleCorpus, new SearchRequest(
+    '', $scope, limit: 10, mode: Mode::Vector, ranking: 'articles-vector-v1', vector: $vector,
+));
+
+$fused = app(Retriever::class)->search(new ArticleCorpus, new SearchRequest(
+    'late parcel delivery', $scope, limit: 10, mode: Mode::Fused, ranking: 'articles-fused-v1', vector: $vector,
+));
+
+foreach ($fused->hits as $hit) {
+    $hit->lists['keyword'] ?? null; // ListRank: rank and score in the keyword list, when it was there
+    $hit->lists['vector'] ?? null;  // the same for the vector list
+}
+```
+
 Equality constraints go on the corpus's scope columns, filters on its filter columns. A column
 takes one equality constraint; a second one on the same column is refused.
 
@@ -128,8 +204,8 @@ cut by PostgreSQL from the stored text, without highlight markers.
 
 Every exception the package raises extends `Citable\Retrieval\Exceptions\RetrievalException`.
 Refusals before any query: `ScopeRequired`, `UndeclaredColumn`, `InvalidScope`,
-`InvalidIdentifier`, `InvalidCorpus`, `InvalidQuery`, `LimitOutOfBounds`, `UnknownRanking`,
-`InvalidConfiguration`. A ranking name in a request must look like a ranking version name (lower
+`InvalidIdentifier`, `InvalidCorpus`, `InvalidQuery`, `InvalidVector`, `LimitOutOfBounds`,
+`UnknownRanking`, `InvalidConfiguration`. A ranking name in a request must look like a ranking version name (lower
 case letters, digits, dots, dashes, underscores, at most 64); any other value is refused without
 being repeated in the message. A database error during the search or while writing its record,
 also running out of the time budget, is rethrown as `SearchFailed`. It is built from the
@@ -187,11 +263,61 @@ use Citable\Retrieval\Ranking\RankingVersion;
 app(RankingRegistry::class)->register(new RankingVersion('keyword-en-strict', scoreFloor: 0.05));
 ```
 
+## The vector mode
+
+The nearest rows to the query vector by pgvector's cosine distance, built with Laravel's query
+builder (`selectVectorDistance` and `orderByVectorDistance`), the vector always bound as a
+parameter. The scope and filters are the same SQL as in the keyword mode and sit inside the query,
+before the limit, so the result is the nearest rows that are already in the scope. Rows come
+nearest first, then by key. A hit's score is its similarity, 1 minus the cosine distance, and a
+row whose similarity is at or above the version's floor is returned, compared by PostgreSQL in
+the same way as the keyword floor. The excerpt is the first 300 characters of the text.
+
+A request is refused before any query (`InvalidVector`) when its vector is missing, has another
+number of values than the version names, holds anything other than floats and integers, holds a
+value that is not finite in single precision (pgvector stores single precision, and the values are
+sent as such), has no length pgvector can measure (all zeros, values so small that their squares
+vanish, or so large that their sum could overflow single precision in any order of addition), or comes from another model than the version
+names. A connection that is not PostgreSQL is refused with `InvalidConfiguration`. A corpus that is
+not a `VectorCorpus`, or whose dimension count differs from the version's, is refused with
+`InvalidCorpus`. Outcomes: `Hits`, `BelowFloor` (rows have vectors and the floor refused them
+all), `NoMatch` (no row in the scope has a vector).
+
+**Exact, not approximate.** The query first computes the distance of every row of the scope that
+has a vector, in a materialised step with no order and no limit, and only then sorts that output by
+distance and key and cuts it to the limit. No order reaches the scan of the table, so no planner
+can answer it from an HNSW or IVFFlat index: the result is exact, a filter can never leave it short
+of rows, and ties are the same on every run. An approximate index on the vector
+column is not used by this mode and needs no setting for it. The work grows with the number of
+rows in the scope, as the keyword mode's does: keep an index on the scope columns, narrow the
+scope with filters, and lower `timeout_ms` where a slow search is worse than none.
+
+## The fused mode
+
+A fusion version names the keyword version and the vector version it fuses, the constant k (60
+by default), how many rows each list contributes (100) and the largest limit a fused search may
+ask for (100). Each list is cut by its own floor first. A key's fused score is the sum of
+1 / (k + rank) over the lists it appears in, with ranks counted from 1; the highest sum comes
+first, and equal sums go by key (integers by value, text byte by byte). The fused mode has no floor
+of its own. Both lists are read in one statement, so they see one snapshot.
+
+The excerpt is the keyword excerpt where the keyword list found the row, otherwise the start of
+the text. The keyword list cuts an excerpt for each of its candidates, also those fusion leaves
+out, so a fusion version with many candidates costs time out of the search's budget. When no words are left after stop words and very common terms are dropped, the fused
+search still returns the vector list's ranks, and its outcome is `EmptyQueryVectorHits`. With no
+hits at all, the outcome is `BelowFloor` when a floor refused rows of either list, `EmptyQuery` when
+no words were left, and `NoMatch` otherwise.
+
 ## The search record
 
 `retrieval_searches` holds one row per search: a random UUID as its id, the time, the corpus
 name, the mode, the ranking version, the scope as JSON, the limit, the returned keys with their
 scores, their count, whether the floor refused everything, and the duration in microseconds.
+
+The ranking version is the keyword, vector or fusion version's name; a vector version's definition
+names its model, and a fusion version's names its parts. For a fused search each result also holds
+its rank and score in each list it came from. The query vector is never stored. A vector search
+has no words, so its record keeps no query text and no digest whatever the settings say.
 
 Two settings decide what is kept of the query itself, and they are independent:
 
@@ -224,10 +350,17 @@ they reach the package.
 - A recorder of your own that writes somewhere else is outside that transaction; what it has
   written stays if a later step throws.
 
-**What others see.** The query words and the scope values travel to PostgreSQL as bound
-parameters. Laravel's query listeners (`DB::listen`, a debug bar, a query log) receive those
-bindings for every search, and PostgreSQL's own logs can hold them when statement logging is on.
-Turning `store_query_text` off does not change that; it is for the host to configure both.
+**What others see.** The query words, the query vector and the scope values travel to PostgreSQL
+as bound parameters. Laravel's query listeners (`DB::listen`, a debug bar, a query log) receive
+those bindings for every search, the vector of a successful search included, as they receive every
+bound value, and PostgreSQL's own logs can hold them when statement or parameter logging is on.
+Turning `store_query_text` off does not change that; it is for the host to configure both. The
+request is a sensitive parameter of `search()`, so a stack trace that keeps arguments shows it
+redacted.
+
+**One connection.** Every statement of a search, the time limit included, runs on the write
+connection of the configured connection, also where the host has set a separate read connection:
+the search stays inside the caller's transaction and its own time limit.
 
 **Row policies.** The record stores the corpus name as `corpus`, the corpus's first required
 scope column as `scope_column` and that column's value as `scope_value` (text, at most 255
@@ -267,9 +400,9 @@ characters; a longer query is refused), `timeout_ms` (the time budget of one sea
 
 ## Not built yet
 
-- Vector search, the merged ranking of keyword and vector results, and reranking. `Mode` has one
-  case, `Keyword`.
-- The decision whether to answer for the other modes, and answers with checked citations.
+- Reranking.
+- The decision whether to answer for the vector and fused modes, and answers with checked
+  citations.
 - A query syntax that passes operators through (phrases, exclusion). `QuerySyntax` has one case,
   `Words`.
 - A test kit for hosts.
