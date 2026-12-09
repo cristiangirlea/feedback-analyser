@@ -9,7 +9,11 @@ use App\Http\Present;
 use App\Imports\ColumnMapping;
 use App\Imports\DedupKeys;
 use App\Imports\FileFingerprint;
+use App\Imports\HoldChanged;
 use App\Imports\ImportFile;
+use App\Imports\ImportHold;
+use App\Imports\ImportLifecycle;
+use App\Imports\ImportNotHeld;
 use App\Imports\Preview;
 use App\Imports\Uploads;
 use App\Imports\UploadUnavailable;
@@ -18,6 +22,7 @@ use App\Models\Import;
 use App\Models\ImportRow;
 use App\Models\Source;
 use App\Support\Audit;
+use Closure;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -245,6 +250,54 @@ final class ImportController extends Controller
         return response()->json(['data' => Present::import($started->refresh())], 202);
     }
 
+    // Quarantines the row that holds the import's masking, which then goes on with the next rows.
+    public function skip(Request $request, ImportHold $hold, string $workspace, string $import): JsonResponse
+    {
+        return $this->actOnHold($request, $import, fn (int $id, string $holdId, int $userId): ?Import => $hold->skip($id, $holdId, $userId));
+    }
+
+    // Tries the row that holds the import's masking again, with a fresh count of retries.
+    public function resume(Request $request, ImportHold $hold, string $workspace, string $import): JsonResponse
+    {
+        return $this->actOnHold($request, $import, fn (int $id, string $holdId, int $userId): ?Import => $hold->resume($id, $holdId, $userId));
+    }
+
+    /**
+     * Each action names the hold it was meant for, as the report gave it. One past the hold's
+     * deadline fails the import, which is committed before the refusal.
+     *
+     * @param  Closure(int, string, int): ?Import  $act
+     */
+    private function actOnHold(Request $request, string $import, Closure $act): JsonResponse
+    {
+        $found = $this->find($import);
+        Gate::authorize('manageSources', $this->currentWorkspace());
+        $holdId = strtolower((string) $this->validateBody($request, ['hold' => ['required', 'string', 'uuid']])['hold']);
+
+        try {
+            $acted = DB::transaction(function () use ($request, $found, $act, $holdId): ?Import {
+                $this->lockForWrite($request);
+                Gate::authorize('manageSources', $this->currentWorkspace());
+
+                return $act($found->id, $holdId, $this->user($request)->id);
+            });
+        } catch (ImportNotHeld) {
+            throw new HttpResponseException(response()->json(['message' => 'Masking does not hold this import.', 'reason' => ImportNotHeld::CODE], 409));
+        } catch (HoldChanged) {
+            throw new HttpResponseException(response()->json(['message' => 'The import is held at another row now. Look at it again before you act.', 'reason' => HoldChanged::CODE], 409));
+        }
+
+        if ($acted === null) {
+            throw new NotFoundHttpException;
+        }
+
+        if ($acted->status === ImportStatus::Failed) {
+            throw new HttpResponseException(response()->json(['message' => 'Nobody acted on the hold in time, so the import has failed.', 'reason' => ImportLifecycle::HELD_UNRESOLVED], 409));
+        }
+
+        return response()->json(['data' => Present::import($acted->refresh())]);
+    }
+
     /**
      * The rows behind one count of the report, the bad rows unless another is asked for, as
      * line, status and reason code. The total and the list come from one filter and one statement.
@@ -269,7 +322,7 @@ final class ImportController extends Controller
             $request,
             $rows(),
             'line_number',
-            fn (ImportRow $row): array => ['line' => $row->line_number, 'status' => $row->status->value, 'reason' => $row->reason?->value],
+            fn (ImportRow $row): array => ['line' => $row->line_number, 'status' => $row->status->value, 'reason' => $row->reason?->value, 'skipped' => $row->mask_skipped],
             counted: $rows(),
         );
     }

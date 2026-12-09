@@ -121,7 +121,7 @@ it('removes a source with its imports, their rows, its comments and what hangs f
             $model = DB::table('models')->insertGetId(['task' => 'embed', 'name' => "m-{$key}", 'revision' => 'r1', 'file_hash' => str_repeat('c', 64)]);
             $comment = DB::table('comments')->insertGetId($in + ['source_id' => $sourceId, 'masked_text' => 'Late again.', 'dedup_key' => str_repeat($key, 64)]);
             $segment = DB::table('segments')->insertGetId($in + ['comment_id' => $comment, 'ordinal' => 0, 'start_offset' => 0, 'end_offset' => 4, 'masked_text' => 'Late']);
-            DB::table('mask_spans')->insert($in + ['comment_id' => $comment, 'start_offset' => 0, 'end_offset' => 2, 'label' => 'PERSON', 'rule' => 'test']);
+            DB::table('mask_spans')->insert($in + ['comment_id' => $comment, 'original_start' => 0, 'original_end' => 2, 'masked_start' => 0, 'masked_end' => 2, 'label' => 'PERSON', 'rule' => 'test']);
             DB::table('embeddings')->insert($in + ['segment_id' => $segment, 'model_id' => $model, 'embedding' => DB::raw('array_fill(0.5, array[384])::vector')]);
             DB::table('sentiments')->insert($in + ['segment_id' => $segment, 'label' => 'negative', 'score' => 0.8, 'model_id' => $model]);
             $run = DB::table('analysis_runs')->insertGetId($in + ['kind' => 'group', 'status' => 'done']);

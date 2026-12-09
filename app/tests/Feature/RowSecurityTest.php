@@ -64,7 +64,7 @@ function plantRows(int $workspaceId, int $userId, int $modelId): void
     $import = $insert('imports', ['source_id' => $source, 'file_hash' => str_repeat('a', 64), 'status' => 'done']);
     $insert('import_rows', ['import_id' => $import, 'line_number' => 1, 'dedup_key' => str_repeat('b', 64), 'status' => 'stored']);
     $comment = $insert('comments', ['source_id' => $source, 'masked_text' => 'Late again, says [PERSON].', 'dedup_key' => str_repeat('b', 64), 'search_vector' => DB::raw("to_tsvector('english', 'late again')")]);
-    $insert('mask_spans', ['comment_id' => $comment, 'start_offset' => 17, 'end_offset' => 25, 'label' => 'PERSON', 'model_id' => $modelId, 'score' => 0.9]);
+    $insert('mask_spans', ['comment_id' => $comment, 'original_start' => 17, 'original_end' => 25, 'masked_start' => 17, 'masked_end' => 25, 'label' => 'PERSON', 'model_id' => $modelId, 'score' => 0.9]);
     $segment = $insert('segments', ['comment_id' => $comment, 'ordinal' => 0, 'start_offset' => 0, 'end_offset' => 10, 'masked_text' => 'Late again']);
     $insert('embeddings', ['segment_id' => $segment, 'model_id' => $modelId, 'embedding' => DB::raw('array_fill(0.5, array[384])::vector')]);
     $insert('sentiments', ['segment_id' => $segment, 'label' => 'negative', 'score' => 0.8, 'model_id' => $modelId]);
@@ -340,6 +340,14 @@ it('refuses a sentence in the columns that must hold no content', function (stri
     'audit_log.subject_type' => ['insert into audit_log (workspace_id, action, subject_type) values (?, ?, ?)', [':workspace', 'import.created', 'Ada Example']],
     'import_rows.reason' => ['insert into import_rows (workspace_id, import_id, line_number, status, reason) values (?, ?, 7, ?, ?)', [':workspace', ':import', 'quarantined', 'Late again, says Ada']],
     'import_rows.dedup_key' => ['insert into import_rows (workspace_id, import_id, line_number, dedup_key) values (?, ?, 8, ?)', [':workspace', ':import', 'my parcel was late and nobody answered the phone at all, twice!!']],
+    'import_rows.mask_jobs' => ['insert into import_rows (workspace_id, import_id, line_number, mask_jobs) values (?, ?, 9, ?)', [':workspace', ':import', '{"my parcel was late, says Ada"}']],
+    'import_rows.mask_jobs, after a good entry' => ['insert into import_rows (workspace_id, import_id, line_number, mask_jobs) values (?, ?, 9, ?)', [':workspace', ':import', '{0:0123456789abcdef:'.str_repeat('a', 32).',late again}']],
+    'import_rows.mask_jobs, an empty entry' => ['insert into import_rows (workspace_id, import_id, line_number, mask_jobs) values (?, ?, 9, ?)', [':workspace', ':import', '{NULL}']],
+    'import_rows.mask_jobs, a batch done under a sentence' => ['insert into import_rows (workspace_id, import_id, line_number, mask_jobs) values (?, ?, 9, ?)', [':workspace', ':import', '{"0:0123456789abcdef:done:1:my parcel was late"}']],
+    'import_rows.mask_jobs, a batch done under an address' => ['insert into import_rows (workspace_id, import_id, line_number, mask_jobs) values (?, ?, 9, ?)', [':workspace', ':import', '{0:0123456789abcdef:done:1:ada@example.com}']],
+    'import_rows.mask_jobs, a span labelled with a word of the text' => ['insert into import_rows (workspace_id, import_id, line_number, mask_jobs) values (?, ?, 9, ?)', [':workspace', ':import', '{0:0123456789abcdef:0:0:3:Ada:rule:email:0.9}']],
+    'import_rows.mask_jobs, a span with text for its source' => ['insert into import_rows (workspace_id, import_id, line_number, mask_jobs) values (?, ?, 9, ?)', [':workspace', ':import', '{"0:0123456789abcdef:0:0:3:PER:rule:ada lovelace:0.9"}']],
+    'import_rows.mask_jobs, a span with text for its score' => ['insert into import_rows (workspace_id, import_id, line_number, mask_jobs) values (?, ?, 9, ?)', [':workspace', ':import', '{0:0123456789abcdef:0:0:3:PER:model:PER:late}']],
 ]);
 
 it('takes the codes those columns are for', function () {
@@ -349,7 +357,10 @@ it('takes the codes those columns are for', function () {
     expect(attempt('insert into audit_log (workspace_id, action, subject_type, subject_id) values (?, ?, ?, 4411)', [$this->idA, 'agent.tool_call', 'agent_run']))->toBe(1)
         // Four segments at most, and a digit after a segment's first letter.
         ->and(attempt('insert into audit_log (workspace_id, action) values (?, ?)', [$this->idA, 'agent.v2.tool_call']))->toBe(1)
-        ->and(attempt('insert into import_rows (workspace_id, import_id, line_number, status, reason) values (?, ?, 7, ?, ?)', [$this->idA, $import, 'quarantined', 'invalid_date']))->toBe(1);
+        ->and(attempt('insert into import_rows (workspace_id, import_id, line_number, status, reason) values (?, ?, 7, ?, ?)', [$this->idA, $import, 'quarantined', 'invalid_date']))->toBe(1)
+        ->and(attempt('insert into import_rows (workspace_id, import_id, line_number, mask_jobs) values (?, ?, 9, ?)', [$this->idA, $import, '{0:0123456789abcdef:'.str_repeat('a', 32).',2:fedcba9876543210:r-'.str_repeat('b', 32).'}']))->toBe(1)
+        // A batch done: its count of texts and model, and each span by text, offsets, label, source and score.
+        ->and(attempt('insert into import_rows (workspace_id, import_id, line_number, mask_jobs) values (?, ?, 10, ?)', [$this->idA, $import, '{1:0123456789abcdef:done:2:Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8,1:0123456789abcdef:0:0:12:PER:model:PER:0.97,1:0123456789abcdef:1:4:20:EMAIL:rule:email:1.0e-5}']))->toBe(1);
 });
 
 it('gives the design\'s tables the types it names', function () {
@@ -361,7 +372,7 @@ it('gives the design\'s tables the types it names', function () {
         ->and($type('comments', 'search_vector'))->toBe('tsvector')
         // Neither table has a column that could hold a comment: ids, numbers, short codes and a hash.
         ->and($columns('audit_log'))->toBe(['id', 'workspace_id', 'user_id', 'action', 'subject_type', 'subject_id', 'created_at'])
-        ->and($columns('import_rows'))->toBe(['id', 'workspace_id', 'import_id', 'line_number', 'dedup_key', 'status', 'reason']);
+        ->and($columns('import_rows'))->toBe(['id', 'workspace_id', 'import_id', 'line_number', 'dedup_key', 'status', 'reason', 'mask_faults', 'mask_fault_at', 'mask_attempts', 'mask_jobs', 'mask_retry_from', 'mask_skipped']);
 
     foreach (['audit_log', 'import_rows'] as $table) {
         $wide = DB::select("select attname from pg_attribute where attrelid = ?::regclass and attnum > 0 and not attisdropped and format_type(atttypid, atttypmod) in ('text', 'character varying', 'json', 'jsonb')", [$table]);

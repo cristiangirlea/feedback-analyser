@@ -26,9 +26,17 @@ final class Audit
 
     public const string IMPORT_FAILED = 'import.failed';
 
+    // A person quarantined the row that held its import's masking.
+    public const string IMPORT_ROW_SKIPPED = 'import.row_skipped';
+
+    // A person let the masking of a held import try its row again.
+    public const string IMPORT_RESUMED = 'import.resumed';
+
     public const string SUBJECT_SOURCE = 'source';
 
     public const string SUBJECT_IMPORT = 'import';
+
+    public const string SUBJECT_IMPORT_ROW = 'import_row';
 
     // A job has no person; the row then says only what happened to what.
     public static function record(string $action, string $subjectType, int $subjectId, ?int $userId = null): void

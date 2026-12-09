@@ -9,6 +9,7 @@ use Citable\Retrieval\Record\SearchRecord;
 use Citable\Retrieval\Record\SearchRecorder;
 use Citable\Retrieval\Retriever;
 use Citable\Retrieval\Settings;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Pagination\Cursor;
 use Illuminate\Support\Facades\DB;
@@ -111,6 +112,25 @@ beforeEach(function () {
         'undated' => $make($this->texts['undated'], $this->web),
     ];
     $this->id = fn (string ...$names): array => array_map(fn (string $name): int => $this->c[$name]->id, $names);
+});
+
+it('loads no span\'s original pair, neither through the comments\' relation nor for one comment\'s answer', function () {
+    $loaded = app(WorkspaceContext::class)->run($this->workspace->id, fn (): Comment => Comment::query()->findOrFail($this->c['parcel']->id)->load('spans'));
+
+    expect($loaded->spans)->toHaveCount(1)
+        ->and(array_keys($loaded->spans[0]->getAttributes()))->toBe(['comment_id', 'masked_start', 'masked_end', 'label']);
+
+    // The answer reads spans through that relation, not with a query of its own.
+    $spanQueries = [];
+    DB::listen(function (QueryExecuted $query) use (&$spanQueries): void {
+        if (str_contains($query->sql, 'mask_spans')) {
+            $spanQueries[] = $query->sql;
+        }
+    });
+    call($this->viewer->token, 'GET', "{$this->base}/{$this->c['parcel']->id}")->assertOk();
+
+    expect($spanQueries)->not->toBe([])
+        ->and(array_filter($spanQueries, fn (string $sql): bool => str_contains($sql, 'original_') || preg_match('/(^|[\s,])("?\w+"?\.)?\*/', $sql) === 1))->toBe([]);
 });
 
 it('lists the comments of the workspace with their masked text, places and labels, and nothing else', function () {

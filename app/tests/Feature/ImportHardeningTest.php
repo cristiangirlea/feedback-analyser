@@ -107,8 +107,8 @@ it('does not keep, show or log the name a client gave its file', function () {
     }
 
     // The report says when, what kind and how large instead.
-    expect(array_keys($answers[1]->json('data')))->toBe(['id', 'source_id', 'format', 'size_bytes', 'has_header', 'status', 'failure', 'rows', 'created_at', 'finished_at'])
-        ->and($answers[2]->json('data.0'))->toBe(['line' => 3, 'status' => 'quarantined', 'reason' => 'missing_text'])
+    expect(array_keys($answers[1]->json('data')))->toBe(['id', 'source_id', 'format', 'size_bytes', 'has_header', 'status', 'failure', 'held', 'rows', 'created_at', 'finished_at'])
+        ->and($answers[2]->json('data.0'))->toBe(['line' => 3, 'status' => 'quarantined', 'reason' => 'missing_text', 'skipped' => false])
         ->and(json_encode(everywhere('imports')->get()))->not->toContain('parcel')
         ->and(array_keys((array) everywhere('imports')->first()))->not->toContain('file_name');
 });
@@ -234,6 +234,9 @@ it('keeps three identical dated rows as three, and adds nothing when they come a
 
     expect(rowsOf($first))->toBe([2 => ['pending', null], 3 => ['pending', null], 4 => ['pending', null]]);
 
+    // Once they are stored, the same rows in another file are all seen before.
+    stubBridge();
+    maskImport($this->editor->workspace->id, $first);
     $second = importFile($this->editor, $this->source, $content."\n", $mapping, 'again.csv');
 
     expect(($this->report)($second)->json('data.rows'))->toBe(['read' => 3, 'new' => 0, 'duplicate' => 3, 'rejected' => 0]);
@@ -325,6 +328,10 @@ it('goes on from the place in the file where the last run stopped, without readi
         ->and(everywhere('import_rows')->where('import_id', $id)->pluck('dedup_key')->unique()->count())->toBe(8)
         ->and(importOf($this->editor, $id)->status)->toBe(ImportStatus::Parsed);
 
+    // As if each row were stored: the upload was changed above, so its rows are not masked from it.
+    ($this->inWorkspace)(fn () => DB::table('comments')->insert(everywhere('import_rows')->where('import_id', $id)->pluck('dedup_key')->map(fn (string $key): array => [
+        'workspace_id' => $this->editor->workspace->id, 'source_id' => $this->source->id, 'masked_text' => 'stored', 'dedup_key' => $key,
+    ])->all()));
     config(['queue.default' => 'sync']);
     $again = importFile($this->editor, $this->source, $content."\n", name: 'again.csv');
 
@@ -440,14 +447,21 @@ it('sweeps no temporary folder when none is set, or when it is missing', functio
         ->and(Artisan::output())->toContain('uploads deleted: 0');
 })->with(['', '/nonexistent/incoming']);
 
-it('keeps the upload of a parsed import, whose rows wait for the masking stage, however long', function () {
+it('keeps the upload of a parsed import while its rows wait for masking, and fails it once nothing has moved for the hours', function () {
     $id = importFile($this->editor, $this->source, "comment\nfine\n");
 
-    $this->travel(30)->days();
+    $this->travel(config('imports.failed_upload_hours') - 1)->hours();
     Artisan::call('imports:clean-uploads');
 
     expect(($this->uploads)())->toHaveCount(1)
         ->and(importOf($this->editor, $id)->status)->toBe(ImportStatus::Parsed);
+
+    $this->travel(2)->hours();
+    Artisan::call('imports:clean-uploads');
+
+    expect(($this->uploads)())->toBe([])
+        ->and(importOf($this->editor, $id)->status)->toBe(ImportStatus::Failed)
+        ->and(importOf($this->editor, $id)->report)->toBe(['reason' => 'stalled']);
 });
 
 it('deletes the upload of a failed import within 24 hours of the failure, with the schedule as it runs', function (int $minutePastTheHour) {

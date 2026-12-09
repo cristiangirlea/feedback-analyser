@@ -2,6 +2,7 @@
 
 namespace App\Http;
 
+use App\Enums\ImportStatus;
 use App\Enums\Role;
 use App\Imports\ColumnMapping;
 use App\Models\ApiToken;
@@ -114,6 +115,8 @@ final class Present
             'has_header' => $import->has_header,
             'status' => $import->status->value,
             'failure' => is_string($reason) ? $reason : null,
+            // The row masking waits on a person for, or the one it waited on when the hold ran out: line and code only.
+            'held' => self::held($import),
             'rows' => [
                 'read' => $import->rows_read,
                 'new' => $import->rows_new,
@@ -126,9 +129,33 @@ final class Present
     }
 
     /**
+     * The id names the hold for a skip or a resume; `until` is when the import fails if nobody acts.
+     *
+     * @return array{id: string|null, line: int, reason: string, since: string|null, until: string|null}|null
+     */
+    private static function held(Import $import): ?array
+    {
+        if ($import->status === ImportStatus::Parsed && $import->isHeld()) {
+            return [
+                'id' => $import->mask_hold_id,
+                'line' => (int) $import->mask_held_line,
+                'reason' => (string) $import->mask_held_reason,
+                'since' => $import->mask_held_at?->toIso8601ZuluString(),
+                'until' => $import->holdEndsAt()?->toIso8601ZuluString(),
+            ];
+        }
+
+        $held = $import->report['held'] ?? null;
+
+        return is_array($held) && is_int($held['line'] ?? null) && is_string($held['reason'] ?? null)
+            ? ['id' => null, 'line' => $held['line'], 'reason' => $held['reason'], 'since' => null, 'until' => is_string($held['until'] ?? null) ? $held['until'] : null]
+            : null;
+    }
+
+    /**
      * A comment as it is stored: its masked text, and for each masked part its place and its
-     * label only. The original text is not stored, so nothing here can hold it. Offsets count
-     * Unicode code points of the masked text; the end is excluded. Spans load with the comment.
+     * label only. The original text is not stored, so nothing here can hold it. Offsets are the
+     * stored ones, in Unicode code points with the end excluded. Spans load with the comment.
      *
      * @return array<string, mixed>
      */
@@ -144,8 +171,8 @@ final class Present
             'import_id' => $importId,
             'masked_text' => $comment->masked_text,
             'spans' => $comment->spans->map(fn (MaskSpan $span): array => [
-                'start' => $span->start_offset,
-                'end' => $span->end_offset,
+                'start' => $span->masked_start,
+                'end' => $span->masked_end,
                 'label' => $span->label,
             ])->values()->all(),
             'commented_at' => $comment->commented_at?->toIso8601ZuluString(),

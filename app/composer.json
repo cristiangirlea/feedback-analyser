@@ -16,9 +16,13 @@
     ],
     "require": {
         "php": "^8.4.1",
+        "ext-curl": "*",
+        "ext-intl": "*",
+        "ext-mbstring": "*",
         "ext-pdo": "*",
         "ext-pdo_pgsql": "*",
         "citable/retrieval": "^0.1",
+        "cristiangirlea/php-python-ai-bridge": "^0.7",
         "laravel/framework": "^13.0"
     },
     "require-dev": {

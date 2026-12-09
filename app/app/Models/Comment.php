@@ -44,23 +44,31 @@ class Comment extends Model
 
     /**
      * Labels by column name, stored as a JSON object also when every column is named like a
-     * number, which a plain array cast would write as a list.
+     * number, which a plain array cast would write as a list. The masking stage hands over the
+     * JSON object it encoded; it is read back and written as an object the same way.
      *
-     * @return Attribute<array<string, string>, array<array-key, string>>
+     * @return Attribute<array<string, string>, array<array-key, string>|string>
      */
     protected function labels(): Attribute
     {
         return Attribute::make(
             get: fn (?string $value): array => $value === null ? [] : (array) json_decode($value, true, flags: JSON_THROW_ON_ERROR),
-            set: fn (array $value): string => json_encode((object) $value, JSON_THROW_ON_ERROR),
+            set: fn (array|string $value): string => json_encode(
+                (object) (is_string($value) ? (array) json_decode($value, true, flags: JSON_THROW_ON_ERROR) : $value),
+                JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE,
+            ),
         );
     }
 
     /**
+     * The spans as the comment API gives them: the masked pair and the label, never the original pair.
+     *
      * @return HasMany<MaskSpan, $this>
      */
     public function spans(): HasMany
     {
-        return $this->hasMany(MaskSpan::class)->orderBy('start_offset')->orderBy('end_offset')->orderBy('id');
+        return $this->hasMany(MaskSpan::class)
+            ->select(['mask_spans.comment_id', 'mask_spans.masked_start', 'mask_spans.masked_end', 'mask_spans.label'])
+            ->orderBy('masked_start')->orderBy('masked_end')->orderBy('id');
     }
 }

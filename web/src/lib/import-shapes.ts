@@ -20,11 +20,15 @@ export type Import = {
   sizeBytes: number | null;
   status: string;
   failure: string | null;
+  // The row masking waits on a person for, or waited on when the import failed: its line, a reason code, the hold's id and its deadline.
+  held: Held | null;
   rows: Counts;
 };
+// The id names the hold a skip or a resume is meant for; `until` is when the import fails if nobody acts.
+export type Held = { id: string | null; line: number; reason: string; until: string | null };
 export type Column = { name: string; personal: boolean; freeText: boolean };
 export type Preview = { columns: Column[]; hasHeader: boolean; recordsRead: number };
-export type Row = { line: number; status: string; reason: string | null };
+export type Row = { line: number; status: string; reason: string | null; skipped: boolean };
 
 export const MAX_LABELS = 5;
 // The counts of a report, which are also the lists a person can open.
@@ -32,6 +36,12 @@ export const SHOWN = ['read', 'new', 'duplicate', 'rejected'] as const;
 export type Shown = (typeof SHOWN)[number];
 
 const CODE = /^[a-z][a-z0-9_]{0,31}$/;
+const HOLD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+// The id of a hold as the API writes it; anything else is not sent back.
+export function holdId(value: unknown): string | null {
+  return typeof value === 'string' && HOLD_ID.test(value) ? value : null;
+}
 
 function text(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
@@ -42,9 +52,10 @@ function count(value: unknown): number | null {
 }
 
 // A moment as the API writes it, shown as a date and a time in UTC; anything else is not shown.
-export function moment(value: unknown): string | null {
-  const match = typeof value === 'string' ? /^([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}):[0-9]{2}(?:\.[0-9]+)?Z$/.exec(value) : null;
-  return match ? `${match[1]} ${match[2]} UTC` : null;
+// A deadline keeps its seconds: the API acts until the last of them.
+export function moment(value: unknown, seconds = false): string | null {
+  const match = typeof value === 'string' ? /^([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2})(:[0-9]{2})(?:\.[0-9]+)?Z$/.exec(value) : null;
+  return match ? `${match[1]} ${match[2]}${seconds ? match[3] : ''} UTC` : null;
 }
 
 // A size in the unit that reads best.
@@ -98,8 +109,16 @@ export function publicImport(value: unknown): Import | null {
     sizeBytes: count(raw.size_bytes),
     status,
     failure: code(raw.failure),
+    held: publicHeld(raw.held),
     rows: counts as Counts,
   };
+}
+
+export function publicHeld(value: unknown): Held | null {
+  const raw = record(value);
+  const line = positiveInteger(raw?.line);
+  const reason = code(raw?.reason);
+  return line === null || reason === null ? null : { id: holdId(raw?.id), line, reason, until: moment(raw?.until, true) };
 }
 
 // Only the columns: the kinds and lengths of the first rows are not shown, and no value was ever sent.
@@ -121,7 +140,7 @@ export function publicRow(value: unknown): Row | null {
   const line = positiveInteger(raw?.line);
   const status = code(raw?.status);
   if (!raw || line === null || status === null) return null;
-  return { line, status, reason: code(raw.reason) };
+  return { line, status, reason: code(raw.reason), skipped: raw.skipped === true };
 }
 
 // A list with one entry that cannot be read is not a list to show part of.

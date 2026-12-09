@@ -83,6 +83,7 @@ export const IMPORT_FAILURES: Record<string, string> = {
   stalled: 'The import made no progress for a day, so it was stopped and its upload deleted. Upload the file again.',
   no_mapping: 'No columns were chosen for this file.',
   not_started: 'No columns were chosen within a day, so the upload was deleted. Upload the file again.',
+  held_unresolved: 'Masking was held at one row, and nobody skipped the row or tried it again before the hold ran out, so the import was stopped and its upload deleted. Upload the file again.',
 };
 
 export function importFailureText(failure: string | null): string {
@@ -105,7 +106,24 @@ export const ROW_REASONS: Record<string, string> = {
   invalid_rating: 'The rating is not a whole number from 0 to 100',
   line_too_long: 'The line is too long',
   duplicate_column: 'Two properties of the object come to the same column name',
+  mask_failed: 'Masking the text failed',
+  mask_timed_out: 'Masking the text kept running out of time',
+  mask_refused: 'The masking service refused the text',
+  mask_invalid_answer: 'The masking service answered with something that does not fit the text',
+  mask_grapheme_too_long: 'One character of the text is longer than masking takes',
 };
+
+// Why masking holds an import at a row: its jobs kept ending without an answer.
+export const HELD_REASONS: Record<string, string> = {
+  mask_timed_out: 'masking it kept running out of time',
+  mask_failed: 'masking it kept failing',
+};
+
+export function heldReasonText(reason: string): string {
+  return Object.hasOwn(HELD_REASONS, reason) ? HELD_REASONS[reason] : 'masking it kept ending without an answer';
+}
+
+export const SKIPPED_TEXT = 'Bad row; skipped by a maintainer';
 
 export function rowReasonText(reason: string | null): string {
   if (reason === null) return '';
@@ -148,6 +166,15 @@ export const MAPPING_PROBLEMS: Record<string, string> = {
   mapping: 'These columns cannot be used for this file. Choose again.',
   started: 'This import was started before.',
   gone: 'The uploaded file is no longer kept. Upload it again.',
+  forbidden: FORBIDDEN_TEXT,
+  unreachable: UNREACHABLE_TEXT,
+};
+
+// Problems of the skip and resume buttons of a held import, by the code in the page address.
+export const HOLD_PROBLEMS: Record<string, string> = {
+  'not-held': 'Masking no longer waits on this row: someone acted on it already, or the import has ended.',
+  changed: 'Masking is held at another row now, or the hold began again since this page was loaded. Look at the hold below before you act.',
+  expired: 'The hold ran out before this reached the service, so the import was stopped and its upload deleted.',
   forbidden: FORBIDDEN_TEXT,
   unreachable: UNREACHABLE_TEXT,
 };

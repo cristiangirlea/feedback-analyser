@@ -5,16 +5,20 @@ namespace App\Imports;
 use App\Enums\ImportStatus;
 use App\Enums\RowStatus;
 use App\Jobs\ImportFileJob;
+use App\Jobs\MaskImportJob;
+use App\Masking\MaskingLease;
+use App\Masking\RowSubmissions;
 use App\Models\Import;
 use App\Models\ImportRow;
 use App\Models\Source;
 use App\Support\Audit;
 use App\Support\WorkspaceLocks;
+use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\DB;
 
 /**
- * The locks and the endings of an import, for the worker, the clean-up and later the masking
- * stage alike. Every one of them takes its locks in the order the requests do: the workspace
+ * The locks and the endings of an import, for the worker, the clean-up and the masking stage
+ * alike. Every one of them takes its locks in the order the requests do: the workspace
  * row, then the source, then the import. A worker that took the source first would wait for a
  * deletion that holds the workspace, while that deletion waits for the worker.
  */
@@ -23,6 +27,9 @@ final readonly class ImportLifecycle
     public const string STALLED = 'stalled';
 
     public const string NOT_STARTED = 'not_started';
+
+    // Held for a row that kept ending without an answer, and nobody skipped or resumed it in time.
+    public const string HELD_UNRESOLVED = 'held_unresolved';
 
     public function __construct(private Uploads $uploads, private WorkspaceLocks $locks) {}
 
@@ -45,10 +52,15 @@ final readonly class ImportLifecycle
         return Import::query()->lockForUpdate()->find($importId);
     }
 
-    public function fail(int $importId, string $reason): void
+    // A masking run passes its lease's token: one that no longer holds the lease fails nothing.
+    public function fail(int $importId, string $reason, ?string $lease = null): void
     {
-        DB::transaction(function () use ($importId, $reason): void {
+        DB::transaction(function () use ($importId, $reason, $lease): void {
             $import = $this->lock($importId);
+
+            if ($import !== null && $lease !== null) {
+                MaskingLease::hold($import, $lease);
+            }
 
             if ($import !== null && ! $import->status->hasEnded()) {
                 $this->end($import, ImportStatus::Failed, $reason);
@@ -57,13 +69,65 @@ final readonly class ImportLifecycle
     }
 
     /**
+     * For the masking stage: a parsed import that has not moved since the given time fails as
+     * stalled and its upload goes. Decided under the import's lock on the row as it is now, so
+     * a row stored by another run meanwhile keeps it going. True when it failed.
+     */
+    public function failIfStalled(int $importId, CarbonInterface $since, ?string $lease = null): bool
+    {
+        return DB::transaction(function () use ($importId, $since, $lease): bool {
+            $import = $this->lock($importId);
+
+            if ($import !== null && $lease !== null) {
+                MaskingLease::hold($import, $lease);
+            }
+
+            // A held import waits for a person, not for the bridge; its hold has its own end.
+            if ($import === null || $import->status !== ImportStatus::Parsed || $import->isHeld() || ($import->updated_at !== null && $import->updated_at->gt($since))) {
+                return false;
+            }
+
+            $this->end($import, ImportStatus::Failed, self::STALLED);
+            $this->release($import);
+
+            return true;
+        });
+    }
+
+    /**
+     * A locked, parsed import whose hold has lasted the hours an upload is kept after a failure
+     * fails, its upload deleted at once, and its report names the held row by line and reason.
+     * True when it failed.
+     */
+    public function failIfHoldRanOut(Import $locked): bool
+    {
+        if ($locked->status !== ImportStatus::Parsed || ! $locked->holdRanOut()) {
+            return false;
+        }
+
+        $this->end($locked, ImportStatus::Failed, self::HELD_UNRESOLVED, ['held' => [
+            'line' => $locked->mask_held_line,
+            'reason' => $locked->mask_held_reason,
+            'until' => $locked->holdEndsAt()?->toIso8601ZuluString(),
+        ]]);
+        $this->release($locked);
+
+        return true;
+    }
+
+    /**
      * For the masking stage, after it stored or quarantined rows of an import: when no row is
      * pending any more, the import is finished and its upload deleted. True when that happened.
+     * A masking run passes its lease's token, as for fail().
      */
-    public function finishWhenMasked(int $importId): bool
+    public function finishWhenMasked(int $importId, ?string $lease = null): bool
     {
-        return DB::transaction(function () use ($importId): bool {
+        return DB::transaction(function () use ($importId, $lease): bool {
             $import = $this->lock($importId);
+
+            if ($import !== null && $lease !== null) {
+                MaskingLease::hold($import, $lease);
+            }
 
             if ($import === null || $import->status !== ImportStatus::Parsed) {
                 return false;
@@ -95,13 +159,16 @@ final readonly class ImportLifecycle
      * a failure it waits for the clean-up. An import that leaves the queue of its source makes
      * room for the one that was started next, which is woken here, with the same transaction.
      */
-    public function end(Import $import, ImportStatus $status, ?string $reason = null): void
+    /**
+     * @param  array<string, mixed>  $detail  codes and line numbers kept in the report beside the reason
+     */
+    public function end(Import $import, ImportStatus $status, ?string $reason = null, array $detail = []): void
     {
         $hadItsPlace = in_array($import->status, [ImportStatus::Queued, ImportStatus::Running], true);
 
         $import->update([
             'status' => $status,
-            'report' => $reason === null ? null : ['reason' => $reason],
+            'report' => $reason === null ? null : ['reason' => $reason] + $detail,
             'finished_at' => $status->hasEnded() ? now()->utc() : null,
         ]);
 
@@ -113,6 +180,16 @@ final readonly class ImportLifecycle
 
         if ($status === ImportStatus::Finished) {
             $this->release($import);
+        }
+
+        // No row of an ended import is masked again: none keeps a checkpoint.
+        if ($status->hasEnded()) {
+            RowSubmissions::end(ImportRow::query()->where('import_id', $import->id)->where('mask_jobs', '!=', RowSubmissions::NONE));
+        }
+
+        // Queued, and its unique lock taken, only once this transaction commits: a rollback leaves no lock without a run.
+        if ($status === ImportStatus::Parsed) {
+            DB::afterCommit(fn () => MaskImportJob::dispatch($import->workspace_id, $import->id));
         }
 
         $waiting = $hadItsPlace ? $this->nextWaiting($import->source_id) : null;

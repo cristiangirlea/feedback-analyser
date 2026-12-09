@@ -1,8 +1,8 @@
 <?php
 
 /*
- * Stores synthetic comments for the web front end's end-to-end tests, as the masking stage will
- * store them: already-masked text and the spans of its masked parts. It runs inside the app's
+ * Stores synthetic comments for the web front end's end-to-end tests: already-masked text and
+ * the spans of its masked parts, in code points of the masked text. It runs inside the app's
  * production image, through the application's own models and as the application's role:
  *
  *   docker exec -i <app container> php -- <workspace id> <source id> <source id> < seed_comments.php
@@ -81,7 +81,8 @@ $ids = app(WorkspaceContext::class)->run($workspace, function () use ($comments)
             'labels' => $labels,
         ]);
         foreach ($spans as [$start, $end, $label]) {
-            MaskSpan::query()->create(['comment_id' => $comment->id, 'start_offset' => $start, 'end_offset' => $end, 'label' => $label, 'rule' => 'e2e_seed']);
+            // No original text behind a seeded comment: the original pair repeats the masked one.
+            MaskSpan::query()->create(['comment_id' => $comment->id, 'original_start' => $start, 'original_end' => $end, 'masked_start' => $start, 'masked_end' => $end, 'label' => $label, 'rule' => 'e2e_seed']);
         }
         $ids[] = $comment->id;
     }

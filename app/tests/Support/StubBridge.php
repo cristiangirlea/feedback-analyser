@@ -1,0 +1,515 @@
+<?php
+
+namespace Tests\Support;
+
+use RuntimeException;
+
+/**
+ * A bridge worker for the tests that speaks protocol v1 for the `redact` task, one text or up to
+ * 32 (`texts`): submit, poll, idempotency keys, typed errors, and the masking rules for emails,
+ * phone numbers and IPv4 addresses plus a fixed list of names in place of the model. It keeps its
+ * jobs in a file, so the tests, an in-process transport and an HTTP server in another process all
+ * see one bridge.
+ *
+ * What the next submissions meet is a script, one step per submission (`ok` when it runs out):
+ * - ok: a job that is queued, and has succeeded when it is next read;
+ * - busy: 429 with Retry-After, no job made; draining: 503, no job made;
+ * - lost_answer: the job is made, but the answer never reaches the client (a timeout);
+ * - unreachable: nothing answers; error: 500; refuse: 400; header: 431, as for a header too long;
+ * - timed_out, crashed, failed, start_failed: the job ends so (`deadline_exceeded`, `worker_crashed`,
+ *   `task_failed`, `worker_start_failed`);
+ * - cancelled: the job ends `cancelled`, with no error code;
+ * - unmasked: succeeds with the spans found, and the original texts as if they were masked;
+ * - leak: succeeds with the original texts and no span at all, as a bridge that finds nothing;
+ * - bad_span: succeeds with a span past the end of each text;
+ * - newline_label: succeeds with each label followed by a line break, in the spans and the text alike;
+ * - fewer_results, more_results: succeeds with the last text's result left out, or given twice;
+ * - not_found: 404, as from something at that address that is not a bridge; html: a 200 page;
+ * - vanish: the job is made, and gone (404) when it is read;
+ * - slow: the job is made and stays running until finishSlow() or restart().
+ * A submission whose texts hold a marker given to byText() meets that marker's step instead, and
+ * one the script has no step for meets the step given to otherwise() (`ok` unless set). A marker's
+ * step ending in `_once` is met by its first submission only, and `ok` by every later one.
+ * A text of white space alone, as Python's strip() sees it, is refused, as the bridge does.
+ */
+final class StubBridge
+{
+    public const string TOKEN = 'stub-bridge-token-not-a-secret-0123456789';
+
+    public const array NAMES = ['Ada Lovelace', 'Grace Hopper', 'Alan Turing'];
+
+    public const string MODEL = 'stub-names-not-a-model';
+
+    public function __construct(public readonly string $path) {}
+
+    public static function create(string $path): self
+    {
+        $bridge = new self($path);
+        $bridge->write(['script' => [], 'jobs' => [], 'keys' => [], 'submissions' => 0, 'made' => 0, 'texts' => [], 'sent' => []]);
+
+        return $bridge;
+    }
+
+    /**
+     * @param  list<string>  $steps
+     */
+    public function script(array $steps): void
+    {
+        $this->change(function (array $state) use ($steps): array {
+            $state['script'] = $steps;
+
+            return $state;
+        });
+    }
+
+    // What a submission meets once the script has run out.
+    public function otherwise(string $step): void
+    {
+        $this->change(function (array $state) use ($step): array {
+            $state['default'] = $step;
+
+            return $state;
+        });
+    }
+
+    /**
+     * Steps for submissions whose texts hold a marker, whatever the script says.
+     *
+     * @param  array<string, string>  $steps  step by marker
+     */
+    public function byText(array $steps): void
+    {
+        $this->change(function (array $state) use ($steps): array {
+            $state['by_text'] = $steps;
+
+            return $state;
+        });
+    }
+
+    // The model's name in every answer from now on, as after an upgrade of the bridge.
+    public function reportModel(string $name): void
+    {
+        $this->change(function (array $state) use ($name): array {
+            $state['model'] = $name;
+
+            return $state;
+        });
+    }
+
+    // Lets every slow job succeed when it is next read.
+    public function finishSlow(): void
+    {
+        $this->change(function (array $state): array {
+            foreach ($state['jobs'] as &$job) {
+                if ($job['ending'] === 'slow') {
+                    $job['ending'] = 'succeeded';
+                }
+            }
+
+            return $state;
+        });
+    }
+
+    // As a bridge that keeps its job table starts again: a job still queued or running has failed with `service_restarted`.
+    public function restart(): void
+    {
+        $this->change(function (array $state): array {
+            foreach ($state['jobs'] as &$job) {
+                if (in_array($job['status'], ['queued', 'running'], true)) {
+                    $job['status'] = 'failed';
+                    $job['ending'] = 'failed';
+                    $job['result'] = null;
+                    $job['error'] = ['code' => 'service_restarted', 'message' => 'Service restarted'];
+                }
+            }
+
+            return $state;
+        });
+    }
+
+    // As a bridge whose retention has passed: every job and every key is gone.
+    public function forget(): void
+    {
+        $this->change(function (array $state): array {
+            $state['jobs'] = [];
+            $state['keys'] = [];
+
+            return $state;
+        });
+    }
+
+    // As a bridge whose retention has passed for the latest job alone: it and its key are gone.
+    public function forgetLast(): void
+    {
+        $this->change(function (array $state): array {
+            $id = array_key_last($state['jobs']);
+            unset($state['jobs'][$id]);
+            $state['keys'] = array_filter($state['keys'], fn (string $job): bool => $job !== $id);
+
+            return $state;
+        });
+    }
+
+    // POST /v1/jobs answered, whatever the outcome.
+    public function submissions(): int
+    {
+        return $this->read()['submissions'];
+    }
+
+    /**
+     * Every idempotency key a submission carried, in order, whatever the answer.
+     *
+     * @return list<string|null>
+     */
+    public function sentKeys(): array
+    {
+        return $this->read()['sent'];
+    }
+
+    // Jobs made, so masking work done.
+    public function made(): int
+    {
+        return $this->read()['made'];
+    }
+
+    /**
+     * How many jobs were made for each text: a text masked twice shows as 2.
+     *
+     * @return array<string, int>
+     */
+    public function jobsPerText(): array
+    {
+        return $this->read()['texts'];
+    }
+
+    /**
+     * One request. `fault` is what the transport must do instead of answering: `timeout`, or
+     * `unreachable` (then nothing was handled).
+     *
+     * @return array{status: int, headers: array<string, string>, body: string, fault: string|null}
+     */
+    public function handle(string $method, string $path, ?string $authorization, ?string $body): array
+    {
+        return $this->change(function (array $state) use ($method, $path, $authorization, $body): array {
+            $answer = $this->answer($state, $method, $path, $authorization, $body);
+
+            return [$state, $answer];
+        }, withAnswer: true);
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     * @return array{status: int, headers: array<string, string>, body: string, fault: string|null}
+     */
+    private function answer(array &$state, string $method, string $path, ?string $authorization, ?string $body): array
+    {
+        if ($method === 'POST' && $path === '/v1/jobs') {
+            $step = self::stepByText($state, (string) $body) ?? array_shift($state['script']) ?? ($state['default'] ?? 'ok');
+
+            if ($step === 'unreachable') {
+                return self::reply(0, [], 'unreachable');
+            }
+
+            $state['submissions']++;
+            $sent = json_decode((string) $body, true);
+            $state['sent'][] = is_array($sent) && is_string($sent['idempotency_key'] ?? null) ? $sent['idempotency_key'] : null;
+        } else {
+            $step = 'ok';
+        }
+
+        if ($authorization !== 'Bearer '.self::TOKEN) {
+            return self::error(401, 'unauthorized');
+        }
+
+        if ($method === 'GET' && preg_match('#^/v1/jobs/([a-f0-9]{32})$#', $path, $m) === 1) {
+            if (! isset($state['jobs'][$m[1]])) {
+                return self::error(404, 'not_found');
+            }
+
+            $job = &$state['jobs'][$m[1]];
+
+            if ($job['ending'] === 'vanish') {
+                unset($state['jobs'][$m[1]]);
+
+                return self::error(404, 'not_found');
+            }
+
+            if ($job['status'] === 'queued') {
+                $job['status'] = $job['ending'] === 'slow' ? 'running' : $job['ending'];
+            } elseif ($job['status'] === 'running' && $job['ending'] !== 'slow') {
+                $job['status'] = $job['ending'];
+            }
+
+            return self::reply(200, self::snapshot($job));
+        }
+
+        if ($method !== 'POST' || $path !== '/v1/jobs') {
+            return self::error(404, 'not_found');
+        }
+
+        return match ($step) {
+            'busy' => self::reply(429, ['error' => ['code' => 'capacity_exceeded', 'message' => 'Capacity exceeded']], null, ['Retry-After' => '1']),
+            'draining' => self::reply(503, ['error' => ['code' => 'draining', 'message' => 'Draining']], null, ['Retry-After' => '1']),
+            'error' => self::error(500, 'internal'),
+            'refuse' => self::error(400, 'invalid_request'),
+            'header' => self::error(431, 'headers_too_large'),
+            'not_found' => self::error(404, 'not_found'),
+            'html' => ['status' => 200, 'headers' => ['Content-Type' => 'text/html'], 'body' => '<html><body>Welcome</body></html>', 'fault' => null],
+            default => $this->submit($state, $step, $body),
+        };
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     * @return array{status: int, headers: array<string, string>, body: string, fault: string|null}
+     */
+    private function submit(array &$state, string $step, ?string $body): array
+    {
+        $request = json_decode((string) $body, true, 16, JSON_THROW_ON_ERROR);
+        $input = is_array($request['input'] ?? null) ? $request['input'] : [];
+        $batch = array_key_exists('texts', $input);
+        $texts = $batch ? $input['texts'] : [$input['text'] ?? null];
+        $key = $request['idempotency_key'] ?? null;
+
+        if (! is_array($texts) || $texts === [] || count($texts) > 32 || ($request['task'] ?? null) !== 'redact') {
+            return self::error(400, 'invalid_request');
+        }
+
+        foreach ($texts as $text) {
+            if (! is_string($text) || self::blank($text) || mb_strlen($text, 'UTF-8') > 8192) {
+                return self::error(400, 'invalid_request');
+            }
+        }
+
+        if (is_string($key) && isset($state['keys'][$key], $state['jobs'][$state['keys'][$key]])) {
+            $known = $state['jobs'][$state['keys'][$key]];
+
+            return self::reply(202, self::snapshot($known), $step === 'lost_answer' ? 'timeout' : null);
+        }
+
+        $entries = array_map(fn (string $text): array => self::entry($text, $step), $texts);
+
+        if ($step === 'fewer_results') {
+            array_pop($entries);
+        } elseif ($step === 'more_results') {
+            $entries[] = end($entries);
+        }
+        // One text answers as a single job does, several as a batch.
+        $model = $state['model'] ?? self::MODEL;
+        $result = $batch ? ['model' => $model, 'results' => $entries] : ['model' => $model] + $entries[0];
+        $job = ['id' => bin2hex(random_bytes(16)), 'status' => 'queued', 'timeout_ms' => $request['timeout_ms'], 'result' => $result, 'error' => null, 'ending' => 'succeeded'];
+
+        match ($step) {
+            'timed_out' => [$job['ending'], $job['error']] = ['timed_out', ['code' => 'deadline_exceeded', 'message' => 'Deadline exceeded']],
+            'crashed' => [$job['ending'], $job['error']] = ['failed', ['code' => 'worker_crashed', 'message' => 'Worker crashed']],
+            'failed' => [$job['ending'], $job['error']] = ['failed', ['code' => 'task_failed', 'message' => 'Task failed']],
+            'start_failed' => [$job['ending'], $job['error']] = ['failed', ['code' => 'worker_start_failed', 'message' => 'Worker start failed']],
+            'cancelled' => $job['ending'] = 'cancelled',
+            'vanish', 'slow' => $job['ending'] = $step,
+            default => null,
+        };
+
+        if (! in_array($job['ending'], ['succeeded', 'vanish', 'slow'], true)) {
+            $job['result'] = null;
+        }
+
+        $state['jobs'][$job['id']] = $job;
+        $state['made']++;
+
+        // The tests' texts are synthetic; a hash keeps the state file free of them all the same.
+        foreach ($texts as $text) {
+            $state['texts'][hash('sha256', $text)] = ($state['texts'][hash('sha256', $text)] ?? 0) + 1;
+        }
+
+        if (is_string($key)) {
+            $state['keys'][$key] = $job['id'];
+        }
+
+        return self::reply(202, self::snapshot($job), $step === 'lost_answer' ? 'timeout' : null);
+    }
+
+    /**
+     * What the stub answers for one text at a step.
+     *
+     * @return array{text: string, spans: list<array<string, mixed>>}
+     */
+    private static function entry(string $text, string $step): array
+    {
+        $spans = self::spansOf($text);
+
+        if ($step === 'newline_label') {
+            $spans = array_map(fn (array $span): array => ['label' => $span['label']."\n"] + $span, $spans);
+        }
+
+        return match ($step) {
+            'unmasked' => ['text' => $text, 'spans' => $spans],
+            'leak' => ['text' => $text, 'spans' => []],
+            'bad_span' => ['text' => '[EMAIL]', 'spans' => [['start' => 0, 'end' => mb_strlen($text, 'UTF-8') + 5, 'label' => 'EMAIL', 'source' => 'rule:email', 'score' => 1.0]]],
+            default => ['text' => self::masked($text, $spans), 'spans' => $spans],
+        };
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     */
+    private static function stepByText(array &$state, string $body): ?string
+    {
+        foreach ($state['by_text'] ?? [] as $marker => $step) {
+            if (! str_contains($body, (string) $marker)) {
+                continue;
+            }
+
+            if (! str_ends_with($step, '_once')) {
+                return $step;
+            }
+
+            $met = isset($state['once'][$marker]);
+            $state['once'][$marker] = true;
+
+            return $met ? 'ok' : substr($step, 0, -strlen('_once'));
+        }
+
+        return null;
+    }
+
+    // White space alone, as Python's strip() sees it.
+    private static function blank(string $text): bool
+    {
+        return preg_match('/^[\s\p{Z}\x{1C}-\x{1F}\x{85}]*$/u', $text) === 1;
+    }
+
+    /**
+     * Emails, phone numbers and IPv4 addresses by rule, the fixed names as if a model found them; in code points.
+     *
+     * @return list<array{start: int, end: int, label: string, source: string, score: float}>
+     */
+    public static function spansOf(string $text): array
+    {
+        $patterns = [
+            ['/[\p{L}0-9._%+-]+@[\p{L}0-9-]+(\.[\p{L}0-9-]+)+/u', 'EMAIL', 'rule:email', 1.0],
+            ['/(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/u', 'IPV4', 'rule:ipv4', 1.0],
+            ['/\+?\d[\d ()-]{6,}\d/u', 'PHONE', 'rule:phone', 0.8],
+            ['/'.implode('|', array_map(fn (string $name): string => preg_quote($name, '/'), self::NAMES)).'/u', 'PER', 'model:PER', 0.97],
+        ];
+        $spans = [];
+
+        foreach ($patterns as [$pattern, $label, $source, $score]) {
+            preg_match_all($pattern, $text, $matches, PREG_OFFSET_CAPTURE);
+
+            foreach ($matches[0] as [$found, $byte]) {
+                $start = mb_strlen(substr($text, 0, $byte), 'UTF-8');
+                $spans[] = ['start' => $start, 'end' => $start + mb_strlen($found, 'UTF-8'), 'label' => $label, 'source' => $source, 'score' => $score];
+            }
+        }
+
+        usort($spans, fn (array $a, array $b): int => [$a['start'], -$a['end']] <=> [$b['start'], -$b['end']]);
+        $disjoint = [];
+
+        foreach ($spans as $span) {
+            if ($disjoint === [] || $span['start'] >= end($disjoint)['end']) {
+                $disjoint[] = $span;
+            }
+        }
+
+        return $disjoint;
+    }
+
+    /**
+     * @param  list<array{start: int, end: int, label: string}>  $spans
+     */
+    public static function masked(string $text, array $spans): string
+    {
+        $masked = '';
+        $cursor = 0;
+
+        foreach ($spans as $span) {
+            $masked .= mb_substr($text, $cursor, $span['start'] - $cursor, 'UTF-8').'['.$span['label'].']';
+            $cursor = $span['end'];
+        }
+
+        return $masked.mb_substr($text, $cursor, null, 'UTF-8');
+    }
+
+    /**
+     * @param  array<string, mixed>  $job
+     * @return array<string, mixed>
+     */
+    private static function snapshot(array $job): array
+    {
+        $done = in_array($job['status'], ['succeeded', 'failed', 'timed_out', 'cancelled'], true);
+
+        return [
+            'id' => $job['id'],
+            'task' => 'redact',
+            'status' => $job['status'],
+            'timeout_ms' => $job['timeout_ms'],
+            'result' => $job['status'] === 'succeeded' ? $job['result'] : null,
+            'error' => $done && $job['status'] !== 'succeeded' ? $job['error'] : null,
+            'progress' => null,
+        ];
+    }
+
+    /**
+     * @return array{status: int, headers: array<string, string>, body: string, fault: string|null}
+     */
+    private static function error(int $status, string $code): array
+    {
+        return self::reply($status, ['error' => ['code' => $code, 'message' => 'Stub error']]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     * @param  array<string, string>  $headers
+     * @return array{status: int, headers: array<string, string>, body: string, fault: string|null}
+     */
+    private static function reply(int $status, array $payload, ?string $fault = null, array $headers = []): array
+    {
+        return [
+            'status' => $status,
+            'headers' => ['Content-Type' => 'application/json'] + $headers,
+            'body' => json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
+            'fault' => $fault,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function read(): array
+    {
+        return $this->change(fn (array $state): array => $state);
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     */
+    private function write(array $state): void
+    {
+        file_put_contents($this->path, json_encode($state, JSON_THROW_ON_ERROR), LOCK_EX);
+    }
+
+    // Reads, changes and writes the state under one lock, for two processes at once.
+    private function change(callable $change, bool $withAnswer = false): mixed
+    {
+        $handle = fopen($this->path, 'c+');
+
+        if ($handle === false) {
+            throw new RuntimeException('The stub bridge has no state file.');
+        }
+
+        try {
+            flock($handle, LOCK_EX);
+            $state = json_decode((string) stream_get_contents($handle), true, 64, JSON_THROW_ON_ERROR);
+            $result = $change($state);
+            [$state, $answer] = $withAnswer ? $result : [$result, $result];
+            ftruncate($handle, 0);
+            rewind($handle);
+            fwrite($handle, json_encode($state, JSON_THROW_ON_ERROR));
+
+            return $answer;
+        } finally {
+            flock($handle, LOCK_UN);
+            fclose($handle);
+        }
+    }
+}

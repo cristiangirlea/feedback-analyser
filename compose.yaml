@@ -228,8 +228,15 @@ services:
         exec php artisan queue:work --tries=3 --timeout=60
     environment:
       <<: [*app-env, *model-env, *upload-env, *dedup-env]
+      # The manifests the model fetch wrote after checking each file: the registry records them for every span.
+      MASK_MODEL_MANIFEST_DIR: /srv/bridge-models/models
     volumes:
       - uploads:/srv/uploads
+      - type: volume
+        source: bridge_models
+        target: /srv/bridge-models
+        read_only: true
+        volume: { nocopy: true }
     read_only: true
     tmpfs: *app-tmpfs
     extra_hosts: ["host.docker.internal:host-gateway"]
@@ -358,6 +365,10 @@ services:
       BRIDGE_STATE_DIR: /state
       BRIDGE_TRUST_NETWORK: "1"
       BRIDGE_LOG: json
+      # Masking collects each result at once, so results are kept a short time and more of them, which raises
+      # the worker's admission (results kept / seconds kept) above what one child can mask.
+      BRIDGE_RETENTION_SECONDS: "120"
+      BRIDGE_RESULT_CAPACITY: "1024"
     volumes:
       - bridge_models:/cache:ro
     read_only: true
