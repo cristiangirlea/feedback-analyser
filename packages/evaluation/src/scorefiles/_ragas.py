@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import math
-import os
 import warnings
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -17,57 +15,122 @@ from .judge import MissingAnswer
 with warnings.catch_warnings():
     # Its dependencies warn on import about their own deprecations.
     warnings.simplefilter("ignore")
-    import ragas._analytics as _analytics
     from langchain_core.callbacks import CallbackManager
     from langchain_core.exceptions import OutputParserException
     from langchain_core.outputs import Generation, LLMResult
+    from langchain_core.prompt_values import StringPromptValue as PromptValue
+    from ragas.callbacks import ChainType, new_group
     from ragas.dataset_schema import SingleTurnSample
     from ragas.exceptions import RagasOutputParserException
     from ragas.llms.base import BaseRagasLLM
-    from ragas.metrics._answer_correctness import AnswerCorrectness
-    from ragas.metrics._faithfulness import Faithfulness
+    from ragas.metrics._answer_correctness import AnswerCorrectness, CorrectnessClassifier
+    from ragas.metrics._faithfulness import (
+        Faithfulness,
+        NLIStatementPrompt,
+        StatementGeneratorPrompt,
+    )
+    from ragas.prompt.pydantic_prompt import (
+        FixOutputFormat,
+        OutputStringAndPrompt,
+        RagasOutputParser,
+    )
+    from ragas.prompt.utils import extract_json
     from ragas.run_config import RunConfig
 
-_DO_NOT_TRACK = "RAGAS_DO_NOT_TRACK"
-# Ragas' analytics module, whose names this adapter swaps for the length of a call.
-_state: Any = _analytics
 
+class _Untracked:
+    """Ragas' generation step for a text model, without the usage event it builds at the end.
 
-def _no_user_folder(*args: object, **kwargs: object) -> str:
-    raise OSError("scorefiles gives ragas no user folder")
-
-
-def _never_track() -> bool:
-    return True
-
-
-@contextlib.contextmanager
-def _quiet_ragas() -> Iterator[None]:
-    """Ragas sends no usage event and writes no user id file, for this call only.
-
-    Everything changed here is put back on the way out, also when scoring raises, so a host
-    that uses Ragas elsewhere keeps its own settings.
+    The adapter's prompts are its own instances of this, so a call reads and changes no
+    analytics setting, cache or file of Ragas, and a host's own Ragas use is left alone.
     """
-    before = os.environ.get(_DO_NOT_TRACK)
-    resolver = _state.user_data_dir
-    tracking = _state.do_not_track
-    # The user id is cached on first use; one made here, without a folder, must not stay.
-    had_user = _state.get_userid.cache_info().currsize
-    os.environ[_DO_NOT_TRACK] = "true"
-    _state.user_data_dir = _no_user_folder
-    # The host's cached answer may say to track: Ragas reads this name on every event.
-    _state.do_not_track = _never_track
-    try:
-        yield
-    finally:
-        _state.do_not_track = tracking
-        _state.user_data_dir = resolver
-        if not had_user:
-            _state.get_userid.cache_clear()
-        if before is None:
-            os.environ.pop(_DO_NOT_TRACK, None)
-        else:
-            os.environ[_DO_NOT_TRACK] = before
+
+    output_model: Any
+
+    async def generate_multiple(
+        self,
+        llm: Any,
+        data: Any,
+        n: int = 1,
+        temperature: float | None = None,
+        stop: list[str] | None = None,
+        callbacks: Any = None,
+        retries_left: int = 3,
+    ) -> list[Any]:
+        prompt: Any = self
+        processed = prompt.process_input(data)
+        group, group_callbacks = new_group(
+            name=prompt.name,
+            inputs={"data": processed},
+            callbacks=callbacks or [],
+            metadata={"type": ChainType.RAGAS_PROMPT},
+        )
+        value = PromptValue(text=prompt.to_string(processed))
+        response = await llm.generate(
+            value, n=n, temperature=temperature, stop=stop, callbacks=group_callbacks
+        )
+        parser = _Parser(pydantic_object=self.output_model)
+        outputs = []
+        for generation in response.generations[0][:n]:
+            try:
+                answer = await parser.parse_output_string(
+                    generation.text, value, llm, group_callbacks, retries_left
+                )
+            except RagasOutputParserException as err:
+                group.on_chain_error(error=err)
+                raise
+            outputs.append(prompt.process_output(answer, data))
+        if not outputs:
+            raise ValueError(f"the judge model returned no answer when {n} were asked")
+        group.on_chain_end({"output": outputs})
+        return outputs
+
+
+def _untracked(base: type) -> Any:
+    # The same class name, so the prompt keeps the name Ragas gives it.
+    return type(base.__name__, (_Untracked, base), {})
+
+
+_FixFormat = _untracked(FixOutputFormat)
+
+
+class _Parser(RagasOutputParser[Any]):
+    """Ragas' output parser, asking for a fixed format through an untracked prompt."""
+
+    async def parse_output_string(
+        self,
+        output_string: str,
+        prompt_value: Any,
+        llm: Any,
+        callbacks: Any,
+        retries_left: int = 1,
+    ) -> Any:
+        try:
+            return self.parse(extract_json(output_string))
+        except OutputParserException:
+            if retries_left == 0:
+                refused: Any = RagasOutputParserException
+                raise refused() from None
+        group, group_callbacks = new_group(
+            name="fix_output_format",
+            inputs={"output_string": output_string},
+            callbacks=callbacks or [],
+        )
+        fixed = await _FixFormat().generate(
+            llm=llm,
+            data=OutputStringAndPrompt(
+                output_string=output_string, prompt_value=prompt_value.to_string()
+            ),
+            callbacks=group_callbacks,
+            retries_left=retries_left - 1,
+        )
+        group.on_chain_end({"fixed_output_string": fixed})
+        return self.parse(fixed.text)
+
+
+_Statements = _untracked(StatementGeneratorPrompt)
+_Verdicts = _untracked(NLIStatementPrompt)
+_Classifier = _untracked(CorrectnessClassifier)
 
 
 # One attempt per call: a retry would ask the cache, or the judge, the same thing again.
@@ -131,9 +194,16 @@ class _Correctness(AnswerCorrectness):
 def _metric(measure: str, model: JudgeModel) -> Any:
     metric: Any
     if measure == "faithfulness":
-        metric = Faithfulness(llm=model)
+        metric = Faithfulness(
+            llm=model, statement_generator_prompt=_Statements(), nli_statements_prompt=_Verdicts()
+        )
     elif measure == "answer_correctness":
-        metric = _Correctness(llm=model, weights=list(ANSWER_CORRECTNESS_WEIGHTS))
+        metric = _Correctness(
+            llm=model,
+            weights=list(ANSWER_CORRECTNESS_WEIGHTS),
+            statement_generator_prompt=_Statements(),
+            correctness_prompt=_Classifier(),
+        )
     else:
         raise ValueError(f"the baseline has no measure {measure!r}")
     metric.init(_RUN)
@@ -157,11 +227,6 @@ def _run(step: Callable[[Any, Any], Any], row: Any) -> Any:
 
 
 def score(measure: str, samples: Sequence[Sample], ask: Callable[[str], str]) -> Scores:
-    with _quiet_ragas():
-        return _score(measure, samples, ask)
-
-
-def _score(measure: str, samples: Sequence[Sample], ask: Callable[[str], str]) -> Scores:
     metric = _metric(measure, JudgeModel(ask))
     values: list[float | None] = []
     missing = 0

@@ -125,7 +125,7 @@ JSON. An unknown field anywhere in it is an error.
 | `k` | Retrieval only, required: the cut-off, 1 or more. |
 | `relevance` | Retrieval only, required: `binary` or `graded`. |
 | `corpus` | Answers only, required: the corpus file, a path like `reference`. |
-| `judge` | Answers only: required when a judged measure is listed, refused otherwise. `identity` names the judge (it must equal the identity of the judge given to the run, and is part of every cache key) and `minimum_agreement` holds, for each judged measure listed, a number from 0 to 1, kept exactly as written through the results file to the page. The identity holds the model's name and version or the hash of its file, never a path: one with a slash or backslash, a drive letter or a leading `~` is refused, since it is copied into the results file and the page. |
+| `judge` | Answers only: required when a judged measure is listed, refused otherwise. `identity` names the judge (it must equal the identity of the judge given to the run, and is part of every cache key) and `minimum_agreement` holds, for each judged measure listed, a number from 0 to 1, kept exactly as written through the results file to the page. The identity holds the model's name and version or the hash of its file, never a path, since it is copied into the results file and the page. It is the model's name, optionally followed by `@` and a version, then optionally words separated by spaces for the version, the file hash or settings; each such word is made of letters, digits and `. _ : + = -`, and does not start with a drive prefix such as `C:`. A name with a slash, such as `org/model`, is read as a public model identifier, never as a path. A name that can be a path on one machine is refused: a leading `/` or `~`, any backslash, a drive prefix such as `C:`, or a `.` or `..` segment between slashes. |
 | `hand_scores` | Answers only, optional, on a system: the hand-scores file of that system's answers. Only for a system scored by scorefiles, and only when a judged measure is listed. |
 | `scorer` | Answers only, optional, on a system: `scorefiles` (the default) or `ragas` for the baseline column. A `ragas` system needs a judged measure. |
 
@@ -177,18 +177,18 @@ answer:
 ```
 
 Every judge call goes through the cache: a stored answer is used and the judge is not called, so
-a second run with the same inputs makes no judge call. A new answer is written to a temporary file
-in the same folder and then linked to its name only if no entry has that name yet, so a reader
-never sees half an entry and a stored answer is never replaced. When two runs share a cache and
-ask the same thing at once, the first to store wins: the other discards its own answer and both
-score from the stored one. The cache folder must be on a file system with hard links. A file that is not a valid
-entry, or whose content does not hash to its name, is an input error that names it. A run with no
-judge reads the cache only: it checks every call of the package's own prompts first and fails,
-before scoring anything and with nothing written, naming how many answers are missing for each
-measure. The baseline's calls depend on earlier answers, so its missing calls are found as it
+a second run with the same inputs makes no judge call. A new answer is written in full to a
+temporary file in the same folder and then renamed onto its name in one step, so a reader sees a
+whole entry or none, on any local file system. When two runs share a cache and ask the same thing
+at once, both call the judge and the last to store wins; each run scores from its own answer. A
+file that is not a valid entry, or whose content does not hash to its name, is an input error that
+names it. A run with no judge reads the cache only: it checks every call of the package's own
+prompts first and fails, before scoring anything and with nothing written, naming how many answers
+are missing for each measure. The baseline's calls depend on earlier answers, so its missing calls are found as it
 runs; the run still writes nothing.
 
-The folder is the caller's to keep or delete; nothing in it is ever changed after it is written.
+The folder is the caller's to keep or delete; an entry is only ever replaced by a whole entry
+for the same call.
 
 ### Thresholds file
 
@@ -472,11 +472,11 @@ does.
 going to the caller's judge through the same cache: the judge is wrapped as Ragas' text-generation
 model, with one attempt per call, and Ragas' own prompts are cached under the template version
 `ragas-0.4.4`. Answer correctness is weighted 1 for its factual part and 0 for its embedding part,
-since the judge is the only model; the results record the weights. For the length of a scoring
-call the adapter sets `RAGAS_DO_NOT_TRACK=true` and turns Ragas' usage events off, so Ragas sends
-none, and gives Ragas no user folder, so it writes no file outside the cache; on the way out,
-also when scoring fails, it puts the environment variable, the folder lookup and Ragas' cached
-analytics state back as they were. Every Ragas step gets a callback manager with no handlers, so
+since the judge is the only model; the results record the weights. The adapter runs Ragas' prompts
+through its own prompt step, which ends before Ragas builds a usage event: a scoring call sends no
+event, makes no user id, writes no file outside the cache, and reads or changes no environment
+variable, setting or cache of Ragas' analytics, so a host that uses Ragas elsewhere keeps its own
+settings, also while calls overlap. Every Ragas step gets a callback manager with no handlers, so
 nothing goes to a tracing or callback destination the host has configured.
 
 Without the extra the package imports and works; a design with a `ragas` system is then an input

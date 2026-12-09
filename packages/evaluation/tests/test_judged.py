@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from answer_fixtures import (
     FAILING_CLAIMS,
     IDENTITY,
+    JUDGE_TABLE,
     PASSING_CLAIMS,
     answers_design,
     figure,
@@ -28,7 +35,7 @@ from scorefiles import (
     to_json,
 )
 from scorefiles.judge import ANSWER_CORRECTNESS, FAITHFULNESS, JudgeCache
-from support import run_cli
+from support import TIMEOUT, run_cli
 
 JUDGED_COUNTS = {
     "faithfulness_judged": 3,
@@ -372,12 +379,23 @@ def test_a_judge_that_fails_part_way_leaves_its_answers_cached_and_no_results(
     "identity",
     [
         "/models/judge.gguf",
-        "models/judge 1.0",
+        "~judge",
+        "~/models/judge",
+        r"judge\1.0",
         # Built from parts so the repository's wording check sees no drive path here.
         "C:" + r"\models\judge.gguf",
         "c:judge",
-        "~judge",
-        r"judge\1.0",
+        "./judge",
+        "org/./judge",
+        "../judge",
+        "org/../judge",
+        "org/judge/..",
+        "org/judge@v1/../x",
+        "org/judge@" + "C:" + "x",
+        "org/judge 1.0/x",
+        "org/judge ~1",
+        "org/judge " + "D:" + "x",
+        "@v1",
     ],
 )
 def test_a_judge_identity_that_looks_like_a_path_is_refused(tmp_path: Path, identity: str) -> None:
@@ -388,35 +406,105 @@ def test_a_judge_identity_that_looks_like_a_path_is_refused(tmp_path: Path, iden
         run_design(path, None, tmp_path / "cache")
 
 
-class _Changing:
-    """A judge that answers differently on every call, and can run something first."""
+@pytest.mark.parametrize(
+    "identity",
+    [
+        "org/model",
+        "org/model@v1",
+        "models/judge 1.0",
+        "org/model@v1 sha256:0f00 temperature=0",
+        IDENTITY,
+    ],
+)
+def test_a_public_model_identifier_with_a_slash_is_accepted(tmp_path: Path, identity: str) -> None:
+    document = answers_design(["faithfulness"])
+    document["judge"]["identity"] = identity
+    path = write_answers_experiment(tmp_path, document)
+    results = run_design(path, ScriptedJudge(identity, JUDGE_TABLE), tmp_path / "cache")
+    assert results["judge"]["identity"] == identity
 
-    identity = "j"
 
-    def __init__(self, name: str) -> None:
-        self.name = name
-        self.calls = 0
-        self.before: JudgeCache | None = None
+# Stores one key many times, reading it back between stores; started twice by a test.
+WRITER = """
+import sys, time
+from pathlib import Path
+from scorefiles.judge import JudgeCache
 
-    def __call__(self, prompt: str) -> str:
-        self.calls += 1
-        if self.before is not None:
-            # The other run asks the same thing while this call is still out.
-            self.before.ask("t", prompt)
-        return f"{self.name} {self.calls}"
+folder, name = Path(sys.argv[1]), sys.argv[2]
+(folder.parent / f"ready-{name}").touch()
+deadline = time.monotonic() + 60
+while not (folder.parent / "go").exists():
+    if time.monotonic() > deadline:
+        sys.exit("no start signal")
+    time.sleep(0.01)
+cache = JudgeCache(folder, "j", None)
+for number in range(200):
+    cache._store("t", "p", f"{name} {number}")
+    # The other process may be mid-write: this reads a whole entry or fails.
+    assert cache.lookup("t", "p") is not None
+"""
 
 
-def test_two_runs_on_one_cache_score_from_the_first_stored_answer(tmp_path: Path) -> None:
-    slow, quick = _Changing("slow"), _Changing("quick")
-    first = JudgeCache(tmp_path, "j", slow)
-    second = JudgeCache(tmp_path, "j", quick)
-    slow.before = second
-    # Both missed the entry; the quick run stored first, so the slow one takes its answer.
-    assert first.ask("t", "p") == "quick 1"
-    assert second.ask("t", "p") == "quick 1"
-    assert first.lookup("t", "p") == "quick 1"
-    assert (slow.calls, quick.calls) == (1, 1)
-    assert [f.name for f in tmp_path.iterdir()] == [f"{cache_key('j', 't', 'p')}.json"]
+def test_two_processes_storing_one_key_leave_one_whole_entry(tmp_path: Path) -> None:
+    script = tmp_path / "writer.py"
+    script.write_text(WRITER, encoding="utf-8")
+    folder = tmp_path / "cache"
+    writers = [
+        subprocess.Popen(
+            [sys.executable, str(script), str(folder), name],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for name in ("a", "b")
+    ]
+    try:
+        deadline = time.monotonic() + TIMEOUT
+        while not all((tmp_path / f"ready-{name}").exists() for name in ("a", "b")):
+            assert time.monotonic() < deadline, "the writers did not start"
+            assert all(writer.poll() is None for writer in writers), "a writer stopped early"
+            time.sleep(0.01)
+        (tmp_path / "go").touch()
+        outcomes = [writer.communicate(timeout=TIMEOUT) for writer in writers]
+    finally:
+        for writer in writers:
+            writer.kill()
+            writer.wait(timeout=TIMEOUT)
+    assert [writer.returncode for writer in writers] == [0, 0], outcomes
+    # The last store wins; the entry is whole and hashes to its name.
+    assert JudgeCache(folder, "j", None).lookup("t", "p") in {"a 199", "b 199"}
+    assert [f.name for f in folder.iterdir()] == [f"{cache_key('j', 't', 'p')}.json"]
+
+
+@pytest.mark.parametrize("earlier", [None, "old"], ids=["new entry", "replaced entry"])
+def test_a_reader_during_a_write_sees_no_entry_or_a_whole_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, earlier: str | None
+) -> None:
+    cache = JudgeCache(tmp_path, "j", None)
+    if earlier is not None:
+        cache._store("t", "p", earlier)
+    written, read = threading.Event(), threading.Event()
+    replace = os.replace
+
+    def paused(source: Any, target: Any) -> None:
+        # The new entry is complete on disk under its temporary name; hold the rename.
+        written.set()
+        read.wait(timeout=30)
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", paused)
+    writer = threading.Thread(target=cache._store, args=("t", "p", "new"), daemon=True)
+    writer.start()
+    try:
+        assert written.wait(timeout=30), "the write never reached its rename"
+        assert len(list(tmp_path.glob(".*.tmp"))) == 1
+        assert cache.lookup("t", "p") == earlier
+    finally:
+        read.set()
+        writer.join(timeout=30)
+    assert not writer.is_alive()
+    assert cache.lookup("t", "p") == "new"
+    assert list(tmp_path.glob(".*.tmp")) == []
 
 
 LAZY_MODULE = """

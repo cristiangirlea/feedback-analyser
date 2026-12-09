@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+import secrets
 from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
@@ -703,3 +704,20 @@ def test_a_whole_number_beyond_the_bounds_in_a_results_file_is_refused(
     launcher: str, tmp_path: Path, field: str, written: str, reason: str
 ) -> None:
     _refused(launcher, _rewritten(tmp_path, field, written), tmp_path, reason)
+
+
+def test_an_item_id_that_holds_the_marker_gets_a_new_nonce(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scorefiles import runner
+
+    known, fresh = "0" * 32, "1" * 32
+    drawn = iter([known, fresh])
+    monkeypatch.setattr(secrets, "token_hex", lambda size: next(drawn))
+    item = f'prefix"{known}:0'
+    document = {"items": [{"id": item}], "minimum": Decimal("0.75000000000000001")}
+    text = runner.to_json(document)
+    assert json.loads(text) == {"items": [{"id": item}], "minimum": 0.75}
+    assert '"minimum": 0.75000000000000001' in text
+    # The first nonce was seen in the id and replaced, never written in place of a number.
+    assert next(drawn, None) is None

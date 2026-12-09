@@ -217,30 +217,36 @@ def run_design(
     }
 
 
+def _swap(value: Any, nonce: str, exact: dict[str, str]) -> Any:
+    """The document with each Decimal replaced by a marker; `exact` maps markers to digits."""
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError("a number that is not finite cannot be written")
+        marker = f"{nonce}:{len(exact)}"
+        exact[json.dumps(marker)] = show(value)
+        return marker
+    if isinstance(value, dict):
+        return {key: _swap(entry, nonce, exact) for key, entry in value.items()}
+    if isinstance(value, list | tuple):
+        return [_swap(entry, nonce, exact) for entry in value]
+    return value
+
+
 def to_json(results: dict[str, Any]) -> str:
     """Serialise a results document; a figure that is not finite is refused.
 
     A Decimal (a number read as written, such as a minimum agreement) is written as its exact
     digits, never through a float.
     """
-    exact: dict[str, str] = {}
-    # A fresh marker per call, so no string of the document can be taken for one.
-    nonce = secrets.token_hex(16)
-
-    def swap(value: Any) -> Any:
-        if isinstance(value, Decimal):
-            if not value.is_finite():
-                raise ValueError("a number that is not finite cannot be written")
-            marker = f"{nonce}:{len(exact)}"
-            exact[json.dumps(marker)] = show(value)
-            return marker
-        if isinstance(value, dict):
-            return {key: swap(entry) for key, entry in value.items()}
-        if isinstance(value, list | tuple):
-            return [swap(entry) for entry in value]
-        return value
-
-    text = json.dumps(swap(results), indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    while True:
+        # A fresh marker per try, so no string of the document can be taken for one.
+        nonce = secrets.token_hex(16)
+        exact: dict[str, str] = {}
+        swapped = _swap(results, nonce, exact)
+        text = json.dumps(swapped, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+        # A string that holds a marker would be cut by the swap below; draw another nonce.
+        if all(text.count(marker) == 1 for marker in exact):
+            break
     for marker, digits in exact.items():
         text = text.replace(marker, digits)
     return text

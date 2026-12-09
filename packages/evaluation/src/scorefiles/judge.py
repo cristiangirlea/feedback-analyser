@@ -7,7 +7,8 @@ import hashlib
 import json
 import os
 import tempfile
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, runtime_checkable
@@ -145,6 +146,23 @@ def cache_key(identity: str, template_version: str, prompt: str) -> str:
     return hashlib.sha256(canonical.encode("ascii")).hexdigest()
 
 
+# Windows refuses for a moment to rename onto, or open, an entry another process is renaming
+# or reading, so both are retried there.
+_TRIES = 100 if os.name == "nt" else 1
+_PAUSE = 0.02
+
+
+def _retried[T](step: Callable[[], T]) -> T:
+    for attempt in range(_TRIES):
+        try:
+            return step()
+        except PermissionError:
+            if attempt == _TRIES - 1:
+                raise
+            time.sleep(_PAUSE)
+    raise AssertionError("unreachable")
+
+
 class MissingAnswer(Exception):
     """A cache-only run asked for a call that is not in the cache."""
 
@@ -173,7 +191,7 @@ class JudgeCache:
             return None
         name = f"{CACHE}: {path.name}"
         try:
-            data = path.read_bytes()
+            data = _retried(path.read_bytes)
         except OSError as err:
             fail(name, f"cannot read the file ({err.strerror or type(err).__name__})")
         try:
@@ -210,7 +228,7 @@ class JudgeCache:
         return self._store(template_version, prompt, answer)
 
     def _store(self, template_version: str, prompt: str, answer: str) -> str:
-        """Store the answer unless another run stored one first; return the stored answer."""
+        """Store the answer and return it; of two runs storing one key, the last one wins."""
         key = cache_key(self.identity, template_version, prompt)
         entry = {
             "answer": answer,
@@ -219,29 +237,25 @@ class JudgeCache:
             "template_version": template_version,
         }
         data = (json.dumps(entry, indent=2, sort_keys=True, ensure_ascii=True) + "\n").encode()
+        path = self._path(key)
         temporary = ""
         try:
             self.folder.mkdir(parents=True, exist_ok=True)
             # Written in full beside its final name first, so no reader sees half a file.
-            handle, temporary = tempfile.mkstemp(dir=self.folder, prefix=".", suffix=".tmp")
+            handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".", suffix=".tmp")
             with os.fdopen(handle, "wb") as stream:
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
-            # A link is made only where no entry exists: the first writer wins, and its
-            # answer is the one every run scores from.
-            with contextlib.suppress(FileExistsError):
-                os.link(temporary, self._path(key))
+            _retried(lambda: os.replace(temporary, path))
+            temporary = ""
         except OSError as err:
             fail(CACHE, f"cannot write an entry ({err.strerror or type(err).__name__})")
         finally:
             if temporary:
                 with contextlib.suppress(OSError):
                     os.unlink(temporary)
-        stored = self.lookup(template_version, prompt)
-        if stored is None:
-            fail(CACHE, "an entry disappeared while it was stored")
-        return stored
+        return answer
 
 
 def check_identity(judge: Judge, stated: str) -> None:

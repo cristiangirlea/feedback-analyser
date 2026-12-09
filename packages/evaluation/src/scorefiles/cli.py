@@ -5,8 +5,9 @@ from __future__ import annotations
 import argparse
 import contextlib
 import os
+import secrets
+import stat
 import sys
-import tempfile
 from collections.abc import Sequence
 from importlib import import_module
 from pathlib import Path
@@ -22,28 +23,37 @@ EXIT_UNEXPECTED = 3
 
 def _write(path: Path, text: str) -> None:
     """Write beside the target and rename over it, so a failed write leaves no partial file."""
-    temporary = ""
+    # Bytes, so the file is the same on every platform; encoded first, so a failure leaves nothing.
+    data = text.encode("utf-8")
+    temporary = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
+    created = False
     try:
-        handle, temporary = tempfile.mkstemp(
-            dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
-        )
+        try:
+            mode: int | None = stat.S_IMODE(os.stat(path).st_mode)
+        except FileNotFoundError:
+            mode = None
+        # Created like a plain write, so the process umask applies and is never changed; over an
+        # existing output, no more open than it from the start.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        handle = os.open(temporary, flags, 0o666 if mode is None else mode)
+        created = True
         with os.fdopen(handle, "wb") as stream:
-            # Bytes, so the file is the same on every platform.
-            stream.write(text.encode("utf-8"))
+            stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        # A temporary file is private; the output gets the mode a plain write would give it.
-        mask = os.umask(0)
-        os.umask(mask)
-        os.chmod(temporary, 0o666 & ~mask)
+        if mode is not None:
+            # A replaced output keeps the mode it had.
+            os.chmod(temporary, mode)
         os.replace(temporary, path)
+        created = False
     except OSError as err:
-        if temporary:
-            with contextlib.suppress(OSError):
-                os.unlink(temporary)
         raise InputError(
             f"cannot write the output file ({err.strerror or type(err).__name__})"
         ) from None
+    finally:
+        if created:
+            with contextlib.suppress(OSError):
+                os.unlink(temporary)
 
 
 def _load_judge(spec: str) -> object:

@@ -174,16 +174,34 @@ def _minimum(value: Any, source: str, measure: str) -> Decimal | int:
     return value
 
 
+# An optional `@version`, then words for the version, hash or settings: no path characters.
+_SUFFIX = re.compile(r"[A-Za-z0-9._:+=-]+")
+_DRIVE = re.compile(r"[A-Za-z]:")
+
+
+def _machine_path(name: str) -> bool:
+    """A model name that can be read as a place on one machine, not a public identifier."""
+    return (
+        name.startswith(("/", "~"))
+        or "\\" in name
+        or _DRIVE.match(name) is not None
+        or any(segment in (".", "..") for segment in name.split("/"))
+    )
+
+
 def _identity(value: Any, source: str) -> str:
     """A judge identity that names a model, never a place on one machine."""
     what = "judge.identity"
     identity = as_text(value, source, what)
+    name, _, rest = identity.partition(" ")
+    name, at, version = name.partition("@")
+    suffix = [version] if at else []
+    suffix += rest.split()
     # A path would be copied into the results file and the page.
     if (
-        "/" in identity
-        or "\\" in identity
-        or identity.startswith("~")
-        or re.match(r"[A-Za-z]:", identity)
+        not name
+        or _machine_path(name)
+        or not all(_SUFFIX.fullmatch(word) and not _DRIVE.match(word) for word in suffix)
     ):
         fail(
             source,

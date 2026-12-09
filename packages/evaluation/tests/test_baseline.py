@@ -6,6 +6,8 @@ import copy
 import json
 import os
 import sys
+import threading
+from collections.abc import Iterator
 from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
@@ -245,7 +247,10 @@ def test_a_covered_answer_with_no_passing_claim_scores_0_with_no_judge_call(
         ('"answer": "Delivery was late. The box was damaged."', 0, 1),
         # q2's reference gains a claim, so only its answer's side comes back empty.
         ('"answer": "Support was quick."', 1, 0),
+        # Only q2's reference side comes back empty; its answer has a statement.
+        ('"answer": "Support was quick. Support was kind."', 1, 0),
     ],
+    ids=["both sides", "answer side", "reference side"],
 )
 @pytest.mark.baseline
 def test_an_empty_statement_extraction_is_unscored_never_1(
@@ -270,49 +275,118 @@ def _analytics() -> Any:
 
 
 def _ragas_state() -> tuple[object, ...]:
+    """Everything of Ragas' analytics a call could change: settings, names and caches."""
     analytics = _analytics()
+    prompts = import_module("ragas.prompt.pydantic_prompt")
+    utils = import_module("ragas.utils")
     return (
-        os.environ.get("RAGAS_DO_NOT_TRACK"),
+        dict(os.environ),
         analytics.user_data_dir,
         analytics.do_not_track,
-        analytics.do_not_track.cache_info().currsize,
-        analytics.get_userid.cache_info().currsize,
+        analytics.get_userid,
+        analytics.track,
+        prompts.track,
+        prompts.fix_output_format_prompt,
+        # A call to any of these shows in its hit or miss count.
+        analytics.do_not_track.cache_info(),
+        analytics._usage_event_debugging.cache_info(),
+        analytics.get_userid.cache_info(),
+        utils.get_debug_mode.cache_info(),
     )
+
+
+def _clear_analytics_caches() -> None:
+    analytics = _analytics()
+    analytics.do_not_track.cache_clear()
+    analytics._usage_event_debugging.cache_clear()
+    analytics.get_userid.cache_clear()
+
+
+@pytest.fixture
+def tracking_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[object]]:
+    """A host where Ragas would send usage events; yields the list of events sent."""
+    _need_ragas()
+    analytics = _analytics()
+    for variable in ("RAGAS_DO_NOT_TRACK", "__RAGAS_DEBUG_TRACKING"):
+        monkeypatch.delenv(variable, raising=False)
+    _clear_analytics_caches()
+    sent: list[object] = []
+    monkeypatch.setattr(analytics.requests, "post", lambda *args, **kwargs: sent.append(kwargs))
+    # A user id made by mistake lands here, never in the real user folder.
+    monkeypatch.setattr(analytics, "user_data_dir", lambda **kwargs: str(tmp_path / "ragas-user"))
+    yield sent
+    # Later tests read the host's own settings again, not the ones cached here.
+    _clear_analytics_caches()
+
+
+SAMPLE_QUESTION = ("What went wrong?", "Delivery was late.", ("late",), "Late.")
 
 
 @pytest.mark.parametrize("raises", [False, True], ids=["scores", "raises"])
 @pytest.mark.baseline
-def test_the_baseline_leaves_the_hosts_ragas_settings_as_they_were(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raises: bool
+def test_a_baseline_call_changes_no_ragas_state_and_sends_no_event(
+    tmp_path: Path, tracking_host: list[object], raises: bool
 ) -> None:
-    _need_ragas()
-    analytics = _analytics()
-    monkeypatch.delenv("RAGAS_DO_NOT_TRACK", raising=False)
-    # No user id is cached yet, so one made during the call would show as left behind.
-    analytics.get_userid.cache_clear()
     before = _ragas_state()
-    inside: list[tuple[object, bool]] = []
     scripted = _ragas_judge()
 
-    def judge_inside(prompt: str) -> str:
-        if "Break down each sentence" in prompt:
-            inside.append((os.environ.get("RAGAS_DO_NOT_TRACK"), analytics.do_not_track()))
-            if raises:
-                raise RuntimeError("the judge failed")
+    def judge(prompt: str) -> str:
+        if raises and "faithfulness of a series of statements" in prompt:
+            raise RuntimeError("the judge failed")
         return scripted(prompt)
 
     from scorefiles import baseline
 
-    sample = baseline.Sample("What went wrong?", "Delivery was late.", ("late",), "Late.")
+    sample = baseline.Sample(*SAMPLE_QUESTION)
     if raises:
         with pytest.raises(RuntimeError, match="the judge failed"):
-            baseline.score("faithfulness", [sample], judge_inside)
+            baseline.score("faithfulness", [sample], judge)
     else:
-        assert baseline.score("faithfulness", [sample], judge_inside).values == [0.0]
-    # Opted out while scoring, and everything as it was afterwards.
-    assert inside
-    assert inside[0] == ("true", True)
+        assert baseline.score("faithfulness", [sample], judge).values == [0.0]
+    # Both prompts reached the judge, so a usage event had its chance to be built.
+    assert scripted.calls == (1 if raises else 2)
     assert _ragas_state() == before
+    assert tracking_host == []
+    assert not (tmp_path / "ragas-user").exists()
+
+
+@pytest.mark.baseline
+def test_overlapping_baseline_calls_change_no_ragas_state(
+    tmp_path: Path, tracking_host: list[object]
+) -> None:
+    before = _ragas_state()
+    from scorefiles import baseline
+
+    # Both calls are inside Ragas at once before either goes on.
+    both_inside = threading.Barrier(2, timeout=30)
+    results: dict[str, object] = {}
+
+    def call(name: str, measure: str) -> None:
+        scripted = _ragas_judge()
+
+        def judge(prompt: str) -> str:
+            if scripted.calls == 0:
+                both_inside.wait()
+            return scripted(prompt)
+
+        try:
+            results[name] = baseline.score(measure, [baseline.Sample(*SAMPLE_QUESTION)], judge)
+        except BaseException as err:
+            results[name] = err
+
+    threads = [
+        threading.Thread(target=call, args=("a", "faithfulness"), daemon=True),
+        threading.Thread(target=call, args=("b", "answer_correctness"), daemon=True),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+    assert not any(thread.is_alive() for thread in threads)
+    assert [type(results[name]).__name__ for name in ("a", "b")] == ["Scores", "Scores"]
+    assert _ragas_state() == before
+    assert tracking_host == []
+    assert not (tmp_path / "ragas-user").exists()
 
 
 def _chain_handlers(monkeypatch: pytest.MonkeyPatch) -> list[int]:
