@@ -407,6 +407,27 @@ def test_a_judge_identity_that_looks_like_a_path_is_refused(tmp_path: Path, iden
 
 
 @pytest.mark.parametrize(
+    ("space", "refusal"),
+    [
+        # Refused already as a control character, before the name is read.
+        ("\t", "holds a control character"),
+        ("\u00a0", "must name the model"),
+        ("\u2003", "must name the model"),
+        ("\u3000", "must name the model"),
+    ],
+    ids=["tab", "no-break space", "em space", "ideographic space"],
+)
+def test_a_path_after_any_whitespace_in_the_identity_is_refused(
+    tmp_path: Path, space: str, refusal: str
+) -> None:
+    document = answers_design(["faithfulness"])
+    document["judge"]["identity"] = f"org/model{space}/private/user/judge.gguf"
+    path = write_answers_experiment(tmp_path, document)
+    with pytest.raises(InputError, match=rf"design\.json: judge\.identity {refusal}"):
+        run_design(path, None, tmp_path / "cache")
+
+
+@pytest.mark.parametrize(
     "identity",
     [
         "org/model",
@@ -505,6 +526,64 @@ def test_a_reader_during_a_write_sees_no_entry_or_a_whole_one(
     assert not writer.is_alive()
     assert cache.lookup("t", "p") == "new"
     assert list(tmp_path.glob(".*.tmp")) == []
+
+
+class _WaitingJudge(ScriptedJudge):
+    """Answers only once every run sharing the barrier has asked."""
+
+    def __init__(self, answer: str, barrier: threading.Barrier) -> None:
+        super().__init__("j", {}, default=answer)
+        self._barrier = barrier
+
+    def __call__(self, prompt: str) -> str:
+        self._barrier.wait()
+        return super().__call__(prompt)
+
+
+def test_two_runs_that_miss_one_key_each_score_their_own_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Neither judge answers until both runs have missed the key.
+    both_missed = threading.Barrier(2, timeout=30)
+    first_stored, second_stored = threading.Event(), threading.Event()
+    replace = os.replace
+
+    def ordered(source: Any, target: Any) -> None:
+        # Run a stores first and goes on only once run b has stored over it.
+        if threading.current_thread().name == "a":
+            replace(source, target)
+            first_stored.set()
+            assert second_stored.wait(timeout=30), "run b never stored"
+        else:
+            assert first_stored.wait(timeout=30), "run a never stored"
+            replace(source, target)
+            second_stored.set()
+
+    monkeypatch.setattr(os, "replace", ordered)
+    answers = {"a": "supported", "b": "not supported"}
+    judges = {name: _WaitingJudge(answer, both_missed) for name, answer in answers.items()}
+    returned: dict[str, object] = {}
+
+    def run(name: str) -> None:
+        try:
+            returned[name] = JudgeCache(tmp_path, "j", judges[name]).ask("t", "p")
+        except BaseException as err:
+            returned[name] = err
+
+    threads = [threading.Thread(target=run, args=(name,), name=name, daemon=True) for name in "ab"]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+    assert not any(thread.is_alive() for thread in threads)
+    monkeypatch.undo()
+    assert [judge.calls for judge in judges.values()] == [1, 1]
+    # Each run scores the answer its own judge gave, not the one stored after it.
+    assert returned == answers
+    assert {name: parse_verdict(str(answer)) for name, answer in returned.items()} == answers
+    # The entry is whole and is the last writer's.
+    assert JudgeCache(tmp_path, "j", None).lookup("t", "p") == "not supported"
+    assert [f.name for f in tmp_path.iterdir()] == [f"{cache_key('j', 't', 'p')}.json"]
 
 
 LAZY_MODULE = """

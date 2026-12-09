@@ -52,8 +52,18 @@ def _write(path: Path, text: str) -> None:
         ) from None
     finally:
         if created:
-            with contextlib.suppress(OSError):
-                os.unlink(temporary)
+            _remove(temporary)
+
+
+def _remove(path: Path) -> None:
+    """Delete a temporary file, also one made read-only by the mode it was created with."""
+    with contextlib.suppress(OSError):
+        try:
+            os.unlink(path)
+        except PermissionError:
+            # Windows refuses to delete a read-only file until its read-only attribute is cleared.
+            os.chmod(path, stat.S_IWRITE)
+            os.unlink(path)
 
 
 def _load_judge(spec: str) -> object:

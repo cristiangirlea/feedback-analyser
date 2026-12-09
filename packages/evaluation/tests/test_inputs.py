@@ -4,6 +4,7 @@ import errno
 import hashlib
 import json
 import os
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -319,6 +320,31 @@ def test_a_private_output_stays_private_when_it_is_written_again(tmp_path: Path)
         os.umask(previous)
     assert out.stat().st_mode & 0o777 == 0o600
     assert out.read_bytes().startswith(b"{\n")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the read-only attribute is a Windows one")
+@pytest.mark.parametrize("command", ["run", "page"])
+def test_a_write_over_a_read_only_output_fails_and_leaves_no_temporary_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    from scorefiles import cli
+
+    path = _classification(tmp_path)
+    results = tmp_path / "results.json"
+    results.write_bytes(to_json(run_design(path)).encode("utf-8"))
+    out = tmp_path / "out"
+    out.write_bytes(b"the output of an earlier run\n")
+    out.chmod(stat.S_IREAD)
+    before = sorted(f.name for f in tmp_path.iterdir())
+    source = path if command == "run" else results
+    capsys.readouterr()
+    try:
+        assert cli.main([command, str(source), "--out", str(out)]) == cli.EXIT_UNUSABLE
+        assert capsys.readouterr().err.startswith("error: cannot write the output file (")
+        assert sorted(f.name for f in tmp_path.iterdir()) == before
+        assert out.read_bytes() == b"the output of an earlier run\n"
+    finally:
+        out.chmod(stat.S_IWRITE | stat.S_IREAD)
 
 
 def test_a_write_leaves_the_process_umask_alone(

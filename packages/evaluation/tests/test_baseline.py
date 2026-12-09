@@ -351,6 +351,28 @@ def test_a_baseline_call_changes_no_ragas_state_and_sends_no_event(
 
 
 @pytest.mark.baseline
+def test_a_repaired_judge_response_scores_and_sends_no_event(
+    tmp_path: Path, tracking_host: list[object]
+) -> None:
+    before = _ragas_state()
+    # First in the table: the repair prompt quotes the statement prompt it repairs.
+    repair = ("did not satisfy the constraints", json.dumps({"text": STATEMENTS}))
+    scripted = ScriptedJudge(
+        IDENTITY, [repair, ("Break down each sentence", "not json"), *RAGAS_TABLE]
+    )
+    from scorefiles import baseline
+
+    sample = baseline.Sample(*SAMPLE_QUESTION)
+    assert baseline.score("faithfulness", [sample], scripted).values == [0.0]
+    # The statements came from the repair, so a usage event had its chance to be built.
+    assert sum(repair[0] in prompt for prompt in scripted.prompts) == 1
+    assert scripted.calls == 3
+    assert _ragas_state() == before
+    assert tracking_host == []
+    assert not (tmp_path / "ragas-user").exists()
+
+
+@pytest.mark.baseline
 def test_overlapping_baseline_calls_change_no_ragas_state(
     tmp_path: Path, tracking_host: list[object]
 ) -> None:

@@ -177,6 +177,7 @@ def _minimum(value: Any, source: str, measure: str) -> Decimal | int:
 # An optional `@version`, then words for the version, hash or settings: no path characters.
 _SUFFIX = re.compile(r"[A-Za-z0-9._:+=-]+")
 _DRIVE = re.compile(r"[A-Za-z]:")
+_SPACE = re.compile(r"\s+")
 
 
 def _machine_path(name: str) -> bool:
@@ -193,7 +194,9 @@ def _identity(value: Any, source: str) -> str:
     """A judge identity that names a model, never a place on one machine."""
     what = "judge.identity"
     identity = as_text(value, source, what)
-    name, _, rest = identity.partition(" ")
+    # Any whitespace ends the name, so a tab cannot carry a path inside it.
+    name, *more = _SPACE.split(identity, maxsplit=1)
+    rest = more[0] if more else ""
     name, at, version = name.partition("@")
     suffix = [version] if at else []
     suffix += rest.split()
