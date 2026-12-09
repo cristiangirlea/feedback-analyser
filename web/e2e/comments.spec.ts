@@ -9,7 +9,7 @@ import { COMMENTS_FILE, LIST_PAGE_SIZE, PASSWORD, SESSION_COOKIE, WEB_ORIGIN, ap
  * answer for the same filter: its number, and the ids it opens in their order.
  */
 
-type Seeded = { person: Person; sources: [number, number] };
+type Seeded = { person: Person; sources: [number, number]; bulk: { workspace: number; source: number } };
 const seeded = JSON.parse(readFileSync(COMMENTS_FILE, 'utf8')) as Seeded;
 const [webShop, phoneSurvey] = seeded.sources;
 const own = seeded.person.own.id;
@@ -241,7 +241,7 @@ test('a second page opened in another workspace leads to that filter in the curr
   await expect(page.getByLabel('Search words')).toHaveValue('late');
 });
 
-test('a refused field leaves the rest of the submitted filter in the form', async ({ page }) => {
+test('a refused field is shown and marked, the rest of the sent filter stays in the form, and nothing else is written from it', async ({ page }) => {
   await page.goto(`/comments?workspace=${own}&${label(0, 'channel', 'app')}`);
   const form = page.getByRole('search', { name: 'Filter comments' });
   await form.locator('select[name="source"]').selectOption(String(webShop));
@@ -252,9 +252,39 @@ test('a refused field leaves the rest of the submitted filter in the form', asyn
   await expect(form.locator('select[name="source"]')).toHaveValue(String(webShop));
   await expect(form.locator('input[name="label[0][name]"]')).toHaveValue('channel');
   await expect(form.locator('input[name="label[0][value]"]')).toHaveValue('app');
+  // The refused value stays, marked, so it can be corrected.
+  await expect(form.locator('input[name="language"]')).toHaveValue('en!');
+  await expect(form.locator('input[name="language"]')).toHaveAttribute('aria-invalid', 'true');
+  await expect(form.locator('select[name="source"]')).not.toHaveAttribute('aria-invalid');
+  // No caption or link is written from a refused query.
+  await expect(page.getByTestId('active-filters')).toHaveCount(0);
+  await expect(page.getByTestId('comments-total')).toHaveCount(0);
+
+  // Corrected and sent again, the whole filter applies: one comment of the web shop is labelled app.
+  await form.locator('input[name="language"]').fill('en');
+  await page.getByRole('button', { name: 'Show' }).click();
   await expect(page.getByTestId('active-filters')).toContainText('channel: app');
-  // The refused value is not put back, so the next submit sends the rest without it.
-  await expect(form.locator('input[name="language"]')).toHaveValue('');
+  expect(await total(page)).toBe(1);
+});
+
+test('a search asked to narrow its label filters keeps every label and the words in the form', async ({ page }) => {
+  const bulk = seeded.bulk.workspace;
+  await signedIn(page, bulk);
+  await page.goto(`/comments?workspace=${bulk}&${label(0, 'product', 'Bulk')}&${label(1, 'channel', 'web')}`);
+  expect(await total(page)).toBe(101);
+  const form = page.getByRole('search', { name: 'Filter comments' });
+  await page.getByLabel('Search words').fill('umbrella');
+  await page.getByRole('button', { name: 'Show' }).click();
+
+  await expect(page.getByTestId('filter-problem').locator('[data-field="label"]')).toContainText('narrow the filter');
+  await expect(page.getByLabel('Search words')).toHaveValue('umbrella');
+  const labels = await form.locator('input[type="hidden"][name^="label["]').evaluateAll((items) => items.map((item) => [(item as HTMLInputElement).name, (item as HTMLInputElement).value]));
+  expect(labels).toEqual([
+    ['label[0][name]', 'product'],
+    ['label[0][value]', 'Bulk'],
+    ['label[1][name]', 'channel'],
+    ['label[1][value]', 'web'],
+  ]);
 });
 
 test('a query header a client writes is replaced by the address, and no answer carries it back', async ({ page }) => {
@@ -268,6 +298,10 @@ test('a query header a client writes is replaced by the address, and no answer c
     await expect(page.getByLabel('Search words'), written).toHaveValue('late');
     // Three comments say "late" and one says "parcel": the count is the address's search.
     expect(await total(page), written).toBe(3);
+    // Bytes that are no UTF-8: the API refuses them as sent, and would search the framework's rewriting of them.
+    await page.goto(`/comments?workspace=${own}&q=late%FF`);
+    await expect(page.getByTestId('filter-problem').locator('[data-field="q"]'), written).toBeVisible();
+    await expect(page.getByTestId('comments-total'), written).toHaveCount(0);
   }
   await page.setExtraHTTPHeaders({});
   expect(named).toEqual([]);

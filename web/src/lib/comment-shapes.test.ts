@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { NO_FILTER, appliedQuery, commentsAddress, filterQuery, publicComment, queryFilter } from './comment-shapes.ts';
+import { NO_FILTER, appliedQuery, commentsAddress, filterQuery, publicComment } from './comment-shapes.ts';
 
 const API_COMMENT = {
   id: 4,
@@ -104,16 +104,6 @@ test('an applied query that is not as the API writes it is not read at all', () 
   delete withoutFrom.from;
   assert.equal(appliedQuery(withoutFrom), null);
   assert.equal(appliedQuery(null), null);
-});
-
-test('the filter of a refusal is read as a page\'s is, without an order or a cursor', () => {
-  const sent = { ...APPLIED } as Record<string, unknown>;
-  delete sent.sort;
-  delete sent.cursor;
-  assert.deepEqual(queryFilter(sent), appliedQuery(APPLIED)!.filter);
-  assert.equal(queryFilter({ ...sent, source: '2' }), null);
-  assert.equal(queryFilter({ ...sent, label: {} }), null);
-  assert.equal(queryFilter(undefined), null);
 });
 
 test('any label column goes back to the API as itself, also one named like a number or holding brackets', () => {

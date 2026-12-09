@@ -6,6 +6,10 @@
  * production image, through the application's own models and as the application's role:
  *
  *   docker exec -i <app container> php -- <workspace id> <source id> <source id> < seed_comments.php
+ *   docker exec -i <app container> php -- bulk <workspace id> <source id> < seed_comments.php
+ *
+ * The second form stores 101 comments with the same two labels, one more than a search with label
+ * filters looks through.
  *
  * Every text here is made up. One masked part is written as hashes rather than a placeholder,
  * so a test can tell that a label comes from the span and not from the text.
@@ -20,9 +24,10 @@ require getcwd().'/vendor/autoload.php';
 $app = require getcwd().'/bootstrap/app.php';
 $app->make(Kernel::class)->bootstrap();
 
-[$workspace, $first, $second] = array_map(intval(...), array_slice($argv, 1, 3)) + [0, 0, 0];
-if ($workspace < 1 || $first < 1 || $second < 1) {
-    fwrite(STDERR, "usage: php -- <workspace id> <source id> <source id>\n");
+$bulk = ($argv[1] ?? '') === 'bulk';
+[$workspace, $first, $second] = array_map(intval(...), array_slice($argv, $bulk ? 2 : 1, $bulk ? 2 : 3)) + [0, 0, 0];
+if ($workspace < 1 || $first < 1 || (! $bulk && $second < 1)) {
+    fwrite(STDERR, "usage: php -- <workspace id> <source id> <source id>, or php -- bulk <workspace id> <source id>\n");
     exit(2);
 }
 
@@ -57,6 +62,10 @@ $comments = [
     // Label columns that a filter must carry as values: one named like a number, one with a bracket.
     [$second, 'The refund came late, sadly.', '2026-12-03 10:00:00', 4, 'en', ['0' => 'zero', 'a]b' => 'odd']],
 ];
+
+if ($bulk) {
+    $comments = array_map(fn (int $n): array => [$first, "Umbrella number {$n} leaked.", '2026-11-05 10:00:00', 3, 'en', ['product' => 'Bulk', 'channel' => 'web']], range(1, 101));
+}
 
 $ids = app(WorkspaceContext::class)->run($workspace, function () use ($comments): array {
     $ids = [];

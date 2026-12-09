@@ -9,6 +9,7 @@ import { listSources } from '@/lib/imports';
 import { OTHER_WORKSPACE_TEXT } from '@/lib/messages';
 import { pageCaller, unavailableText } from '@/lib/page';
 import { REQUEST_QUERY_HEADER, forCurrentWorkspace, withoutWorkspace, workspaceOf } from '@/lib/request-query';
+import { formOf, sentForm } from '@/lib/sent-filter';
 
 // The filter with one part changed, for the links that narrow or widen it.
 function changed(filter: CommentFilter, change: Partial<CommentFilter>): CommentFilter {
@@ -59,8 +60,10 @@ export default async function CommentsPage() {
   // The address goes to the API as it came; the workspace in it is the API's to ignore.
   const [list, sources] = await Promise.all([readComments(page.caller, query), listSources(page.caller)]);
   const applied = list.kind === 'ok' ? list.value.applied : null;
-  // A refusal keeps the rest of what was sent in the form, as the API read it.
-  const filter = applied?.filter ?? (list.kind === 'invalid' ? list.filter : null) ?? NO_FILTER;
+  const filter = applied?.filter ?? NO_FILTER;
+  // After a refusal the form alone is refilled with what was sent, so the refused field can be corrected.
+  const form = list.kind === 'invalid' ? sentForm(query) : formOf(filter);
+  const refused = new Set(list.kind === 'invalid' ? list.errors.map(({ field }) => field) : []);
   // Only what the API says it did: blank words, for one, are no search.
   const searching = applied?.searched ?? false;
   const sourceNames = new Map(sources.kind === 'ok' ? sources.value.items.map((source) => [source.id, source.name]) : []);
@@ -76,11 +79,11 @@ export default async function CommentsPage() {
       <form method="get" action="/comments" role="search" aria-label="Filter comments" className="mt-4 grid max-w-3xl gap-3 sm:grid-cols-3">
         <label className="sm:col-span-3">
           Search words
-          <input name="q" type="search" defaultValue={filter.q ?? ''} maxLength={1000} className={FIELD} />
+          <input name="q" type="search" defaultValue={form.q} maxLength={1000} aria-invalid={refused.has('q') || undefined} className={FIELD} />
         </label>
         <label>
           Source
-          <select name="source" defaultValue={filter.source === null ? '' : String(filter.source)} className={FIELD}>
+          <select name="source" defaultValue={form.source} aria-invalid={refused.has('source') || undefined} className={FIELD}>
             <option value="">Every source</option>
             {sources.kind === 'ok'
               ? sources.value.items.map((source) => (
@@ -89,29 +92,29 @@ export default async function CommentsPage() {
                   </option>
                 ))
               : null}
-            {filter.source !== null && !sourceNames.has(filter.source) ? <option value={filter.source}>{sourceName(filter.source)}</option> : null}
+            {form.source !== '' && !sourceNames.has(Number(form.source)) ? <option value={form.source}>{sourceName(Number(form.source))}</option> : null}
           </select>
         </label>
         <label>
           From
-          <input name="from" type="date" defaultValue={filter.from ?? ''} className={FIELD} />
+          <input name="from" type="date" defaultValue={form.from} aria-invalid={refused.has('from') || undefined} className={FIELD} />
         </label>
         <label>
           To
-          <input name="to" type="date" defaultValue={filter.to ?? ''} className={FIELD} />
+          <input name="to" type="date" defaultValue={form.to} aria-invalid={refused.has('to') || undefined} className={FIELD} />
         </label>
         <label>
           Rating
-          <input name="rating" type="number" step={1} defaultValue={filter.rating ?? ''} className={FIELD} />
+          <input name="rating" type="number" step={1} defaultValue={form.rating} aria-invalid={refused.has('rating') || undefined} className={FIELD} />
         </label>
         <label>
           Language
-          <input name="language" defaultValue={filter.language ?? ''} maxLength={35} className={FIELD} />
+          <input name="language" defaultValue={form.language} maxLength={35} aria-invalid={refused.has('language') || undefined} className={FIELD} />
         </label>
         {/* The workspace, and the parts of the filter the form has no field for, stay in it. */}
         <input type="hidden" name="workspace" value={active} />
-        {filter.import !== null ? <input type="hidden" name="import" value={filter.import} /> : null}
-        {filter.labels.map(([column, value], n) => (
+        {form.import !== '' ? <input type="hidden" name="import" value={form.import} /> : null}
+        {form.labels.map(([column, value], n) => (
           <span key={column} hidden>
             <input type="hidden" name={`label[${n}][name]`} value={column} />
             <input type="hidden" name={`label[${n}][value]`} value={value} />

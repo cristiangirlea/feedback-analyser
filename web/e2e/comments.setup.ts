@@ -1,12 +1,13 @@
 import { writeFileSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
-import { COMMENTS_FILE, apiSignIn, createPerson, loadFirstAccount } from './support';
+import { COMMENTS_FILE, apiSignIn, createPerson, createWorkspace, loadFirstAccount } from './support';
 
 /*
  * Run by the check script before the comment pages are tested: a person with a workspace of
- * their own and two sources in it. The check script then stores synthetic, already-masked
- * comments in those sources through the app's own models (the masking stage that will store
- * them is not built yet), and the comment tests read the file written here.
+ * their own and two sources in it, and a second workspace of theirs with one source for more
+ * labelled comments than a search looks through. The check script then stores synthetic,
+ * already-masked comments in those sources through the app's own models (the masking stage that
+ * will store them is not built yet), and the comment tests read the file written here.
  */
 test('a workspace with two sources for the comment pages', async () => {
   const admin = await loadFirstAccount();
@@ -20,6 +21,11 @@ test('a workspace with two sources for the comment pages', async () => {
     sources.push(((await made.json()) as { data: { id: number } }).data.id);
   }
 
-  writeFileSync(COMMENTS_FILE, JSON.stringify({ person, sources }));
+  const bulk = await createWorkspace(admin.api, person.sharedToken);
+  const bulkToken = await apiSignIn(admin.api, person, bulk.id);
+  const bulkSource = await admin.api.post(`/api/v1/workspaces/${bulk.id}/sources`, { data: { name: 'Bulk shop' }, headers: { Authorization: `Bearer ${bulkToken}` } });
+  expect(bulkSource.status()).toBe(201);
+
+  writeFileSync(COMMENTS_FILE, JSON.stringify({ person, sources, bulk: { workspace: bulk.id, source: ((await bulkSource.json()) as { data: { id: number } }).data.id } }));
   await admin.api.dispose();
 });

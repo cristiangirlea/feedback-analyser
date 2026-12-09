@@ -204,10 +204,17 @@ def _web_dev_trace(services):
     if capped != [True] or inside:
         found.append(f"web: the development server's trace folder ({WEB_DEV_TRACE_DIR}) is not one capped tmpfs, so request addresses would be kept")
     # A tmpfs page can be swapped out to the host's disk unless the container has no swap at all.
-    memory = _bytes(web.get("mem_limit"))
+    memory = _effective_memory(web)
     if memory is None or _bytes(web.get("memswap_limit")) != memory:
-        found.append("web: the development server can swap (memswap_limit is not its mem_limit), so its trace could reach the host's disk")
+        found.append("web: the development server can swap (memswap_limit is not its memory limit), so its trace could reach the host's disk")
     return found
+
+
+def _effective_memory(service):
+    """The memory limit the engine gets, in bytes: Compose lets deploy.resources.limits.memory win over mem_limit."""
+    limits = ((service.get("deploy") or {}).get("resources") or {}).get("limits") or {}
+    deployed = _bytes(limits.get("memory"))
+    return deployed if deployed is not None else _bytes(service.get("mem_limit"))
 
 
 def _bytes(value):

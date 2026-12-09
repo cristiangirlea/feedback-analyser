@@ -76,8 +76,10 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   a value, so any column name, also `0` or `a]b`, reads back as itself. The site reads nothing of the address but the workspace: the production entry passes the query
   string on as it arrived (`entry/query.mjs`), before the framework decodes it, and the page
   forwards it to the API unread. The API alone reads it, and the page's form, captions and links
-  come from the query the API says it applied, and its refusals are shown in its own words, with
-  the form filled from what the API could read of the rest. The form sends the filter with `GET`, so it works without script, and keeps the
+  come from the query the API says it applied, and its refusals are shown in its own words. After a
+  refusal only the form is refilled, from the query that was sent (`src/lib/sent-filter.ts`), with
+  the refused fields marked; it takes only what the form itself sends, and nothing else on the page
+  is written from it. The form sends the filter with `GET`, so it works without script, and keeps the
   import and the label filters it has no field for. A source, a rating, a language or a label on
   a comment links to the list narrowed by it. With search words the list is the API's keyword
   search inside the filter, best match first, at most the 100 best matches; the page says when

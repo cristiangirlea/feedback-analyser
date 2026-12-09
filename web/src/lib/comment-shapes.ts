@@ -98,10 +98,10 @@ function textOrNull(value: unknown): string | null | undefined {
   return value === null ? null : typeof value === 'string' && value !== '' ? value : undefined;
 }
 
-// The filter part of the API's `meta.query`; anything not as the API writes it makes the whole of it unreadable.
-export function queryFilter(value: unknown): CommentFilter | null {
+// Read from the API's `meta.query`; anything not as the API writes it makes the whole of it unreadable.
+export function appliedQuery(value: unknown): AppliedQuery | null {
   const raw = record(value);
-  if (!raw || !Array.isArray(raw.label)) return null;
+  if (!raw || !Array.isArray(raw.label) || (raw.sort !== 'id' && raw.sort !== 'best_match')) return null;
   const labels: [string, string][] = [];
   for (const item of raw.label) {
     const pair = record(item);
@@ -120,17 +120,9 @@ export function queryFilter(value: unknown): CommentFilter | null {
     labels,
   };
   if (Object.values(filter).some((part) => part === undefined)) return null;
-  return filter as CommentFilter;
-}
-
-// Read from the API's `meta.query` of a page: its filter, the order and the next cursor.
-export function appliedQuery(value: unknown): AppliedQuery | null {
-  const raw = record(value);
-  const filter = queryFilter(value);
-  if (!raw || !filter || (raw.sort !== 'id' && raw.sort !== 'best_match')) return null;
   const cursor = textOrNull(raw.cursor);
   if (cursor === undefined) return null;
-  return { filter, searched: raw.sort === 'best_match', cursor };
+  return { filter: filter as CommentFilter, searched: raw.sort === 'best_match', cursor };
 }
 
 // The same filter written out: for the page's links and for the call to the API.

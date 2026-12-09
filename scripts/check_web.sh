@@ -41,6 +41,7 @@ app_image="$run:app"
 network="$run-net"
 database="$run-db"
 app="$run-app"
+app_bad="$run-app-bad"
 worker="$run-worker"
 front="$run-front"
 web="$run-web"
@@ -249,8 +250,12 @@ docker exec --interactive --env DB_MIGRATION_PASSWORD="$db_owner_password" --env
 # limit stays at its default and one test runs into it. The life of a sign-in token and the size of a
 # list page differ from the defaults: one test reads the first from the cookie, others need more
 # memberships than one page holds.
-created_containers+=("$app")
-docker run --detach --name "$app" --label "$label" --network "$network" \
+# The API's container; the arguments before the image add to its settings.
+run_app() {
+  name="$1"
+  shift
+  created_containers+=("$name")
+  docker run --detach --name "$name" --label "$label" --network "$network" \
   --env APP_ENV=production \
   --env APP_KEY=base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \
   --env DB_HOST="$database" \
@@ -265,8 +270,10 @@ docker run --detach --name "$app" --label "$label" --network "$network" \
   --env LIMIT_API_FAILED_AUTH_PER_ADDRESS=10000 \
   --env IMPORT_DEDUP_KEY="$dedup_key" \
   --env MIGRATE_ON_START=1 \
-  --volume /srv/app/storage/app/uploads \
+  "$@" \
   "$app_image" >/dev/null
+}
+run_app "$app" --volume /srv/app/storage/app/uploads
 
 # The app speaks FastCGI; this front proxy gives the web server the HTTP address it expects.
 # It lets through the largest file the API takes, with the form around it, as a deployment's proxy must.
@@ -336,11 +343,15 @@ docker exec "$runner" npx playwright test --project=comments-setup || {
   exit 1
 }
 seed_args="$(docker exec "$runner" node -e 'const s = require("/tmp/fa-e2e-comments.json"); process.stdout.write([s.person.own.id, ...s.sources].join(" "))')"
-case "$seed_args" in
-  *[!0-9\ ]* | "") echo "the set-up for the comment pages wrote no usable ids" >&2; exit 1 ;;
-esac
-# shellcheck disable=SC2086 # three ids, split on purpose
-docker exec --interactive "$app" php -- $seed_args < app/tests/E2e/seed_comments.php || {
+bulk_args="$(docker exec "$runner" node -e 'const s = require("/tmp/fa-e2e-comments.json"); process.stdout.write([s.bulk.workspace, s.bulk.source].join(" "))')"
+for ids in "$seed_args" "$bulk_args"; do
+  case "$ids" in
+    *[!0-9\ ]* | "") echo "the set-up for the comment pages wrote no usable ids" >&2; exit 1 ;;
+  esac
+done
+# shellcheck disable=SC2086 # the ids, split on purpose
+{ docker exec --interactive "$app" php -- $seed_args < app/tests/E2e/seed_comments.php \
+  && docker exec --interactive "$app" php -- bulk $bulk_args < app/tests/E2e/seed_comments.php; } || {
   echo "the comments for the comment pages could not be stored" >&2
   dump_logs
   exit 1
@@ -372,6 +383,19 @@ if printf '%s\n' "$api_log" | grep -q "$claimed_address"; then
   echo "an address written by the client reached the API" >&2
   exit 1
 fi
+
+# The same API with a search setting it cannot run with; the front proxy reaches it under the first one's name.
+echo "-- web: end-to-end tests with an invalid search setting"
+docker network disconnect "$network" "$app"
+run_app "$app_bad" --volumes-from "$app" --network-alias "$app" --env RETRIEVAL_TIMEOUT_MS=0
+docker exec "$front" nginx -s reload >/dev/null
+wait_for "the API with an invalid search setting" sh -c "docker exec '$front' wget -qO- http://127.0.0.1:8080/readyz | grep -q '\"status\":\"ok\"'"
+docker exec "$runner" npx playwright test --project=search-setting || {
+  echo "the end-to-end tests with an invalid search setting failed" >&2
+  docker logs --tail 30 "$app_bad" >&2 2>&1 || true
+  dump_logs
+  exit 1
+}
 
 echo "-- web: end-to-end tests with the API stopped"
 docker stop "$front" >/dev/null
