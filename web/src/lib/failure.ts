@@ -3,7 +3,7 @@ import { UNREACHABLE_TEXT, rateLimitText } from './messages.ts';
 // Why the API did not answer a request made with the session's token.
 export type Failure =
   | { kind: 'expired' }
-  | { kind: 'rate_limited'; retryAfter: number }
+  | { kind: 'rate_limited'; retryAfter: number | null }
   | { kind: 'unreachable' };
 
 export const SIGN_IN_AGAIN = '/login?expired=1';

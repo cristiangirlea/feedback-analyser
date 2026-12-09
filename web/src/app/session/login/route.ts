@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { clientAddress } from '@/lib/address';
 import { setSessionCookie } from '@/lib/cookie';
+import { withCode } from '@/lib/action';
 import { idFrom, isSameOrigin, json, readInput, refuseForeignOrigin, see } from '@/lib/http';
 import { CHOOSE_WORKSPACE_TEXT, SIGN_IN_PROBLEMS, rateLimitText, type Field, type SignInCode } from '@/lib/messages';
 import { signIn, type SignInOutcome } from '@/lib/signin';
@@ -11,7 +12,8 @@ const STATUS: Partial<Record<SignInCode, number>> = { credentials: 401, 'no-work
 function scripted(outcome: Exclude<SignInOutcome, { kind: 'ok' }>): NextResponse {
   if (outcome.kind === 'rate') {
     const { retryAfter } = outcome;
-    return json({ error: 'rate_limited', retryAfter, message: rateLimitText(retryAfter) }, 429, { 'Retry-After': String(retryAfter) });
+    const headers: Record<string, string> = retryAfter === null ? {} : { 'Retry-After': String(retryAfter) };
+    return json({ error: 'rate_limited', retryAfter, message: rateLimitText(retryAfter) }, 429, headers);
   }
   if (outcome.kind === 'choose') {
     return json({ error: 'workspace', workspaces: outcome.workspaces, message: CHOOSE_WORKSPACE_TEXT }, 422);
@@ -28,7 +30,7 @@ function scripted(outcome: Exclude<SignInOutcome, { kind: 'ok' }>): NextResponse
 
 // An ordinary form post: a redirect to the sign-in page, which shows the problem named in its address.
 function posted(outcome: Exclude<SignInOutcome, { kind: 'ok' }>): NextResponse {
-  if (outcome.kind === 'rate') return see(`/login?error=rate&wait=${outcome.retryAfter}`);
+  if (outcome.kind === 'rate') return see(withCode('/login', 'rate', outcome.retryAfter));
   if (outcome.kind === 'choose') return see('/login?error=workspace');
   return see(`/login?error=${outcome.codes[0]}`);
 }

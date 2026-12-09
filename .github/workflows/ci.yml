@@ -18,7 +18,8 @@ jobs:
     # Runs only once the repository is public, so no hosted minutes are spent while it is private.
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # The check takes about 20 minutes and grows with each slice; this leaves room without hiding a hang.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

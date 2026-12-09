@@ -20,14 +20,18 @@ export function switchFailure(code: unknown): string | null {
   return typeof code === 'string' && Object.hasOwn(SWITCH_FAILURES, code) ? SWITCH_FAILURES[code] : null;
 }
 
-export function rateLimitText(seconds: number): string {
+export const RATE_LIMIT_LATER_TEXT = 'Too many attempts. Try again later.';
+
+// A time is named only when the API gave one.
+export function rateLimitText(seconds: number | null): string {
+  if (seconds === null) return RATE_LIMIT_LATER_TEXT;
   return `Too many attempts. Wait ${seconds} ${seconds === 1 ? 'second' : 'seconds'} and try again.`;
 }
 
-// A wait from a page address is a number in a sensible range or the default.
-export function waitFrom(value: unknown): number {
+// A wait from a page address is a number in a sensible range, or none.
+export function waitFrom(value: unknown): number | null {
   const wait = typeof value === 'string' && /^[0-9]{1,4}$/.test(value) ? Number(value) : 0;
-  return wait > 0 ? wait : 60;
+  return wait > 0 ? wait : null;
 }
 
 // Sign-in problems by code: the code travels in the handler's answer or the page address, the text stays here.

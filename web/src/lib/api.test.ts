@@ -26,6 +26,26 @@ test('a 401 without a token is a refusal with its status, body or not', async ()
   assert.deepEqual(await callApi('POST', '/login', { json: {} }), { kind: 'rejected', status: 401, body: { message: 'x' } });
 });
 
+test('a limit carries the delay the API gave, capped at an hour, and none when it gave none it can keep to', async () => {
+  for (const [header, expected] of [
+    ['17', 17],
+    [' 5 ', 5],
+    ['1', 1],
+    ['007', 7],
+    ['7200', 3600],
+  ] as const) {
+    answer(429, '', { 'Retry-After': header });
+    assert.deepEqual(await callApi('POST', '/login', { json: {} }), { kind: 'rate_limited', retryAfter: expected }, header);
+  }
+  answer(429, '');
+  assert.deepEqual(await callApi('POST', '/login', { json: {} }), { kind: 'rate_limited', retryAfter: null });
+  // A date, a negative, a zero, a fraction, words, a number with trailing text and one too long are all unusable.
+  for (const header of ['Wed, 21 Oct 2026 07:28:00 GMT', '-5', '0', '2.5', 'soon', '30s', '1e3', '9999999999']) {
+    answer(429, '', { 'Retry-After': header });
+    assert.deepEqual(await callApi('POST', '/login', { json: {} }), { kind: 'rate_limited', retryAfter: null }, header);
+  }
+});
+
 test('a success that cannot be read is not a success', async () => {
   for (const body of ['', 'not json', '[1]', '"text"']) {
     answer(200, body);
@@ -38,8 +58,6 @@ test('a success that cannot be read is not a success', async () => {
 test('a limit, a redirect and a server error are told by status alone', async () => {
   answer(429, '', { 'Retry-After': '17' });
   assert.deepEqual(await callApi('GET', '/me', { token: 'fba_a_b' }), { kind: 'rate_limited', retryAfter: 17 });
-  answer(429, '');
-  assert.deepEqual(await callApi('GET', '/me', { token: 'fba_a_b' }), { kind: 'rate_limited', retryAfter: 60 });
   answer(503, '{"message":"x"}');
   assert.deepEqual(await callApi('GET', '/me', { token: 'fba_a_b' }), { kind: 'unreachable' });
   globalThis.fetch = async () => {

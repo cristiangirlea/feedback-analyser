@@ -247,8 +247,11 @@ it('answers the same, with the same work, for an unknown email and a wrong passw
         Hash::swap($spy);
 
         $queries = 0;
-        DB::listen(function () use (&$queries): void {
-            $queries++;
+        // The rate limits count every sign-in alike; what is compared is the sign-in's own work.
+        DB::listen(function (QueryExecuted $query) use (&$queries): void {
+            if (! str_contains($query->sql, 'rate_limits') && ! str_contains($query->sql, 'clock_timestamp()')) {
+                $queries++;
+            }
         });
         $before = $queries;
         $response = call(null, 'POST', 'api/v1/login', $credentials);

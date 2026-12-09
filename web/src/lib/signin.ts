@@ -6,7 +6,7 @@ export type SignInOutcome =
   | { kind: 'ok'; token: string; workspace: Workspace }
   | { kind: 'problem'; codes: SignInCode[] }
   | { kind: 'choose'; workspaces: Workspace[] }
-  | { kind: 'rate'; retryAfter: number };
+  | { kind: 'rate'; retryAfter: number | null };
 
 const problem = (...codes: SignInCode[]): SignInOutcome => ({ kind: 'problem', codes });
 // The API's token format; anything else is not put into a cookie.
