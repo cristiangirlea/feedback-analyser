@@ -7,6 +7,7 @@ use App\Embedding\EmbeddingSettings;
 use App\Embedding\Windows;
 use App\Enums\Role;
 use App\Jobs\EmbedWorkspaceJob;
+use App\Masking\MaskingClock;
 use App\Models\AnalysisRun;
 use App\Models\Comment;
 use App\Models\Embedding;
@@ -15,8 +16,11 @@ use App\Models\Segment;
 use App\Models\Workspace;
 use App\Providers\AppServiceProvider;
 use App\Support\WorkspaceContext;
+use Illuminate\Bus\UniqueLock;
+use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Queue\Job as JobContract;
 use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Database\QueryException;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Queue\Jobs\Job;
@@ -26,6 +30,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use PhpAiBridge\Client;
+use Tests\Support\FakeClock;
 use Tests\Support\StubBridge;
 
 /*
@@ -529,11 +534,12 @@ it('queues the next run at once when its time is up, after a delay for a bridge 
     'done' => [['ok'], null],
 ]);
 
-it('queues the next run at once, with no delay, when a run reaches its deadline with texts left, and sends no batch it cannot wait out', function (Closure $shorten) {
+it('queues the next run at once, with no delay, when a run reaches its deadline with texts left', function () {
     Bus::fake([EmbedWorkspaceJob::class]);
     ($this->comment)('The parcel came late.');
+    // The run may start no batch at all.
+    config(['embedding.job_seconds' => 0]);
     $job = onTheQueue(new EmbedWorkspaceJob($this->workspace));
-    $shorten($job);
 
     app(WorkspaceContext::class)->run($this->workspace, fn () => $job->handle(app(EmbeddingProcessor::class)));
 
@@ -542,14 +548,82 @@ it('queues the next run at once, with no delay, when a run reaches its deadline 
     expect($this->bridge->embedSubmissions())->toBe(0)
         ->and(($this->vectors)())->toBe([])
         ->and(($this->workspaceRow)()->embed_paused_until)->toBeNull();
-})->with([
-    // The run may start no batch at all.
-    'no time to start a batch' => [fn (EmbedWorkspaceJob $job) => config(['embedding.job_seconds' => 0])],
-    // Seven seconds of waits, short of the request, the task's 20 seconds and the poll.
-    'too little time to wait out one' => [function (EmbedWorkspaceJob $job): void {
-        $job->timeout = 10;
-    }],
-]);
+});
+
+it('keeps room for a run\'s setup: at the shortest settings the boot takes a fresh run sends its batch, one whose setup took longer waits, and one with a batch stored goes on at once', function () {
+    Bus::fake([EmbedWorkspaceJob::class]);
+    // The boot's boundary: 9 seconds less 4 of margins holds the request, the task, the poll, 100 ms and the setup's reserve.
+    config(['ai_bridge.request_timeout_ms' => 400, 'embedding.task_timeout_ms' => 2000, 'embedding.job_seconds' => 4, 'embedding.job_timeout' => 9, 'embedding.batch_texts' => 1]);
+    $clock = new FakeClock;
+    app()->instance(MaskingClock::class, $clock);
+    // Taking the lease costs the run this many seconds of its time.
+    $setup = 0.0;
+    DB::listen(function (QueryExecuted $query) use ($clock, &$setup): void {
+        if ($setup > 0 && str_contains($query->sql, 'embed_lease')) {
+            $clock->advance($setup);
+            $setup = 0.0;
+        }
+    });
+    $runAfter = function (float $seconds) use (&$setup): void {
+        $setup = $seconds;
+        $job = onTheQueue(new EmbedWorkspaceJob($this->workspace));
+        app(WorkspaceContext::class)->run($this->workspace, fn () => $job->handle(app(EmbeddingProcessor::class)));
+    };
+    $delays = fn (): array => Bus::dispatched(EmbedWorkspaceJob::class)->map(fn (EmbedWorkspaceJob $next): ?int => $next->delay)->values()->all();
+
+    expect(EmbeddingSettings::problems(512, 1, 2000, 4, 9, 400, 90))->toBe([]);
+
+    ($this->comment)('The parcel came late.');
+    $runAfter(EmbeddingSettings::SETUP_RESERVE_MS / 1000 - 0.25);
+
+    expect($this->bridge->embedSubmissions())->toBe(1)
+        ->and(($this->vectors)())->toHaveCount(1)
+        ->and($delays())->toBe([]);
+
+    // Past the reserve: no batch, and the next run waits rather than starting at once with the same setup ahead.
+    ($this->comment)('Support was kind.');
+    $runAfter(EmbeddingSettings::SETUP_RESERVE_MS / 1000 + 0.1);
+
+    expect($this->bridge->embedSubmissions())->toBe(1)
+        ->and($delays())->toBe([30])
+        ->and(($this->workspaceRow)()->embed_paused_until)->not->toBeNull()
+        ->and(app(WorkspaceContext::class)->run($this->workspace, fn (): ?string => AnalysisRun::query()->latest('id')->value('reason')))->toBe(EmbeddingProcessor::NO_TIME);
+
+    // A run that stored a batch and has no time for the next queues the next run at once.
+    app(WorkspaceContext::class)->run($this->workspace, fn () => Workspace::withoutTimestamps(fn () => Workspace::query()->whereKey($this->workspace)->update(['embed_paused_until' => null])));
+    // As the worker does when it takes up the paused run's successor.
+    (new UniqueLock(app(CacheRepository::class)))->release(new EmbedWorkspaceJob($this->workspace));
+    ($this->comment)('The box was crushed.');
+    $this->transport->afterEachSubmission(fn () => $clock->advance(1));
+    $runAfter(0.0);
+
+    expect($this->bridge->embedSubmissions())->toBe(2)
+        ->and(($this->vectors)())->toHaveCount(2)
+        ->and($delays())->toBe([30, null]);
+});
+
+it('pauses for at least its wait a busy bridge after which no submission fits in the run, and never queues the next run at once', function () {
+    Bus::fake([EmbedWorkspaceJob::class]);
+    // The review's settings: a fresh run has under 900 ms to spare, less than the second the bridge asks for.
+    config(['ai_bridge.request_timeout_ms' => 2000, 'embedding.task_timeout_ms' => 20000, 'embedding.job_seconds' => 20, 'embedding.job_timeout' => 29, 'masking.retries' => 3, 'masking.retry_max_ms' => 4000]);
+    $clock = new FakeClock;
+    app()->instance(MaskingClock::class, $clock);
+    ($this->comment)('The parcel came late.');
+    // A 429 with Retry-After: 1.
+    $this->bridge->embedScript(['busy']);
+    $job = onTheQueue(new EmbedWorkspaceJob($this->workspace));
+
+    expect(EmbeddingSettings::problems(512, 32, 20000, 20, 29, 2000, 90))->toBe([]);
+
+    app(WorkspaceContext::class)->run($this->workspace, fn () => $job->handle(app(EmbeddingProcessor::class)));
+
+    Bus::assertDispatchedTimes(EmbedWorkspaceJob::class, 1);
+    Bus::assertDispatched(EmbedWorkspaceJob::class, fn (EmbedWorkspaceJob $next): bool => $next->workspaceId === $this->workspace && $next->delay === 1);
+    expect($this->bridge->embedSubmissions())->toBe(1)
+        ->and(($this->vectors)())->toBe([])
+        ->and(($this->workspaceRow)()->embed_paused_until)->not->toBeNull()
+        ->and(app(WorkspaceContext::class)->run($this->workspace, fn (): ?string => AnalysisRun::query()->sole()->reason))->toBe('bridge_busy');
+});
 
 it('refuses at boot a window, a batch or time limits that cannot work', function () {
     expect(EmbeddingSettings::problems(512, 32, 20000, 40, 55, 2000, 90))->toBe([])
@@ -561,10 +635,15 @@ it('refuses at boot a window, a batch or time limits that cannot work', function
         ->and(EmbeddingSettings::problems(512, 32, 20000, 4, 55, 2000, 90)[0])->toContain('EMBED_JOB_SECONDS')
         ->and(EmbeddingSettings::problems(512, 32, 20000, 40, 44, 2000, 90)[0])->toContain('EMBED_JOB_TIMEOUT')
         ->and(EmbeddingSettings::problems(512, 32, 20000, 40, 55, 2000, 55)[0])->toContain('QUEUE_RETRY_AFTER')
-        // A run's waits (the timeout less four seconds) must hold the request, the task and the poll: 24.1 seconds here.
+        // A run's waits (the timeout less four seconds) must hold the setup, the request, the task and the poll: 24.6 seconds here.
         ->and(EmbeddingSettings::problems(512, 32, 20000, 5, 29, 2000, 90))->toBe([])
         ->and(EmbeddingSettings::problems(512, 32, 20000, 5, 28, 2000, 90))->toHaveCount(1)
-        ->and(EmbeddingSettings::problems(512, 32, 20000, 5, 28, 2000, 90)[0])->toContain('EMBED_JOB_TIMEOUT', 'EMBED_TASK_TIMEOUT_MS');
+        ->and(EmbeddingSettings::problems(512, 32, 20000, 5, 28, 2000, 90)[0])->toContain('EMBED_JOB_TIMEOUT', 'EMBED_TASK_TIMEOUT_MS')
+        // Exactly 5,000 ms of waits: enough with a 400 ms request, and with the review's 900 ms none is left for the setup.
+        ->and(EmbeddingSettings::problems(512, 32, 2000, 4, 9, 400, 90))->toBe([])
+        ->and(EmbeddingSettings::problems(512, 32, 2000, 4, 9, 401, 90))->toHaveCount(1)
+        ->and(EmbeddingSettings::problems(512, 32, 2000, 4, 9, 900, 90))->toHaveCount(1)
+        ->and(EmbeddingSettings::problems(512, 32, 2000, 4, 9, 900, 90)[0])->toContain('EMBED_JOB_TIMEOUT', '6600 ms');
 
     config(['embedding.batch_texts' => 33]);
     $refuse = (new ReflectionMethod(AppServiceProvider::class, 'refuseMaskingSettingsThatCannotWork'))->getClosure(new AppServiceProvider(app()));
@@ -642,6 +721,8 @@ it('cuts again whole, with the current size, a comment whose windows were stored
 
     // Every part of the text has a window of the new size; ordinal 1 is 'efgh' now, not the old 'ghijkl'.
     expect(($this->embed)()[0])->toBe(EmbeddingProcessor::DONE)
+        // The stored window of the old size is no window of the new one, so the run sends ordinal 1 first.
+        ->and(array_slice(embedTextsSent($this->transport), 2, 1))->toBe([['efgh']])
         ->and($windowsOf())->toBe([[0, 4, ($this->vectorText)('abcd')], [1, 4, ($this->vectorText)('efgh')], [2, 4, ($this->vectorText)('ijkl')]]);
 
     // A rebuild left part-way under one size is not promoted with the other.
@@ -679,6 +760,35 @@ it('stores nothing of an answer that came while the manifest changed, and pauses
         ->and(RegisteredModel::query()->where('task', 'embed')->count())->toBe(0)
         ->and(($this->workspaceRow)()->embedding_model_id)->toBeNull();
 })->with(['a run' => false, 'a rebuild' => true]);
+
+it('leaves the old model current when the manifest changes after a rebuild\'s last batch is stored and before the switch', function () {
+    ($this->comment)('The parcel came late.');
+    ($this->embed)();
+    $modelA = ($this->workspaceRow)()->embedding_model_id;
+    $this->bridge->reportEmbedModel('stub-embed-model-b');
+    config(['embedding.model_manifest_dir' => embeddingManifest('2')]);
+    $third = embeddingManifest('3');
+    // The model fetch writes new files once the batch's vectors are committed.
+    $stored = false;
+    DB::listen(function (QueryExecuted $query) use (&$stored): void {
+        $stored = $stored || str_contains($query->sql, 'insert into "embeddings"');
+    });
+    Event::listen(TransactionCommitted::class, function () use (&$stored, $third): void {
+        if ($stored && config('embedding.model_manifest_dir') !== $third) {
+            config(['embedding.model_manifest_dir' => $third]);
+        }
+    });
+
+    expect(($this->rebuild)())->toBe(1)
+        ->and(Artisan::output())->toContain('The rebuild paused (reembed_needed)');
+
+    $modelB = RegisteredModel::query()->where('name', 'stub-embed-model-b')->sole()->id;
+
+    // The batch was stored under model B, and the switch refused it.
+    expect(config('embedding.model_manifest_dir'))->toBe($third)
+        ->and(($this->workspaceRow)()->embedding_model_id)->toBe($modelA)
+        ->and(collect(($this->vectors)())->countBy('model_id')->all())->toBe([$modelA => 1, $modelB => 1]);
+});
 
 it('rebuilds a workspace with nothing to embed onto the model the bridge serves now, asking it with a synthetic text', function () {
     ($this->comment)('The parcel came late.');

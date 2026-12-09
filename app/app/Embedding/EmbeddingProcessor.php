@@ -64,6 +64,9 @@ final readonly class EmbeddingProcessor
     // The bridge or the manifest names a model other than the workspace's current one.
     public const string REEMBED_NEEDED = 'reembed_needed';
 
+    // A fresh run had no time left for its first batch.
+    public const string NO_TIME = 'run_too_short';
+
     // Pauses that a run on the queue cannot end by waiting.
     private const array FOR_A_MAINTAINER = [self::BRIDGE_REFUSED, self::BRIDGE_NOT_CONFIGURED, self::PROVENANCE_MISSING, self::REEMBED_NEEDED];
 
@@ -212,7 +215,8 @@ final readonly class EmbeddingProcessor
 
             // A batch this run could not wait out is left to the next run, which has the time.
             if (! $this->calls->fits($deadline, Embedder::batchMs())) {
-                $stop = [self::MORE, null, 0];
+                // A fresh run whose setup took more than EmbeddingSettings::SETUP_RESERVE_MS would requeue without progress, so it waits.
+                $stop = $counts['texts_sent'] === 0 ? [self::PAUSED, self::NO_TIME, Config::integer('masking.pause_seconds')] : [self::MORE, null, 0];
                 break;
             }
 

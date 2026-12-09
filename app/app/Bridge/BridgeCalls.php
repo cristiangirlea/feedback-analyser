@@ -92,11 +92,12 @@ final readonly class BridgeCalls
     /**
      * After a busy, unreachable or slow bridge: null to try again after the wait, a pause once
      * the retries are spent or the bridge asks for longer than a retry may wait, or later when
-     * the wait would pass the run's deadline.
+     * the wait would pass the run's deadline. A busy bridge whose wait leaves too little of the
+     * run for the next submission (`$thenMs`, when given) pauses for at least that wait.
      *
      * @return array{string|null, int}|null the pause's code (null for later) and its seconds
      */
-    public function retryOrStop(string $kind, ?int $retryAfter, int &$transient, int $retries, float $deadline): ?array
+    public function retryOrStop(string $kind, ?int $retryAfter, int &$transient, int $retries, float $deadline, int $thenMs = 0): ?array
     {
         $retryAfter = $kind === 'busy' ? $retryAfter : null;
 
@@ -107,19 +108,28 @@ final readonly class BridgeCalls
             ];
         }
 
-        return $this->backOff($transient, $retryAfter, $deadline) ? null : [null, 0];
+        $ms = self::waitMs($transient, $retryAfter);
+
+        // Requeued at once, the next run would meet the busy bridge again with its retries counted from zero.
+        if ($kind === 'busy' && $thenMs > 0 && ! $this->fits($deadline - $ms / 1000, $thenMs)) {
+            return [self::BUSY, max(1, (int) ceil($ms / 1000))];
+        }
+
+        return $this->backOff($ms, $deadline) ? null : [null, 0];
     }
 
-    // Waits before a retry: doubling from the base, or what the bridge asked for. False when that would pass the deadline.
-    private function backOff(int $try, ?int $retryAfter, float $deadline): bool
+    // The wait before a retry: doubling from the base, or what the bridge asked for.
+    private static function waitMs(int $try, ?int $retryAfter): int
     {
         $base = max(1, Config::integer('masking.retry_base_ms'));
         $ms = min(Config::integer('masking.retry_max_ms'), $base * (2 ** max(0, $try - 1)));
 
-        if ($retryAfter !== null) {
-            $ms = max($ms, $retryAfter * 1000);
-        }
+        return $retryAfter !== null ? max($ms, $retryAfter * 1000) : $ms;
+    }
 
+    // Waits before a retry. False when that would pass the deadline.
+    private function backOff(int $ms, float $deadline): bool
+    {
         if ($this->clock->now() + $ms / 1000 + self::MARGIN >= $deadline) {
             return false;
         }

@@ -942,8 +942,9 @@ from an upload.
   until the next would pass either; a text that alone would pass one (none within 8,192 characters
   can) is cut to its start. A run submits no batch it could not wait out before its own end (the
   request, `EMBED_TASK_TIMEOUT_MS` and 2 seconds of polling); it ends instead and queues the next
-  run, which has the time. A run that finds another run's lease or a pause in force touches nothing and
-  queues itself for when that ends. Each batch's vectors are stored in one transaction under the
+  run, which has the time. A run that has sent nothing yet ends with a pause instead
+  (`run_too_short`), so it never queues itself again at once without progress. A run that finds
+  another run's lease or a pause in force touches nothing and queues itself for when that ends. Each batch's vectors are stored in one transaction under the
   workspace's lock, after a check that the run still holds its lease. A text that already has its
   vector under the workspace's model is skipped. A comment's window 0 is stored last and only
   beside every other window of it, so a comment whose windows a run stored in part is taken up
@@ -970,7 +971,8 @@ from an upload.
   before each batch is stored: when it changed since the run read it, the batch is not stored and
   the stage pauses with `reembed_needed`. A bridge that still serves the old files from memory
   after a fetch cannot be told apart by the app, so a model upgrade goes in this order:
-  1. pause embedding: stop the queue workers (the masking stage pauses with them);
+  1. pause embedding: stop the queue workers (the masking stage pauses with them) and stop any
+     `embeddings:rebuild` command still running;
   2. fetch the new model files;
   3. restart the bridge, so it loads the files the manifest names;
   4. start the workers again and run `php artisan embeddings:rebuild --workspace=<id>` for each
@@ -998,12 +1000,13 @@ from an upload.
 
 | Code | When | Next run |
 | --- | --- | --- |
-| `bridge_busy` | The bridge stayed full (429, 503) past the retries, or asked to wait longer than `MASK_RETRY_MAX_MS` | Queued after the pause |
+| `bridge_busy` | The bridge stayed full (429, 503) past the retries, asked to wait longer than `MASK_RETRY_MAX_MS`, or asked for a wait after which the run has no time left to submit | Queued after the pause, at least that wait |
 | `bridge_unreachable` | Nothing answered past the retries | Queued after the pause |
 | `bridge_unavailable` | A server error, 401, 404, a page or anything that is not a job, or jobs that vanish past the retries | Queued after the pause |
 | `bridge_failing` | Jobs that timed out, crashed or failed, past the retries | Queued after the pause |
 | `bridge_interrupted` | A job the bridge as a whole ended (a restart, a cancel) | Queued after the pause |
 | `bridge_invalid_answer` | Wrong answers past the retries | Queued after the pause |
+| `run_too_short` | A run whose setup (the lease, the pending texts) took so long that it had no time left for its first batch | Queued after the pause |
 | `bridge_refused` | The bridge or its client refused the request (400, 413) | None; the scheduled resume tries again after the pause |
 | `bridge_not_configured` | `BRIDGE_*` settings missing or malformed | None; as above |
 | `model_provenance_missing` | No readable `embed/manifest.json` | None; as above |
@@ -1023,7 +1026,8 @@ from an upload.
   298,000, `EMBED_JOB_SECONDS` not above `BRIDGE_REQUEST_TIMEOUT_MS` plus 2 seconds,
   `EMBED_JOB_TIMEOUT` less than `EMBED_JOB_SECONDS` plus 5, `EMBED_JOB_TIMEOUT` so short that a
   run cannot wait out one task (it must be at least `EMBED_TASK_TIMEOUT_MS` plus
-  `BRIDGE_REQUEST_TIMEOUT_MS` plus 6.1 seconds: the poll, the run's margins), or
+  `BRIDGE_REQUEST_TIMEOUT_MS` plus 6.6 seconds: the poll, half a second for the run's setup, the
+  run's margins), or
   `QUEUE_RETRY_AFTER` not above `EMBED_JOB_TIMEOUT`.
 - **What is logged.** Ids, counts and codes only: `Embedding paused.` (workspace, code, seconds),
   `Embedding answer refused.` (workspace, number of texts) and `Embeddings rebuilt.` (workspace,

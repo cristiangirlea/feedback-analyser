@@ -63,7 +63,7 @@ final readonly class Embedder
                     $kind = BridgeCalls::kindOf($e, submitting: true);
 
                     if ($kind === 'transient' || $kind === 'busy') {
-                        $stop = $this->retryOrStop($kind, $e->retryAfterSeconds, $transient, $retries, $deadline);
+                        $stop = $this->retryOrStop($kind, $e->retryAfterSeconds, $transient, $retries, $deadline, self::batchMs());
 
                         if ($stop === null) {
                             continue;
@@ -186,9 +186,9 @@ final readonly class Embedder
         return EmbedOutcome::embedded($model, $checked);
     }
 
-    private function retryOrStop(string $kind, ?int $retryAfter, int &$transient, int $retries, float $deadline): ?EmbedOutcome
+    private function retryOrStop(string $kind, ?int $retryAfter, int &$transient, int $retries, float $deadline, int $thenMs = 0): ?EmbedOutcome
     {
-        $stop = $this->calls->retryOrStop($kind, $retryAfter, $transient, $retries, $deadline);
+        $stop = $this->calls->retryOrStop($kind, $retryAfter, $transient, $retries, $deadline, $thenMs);
 
         if ($stop === null) {
             return null;
