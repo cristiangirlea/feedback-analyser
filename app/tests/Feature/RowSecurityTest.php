@@ -309,7 +309,7 @@ it('lets nobody but the application and the owning role call the lookup function
     $owner = config('database.connections.migration.username');
     $application = config('database.connections.pgsql.username');
 
-    expect($grants->pluck('proname')->all())->toBe(['app_invitation_by_secret', 'app_memberships_of', 'app_token_by_secret'])
+    expect($grants->pluck('proname')->all())->toBe(['app_invitation_by_secret', 'app_memberships_of', 'app_token_by_secret', 'app_workspace_ids'])
         ->and($grants->pluck('prosecdef')->unique()->all())->toBe([true])
         ->and($grants->pluck('owner')->unique()->all())->toBe([$owner])
         ->and($grants->pluck('config')->unique()->all())->toBe(['{"search_path=pg_catalog, pg_temp"}'])

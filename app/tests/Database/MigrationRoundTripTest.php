@@ -97,8 +97,8 @@ it('migrates up, down to empty and up again to the same schema', function () {
     // The run really happened here, and not in the schema the other tests use.
     expect(count($first['row security']))->toBeGreaterThanOrEqual(20)
         ->and($first['policies'])->not->toBe([])
-        // The three lookups, the trigger that fills the comments' search vector, and the package's guard on its records.
-        ->and($first['functions'])->toHaveCount(5)
+        // The four lookups, the trigger that fills the comments' search vector, and the package's guard on its records.
+        ->and($first['functions'])->toHaveCount(6)
         ->and(implode("\n", $first['functions']))->toContain('"'.ROUND_TRIP_SCHEMA.'".api_tokens')->not->toContain('public');
 
     $this->artisan('migrate:reset', ['--database' => 'round_trip'])->assertSuccessful();
@@ -222,7 +222,9 @@ it('fills the search vector of comments stored while the trigger was away, in ev
 it('runs the masking migration after the comment search view exists, and rolls it back with the view in place', function () {
     $files = array_map(fn (string $file): string => 'database/migrations/'.basename($file), glob(database_path('migrations/*.php')));
     sort($files, SORT_STRING);
-    // The masking migration sorts after every other one, so a database migrated without it runs it last.
+    // Later migrations are left out: this is about the masking migration and the ones before it.
+    $files = array_values(array_filter($files, fn (string $file): bool => strcmp($file, MASKING_MIGRATION) <= 0));
+    // The masking migration sorts after every other one of these, so a database migrated without it runs it last.
     expect(end($files))->toBe(MASKING_MIGRATION);
     $earlier = array_values(array_filter($files, fn (string $file): bool => $file !== MASKING_MIGRATION));
     expect(end($earlier))->toBe(SEARCH_MIGRATION);
@@ -255,7 +257,7 @@ it('runs the masking migration after the comment search view exists, and rolls i
     expect($definition)->not->toBeNull()
         ->and($listed())->toBe([[$comment, $import]]);
 
-    $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
+    $this->artisan('migrate', ['--database' => 'round_trip', '--path' => [MASKING_MIGRATION]])->assertSuccessful();
     $names = $ran();
     expect(end($names))->toBe(basename(MASKING_MIGRATION, '.php'))
         ->and($maskingColumn())->toBe(1)

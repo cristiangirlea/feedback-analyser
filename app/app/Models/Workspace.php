@@ -15,6 +15,10 @@ use Illuminate\Support\Carbon;
  *
  * @property int $id
  * @property string $name
+ * @property int|null $embedding_model_id the one embedding model whose vectors the workspace reads
+ * @property string|null $embed_lease
+ * @property string|null $embed_lease_until
+ * @property string|null $embed_paused_until
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  */

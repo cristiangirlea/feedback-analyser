@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Embedding\EmbeddingSettings;
 use App\Http\Middleware\AuthenticateApiToken;
 use App\Http\Middleware\ReservingThrottle;
 use App\Jobs\DispatchGuard;
@@ -140,6 +141,16 @@ class AppServiceProvider extends ServiceProvider
             Config::get('ai_bridge.url'),
             Config::get('ai_bridge.token'),
         );
+
+        $problems = [...$problems, ...EmbeddingSettings::problems(
+            Config::integer('embedding.window_chars'),
+            Config::integer('embedding.batch_texts'),
+            Config::integer('embedding.task_timeout_ms'),
+            Config::integer('embedding.job_seconds'),
+            Config::integer('embedding.job_timeout'),
+            Config::get('ai_bridge.request_timeout_ms'),
+            Config::integer('queue.connections.database.retry_after'),
+        )];
 
         if ($problems !== []) {
             throw new RuntimeException(implode(' ', $problems));

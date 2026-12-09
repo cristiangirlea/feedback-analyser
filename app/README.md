@@ -284,7 +284,7 @@ the isolation policy exists. What it grants:
 select, insert, update and delete on the table, and use (not read) of its id sequence. The
 exceptions: `audit_log` gets select and insert only, so it is append-only for the application;
 `failed_jobs` gets select, insert and delete; `migrations` gets nothing, not even read. The role
-also gets use of the schema and execute on the three lookup functions, which nobody else may
+also gets use of the schema and execute on the four lookup functions, which nobody else may
 call. It has no truncate, no references and no trigger right anywhere.
 
 `tests/Database/ReachTest.php` reads from the catalogue everything the application role can
@@ -413,7 +413,7 @@ that statement.
 
 ### What works before a workspace is known
 
-Five paths start without a workspace. Three need an opening in the database; each is a
+Six paths start without a workspace. Four need an opening in the database; each is a
 `SECURITY DEFINER` function owned by the owning role, with `search_path` fixed to
 `pg_catalog, pg_temp`, callable by the application role only. No policy opens a table to the application.
 
@@ -422,6 +422,7 @@ Five paths start without a workspace. Three need an opening in the database; eac
 | A request with a bearer token | `app_token_by_secret(prefix, hash)` | The one `api_tokens` row whose prefix and SHA-256 hash both match. Without the whole token, nothing: the prefix alone finds no row |
 | Accepting an invitation, registering with one | `app_invitation_by_secret(prefix, hash)` | The one `invitations` row whose prefix and hash both match. The row is then read again inside its workspace, under the lock |
 | `/me`, `/workspaces`, sign-in | `app_memberships_of(user_id)` | For that person only: workspace id, their role and the workspace name. No other member and no other column |
+| The scheduled resume of the embedding stage | `app_workspace_ids()` | The id of every workspace and nothing else; each is then read inside itself |
 | Registration, creating a workspace | None | The id comes from the sequence, the context is set to it, and the workspace row and the first membership are inserted through the ordinary policy |
 | Re-reading the bearer token under a lock | None | The read runs inside the token's own workspace, through the ordinary policy |
 
@@ -443,16 +444,16 @@ policy. Timestamps without a time zone hold UTC.
 
 | Table | Holds | Notes |
 | --- | --- | --- |
-| `users`, `workspaces`, `memberships`, `api_tokens`, `invitations` | As before | The last four now have the policy |
+| `users`, `workspaces`, `memberships`, `api_tokens`, `invitations` | As before; a workspace also has its current embedding model and the embedding stage's lease and pause | The last four now have the policy |
 | `sources` | Name, column mapping (JSON) | |
 | `imports` | Source, file hash, rows read, new, duplicate and rejected, status, report (JSON), its random name on the upload disk (null once the upload is deleted), format, size, whether its first row holds column names, the mapping it started with, when it was started, where the next run goes on, when it ended | Removed with its source. The file hash is a keyed fingerprint (see "Imports"). One import per source and fingerprint, unless the earlier one failed. The name a client gave the file has no column |
 | `import_rows` | Import, line number, dedup key, status (pending, stored, duplicate, quarantined), reason | No content, by constraint and not only by length: the dedup key is 64 hex characters, and the reason is one of `malformed_row`, `invalid_encoding`, `missing_text`, `text_too_long`, `invalid_date`, `invalid_rating`, `line_too_long`, `duplicate_column`, and from masking `mask_failed`, `mask_timed_out`, `mask_refused`, `mask_invalid_answer` |
 | `comments` | Source, masked text, external id, dedup key, date at source, rating, language, labels (JSON), search vector | The dedup key is unique in a workspace. The search vector is a `tsvector` with a GIN index |
 | `mask_spans` | Comment, two pairs of offsets, label, the rule or the model that found it (one of the two), score | Offsets are characters (Unicode code points), the end excluded, each start not after its end and none negative by constraint. `masked_start` and `masked_end` place the label in the comment's masked text; the comment API reads only these. `original_start` and `original_end` place the value in the original text, which is not stored: they reveal the length of each masked value and nothing more, and only the masking stage and the evaluation of masking read them. The label and the rule are codes by constraint (`EMAIL`, `email`), so no text fits them |
 | `segments` | Comment, ordinal, offsets, masked text | |
-| `embeddings` | A segment or a comment (one of the two), window ordinal, model, `vector(384)` | One per segment and model; one per comment, window and model |
+| `embeddings` | A segment or a comment (one of the two), window ordinal, model, `vector(384)` | One per segment and model; one per comment, window and model. Indexed by workspace and model. Read through `Embedding::ofCurrentModel()` (see "Embedding") |
 | `sentiments` | A segment or a comment (one of the two), label (positive, neutral, negative), score, model | One per target and model |
-| `analysis_runs` | Kind, settings and model versions (JSON), status, started and finished | |
+| `analysis_runs` | Kind, settings and model versions (JSON), counts (JSON), status, the code a run paused with, started and finished | No text, by constraint: the counts are an object of numbers under keys shaped like codes, and the code is one (`bridge_busy`) |
 | `themes` | Name, keywords (JSON), description, status (proposed, active, merged, archived), centre `vector(384)` with its model, named by (model, person) | |
 | `theme_assignments` | Segment, theme, distance, analysis run | |
 | `alerts` | Theme, week, the figures behind it (JSON) | |
@@ -471,7 +472,8 @@ created nor dropped by a migration.
 
 Models, routes and a job exist for `sources`, `imports` and `import_rows`; a model for
 `audit_log`; models for `comments`, `mask_spans` and the `models` registry, which the masking job
-writes, and read routes for `comments` and `mask_spans`. The other tables have none yet.
+writes, and read routes for `comments` and `mask_spans`; models for `segments`, `embeddings` and
+`analysis_runs`, which the embedding stage reads and writes. The other tables have none yet.
 
 ### Left out, and why
 
@@ -898,6 +900,107 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   payload as it was written, the failure record, the worker's output and the stub's output for
   values planted in the text, including after a database error whose message carries them.
 
+## Embedding
+
+The fourth stage. Every stored comment and every segment gets a vector from the bridge's `embed`
+task, kept in `embeddings` with the model that made it. Only masked text is sent:
+`comments.masked_text` and `segments.masked_text`, never the original and never anything read
+from an upload.
+
+- **What gets a vector.** One per segment, and one per comment, or for a comment longer than
+  `EMBED_WINDOW_CHARS` one per window. A segment longer than the bridge takes (8,192 characters)
+  is sent as its first piece, cut as masking cuts one; the model reads only its start anyway. Text
+  of white space alone has nothing to embed and gets no vector.
+- **Windows.** A long comment is cut with the masking stage's sentence splitter (ICU's sentence
+  rules) into windows of whole sentences, each within the limit. Each window starts with the last
+  sentence of the window before when that sentence and the next fit together, so a sentence at a
+  window's edge is read whole in one of them. A sentence longer than the limit is cut as masking
+  cuts one (after its last white space within the limit, or after its last whole grapheme), and
+  each part is a window of its own, with no overlap into it. `window_ordinal` counts from 0; a
+  short comment has window 0 only. The same text and limit give the same windows on every run.
+  Changing `EMBED_WINDOW_CHARS` changes the windows of comments embedded after; the vectors stored
+  before keep the windows they were made from.
+- **How the default limit was chosen.** The embedding model reads 256 word pieces, two of them its
+  own markers, and the bridge cuts what is longer rather than refusing it. English prose runs at
+  four to five characters a word piece; numbers, codes, misspellings and words of other languages
+  break into shorter pieces. 512 characters stay within 254 pieces down to two characters a piece,
+  so a window is read whole in nearly all feedback. Where a window is cut short anyway, its last
+  sentence opens the next window.
+- **Jobs.** `App\Jobs\EmbedWorkspaceJob` is a workspace job whose payload is the workspace id. It
+  is queued when a comment is stored, once the transaction that stored it commits, and is unique
+  per workspace while it waits. A run takes the workspace's lease (`workspaces.embed_lease`, until
+  `embed_lease_until`: `EMBED_JOB_TIMEOUT` plus 5 seconds), sends up to `EMBED_BATCH_TEXTS` texts
+  (at most 32) to one bridge job, and starts no new job after `EMBED_JOB_SECONDS`; then it queues
+  the next run. A run that finds another run's lease or a pause in force touches nothing and
+  queues itself for when that ends. Each batch's vectors are stored in one transaction under the
+  workspace's lock, after a check that the run still holds its lease. A text that already has its
+  vector under the workspace's model is skipped. A comment's window 0 is stored last and only
+  beside every other window of it, so a comment whose windows a run stored in part is taken up
+  again. Each submission has an idempotency key of its own (the workspace, the run's lease and a
+  count), so the bridge never meets a key twice; a run killed while it waited sends that batch
+  again, which costs a second embedding of masked text and stores one vector.
+- **What an answer must be.** One vector per text sent, each of 384 values (the column's width),
+  every value a finite number, not all zero, of unit length as the protocol promises, and a model
+  name of the bridge's shape. Anything else stores nothing of that batch, is counted
+  (`wrong_answers`) and logged, and the batch is sent again; past `MASK_RETRIES` wrong answers in
+  one run the stage pauses (`bridge_invalid_answer`).
+- **Which model.** A vector's `model_id` names a row of the `models` registry: task `embed`, the
+  name the bridge reports, and the revision and SHA-256 of each file from the `embed/manifest.json`
+  the bridge's model fetch writes (`EMBED_MODEL_MANIFEST_DIR`, read as masking reads its own).
+  Without a readable manifest the stage pauses (`model_provenance_missing`); it is read only once a
+  text needs the bridge.
+- **One model per workspace.** `workspaces.embedding_model_id` is the workspace's current
+  embedding model; the first stored vector sets it. When the manifest gives other files than the
+  current model's, the stage sends nothing; when the bridge answers with another model's name, it
+  stores nothing and registers nothing. Either way it pauses with `reembed_needed`.
+- **Rebuild.** `php artisan embeddings:rebuild --workspace=<id>` embeds every comment and segment of
+  the workspace under the model the bridge has now, beside the old vectors. Only once every text
+  has its new vector does it, in one transaction under the workspace's lock, make the new model
+  current and delete every other model's vectors. It takes the lease past a pause but never past
+  another run's lease (then it stops and says so). A rebuild that stops part-way (a bridge problem,
+  a run that stored nothing) leaves the old model current and its new vectors stored; run it again
+  and it goes on from them. It exits non-zero, with the pause code, whenever it has not switched.
+- **Reading vectors.** Anything that reads vectors reads them through
+  `Embedding::query()->ofCurrentModel()`: the current workspace's current model's vectors only,
+  and none while the workspace has no current model. So nothing reads two models' vectors at once,
+  also during a rebuild.
+- **Pause.** A bridge problem pauses the stage and never marks a text as failed. The workspace
+  keeps the end of the pause (`workspaces.embed_paused_until`); the log line `Embedding paused.`
+  carries the workspace id, the code and the seconds. The waits between retries are masking's
+  (`MASK_RETRIES`, `MASK_RETRY_BASE_MS`, `MASK_RETRY_MAX_MS`, `MASK_PAUSE_SECONDS`).
+
+| Code | When | Next run |
+| --- | --- | --- |
+| `bridge_busy` | The bridge stayed full (429, 503) past the retries, or asked to wait longer than `MASK_RETRY_MAX_MS` | Queued after the pause |
+| `bridge_unreachable` | Nothing answered past the retries | Queued after the pause |
+| `bridge_unavailable` | A server error, 401, 404, a page or anything that is not a job, or jobs that vanish past the retries | Queued after the pause |
+| `bridge_failing` | Jobs that timed out, crashed or failed, past the retries | Queued after the pause |
+| `bridge_interrupted` | A job the bridge as a whole ended (a restart, a cancel) | Queued after the pause |
+| `bridge_invalid_answer` | Wrong answers past the retries | Queued after the pause |
+| `bridge_refused` | The bridge or its client refused the request (400, 413) | None; the scheduled resume tries again after the pause |
+| `bridge_not_configured` | `BRIDGE_*` settings missing or malformed | None; as above |
+| `model_provenance_missing` | No readable `embed/manifest.json` | None; as above |
+| `reembed_needed` | The manifest or the bridge names a model other than the workspace's current one | None; as above, until a maintainer runs the rebuild |
+
+- **Runs.** Each run that sent anything or paused records an `analysis_runs` row: kind `embed` or
+  `embed_rebuild`, the window and batch settings, the model id, counts (`batches`, `texts_sent`,
+  `vectors_stored`, `wrong_answers`, `faults`), status (`done`, `more`, `paused`) and the pause code.
+- **Resume.** `php artisan embeddings:resume`, on the schedule every five minutes, queues the
+  embedding of every workspace with a text that has no vector under its model, that no run holds
+  the lease of and that is not paused. It lists the workspaces through `app_workspace_ids()` and
+  looks at each inside itself. It picks up comments stored before an upgrade, segments, a lost
+  dispatch, the end of a pause that queued no run, and the synchronous queue, where storing a
+  comment queues nothing because the job would run inside the masking run that stored it.
+- **Settings refused at boot.** The app does not start when `EMBED_WINDOW_CHARS` is not between 1
+  and 8,192, `EMBED_BATCH_TEXTS` not between 1 and 32, `EMBED_TASK_TIMEOUT_MS` not between 100 and
+  298,000, `EMBED_JOB_SECONDS` not above `BRIDGE_REQUEST_TIMEOUT_MS` plus 2 seconds,
+  `EMBED_JOB_TIMEOUT` less than `EMBED_JOB_SECONDS` plus 5, or `QUEUE_RETRY_AFTER` not above
+  `EMBED_JOB_TIMEOUT`.
+- **What is logged.** Ids, counts and codes only: `Embedding paused.` (workspace, code, seconds),
+  `Embedding answer refused.` (workspace, number of texts) and `Embeddings rebuilt.` (workspace,
+  model id). The client's exceptions are caught and reduced to the codes above; the payload holds
+  the workspace id.
+
 ## Queue and console
 
 - The queue is the database driver on the application's own connection, so a job dispatched
@@ -956,7 +1059,7 @@ docker run --env-file <settings> --stop-timeout 90 <image> php artisan queue:wor
 ```
 
 - It needs the same settings as the web process (`APP_KEY`, `DB_*`, `LOG_*`, `QUEUE_*`,
-  `IMPORT_*`), the bridge's (`BRIDGE_*`, `MASK_*`), the same upload volume, and never
+  `IMPORT_*`), the bridge's (`BRIDGE_*`, `MASK_*`, `EMBED_*`), the same upload volume, and never
   `MIGRATE_ON_START` or `DB_MIGRATION_*`.
 - **Stop grace period.** A worker that is told to stop finishes its job first, and a job may run
   for 60 seconds (the worker's `--timeout`). Docker waits 10 seconds by default before it kills
@@ -1025,6 +1128,11 @@ Everything comes from the environment. No value below is a real one.
 | `MASK_RETRY_BASE_MS`, `MASK_RETRY_MAX_MS` | `250`, `4000` | The first wait before a retry, doubling up to the second; a bridge that asks for longer pauses the import |
 | `MASK_PAUSE_SECONDS` | `60` | How long a paused import waits before its next run, when the bridge gave no `Retry-After` |
 | `MASK_MODEL_MANIFEST_DIR` | empty | The folder of the bridge's model files (`models` in its cache volume), whose `manifest.json` files give the revision and file hashes the `models` registry records; the stack mounts it read-only into the worker. Empty pauses masking |
+| `EMBED_WINDOW_CHARS` | `512` | Longest window of a long comment, in characters; a comment no longer is one window. 1 to 8192, or the app refuses to boot. See "Embedding" for how the default was chosen |
+| `EMBED_BATCH_TEXTS` | `32` | Texts to one bridge job, 1 to 32 |
+| `EMBED_TASK_TIMEOUT_MS` | `20000` | The bridge's deadline for one embed job, its queue time included; 100 to 298000 |
+| `EMBED_JOB_SECONDS`, `EMBED_JOB_TIMEOUT` | `MASK_JOB_SECONDS`, `MASK_JOB_TIMEOUT` | How long one run of the embedding job starts new batches, and when the worker ends it; the masking job's unless set, since one worker runs both. Refused at boot as those are |
+| `EMBED_MODEL_MANIFEST_DIR` | `MASK_MODEL_MANIFEST_DIR` | The folder whose `embed/manifest.json` names the embedding model's files; the bridge's model fetch writes it beside the masking models' manifests, so the default is the same folder. Empty pauses embedding |
 | `RETRIEVAL_TIMEOUT_MS` | `5000` | The time budget of one search; a search over it answers 503 and writes no record |
 | `RETRIEVAL_QUERY_DIGEST`, `RETRIEVAL_QUERY_DIGEST_KEY` | `false`, none | With the digest on, each search record keeps an HMAC-SHA-256 of the words, keyed with the secret (at least 32 bytes), so equal searches can be told apart without reading them; with it on and no key, every search is refused |
 | `MIGRATE_ON_START` | `0` | `1` on one container or a one-off run: it runs the migrations at start, as the owning role |
@@ -1086,7 +1194,7 @@ minutes (`rate-limits:prune`), leaving a row a request holds at that moment for 
   mistake in the application's own scoping: a query that forgets its workspace, a job that runs
   without one. It is not a boundary against someone who can run SQL as the application role.
   That role can write the session setting and so choose the workspace, and it reads every row of
-  `users`. It can call the lookup functions, and `app_memberships_of` answers for any person id
+  `users`. It can call the lookup functions: `app_memberships_of` answers for any person id, and `app_workspace_ids` lists every workspace's id
   it is given. It can read and write the queue table, and a worker runs what a payload names, in
   the workspace the payload names. Keeping SQL out of that role's hands (no injection, no shared
   credentials) is the first layer's job and the deployment's.
@@ -1123,7 +1231,7 @@ worker must run the one with a workspace inside it and the one without reading n
 queue, and pass the image's health check. Everything it created is removed; anything left is
 reported and fails the run.
 
-The masking tests need no model files: a stub bridge in `tests/Support` speaks the protocol (in
+The masking and embedding tests need no model files: a stub bridge in `tests/Support` speaks the protocol for `redact` and `embed` (in
 the test process, and over HTTP for the worker test). `CHECK_BRIDGE=1` adds a step against the
 real bridge worker: it fetches the pinned models (about 742 MiB, into a volume of the run, or into
 the folder `CHECK_BRIDGE_MODELS` names by its absolute path, so they are fetched once), starts the

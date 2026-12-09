@@ -13,6 +13,7 @@ use PhpAiBridge\TransportTimeout;
  * cURL transport fails: a timeout after the bridge acted, or no answer at all. A test can hang
  * one step on the first submission (`afterFirstSubmission`), run once after the bridge made it,
  * and one on every submission (`afterEachSubmission`), given the submission's number from one.
+ * It keeps every request body it carried, for a test to read what reached the bridge.
  */
 final class StubTransport implements Transport
 {
@@ -23,6 +24,9 @@ final class StubTransport implements Transport
     private int $submitted = 0;
 
     private int $unreachableReads = 0;
+
+    /** @var list<string> every request body sent, in order, kept in this process only */
+    public array $bodies = [];
 
     public function __construct(private readonly StubBridge $bridge) {}
 
@@ -50,6 +54,10 @@ final class StubTransport implements Transport
             $this->unreachableReads--;
 
             throw new BridgeException('Bridge transport failed; submission outcome may be unknown', 'transport_error');
+        }
+
+        if ($body !== null) {
+            $this->bodies[] = $body;
         }
 
         $answer = $this->bridge->handle($method, $path, $headers['Authorization'] ?? null, $body);
