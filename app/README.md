@@ -109,7 +109,10 @@ import); `tests/Feature/CommentTest.php` follows every page of each filter and c
 words or null when there were none or only blanks, `source`, `import`, `from`, `to`, `rating`,
 `language`, and `label` as a list of `name` and `value` in the order of their indices), `sort`
 (`id`, or `best_match` for a search) and `cursor`, the next page's. The web page renders its form,
-captions and links from it, and reads nothing of the query itself.
+captions and links from it, and reads nothing of the query itself. A 422 for the list carries
+`meta.query` too, without `sort` and `cursor`: each filter field it could read on its own, a refused
+one left out, so the page keeps the rest of what was sent in its form. It answers only the request
+that sent those words; a refusal is never reported or logged.
 
 **Paging.** Without `q` the list is in the order of the id, paged by `per_page` and `cursor` like
 every list. With `q` it is in the order of the search, best match first. The first page runs the

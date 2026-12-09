@@ -25,8 +25,9 @@ final readonly class ListQuery
     /**
      * @param  array<string, string>  $scalars  each key given, with its value
      * @param  list<array{name?: string, value?: string}>  $labels  the label pairs in the order of their indices
+     * @param  array<string, string>  $refused  each field that could not be read, with the reason; its value is left out
      */
-    private function __construct(public array $scalars, public array $labels) {}
+    private function __construct(public array $scalars, public array $labels, public array $refused) {}
 
     public static function fromRequest(Request $request): self
     {
@@ -39,6 +40,7 @@ final readonly class ListQuery
     {
         $scalars = [];
         $pairs = [];
+        $refused = [];
         foreach (explode('&', $raw) as $part) {
             if ($part === '') {
                 continue;
@@ -50,21 +52,38 @@ final readonly class ListQuery
             $field = strstr($key, '[', true);
             $field = $field === false ? $key : $field;
 
+            if (isset($refused[$field])) {
+                continue;
+            }
             if (in_array($field, self::SCALARS, true)) {
                 if ($key !== $field || array_key_exists($field, $scalars) || ! mb_check_encoding($value, 'UTF-8')) {
-                    throw ValidationException::withMessages([$field => ["The {$field} field must be given once, as text."]]);
+                    $refused[$field] = "The {$field} field must be given once, as text.";
+                    unset($scalars[$field]);
+
+                    continue;
                 }
                 $scalars[$field] = $value;
             } elseif ($field === 'label') {
                 if (preg_match(self::LABEL_KEY, $key, $match) !== 1 || isset($pairs[(int) $match[1]][$match[2]]) || ! mb_check_encoding($value, 'UTF-8')) {
-                    CommentFilter::refuseLabels();
+                    $refused['label'] = CommentFilter::LABELS_REFUSAL;
+                    $pairs = [];
+
+                    continue;
                 }
                 $pairs[(int) $match[1]][$match[2]] = $value;
             }
         }
         ksort($pairs);
 
-        return new self($scalars, array_values($pairs));
+        return new self($scalars, array_values($pairs), $refused);
+    }
+
+    // Refused when any field could not be read: each such field named, none of their values.
+    public function check(): void
+    {
+        if ($this->refused !== []) {
+            throw ValidationException::withMessages(array_map(fn (string $reason): array => [$reason], $this->refused));
+        }
     }
 
     /**

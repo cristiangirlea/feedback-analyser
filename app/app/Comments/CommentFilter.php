@@ -46,17 +46,23 @@ final readonly class CommentFilter
         public ?string $words,
     ) {}
 
+    public const string LABELS_REFUSAL = 'Each label filter is label[n][name]=column and label[n][value]=value: at most '.self::MAX_LABELS
+        .', one per column, a column name as an import reads one and a value of at most '.self::MAX_LABEL_VALUE_CHARACTERS.' characters of text.';
+
+    private const array RULES = [
+        'source' => ['sometimes', 'string', self::ID],
+        'import' => ['sometimes', 'string', self::ID],
+        'from' => ['sometimes', 'date_format:Y-m-d'],
+        'to' => ['sometimes', 'date_format:Y-m-d'],
+        'rating' => ['sometimes', 'integer', 'between:-32768,32767'],
+        'language' => ['sometimes', 'string', 'max:35', 'regex:/^[A-Za-z0-9_-]+$/'],
+    ];
+
     public static function fromQuery(ListQuery $query): self
     {
+        $query->check();
         $values = $query->values();
-        $given = Validator::make($values, [
-            'source' => ['sometimes', 'string', self::ID],
-            'import' => ['sometimes', 'string', self::ID],
-            'from' => ['sometimes', 'date_format:Y-m-d'],
-            'to' => ['sometimes', 'date_format:Y-m-d'],
-            'rating' => ['sometimes', 'integer', 'between:-32768,32767'],
-            'language' => ['sometimes', 'string', 'max:35', 'regex:/^[A-Za-z0-9_-]+$/'],
-        ])->validate();
+        $given = Validator::make($values, self::RULES)->validate();
 
         if (isset($given['from'], $given['to']) && $given['to'] < $given['from']) {
             throw ValidationException::withMessages(['to' => ['The end of the period is before its start.']]);
@@ -93,6 +99,43 @@ final readonly class CommentFilter
             'rating' => $this->rating,
             'language' => $this->language,
             'label' => array_map(fn (array $label): array => ['name' => $label[0], 'value' => $label[1]], $this->labels),
+        ];
+    }
+
+    /**
+     * What a refused query asked for, in the shape of applied(): each field read on its own, and
+     * one that was refused or cannot be read left out, so a client can show the filter it sent.
+     * No setting is checked and no search runs.
+     *
+     * @param  list<int|string>  $refused  the fields the refusal named
+     * @return array{q: string|null, source: int|null, import: int|null, from: string|null, to: string|null, rating: int|null, language: string|null, label: list<array{name: string, value: string}>}
+     */
+    public static function readable(ListQuery $query, array $refused): array
+    {
+        $values = array_diff_key($query->values(), array_flip($refused));
+        $read = [];
+        foreach (self::RULES as $field => $rules) {
+            if (isset($values[$field]) && ! Validator::make([$field => $values[$field]], [$field => $rules])->fails()) {
+                $read[$field] = $values[$field];
+            }
+        }
+        $sent = $values['q'] ?? '';
+        $words = Text::isValid($sent) && mb_strlen($sent) <= app(Settings::class)->maxQueryLength ? trim($sent) : '';
+        try {
+            $labels = in_array('label', $refused, true) ? [] : self::labels($query->labels);
+        } catch (ValidationException) {
+            $labels = [];
+        }
+
+        return [
+            'q' => $words === '' ? null : $words,
+            'source' => isset($read['source']) ? (int) $read['source'] : null,
+            'import' => isset($read['import']) ? (int) $read['import'] : null,
+            'from' => $read['from'] ?? null,
+            'to' => $read['to'] ?? null,
+            'rating' => isset($read['rating']) ? (int) $read['rating'] : null,
+            'language' => $read['language'] ?? null,
+            'label' => array_map(fn (array $label): array => ['name' => $label[0], 'value' => $label[1]], $labels),
         ];
     }
 
@@ -234,9 +277,6 @@ final readonly class CommentFilter
 
     public static function refuseLabels(): never
     {
-        throw ValidationException::withMessages([
-            'label' => ['Each label filter is label[n][name]=column and label[n][value]=value: at most '.self::MAX_LABELS
-                .', one per column, a column name as an import reads one and a value of at most '.self::MAX_LABEL_VALUE_CHARACTERS.' characters of text.'],
-        ]);
+        throw ValidationException::withMessages(['label' => [self::LABELS_REFUSAL]]);
     }
 }

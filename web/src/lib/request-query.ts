@@ -42,10 +42,18 @@ export function workspaceOf(query: string): { kind: 'absent' } | { kind: 'unread
   return { kind: 'id', id: Number(value) };
 }
 
-// The query without its workspace and without the framework's own cache-busting part, every other byte as it came.
-export function withoutWorkspace(query: string): string {
+// The query without the named keys and the framework's own cache-busting part, every other byte as it came.
+function without(query: string, keys: string[]): string {
   return query
     .split('&')
-    .filter((part) => part !== '' && keyOf(part) !== 'workspace' && keyOf(part) !== '_rsc')
+    .filter((part) => {
+      const key = keyOf(part);
+      return part !== '' && key !== '_rsc' && (key === null || !keys.includes(key));
+    })
     .join('&');
 }
+
+export const withoutWorkspace = (query: string): string => without(query, ['workspace']);
+
+// The same filter for the current workspace: a cursor belongs to the list that gave it out, so this one starts at its first page.
+export const forCurrentWorkspace = (query: string): string => without(query, ['workspace', 'cursor']);

@@ -48,6 +48,9 @@ services:
     read_only: false
     tmpfs: !override
       - /app/.next/dev:size=1g
+    # No swap, so the trace in that tmpfs never reaches the host's swap; the limit leaves room for it and the build.
+    mem_limit: 2g
+    memswap_limit: 2g
     volumes:
       - ./web:/app
       - web_node_modules:/app/node_modules

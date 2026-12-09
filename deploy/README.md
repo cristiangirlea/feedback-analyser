@@ -103,7 +103,9 @@ servers, `next dev` is set in `next.config.ts` to log no request or fetch lines.
 records each request's address, is not kept: `compose.dev.yaml` puts the folder it is written to
 (`/app/.next/dev`, the development build) in a tmpfs capped at 1 GiB, so nothing of it reaches the
 `web_next` volume, and the server can still rotate the file there; the folder is built again when
-the server starts. A trace written before that change stays in the
+the server starts. The development web container has no swap (`memswap_limit` equals its
+`mem_limit`), so no page of that tmpfs is written to the host's swap; the check holds the file to
+both. A trace written before that change stays in the
 volume until it is removed with `docker volume rm feedback-analyser-dev_web_next`. The output of
 `php artisan serve`, which has no such setting, goes through `app/docker/strip-query.php`, which
 cuts the query string from every address. The check reads these settings and runs the filter; it

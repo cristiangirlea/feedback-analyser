@@ -219,6 +219,60 @@ test('a list address keeps its workspace: opened in another workspace it shows n
   await expect(page.getByTestId('comments-total')).toHaveCount(0);
 });
 
+test('a second page opened in another workspace leads to that filter in the current workspace from its first page', async ({ page }) => {
+  await page.goto(`/comments?workspace=${own}&q=late`);
+  const second = (await page.getByRole('link', { name: 'Next comments' }).getAttribute('href')) ?? '';
+  expect(new URL(second, WEB_ORIGIN).searchParams.get('cursor')).toBeTruthy();
+
+  const shared = seeded.person.shared.id;
+  await signedIn(page, shared);
+  await page.goto(second);
+  await expect(page.getByTestId('other-workspace')).toBeVisible();
+  const here = page.getByRole('link', { name: 'This filter in the current workspace' });
+  const address = new URL((await here.getAttribute('href')) ?? '', WEB_ORIGIN);
+  expect(address.searchParams.get('workspace')).toBe(String(shared));
+  expect(address.searchParams.get('q')).toBe('late');
+  expect(address.searchParams.has('cursor')).toBe(false);
+
+  // The other workspace's cursor would be refused here; without it the list opens at its start.
+  await here.click();
+  await expect(page.getByTestId('comments-total')).toBeVisible();
+  await expect(page.getByTestId('filter-problem')).toHaveCount(0);
+  await expect(page.getByLabel('Search words')).toHaveValue('late');
+});
+
+test('a refused field leaves the rest of the submitted filter in the form', async ({ page }) => {
+  await page.goto(`/comments?workspace=${own}&${label(0, 'channel', 'app')}`);
+  const form = page.getByRole('search', { name: 'Filter comments' });
+  await form.locator('select[name="source"]').selectOption(String(webShop));
+  await form.locator('input[name="language"]').fill('en!');
+  await page.getByRole('button', { name: 'Show' }).click();
+
+  await expect(page.getByTestId('filter-problem').locator('[data-field="language"]')).toBeVisible();
+  await expect(form.locator('select[name="source"]')).toHaveValue(String(webShop));
+  await expect(form.locator('input[name="label[0][name]"]')).toHaveValue('channel');
+  await expect(form.locator('input[name="label[0][value]"]')).toHaveValue('app');
+  await expect(page.getByTestId('active-filters')).toContainText('channel: app');
+  // The refused value is not put back, so the next submit sends the rest without it.
+  await expect(form.locator('input[name="language"]')).toHaveValue('');
+});
+
+test('a query header a client writes is replaced by the address, and no answer carries it back', async ({ page }) => {
+  const named: string[] = [];
+  page.on('response', (response) => {
+    named.push(...Object.keys(response.headers()).filter((name) => name.includes('request-query')));
+  });
+  for (const written of ['q=parcel', 'made-up-key q=parcel']) {
+    await page.setExtraHTTPHeaders({ 'x-request-query': written });
+    await page.goto(`/comments?workspace=${own}&q=late`);
+    await expect(page.getByLabel('Search words'), written).toHaveValue('late');
+    // Three comments say "late" and one says "parcel": the count is the address's search.
+    expect(await total(page), written).toBe(3);
+  }
+  await page.setExtraHTTPHeaders({});
+  expect(named).toEqual([]);
+});
+
 test('a comment that does not exist, and an address the list cannot read, say so', async ({ page }) => {
   await page.goto('/comments/999999999');
   await expect(page.getByTestId('service-problem')).toHaveText('This comment does not exist.');

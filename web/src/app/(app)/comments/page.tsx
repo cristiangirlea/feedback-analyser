@@ -8,7 +8,7 @@ import { readComments } from '@/lib/comments';
 import { listSources } from '@/lib/imports';
 import { OTHER_WORKSPACE_TEXT } from '@/lib/messages';
 import { pageCaller, unavailableText } from '@/lib/page';
-import { REQUEST_QUERY_HEADER, withoutWorkspace, workspaceOf } from '@/lib/request-query';
+import { REQUEST_QUERY_HEADER, forCurrentWorkspace, withoutWorkspace, workspaceOf } from '@/lib/request-query';
 
 // The filter with one part changed, for the links that narrow or widen it.
 function changed(filter: CommentFilter, change: Partial<CommentFilter>): CommentFilter {
@@ -40,6 +40,7 @@ export default async function CommentsPage() {
   }
   if (workspace.id !== active) {
     // The list of another workspace: never the rows of the one signed in to under its address.
+    const here = forCurrentWorkspace(query);
     return (
       <>
         <h1 className="text-2xl font-semibold">Comments</h1>
@@ -48,7 +49,7 @@ export default async function CommentsPage() {
           <Link href="/workspaces" prefetch={false} className={LINK}>
             Workspaces
           </Link>
-          <Link href={`/comments?workspace=${active}${rest === '' ? '' : `&${rest}`}`} prefetch={false} className={LINK}>
+          <Link href={`/comments?workspace=${active}${here === '' ? '' : `&${here}`}`} prefetch={false} className={LINK}>
             This filter in the current workspace
           </Link>
         </p>
@@ -58,7 +59,8 @@ export default async function CommentsPage() {
   // The address goes to the API as it came; the workspace in it is the API's to ignore.
   const [list, sources] = await Promise.all([readComments(page.caller, query), listSources(page.caller)]);
   const applied = list.kind === 'ok' ? list.value.applied : null;
-  const filter = applied?.filter ?? NO_FILTER;
+  // A refusal keeps the rest of what was sent in the form, as the API read it.
+  const filter = applied?.filter ?? (list.kind === 'invalid' ? list.filter : null) ?? NO_FILTER;
   // Only what the API says it did: blank words, for one, are no search.
   const searching = applied?.searched ?? false;
   const sourceNames = new Map(sources.kind === 'ok' ? sources.value.items.map((source) => [source.id, source.name]) : []);

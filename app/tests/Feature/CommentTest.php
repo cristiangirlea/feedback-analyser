@@ -9,8 +9,11 @@ use Citable\Retrieval\Record\SearchRecord;
 use Citable\Retrieval\Record\SearchRecorder;
 use Citable\Retrieval\Retriever;
 use Citable\Retrieval\Settings;
+use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Pagination\Cursor;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Log;
 
 /*
  * The comment list, its filters, its count and its search, and one comment. Comments are made
@@ -500,6 +503,65 @@ it('reads each key of the query string once, as sent, and refuses a repeated one
     'a label key in another spelling' => ['label[0][name][x]=secret-column&label[0][value]=secret-value', 'label'],
     'a label column that is no UTF-8' => ['label[0][name]=secret%FFcolumn&label[0][value]=secret-value', 'label'],
 ]);
+
+it('answers a refusal with every field of the query it could read, the refused one left out', function () {
+    $sent = "q=+Late+&source={$this->web->id}&from=2026-11-01&".labelQuery(['channel' => 'web']);
+    $answer = call($this->owner->token, 'GET', "{$this->base}?{$sent}&language=en!")->assertUnprocessable();
+    expect(array_keys($answer->json('errors')))->toBe(['language'])
+        ->and($answer->json('meta.query'))->toBe([
+            'q' => 'Late',
+            'source' => $this->web->id,
+            'import' => null,
+            'from' => '2026-11-01',
+            'to' => null,
+            'rating' => null,
+            'language' => null,
+            'label' => [['name' => 'channel', 'value' => 'web']],
+        ]);
+
+    // A repeated key, and labels that cannot be read: each is left out, the rest kept.
+    $twice = call($this->owner->token, 'GET', "{$this->base}?source={$this->web->id}&q=late&q=parcel&rating=2")->assertUnprocessable();
+    expect($twice->json('meta.query.q'))->toBeNull()
+        ->and($twice->json('meta.query.source'))->toBe($this->web->id)
+        ->and($twice->json('meta.query.rating'))->toBe(2);
+    $labels = call($this->owner->token, 'GET', "{$this->base}?rating=2&label[secret-column]=secret-value")->assertUnprocessable();
+    expect($labels->json('meta.query.label'))->toBe([])
+        ->and($labels->json('meta.query.rating'))->toBe(2)
+        ->and($labels->getContent())->not->toContain('secret-column', 'secret-value');
+
+    // A cursor refused after the filter was read keeps the whole filter, words included.
+    $cursor = call($this->owner->token, 'GET', "{$this->base}?q=late&rating=2&cursor=not-one")->assertUnprocessable();
+    expect(array_keys($cursor->json('errors')))->toBe(['cursor'])
+        ->and($cursor->json('meta.query.q'))->toBe('late')
+        ->and($cursor->json('meta.query.rating'))->toBe(2);
+
+    // An end before the start: the start is kept, the end left out.
+    $period = call($this->owner->token, 'GET', "{$this->base}?from=2026-12-02&to=2026-12-01")->assertUnprocessable();
+    expect($period->json('meta.query.from'))->toBe('2026-12-02')
+        ->and($period->json('meta.query.to'))->toBeNull();
+});
+
+it('writes the words of a refused query to no log, though its answer carries them back', function () {
+    $path = storage_path('logs/test-'.bin2hex(random_bytes(6)).'.log');
+    config(['logging.default' => 'single', 'logging.channels.single.path' => $path, 'logging.channels.single.level' => 'debug']);
+    Log::forgetChannel('single');
+    $logged = [];
+    Event::listen(MessageLogged::class, function (MessageLogged $event) use (&$logged) {
+        $logged[] = $event->message.json_encode($event->context);
+    });
+
+    try {
+        $answer = call($this->owner->token, 'GET', "{$this->base}?q=numbatwords&language=en!")->assertUnprocessable();
+        expect($answer->json('meta.query.q'))->toBe('numbatwords');
+        call($this->owner->token, 'GET', "{$this->base}?q=numbatwords&cursor=not-one")->assertUnprocessable();
+        $written = is_file($path) ? (string) file_get_contents($path) : '';
+    } finally {
+        @unlink($path);
+    }
+
+    expect($written)->not->toContain('numbatwords')
+        ->and(implode("\n", $logged))->not->toContain('numbatwords');
+});
 
 it('answers with the query it applied: the filter, the words or none, the order and the next cursor', function () {
     $list = call($this->owner->token, 'GET', "{$this->base}?source=%20{$this->web->id}%20&from=2026-11-01&to=2026-11-30&rating=&per_page=1&workspace=9&other=x&"

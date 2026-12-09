@@ -44,6 +44,20 @@ final class CommentController extends Controller
         // The one reading of the query string: the web page forwards its own address here unread.
         $query = ListQuery::fromRequest($request);
         try {
+            return $this->listPage($request, $query, $workspaceRow->id);
+        } catch (ValidationException $e) {
+            // What could be read of the sent filter goes back to its sender alone, so the form keeps it; a refusal is never reported.
+            throw new HttpResponseException(response()->json([
+                'message' => $e->getMessage(),
+                'errors' => $e->errors(),
+                'meta' => ['query' => CommentFilter::readable($query, array_keys($e->errors()))],
+            ], $e->status));
+        }
+    }
+
+    private function listPage(Request $request, ListQuery $query, int $workspaceId): JsonResponse
+    {
+        try {
             // Search words are checked against the package's settings, so a bad setting can show here first.
             $filter = CommentFilter::fromQuery($query);
         } catch (InvalidConfiguration $e) {
@@ -63,7 +77,7 @@ final class CommentController extends Controller
             );
         }
 
-        return $this->search($query, $filter, $workspaceRow->id);
+        return $this->search($query, $filter, $workspaceId);
     }
 
     /**

@@ -423,6 +423,9 @@ class RealDevelopmentRenderTest(unittest.TestCase):
         web = config["services"]["web"]
         self.assertIn("dev", web["command"])
         self.assertEqual(web["tmpfs"], [f"{rules.WEB_DEV_TRACE_DIR}:size=1g"])
+        # No swap: the swap limit is the memory limit.
+        self.assertEqual(rules._bytes(web["memswap_limit"]), rules._bytes(web["mem_limit"]))
+        self.assertIsNotNone(rules._bytes(web["mem_limit"]))
         by_target = {m["target"]: m for m in web["volumes"]}
         self.assertNotIn(rules.WEB_DEV_TRACE_DIR, by_target)
         self.assertNotIn(rules.WEB_DEV_TRACE_DIR + "/trace", by_target)
@@ -736,6 +739,7 @@ class DevServerLogsTest(unittest.TestCase):
             command=["npm", "run", "dev", "--", "--hostname", "0.0.0.0"],
             tmpfs=[f"{rules.WEB_DEV_TRACE_DIR}:size=1g"],
             volumes=[{"type": "volume", "source": "web_next", "target": "/app/.next"}],
+            memswap_limit="134217728",
         )
         config = good_config()
         config["services"]["web"] = copy.deepcopy(dev_web)
@@ -758,10 +762,43 @@ class DevServerLogsTest(unittest.TestCase):
         config["services"]["web"] = service(command=["node", "server.js"])
         self.assertEqual(rules.findings(config, False), [])
 
+    def test_the_web_development_server_cannot_swap(self):
+        dev_web = service(
+            command=["npm", "run", "dev"],
+            tmpfs=[f"{rules.WEB_DEV_TRACE_DIR}:size=1g"],
+            mem_limit="2147483648",
+            memswap_limit="2147483648",
+        )
+        config = good_config()
+        config["services"]["web"] = copy.deepcopy(dev_web)
+        self.assertEqual(rules.findings(config, False), [])
+        swaps = ["web: the development server can swap (memswap_limit is not its mem_limit), so its trace could reach the host's disk"]
+        for change in (
+            lambda web: web.pop("memswap_limit"),
+            # Twice the memory: as much swap again.
+            lambda web: web.update(memswap_limit="4g"),
+            # Unlimited swap.
+            lambda web: web.update(memswap_limit="-1"),
+            lambda web: web.update(memswap_limit="0"),
+            lambda web: web.update(memswap_limit="2147483648", mem_limit="1073741824"),
+        ):
+            config["services"]["web"] = copy.deepcopy(dev_web)
+            change(config["services"]["web"])
+            self.assertEqual(rules.findings(config, False), swaps)
+        # A limit in deploy.resources alone leaves mem_limit unset, and swap with it.
+        config["services"]["web"] = copy.deepcopy(dev_web)
+        del config["services"]["web"]["mem_limit"]
+        config["services"]["web"]["deploy"] = {"resources": {"limits": {"memory": "2g"}}}
+        self.assertEqual(rules.findings(config, False), swaps)
+        # The production server keeps no trace, so its swap is not judged here.
+        config["services"]["web"] = service(command=["node", "server.js"])
+        self.assertEqual(rules.findings(config, False), [])
+
     def test_the_readme_says_the_development_trace_is_not_kept(self):
         readme = read("deploy", "README.md")
         self.assertIn("Its trace, which\nrecords each request's address, is not kept", readme)
         self.assertIn("in a tmpfs capped at 1 GiB", readme)
+        self.assertIn("The development web container has no swap (`memswap_limit` equals its\n`mem_limit`)", readme)
         self.assertNotIn("/dev/null", readme)
 
     def test_the_probe_checks_the_web_page_searched_its_own_word_with_digests_on_for_that_step_only(self):

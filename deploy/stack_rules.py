@@ -47,7 +47,7 @@ GUARDED = {"app", "worker"}
 GUARD = "docker/settings-guard.sh"
 # The web framework's development server traces each request with its address, which can carry search
 # words, to a file in this folder, and rotates it there; the development stack keeps the folder in a
-# capped tmpfs, so nothing of it reaches a volume.
+# capped tmpfs in a container without swap, so nothing of it reaches a volume or the host's swap.
 WEB_DEV_TRACE_DIR = "/app/.next/dev"
 
 
@@ -186,7 +186,7 @@ def _guarded(services):
 
 def _web_dev_trace(services):
     """A web service that runs the framework's development server keeps its trace folder in a capped
-    tmpfs, and mounts nothing else on it or inside it."""
+    tmpfs, mounts nothing else on it or inside it, and cannot swap."""
     web = services.get("web") or {}
     command = web.get("command") or []
     words = command.split() if isinstance(command, str) else [str(word) for word in command]
@@ -200,9 +200,22 @@ def _web_dev_trace(services):
     # A mount on the folder or in it would put the trace, or part of the folder, back on disk.
     targets = [str(m.get("target") or "").rstrip("/") for m in web.get("volumes") or [] if isinstance(m, dict)]
     inside = [t for t in targets if t == WEB_DEV_TRACE_DIR or t.startswith(WEB_DEV_TRACE_DIR + "/")]
+    found = []
     if capped != [True] or inside:
-        return [f"web: the development server's trace folder ({WEB_DEV_TRACE_DIR}) is not one capped tmpfs, so request addresses would be kept"]
-    return []
+        found.append(f"web: the development server's trace folder ({WEB_DEV_TRACE_DIR}) is not one capped tmpfs, so request addresses would be kept")
+    # A tmpfs page can be swapped out to the host's disk unless the container has no swap at all.
+    memory = _bytes(web.get("mem_limit"))
+    if memory is None or _bytes(web.get("memswap_limit")) != memory:
+        found.append("web: the development server can swap (memswap_limit is not its mem_limit), so its trace could reach the host's disk")
+    return found
+
+
+def _bytes(value):
+    """A memory limit as a number of bytes, from a number or a string with an optional b, k, m or g; None when unset or unlimited."""
+    match = re.fullmatch(r"([0-9]+)([bkmg]?)b?", str(value).strip().lower()) if value is not None else None
+    if not match or int(match.group(1)) <= 0:
+        return None
+    return int(match.group(1)) * 1024 ** "bkmg".index(match.group(2) or "b")
 
 
 def _size(value):

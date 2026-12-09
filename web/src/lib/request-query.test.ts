@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { REQUEST_QUERY_HEADER, entryQuery, withoutWorkspace, workspaceOf } from './request-query.ts';
+import { REQUEST_QUERY_HEADER, entryQuery, forCurrentWorkspace, withoutWorkspace, workspaceOf } from './request-query.ts';
 
 test('the query is taken from the entry only when it carries the entry key', () => {
   const before = process.env.CLIENT_ADDRESS_KEY;
@@ -34,4 +34,9 @@ test('without its workspace the rest of the address is kept byte for byte', () =
   assert.equal(withoutWorkspace('workspace=3&q=late%FF&q=parcel&label[][name]=a'), 'q=late%FF&q=parcel&label[][name]=a');
   assert.equal(withoutWorkspace('q=%20%20%20&_rsc=x1&workspace=x'), 'q=%20%20%20');
   assert.equal(withoutWorkspace(''), '');
+});
+
+test('the filter for the current workspace starts at its first page', () => {
+  assert.equal(forCurrentWorkspace('workspace=3&q=late%FF&cursor=abc&%63ursor=def&rating=2'), 'q=late%FF&rating=2');
+  assert.equal(forCurrentWorkspace('workspace=3&cursors=x&_rsc=1'), 'cursors=x');
 });
