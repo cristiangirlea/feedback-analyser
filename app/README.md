@@ -631,8 +631,9 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   which the bridge found anything is stored empty; the row's dedup key, made from it before, stays
   as it was. A row another run stored meanwhile is left alone; a row whose key a comment already
   has, from this import or another, becomes `duplicate`. That is looked up under the locks before
-  a fault is counted, a hold is written or a failed job quarantines the row, so a row whose key
-  was stored meanwhile never charges, holds or quarantines its import.
+  a fault is counted, a hold is written or the row is quarantined, for a failed job or for a line
+  the upload no longer reads as a good row, so a row whose key was stored meanwhile never charges,
+  holds or quarantines its import.
 - **What an answer must be.** For each text, the spans must lie in it, in order and apart, with a
   label and a source of the bridge's shape, and the masked text must be exactly the original with
   each span replaced by `[LABEL]`. Anything else is not stored.
@@ -664,11 +665,17 @@ the names in hard social-media text. It is not anonymisation and not a complianc
 - **Retries.** Every submission of a row has an idempotency key of its own: the row's id, part of
   its dedup key and `a` with the row's next number (`import_rows.mask_attempts`), which is counted
   up and saved under the lease before the submission is sent. Every new submission takes the next
-  number, so the bridge never meets a key twice, not even one whose job it has lost. The job the
-  bridge accepted for each batch of a row is saved as soon as it answers (`import_rows.mask_jobs`,
-  by the batch's place in the row and a fingerprint of the settings and the length of each text,
-  never the text), and a later step or run reads that job instead of sending the batch again; only
-  a batch with no live job (never accepted, gone, or ended without an answer) is sent again. A busy bridge (429, or 503 while it drains or is full) or one that
+  number, so the bridge never meets a key twice, not even one whose job it has lost. A row's
+  progress is kept by batch in `import_rows.mask_jobs`, under the batch's place in the row and a
+  fingerprint of the row, every masking setting (entities, score, the split limit and the task
+  timeout) and the length of each text. Once a batch's answer passes the checks below, its
+  checkpoint is saved: the offsets, label, source and score of each span and the model's name,
+  never text (the column's constraint takes no other shape). A later step or run rebuilds that
+  batch from the original text and its checkpoint, with no call to the bridge. The job the bridge
+  accepted for the batch in flight is saved as soon as it answers, and a later run reads it rather
+  than sending the batch again; if that job is gone or expired, that batch alone is sent again
+  under the next number. A checkpoint or job whose fingerprint differs from the current one (the
+  settings changed, so the cuts may have moved) is dropped and never read. A busy bridge (429, or 503 while it drains or is full) or one that
   cannot be reached is asked again, after a wait that doubles from `MASK_RETRY_BASE_MS` up to
   `MASK_RETRY_MAX_MS`, up to `MASK_RETRIES` times; a submission whose answer was lost is sent
   again under the next number, so its text may be masked twice, and only one answer is stored. A
@@ -685,7 +692,9 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   (`bridge_interrupted`), however often that happens.
 - **A job that ends without an answer of its own** (it timed out, or its worker crashed) may still
   say nothing about the text. The row stays pending, its count of such endings goes up
-  (`import_rows.mask_faults`, with `mask_fault_at`), and the run
+  (`import_rows.mask_faults`, with `mask_fault_at`), and the ended job is taken off the row in the
+  same transaction, under the locks, so a worker that dies before it commits leaves the job to be
+  read and counted again, once. The run
   goes on to the next row. Masking never decides by itself that such
   a row is at fault: once its count since its last resume would be above `MASK_RETRIES`, the run
   counts it, **holds the import** and ends. The hold (`imports.mask_hold_id`, `mask_held_line`,

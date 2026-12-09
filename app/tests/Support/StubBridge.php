@@ -128,6 +128,18 @@ final class StubBridge
         });
     }
 
+    // As a bridge whose retention has passed for the latest job alone: it and its key are gone.
+    public function forgetLast(): void
+    {
+        $this->change(function (array $state): array {
+            $id = array_key_last($state['jobs']);
+            unset($state['jobs'][$id]);
+            $state['keys'] = array_filter($state['keys'], fn (string $job): bool => $job !== $id);
+
+            return $state;
+        });
+    }
+
     // POST /v1/jobs answered, whatever the outcome.
     public function submissions(): int
     {

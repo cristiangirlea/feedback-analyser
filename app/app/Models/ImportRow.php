@@ -20,7 +20,7 @@ use Illuminate\Database\Eloquent\Model;
  * @property int $mask_faults masking jobs of the row that ended without an answer, counted against it
  * @property string|null $mask_fault_at when the last of them ended
  * @property int $mask_attempts masking jobs of the row sent to the bridge: the next job's key is the next number
- * @property string $mask_jobs the bridge jobs that accepted the row's batches, as a PostgreSQL array of `batch:job id`
+ * @property string $mask_jobs the row's batches as a PostgreSQL array: the job of one in flight, or the spans of one done (RowSubmissions)
  * @property int $mask_retry_from the count of those at which the retries begin again after a resume
  * @property bool $mask_skipped quarantined by a maintainer while it held its import
  */

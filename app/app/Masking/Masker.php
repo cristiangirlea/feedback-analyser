@@ -63,9 +63,15 @@ final class Masker
         $windowSpans = [];
         $found = [];
 
-        foreach (self::jobs($texts, $settings['limit']) as $index => $job) {
+        $batches = self::jobs($texts, $settings['limit']);
+        $names = array_map(fn (int $index, array $job): string => $index.':'.self::fingerprint(array_column($job, 'text'), $key, $settings), array_keys($batches), $batches);
+        // Work done under other settings, or for other texts, is never read again.
+        $submissions->keep($names);
+
+        foreach ($batches as $index => $job) {
             $jobTexts = array_column($job, 'text');
-            $answers = $this->job($client, $jobTexts, $key, $submissions, $index.':'.self::fingerprint($jobTexts, $settings), $deadline, $settings);
+            $answers = self::restored($submissions->answer($names[$index]), $jobTexts)
+                ?? $this->job($client, $jobTexts, $key, $submissions, $names[$index], $deadline, $settings);
 
             if ($answers instanceof MaskOutcome) {
                 return $answers;
@@ -238,17 +244,53 @@ final class Masker
     }
 
     /**
-     * What names a batch beside its place in the row: the settings and the length of each text,
-     * never the text, so a saved job is only read for the texts it was given.
+     * What names a batch beside its place in the row: the row's key, every setting (the split
+     * limit moves the cuts) and the length of each text, never the text, so a saved job or answer
+     * is only read for the texts it was made for.
      *
      * @param  list<string>  $texts
      * @param  array{entities: list<string>, min_score: float, timeout: int, limit: int}  $settings
      */
-    private static function fingerprint(array $texts, array $settings): string
+    private static function fingerprint(array $texts, string $key, array $settings): string
     {
         $lengths = array_map(fn (string $text): int => mb_strlen($text, 'UTF-8'), $texts);
 
-        return substr(hash('sha256', json_encode([$settings['entities'], $settings['min_score'], $lengths], JSON_THROW_ON_ERROR)), 0, 16);
+        return substr(hash('sha256', json_encode([$key, $settings['entities'], $settings['min_score'], $settings['limit'], $settings['timeout'], $lengths], JSON_THROW_ON_ERROR)), 0, 16);
+    }
+
+    /**
+     * A batch's saved answer applied to its texts again, as read() would give it; null when there
+     * is none, or it does not fit the texts, and the batch goes to the bridge.
+     *
+     * @param  list<list<array{start: int, end: int, label: string, source: string, score: float, model: string}>>|null  $saved
+     * @param  list<string>  $texts
+     * @return list<array{string, list<array{start: int, end: int, label: string, source: string, score: float, model: string}>}>|null
+     */
+    private static function restored(?array $saved, array $texts): ?array
+    {
+        if ($saved === null || count($saved) !== count($texts)) {
+            return null;
+        }
+
+        $answers = [];
+
+        foreach ($texts as $index => $text) {
+            $length = mb_strlen($text, 'UTF-8');
+            $cursor = 0;
+
+            foreach ($saved[$index] as $span) {
+                if ($span['start'] < $cursor || $span['start'] >= $span['end'] || $span['end'] > $length
+                    || (str_starts_with($span['source'], 'model:') && $span['model'] === '')) {
+                    return null;
+                }
+
+                $cursor = $span['end'];
+            }
+
+            $answers[] = [self::rebuild($text, $saved[$index]), $saved[$index]];
+        }
+
+        return $answers;
     }
 
     /**
@@ -265,7 +307,7 @@ final class Masker
      * One job of the bridge for the given texts, retried as README.md says. A job the bridge
      * accepted for the batch before, in this run or an earlier one, is read again; only a batch
      * with no live job is submitted, under a number of the row's never used before, so the bridge
-     * never meets a key twice, even one whose job it lost.
+     * never meets a key twice, even one whose job it lost. A checked answer is saved for the batch.
      *
      * @param  list<string>  $texts
      * @param  array{entities: list<string>, min_score: float, timeout: int, limit: int}  $settings
@@ -369,13 +411,24 @@ final class Masker
             }
 
             if ($job->status === 'succeeded') {
-                return self::read($job, $texts);
+                $answers = self::read($job, $texts);
+
+                // Checked: later steps and runs rebuild the batch from its spans and never ask the bridge again.
+                if (is_array($answers)) {
+                    $submissions->done($batch, array_column($answers, 1));
+                }
+
+                return $answers;
             }
 
-            // Ended without an answer: whatever comes next for the batch is a new submission.
-            $submissions->drop($batch);
+            $outcome = self::ending($job);
 
-            return self::ending($job);
+            // One charged to the row, or quarantining it, is forgotten in the transaction that records that.
+            if ($outcome->kind === MaskOutcome::INTERRUPTED) {
+                $submissions->drop($batch);
+            }
+
+            return $outcome;
         }
     }
 
@@ -411,8 +464,8 @@ final class Masker
             return MaskOutcome::quarantined(RowReason::MaskInvalidAnswer);
         }
 
-        // \z, not $: a value ending in a line break is no code.
-        if (preg_match('/\A[A-Za-z0-9._:\/+@-]{1,255}\z/', $batch->model) !== 1) {
+        // \z, not $: a value ending in a line break is no code. No @: an address is not a model's name, and the row keeps the name.
+        if (preg_match('/\A[A-Za-z0-9._:\/+-]{1,255}\z/', $batch->model) !== 1) {
             return MaskOutcome::quarantined(RowReason::MaskInvalidAnswer);
         }
 

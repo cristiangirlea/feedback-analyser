@@ -354,7 +354,7 @@ it('stores a row once its job comes back failed from a bridge restarted while th
     ($this->assertNoMarker)();
 });
 
-it('retries a run killed at its timeout after the bridge answered and before the commit, and stores the row once from the job the bridge already answered', function () {
+it('retries a run killed at its timeout after the bridge answered and before the commit, and stores the row once from the answer it saved', function () {
     ($this->startBridge)();
     // A short run, so the worker's alarm ends it while the database holds the comment's insert.
     $this->settings = ['MASK_JOB_SECONDS' => '3', 'MASK_JOB_TIMEOUT' => '8', 'QUEUE_RETRY_AFTER' => '10'];
@@ -379,7 +379,7 @@ it('retries a run killed at its timeout after the bridge answered and before the
 
     expect(rowsOf($import))->toBe([2 => ['stored', null]])
         ->and(everywhere('comments')->count())->toBe(1)
-        // The retry read the job the killed run saved instead of sending the row again; one comment was stored.
+        // The retry rebuilt the answer the killed run saved instead of sending the row again; one comment was stored.
         ->and($this->bridge->made())->toBe(1)
         ->and(everywhere('import_rows')->where('import_id', $import)->value('mask_attempts'))->toBe(1)
         ->and(importOf($this->editor, $import)->status->value)->toBe('finished')
@@ -416,7 +416,7 @@ it('leaves a failure record and log lines without the marker when the job fails 
         ->and($failures->first()->attempts)->toBe(3)
         ->and(importOf($this->editor, $import)->status->value)->toBe('failed')
         ->and(importOf($this->editor, $import)->report)->toBe(['reason' => 'job_failed'])
-        // Three attempts, each reading the one job the bridge answered: one job, and none stored.
+        // Three attempts, each rebuilding the one answer the bridge gave: one job, and none stored.
         ->and($this->bridge->made())->toBe(1)
         ->and(array_unique($this->bridge->sentKeys()))->toBe($this->bridge->sentKeys())
         // The database's error repeated the text it refused; neither it nor the text reached the output.

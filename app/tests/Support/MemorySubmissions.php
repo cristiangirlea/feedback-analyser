@@ -6,8 +6,11 @@ use App\Masking\Submissions;
 use Closure;
 
 /**
- * A row's submissions kept in memory, for the Masker called alone: the numbers count up from one
- * and the accepted jobs stay until the Masker drops them or the test forgets them.
+ * A row's submissions kept in memory, for the Masker called alone: the numbers count up from one,
+ * and the accepted jobs and the saved answers stay until the Masker replaces them or the test
+ * forgets them.
+ *
+ * @phpstan-import-type Span from Submissions
  */
 final class MemorySubmissions implements Submissions
 {
@@ -15,6 +18,9 @@ final class MemorySubmissions implements Submissions
 
     /** @var array<string, string> */
     public array $jobs = [];
+
+    /** @var array<string, list<list<Span>>> */
+    public array $answers = [];
 
     // Runs before each number is given, as a wait for a lock would.
     public function __construct(private readonly ?Closure $beforeNext = null) {}
@@ -41,5 +47,22 @@ final class MemorySubmissions implements Submissions
     public function drop(string $batch): void
     {
         unset($this->jobs[$batch]);
+    }
+
+    public function done(string $batch, array $spans): void
+    {
+        unset($this->jobs[$batch]);
+        $this->answers[$batch] = $spans;
+    }
+
+    public function answer(string $batch): ?array
+    {
+        return $this->answers[$batch] ?? null;
+    }
+
+    public function keep(array $batches): void
+    {
+        $this->jobs = array_intersect_key($this->jobs, array_flip($batches));
+        $this->answers = array_intersect_key($this->answers, array_flip($batches));
     }
 }

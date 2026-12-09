@@ -160,7 +160,7 @@ final readonly class MaskingProcessor
             $mapped = $rows[$row->line_number] ?? null;
 
             if ($mapped === null) {
-                // The file no longer reads this line as a good row; there is nothing to mask.
+                // The file no longer reads this line as a good row; there is nothing to mask, unless another import stored its key.
                 $moved = $this->quarantine($import->id, $token, $row->id, RowReason::MalformedRow) || $moved;
 
                 continue;
@@ -189,7 +189,7 @@ final readonly class MaskingProcessor
                     $stored++;
                 }
             } elseif ($outcome->kind === MaskOutcome::QUARANTINED) {
-                $moved = $this->quarantine($import->id, $token, $row->id, $outcome->reason ?? RowReason::MaskFailed, duplicateFirst: true) || $moved;
+                $moved = $this->quarantine($import->id, $token, $row->id, $outcome->reason ?? RowReason::MaskFailed) || $moved;
             } elseif ($outcome->kind === MaskOutcome::FAULTED) {
                 // Past the retries a person decides: the import is held, and no run does row work until then.
                 if ($row->mask_faults + 1 - $row->mask_retry_from > $retries) {
@@ -328,7 +328,8 @@ final readonly class MaskingProcessor
                 return false;
             }
 
-            $row->update(['mask_faults' => $row->mask_faults + 1, 'mask_fault_at' => now()->utc()->format('Y-m-d H:i:s.u')]);
+            // The job that ended goes with the count of it: a worker that dies before this commit leaves it to be read again.
+            $row->update(['mask_faults' => $row->mask_faults + 1, 'mask_fault_at' => now()->utc()->format('Y-m-d H:i:s.u'), 'mask_jobs' => RowSubmissions::withoutJobs($row->mask_jobs)]);
             // A new id for each hold: an action sent for an earlier one is refused.
             $current->update(['mask_hold_id' => (string) Str::uuid(), 'mask_held_line' => $row->line_number, 'mask_held_reason' => $reason->value, 'mask_held_at' => now()->utc()]);
 
@@ -357,7 +358,7 @@ final readonly class MaskingProcessor
                 return true;
             }
 
-            $row->update(['mask_faults' => $row->mask_faults + 1, 'mask_fault_at' => now()->utc()->format('Y-m-d H:i:s.u')]);
+            $row->update(['mask_faults' => $row->mask_faults + 1, 'mask_fault_at' => now()->utc()->format('Y-m-d H:i:s.u'), 'mask_jobs' => RowSubmissions::withoutJobs($row->mask_jobs)]);
 
             return false;
         });
@@ -405,7 +406,7 @@ final readonly class MaskingProcessor
             return false;
         }
 
-        $row->update(['status' => RowStatus::Duplicate]);
+        $row->update(['status' => RowStatus::Duplicate, 'mask_jobs' => RowSubmissions::NONE]);
         $current->update(ImportProcessor::counts($current->id));
         $current->touch();
 
@@ -482,7 +483,7 @@ final readonly class MaskingProcessor
                 ]);
             }
 
-            $row->update(['status' => RowStatus::Stored]);
+            $row->update(['status' => RowStatus::Stored, 'mask_jobs' => RowSubmissions::NONE]);
             // A step forward: an import that waits for the bridge counts its hours from here.
             $current->touch();
 
@@ -490,10 +491,10 @@ final readonly class MaskingProcessor
         });
     }
 
-    // True when the row moved: quarantined by this call, or, when asked to look first, a copy of a comment stored meanwhile.
-    private function quarantine(int $importId, string $token, int $rowId, RowReason $reason, ?int $faults = null, bool $duplicateFirst = false): bool
+    // True when the row moved: quarantined by this call, or a copy of a comment stored meanwhile, which is looked up first.
+    private function quarantine(int $importId, string $token, int $rowId, RowReason $reason): bool
     {
-        return DB::transaction(function () use ($importId, $token, $rowId, $reason, $faults, $duplicateFirst): bool {
+        return DB::transaction(function () use ($importId, $token, $rowId, $reason): bool {
             $current = $this->locked($importId, $token);
             $row = $current === null ? null : ImportRow::query()->lockForUpdate()->find($rowId);
 
@@ -501,11 +502,11 @@ final readonly class MaskingProcessor
                 return false;
             }
 
-            if ($duplicateFirst && $this->markDuplicateIfStored($current, $row)) {
+            if ($this->markDuplicateIfStored($current, $row)) {
                 return true;
             }
 
-            $row->update(['status' => RowStatus::Quarantined, 'reason' => $reason] + ($faults === null ? [] : ['mask_faults' => $faults]));
+            $row->update(['status' => RowStatus::Quarantined, 'reason' => $reason, 'mask_jobs' => RowSubmissions::NONE]);
             $current->update(ImportProcessor::counts($current->id));
             $current->touch();
 

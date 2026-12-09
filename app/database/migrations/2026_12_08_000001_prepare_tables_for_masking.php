@@ -25,10 +25,15 @@ return new class extends Migration
         DB::statement('alter table import_rows add column mask_attempts bigint not null default 0');
         DB::statement('alter table import_rows add constraint import_rows_mask_attempts_check check (mask_attempts >= mask_faults)');
 
-        // The bridge jobs that accepted the row's batches, each as batch, fingerprint and job id; text has no shape that fits them.
-        DB::statement("alter table import_rows add column mask_jobs varchar(74)[] not null default '{}'");
-        $job = '[0-9]{1,6}:[0-9a-f]{16}:([a-z0-9][a-z0-9-]{0,15}-)?[a-f0-9]{32}';
-        DB::statement("alter table import_rows add constraint import_rows_mask_jobs_check check (array_to_string(mask_jobs, ',', '*') ~ '^({$job}(,{$job})*)?$')");
+        // The row's batches by place and fingerprint: a job in flight by its id, or a batch done as its
+        // count of texts and model, and each span as text, offsets, label, source and score. Text has no shape that fits them.
+        DB::statement("alter table import_rows add column mask_jobs varchar(300)[] not null default '{}'");
+        $batch = '[0-9]{1,6}:[0-9a-f]{16}';
+        $job = "{$batch}:([a-z0-9][a-z0-9-]{0,15}-)?[a-f0-9]{32}";
+        $done = "{$batch}:done:[0-9]{1,2}(:[A-Za-z0-9._:/+-]{1,255})?";
+        $span = "{$batch}:[0-9]{1,2}:[0-9]{1,5}:[0-9]{1,5}:[A-Z][A-Z0-9_]{0,31}:(rule:[a-z][a-z0-9_]{0,63}|model:[A-Z][A-Z0-9_]{0,31}):[0-9](\.[0-9]{1,17})?(e-[0-9]{1,3})?";
+        $entry = "({$job}|{$done}|{$span})";
+        DB::statement("alter table import_rows add constraint import_rows_mask_jobs_check check (array_to_string(mask_jobs, ',', '*') ~ '^({$entry}(,{$entry})*)?$')");
 
         // Where the count toward the retries starts: a maintainer's resume begins it again.
         DB::statement('alter table import_rows add column mask_retry_from smallint not null default 0');

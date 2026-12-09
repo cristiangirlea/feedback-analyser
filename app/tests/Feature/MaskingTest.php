@@ -60,6 +60,8 @@ beforeEach(function () {
     // Each submission of the Masker called alone takes the next number, as a row's do.
     $this->submissions = new MemorySubmissions;
     $this->masker = fn (string $text, array $extras = []): MaskOutcome => app(Masker::class)->mask($text, $extras, 'fa-mask-1-abc', $this->submissions, microtime(true) + 30);
+    // The entries of a row's `mask_jobs`: its jobs in flight and the spans of its batches done.
+    $this->saved = fn (int $import): array => array_values(array_filter(explode(',', trim((string) everywhere('import_rows')->where('import_id', $import)->value('mask_jobs'), '{}')), fn (string $entry): bool => $entry !== ''));
     $this->attempts = fn (int $import): array => everywhere('import_rows')->where('import_id', $import)->orderBy('line_number')->get(['mask_faults', 'mask_attempts'])->map(fn (object $row): array => (array) $row)->all();
     // No key reaches the bridge twice.
     $this->keysOnce = function (): void {
@@ -392,15 +394,19 @@ it('retries a busy bridge and a lost answer, each submission under a key of its 
     ($this->keysOnce)();
 });
 
-it('reads the job the bridge accepted when a text is masked a second time, and sends it again only under the next number once that job is gone', function () {
+it('rebuilds a text masked before from its saved spans without the bridge, and sends it again only under the next number once they are gone', function () {
     $first = ($this->masker)('Grace Hopper rang');
+    // The bridge forgot the job: the saved answer alone rebuilds the text.
+    $this->bridge->forget();
     $again = ($this->masker)('Grace Hopper rang');
 
     expect($first->kind)->toBe(MaskOutcome::MASKED)
         ->and($again->maskedText)->toBe($first->maskedText)
+        ->and($again->spans)->toBe($first->spans)
+        ->and($this->submissions->jobs)->toBe([])
         ->and($this->bridge->made())->toBe(1);
 
-    $this->bridge->forget();
+    $this->submissions->answers = [];
     $third = ($this->masker)('Grace Hopper rang');
 
     expect($third->maskedText)->toBe($first->maskedText)
@@ -1391,9 +1397,10 @@ it('keeps the jobs the bridge accepted for a row of several batches across runs,
     expect($run()[0])->toBe(MaskingProcessor::MORE)
         ->and(rowsOf($import))->toBe([2 => ['pending', null]])
         ->and($this->bridge->submissions())->toBe(2)
-        ->and(count(explode(',', trim(everywhere('import_rows')->where('import_id', $import)->value('mask_jobs'), '{}'))))->toBe(2);
+        // The first two batches are done and saved; the third was never sent.
+        ->and(preg_grep('/:done:/', ($this->saved)($import)))->toHaveCount(2);
 
-    // The next run reads the first two jobs and sends the third alone.
+    // The next run rebuilds the first two batches and sends the third alone.
     expect($run()[0])->toBe(MaskingProcessor::DONE)
         ->and(rowsOf($import))->toBe([2 => ['stored', null]])
         ->and($this->bridge->submissions())->toBe(3)
@@ -1403,7 +1410,7 @@ it('keeps the jobs the bridge accepted for a row of several batches across runs,
     ($this->keysOnce)();
 });
 
-it('reads the jobs of an earlier run that the bridge still has, and sends nothing again, when the run ended while it waited for the last', function () {
+it('reads the job of an earlier run that the bridge still has, and sends nothing again, when the run ended while it waited for the last', function () {
     config(['masking.max_text_chars' => 20]);
     $this->bridge->script(['ok', 'ok', 'slow']);
     $import = ($this->import)(['Ada Lovelace one. Grace Hopper two.']);
@@ -1438,6 +1445,116 @@ it('sends a batch again under the next number when its saved job is gone, withou
     ($this->keysOnce)();
 });
 
+it('rebuilds the batches it checked from their saved spans once the bridge has forgotten every job, and sends only the batch that was still out', function () {
+    // A comment of two sentences cut into two pieces, then the label and the id: three batches.
+    config(['masking.max_text_chars' => 20]);
+    $this->bridge->script(['ok', 'ok', 'slow']);
+    $import = ($this->import)(['Ada Lovelace one. Grace Hopper two.']);
+
+    // The run's time ends while the third job is still running.
+    expect(($this->run)($import, 3.6)[0])->toBe(MaskingProcessor::MORE)
+        ->and($this->bridge->submissions())->toBe(3);
+
+    $saved = ($this->saved)($import);
+
+    // Two batches done, kept as offsets and codes; the third as its job.
+    expect(preg_grep('/:done:/', $saved))->toHaveCount(2)
+        ->and(preg_grep('/\A[0-9]+:[0-9a-f]{16}:[a-f0-9]{32}\z/', $saved))->toHaveCount(1)
+        ->and(implode(',', $saved))->not->toContain('Lovelace')->not->toContain('Hopper')->not->toContain('email');
+
+    // The bridge's retention passed: all three jobs are gone.
+    $this->bridge->forget();
+
+    expect(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
+        ->and(rowsOf($import))->toBe([2 => ['stored', null]])
+        ->and($this->bridge->submissions())->toBe(4)
+        ->and(($this->attempts)($import))->toBe([['mask_faults' => 0, 'mask_attempts' => 4]])
+        ->and(everywhere('comments')->value('masked_text'))->toBe('[PER] one. [PER] two.')
+        ->and(everywhere('mask_spans')->orderBy('start_offset')->get(['start_offset', 'end_offset', 'label', 'score'])->map(fn (object $span): array => (array) $span)->all())->toBe([
+            ['start_offset' => 0, 'end_offset' => 12, 'label' => 'PER', 'score' => 0.97],
+            ['start_offset' => 18, 'end_offset' => 30, 'label' => 'PER', 'score' => 0.97],
+        ])
+        ->and(($this->saved)($import))->toBe([]);
+    ($this->keysOnce)();
+});
+
+it('sends again only the batch whose job expired at the bridge, under the next number', function () {
+    config(['masking.max_text_chars' => 20]);
+    $this->bridge->script(['ok', 'ok', 'slow']);
+    $import = ($this->import)(['Ada Lovelace one. Grace Hopper two.']);
+
+    expect(($this->run)($import, 3.6)[0])->toBe(MaskingProcessor::MORE);
+
+    // The third job alone expired; the first two are still at the bridge.
+    $this->bridge->forgetLast();
+
+    expect(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
+        ->and(rowsOf($import))->toBe([2 => ['stored', null]])
+        ->and($this->bridge->made())->toBe(4)
+        ->and(array_map(fn (string $key): string => substr($key, strrpos($key, '-') + 1), $this->bridge->sentKeys()))->toBe(['a1', 'a2', 'a3', 'a4'])
+        ->and(everywhere('comments')->value('masked_text'))->toBe('[PER] one. [PER] two.');
+    ($this->keysOnce)();
+});
+
+it('drops the work saved under another split limit and sends every batch of the new split, never reading an old job for a new text', function () {
+    // No sentence ends: every cut has a window, and a change of the limit moves them.
+    config(['masking.max_text_chars' => 200]);
+    $text = str_repeat('a', 400).str_repeat('b', 1600);
+    $this->bridge->script(['ok', 'ok', 'slow']);
+    $import = ($this->import)([$text]);
+
+    expect(($this->run)($import, 3.6)[0])->toBe(MaskingProcessor::MORE)
+        ->and($this->bridge->submissions())->toBe(3)
+        ->and(($this->saved)($import))->not->toBe([]);
+
+    // The old third job now has an answer, for the text it was given under the old limit.
+    $this->bridge->finishSlow();
+    config(['masking.max_text_chars' => 210]);
+    $before = $this->bridge->submissions();
+
+    expect(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
+        ->and(rowsOf($import))->toBe([2 => ['stored', null]])
+        ->and(everywhere('comments')->value('masked_text'))->toBe($text)
+        ->and(($this->saved)($import))->toBe([]);
+
+    $sent = $this->bridge->submissions() - $before;
+    // The same row masked afresh under the new limit sends as many batches: none came from old work.
+    $fresh = $this->bridge->submissions();
+    ($this->masker)($text, ['label:channel' => 'email', 'external_id' => 'T-0']);
+
+    expect($sent)->toBe($this->bridge->submissions() - $fresh)
+        ->and($sent)->toBeGreaterThan(3);
+    ($this->keysOnce)();
+});
+
+it('keeps the job that ended past the retries saved when the hold cannot be written, and counts it once when the run is tried again', function () {
+    config(['masking.retries' => 0]);
+    $this->bridge->script(['timed_out']);
+    $import = ($this->import)(['Ada Lovelace one']);
+    $refuse = true;
+    // The worker dies in the hold's transaction, after the job's ending was read.
+    Import::updating(function (Import $import) use (&$refuse): void {
+        if ($refuse && $import->isDirty('mask_hold_id')) {
+            throw new RuntimeException('refused for the test');
+        }
+    });
+
+    expect(fn () => ($this->run)($import))->toThrow(RuntimeException::class)
+        ->and(($this->attempts)($import))->toBe([['mask_faults' => 0, 'mask_attempts' => 1]])
+        ->and(($this->saved)($import))->toHaveCount(1)
+        ->and(importOf($this->editor, $import)->mask_held_line)->toBeNull();
+
+    $refuse = false;
+
+    // The retry reads the same ended job, counts it once and holds; nothing is sent again.
+    expect(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
+        ->and(importOf($this->editor, $import)->mask_held_line)->toBe(2)
+        ->and(($this->attempts)($import))->toBe([['mask_faults' => 1, 'mask_attempts' => 1]])
+        ->and($this->bridge->made())->toBe(1)
+        ->and(($this->saved)($import))->toBe([])
+        ->and(rowsOf($import))->toBe([2 => ['pending', null]]);
+});
+
 it('reads the same job again after a status read that does not get through, and sends nothing more', function () {
     $this->transport->unreachableReads(1);
     $import = ($this->import)(['Ada Lovelace one']);
@@ -1463,8 +1580,8 @@ it('sends nothing when saving the submission number took the time the request ne
         ->and($this->bridge->submissions())->toBe(0);
 });
 
-it('counts a row whose key another import stored while its job failed as a duplicate, and never holds, faults or quarantines it', function (string $step) {
-    config(['masking.retries' => 0]);
+it('counts a row whose key another import stored while its job failed as a duplicate, and never holds, faults or quarantines it', function (string $step, int $retries) {
+    config(['masking.retries' => $retries]);
     $this->bridge->script([$step]);
     $mapping = ['text' => 'comment', 'external_id' => 'ticket'];
     Bus::fake([MaskImportJob::class]);
@@ -1484,7 +1601,11 @@ it('counts a row whose key another import stored while its job failed as a dupli
         ->and(rowsOf($second))->toBe([2 => ['stored', null]])
         ->and(everywhere('comments')->count())->toBe(1)
         ->and(Storage::disk('uploads')->allFiles())->toBe([]);
-})->with(['a timeout past the retries' => ['timed_out'], 'a failed task' => ['failed']]);
+})->with([
+    'a timeout past the retries' => ['timed_out', 0],
+    'a timeout below the retries' => ['timed_out', 1],
+    'a failed task' => ['failed', 0],
+]);
 
 it('submits nothing it could not finish before the run must end', function () {
     // Less than the request timeout (2000 ms) and the margin is left.
@@ -1527,6 +1648,27 @@ it('quarantines a pending row the upload no longer reads as a good row', functio
     ($this->mask)($import);
 
     expect(rowsOf($import))->toBe([2 => ['stored', null], 99 => ['quarantined', 'malformed_row']]);
+});
+
+it('counts a row the upload no longer reads as a duplicate when another import stored its key, and does not quarantine it', function () {
+    $mapping = ['text' => 'comment', 'external_id' => 'ticket'];
+    Bus::fake([MaskImportJob::class]);
+    $first = importFile($this->editor, $this->source, "ticket,comment\n42,Ada Lovelace first\n", $mapping);
+    $second = importFile($this->editor, $this->source, "ticket,comment\n42,All fine\n", $mapping);
+    releaseMaskingLock($first);
+    releaseMaskingLock($second);
+
+    expect(($this->run)($second)[0])->toBe(MaskingProcessor::DONE)
+        ->and(rowsOf($second))->toBe([2 => ['stored', null]]);
+
+    // A lower limit: the reader no longer returns the first import's row.
+    config(['imports.max_text_chars' => 10]);
+
+    expect(($this->run)($first)[0])->toBe(MaskingProcessor::DONE)
+        ->and(rowsOf($first))->toBe([2 => ['duplicate', null]])
+        ->and(importOf($this->editor, $first)->rows_duplicate)->toBe(1)
+        ->and(importOf($this->editor, $first)->status->value)->toBe('finished')
+        ->and($this->bridge->made())->toBe(1);
 });
 
 it('keeps a piece of Unicode white space as it is instead of sending it, which the bridge would refuse', function () {
