@@ -4,14 +4,24 @@ declare(strict_types=1);
 
 namespace Citable\Retrieval;
 
+use Citable\Retrieval\Exceptions\InvalidConfiguration;
+use Citable\Retrieval\Exceptions\InvalidCorpus;
 use Citable\Retrieval\Exceptions\InvalidQuery;
+use Citable\Retrieval\Exceptions\InvalidVector;
 use Citable\Retrieval\Exceptions\LimitOutOfBounds;
 use Citable\Retrieval\Exceptions\SearchFailed;
+use Citable\Retrieval\Exceptions\UnknownRanking;
 use Citable\Retrieval\Internal\CorpusShape;
+use Citable\Retrieval\Internal\FusedSearch;
 use Citable\Retrieval\Internal\KeywordSearch;
 use Citable\Retrieval\Internal\ScopeClause;
 use Citable\Retrieval\Internal\Text;
+use Citable\Retrieval\Internal\VectorQuery;
+use Citable\Retrieval\Internal\VectorSearch;
+use Citable\Retrieval\Ranking\FusionVersion;
 use Citable\Retrieval\Ranking\RankingRegistry;
+use Citable\Retrieval\Ranking\RankingVersion;
+use Citable\Retrieval\Ranking\VectorRankingVersion;
 use Citable\Retrieval\Record\SearchRecord;
 use Citable\Retrieval\Record\SearchRecorder;
 use Closure;
@@ -23,6 +33,7 @@ use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Database\QueryException;
 use PDOException;
 use Throwable;
+use UnexpectedValueException;
 
 /** Runs a scoped search of a corpus and records it in the same call. */
 final readonly class Retriever
@@ -58,28 +69,50 @@ final readonly class Retriever
      *
      * @throws Exceptions\RetrievalException
      */
-    public function search(Corpus $corpus, SearchRequest $request): SearchResult
+    public function search(Corpus $corpus, #[\SensitiveParameter] SearchRequest $request): SearchResult
     {
         $started = hrtime(true);
 
         $shape = CorpusShape::of($corpus);
+        if ($request->mode !== Mode::Keyword && $shape->vector === null) {
+            throw new InvalidCorpus("Corpus {$shape->name} is not a vector corpus, so it cannot be searched in the {$request->mode->value} mode.");
+        }
         $scope = ScopeClause::of($shape, $request->scope);
         $limit = $this->limit($request->limit);
         $query = $this->query($request->query);
-        $version = $this->rankings->get($request->ranking ?? $this->settings->ranking);
+        [$versionName, $keyword, $vector, $fusion] = $this->versions($request);
+        if ($fusion !== null && $limit > $fusion->maxLimit) {
+            throw new LimitOutOfBounds("Fusion {$fusion->name} returns at most {$fusion->maxLimit} rows.");
+        }
+        $queryVector = $vector === null ? null : VectorQuery::of($request->vector, $vector, $shape);
+        if ($request->mode === Mode::Vector && $query !== '') {
+            throw new InvalidQuery('A vector search takes no words: the query vector is the query.');
+        }
+        if ($request->mode === Mode::Keyword && $request->vector !== null) {
+            throw new InvalidVector('A keyword search takes no query vector.');
+        }
+        // A vector search has no words, so nothing of a query is kept for it.
+        $words = $request->mode === Mode::Vector ? null : $query;
         $digestKey = $this->settings->digestKey();
         $connection = $this->connections->connection($this->settings->connection);
+        // Laravel's vector query runs on PostgreSQL only, and would fail outside the package's own exceptions.
+        if ($queryVector !== null && (! $connection instanceof Connection || $connection->getDriverName() !== 'pgsql')) {
+            throw new InvalidConfiguration('The vector and fused modes need a PostgreSQL connection with pgvector.');
+        }
         // The driver knows of a transaction the caller opened on it directly; the framework's level does not.
         $nested = $connection instanceof Connection
             ? $connection->getPdo()->inTransaction()
             : $connection->transactionLevel() > 0;
 
-        $work = function () use ($connection, $nested, $shape, $scope, $limit, $query, $version, $digestKey, $request, $started): SearchResult {
+        $work = function () use ($connection, $nested, $shape, $scope, $limit, $query, $words, $versionName, $keyword, $vector, $fusion, $queryVector, $digestKey, $request, $started): SearchResult {
             $budgetStarted = hrtime(true);
             $outerTimeout = $this->timeout($connection, $this->settings->timeoutMilliseconds, $nested);
 
-            [$hits, $outcome] = match ($request->mode) {
-                Mode::Keyword => (new KeywordSearch)->run($connection, $shape, $scope, $version, $query, $limit),
+            [$hits, $outcome] = match (true) {
+                $fusion !== null && $keyword !== null && $vector !== null && $queryVector !== null => (new FusedSearch)->run($connection, $shape, $scope, $fusion, $keyword, $vector, $query, $queryVector, $limit),
+                $vector !== null && $queryVector !== null => (new VectorSearch)->run($connection, $shape, $scope, $vector, $queryVector, $limit),
+                $keyword !== null => (new KeywordSearch)->run($connection, $shape, $scope, $keyword, $query, $limit),
+                default => throw new UnexpectedValueException('A search resolved no ranking version.'),
             };
 
             $record = new SearchRecord(
@@ -87,12 +120,12 @@ final readonly class Retriever
                 searchedAt: new DateTimeImmutable('now', new DateTimeZone('UTC')),
                 corpus: $shape->name,
                 mode: $request->mode,
-                rankingVersion: $version->name,
+                rankingVersion: $versionName,
                 scopeColumn: $scope->firstColumn,
                 scopeValue: $scope->firstValue,
                 scope: $scope->data,
-                queryDigest: $digestKey === null ? null : hash_hmac('sha256', $query, $digestKey),
-                queryText: $this->settings->storeQueryText ? $query : null,
+                queryDigest: $digestKey === null || $words === null ? null : hash_hmac('sha256', $words, $digestKey),
+                queryText: $this->settings->storeQueryText ? $words : null,
                 limit: $limit,
                 hits: $hits,
                 floorRefused: $outcome === Outcome::BelowFloor,
@@ -109,10 +142,10 @@ final readonly class Retriever
 
             // A local setting outlives a savepoint, so a caller's transaction gets its own value back.
             if ($outerTimeout !== null) {
-                $connection->select("SELECT set_config('statement_timeout', CAST(? AS text), true)", [$outerTimeout]);
+                $connection->select("SELECT set_config('statement_timeout', CAST(? AS text), true)", [$outerTimeout], false);
             }
 
-            return new SearchResult($record->id, $hits, $outcome, $request->mode, $version->name, $limit);
+            return new SearchResult($record->id, $hits, $outcome, $request->mode, $versionName, $limit);
         };
 
         $sqlState = null;
@@ -133,7 +166,7 @@ final readonly class Retriever
      *
      * @param  Closure(): SearchResult  $work
      */
-    private function underSavepoint(ConnectionInterface $connection, Closure $work): SearchResult
+    private function underSavepoint(ConnectionInterface $connection, #[\SensitiveParameter] Closure $work): SearchResult
     {
         // Random, so it can never be a savepoint of the caller or of the framework.
         $savepoint = 'retrieval_'.bin2hex(random_bytes(8));
@@ -162,7 +195,7 @@ final readonly class Retriever
      *
      * @param  Closure(): SearchResult  $work
      */
-    private function inTransaction(ConnectionInterface $connection, Closure $work): SearchResult
+    private function inTransaction(ConnectionInterface $connection, #[\SensitiveParameter] Closure $work): SearchResult
     {
         $committed = false;
         try {
@@ -204,7 +237,8 @@ final readonly class Retriever
     }
 
     /**
-     * Sets the local statement timeout.
+     * Sets the local statement timeout. Every statement of a search goes to the write connection,
+     * where its transaction and its time limit are; a read connection would see neither.
      *
      * @return string|null the timeout that was in force, when asked for it
      */
@@ -213,14 +247,39 @@ final readonly class Retriever
         $previous = null;
         if ($returnPrevious) {
             // A single value, read the same way under any fetch mode; no guess stands in for it.
-            $previous = $connection->scalar("SELECT current_setting('statement_timeout')");
+            $previous = $connection->scalar("SELECT current_setting('statement_timeout')", [], false);
             if (! is_string($previous) || $previous === '') {
                 throw new SearchFailed(null);
             }
         }
-        $connection->select("SELECT set_config('statement_timeout', CAST(? AS text), true)", [$milliseconds.'ms']);
+        $connection->select("SELECT set_config('statement_timeout', CAST(? AS text), true)", [$milliseconds.'ms'], false);
 
         return $previous;
+    }
+
+    /**
+     * The version name the record keeps, and the versions the mode runs with.
+     *
+     * @return array{string, ?RankingVersion, ?VectorRankingVersion, ?FusionVersion}
+     */
+    private function versions(SearchRequest $request): array
+    {
+        if ($request->mode === Mode::Keyword) {
+            $keyword = $this->rankings->get($request->ranking ?? $this->settings->ranking);
+
+            return [$keyword->name, $keyword, null, null];
+        }
+        if ($request->ranking === null) {
+            throw new UnknownRanking("A search in the {$request->mode->value} mode names its version.");
+        }
+        if ($request->mode === Mode::Vector) {
+            $vector = $this->rankings->vector($request->ranking);
+
+            return [$vector->name, null, $vector, null];
+        }
+        $fusion = $this->rankings->fusion($request->ranking);
+
+        return [$fusion->name, $this->rankings->get($fusion->keywordVersion), $this->rankings->vector($fusion->vectorVersion), $fusion];
     }
 
     private function limit(?int $limit): int

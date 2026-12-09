@@ -1,6 +1,6 @@
 {
     "name": "citable/retrieval",
-    "description": "Scoped, recorded keyword search for Laravel on PostgreSQL with a versioned ranking and a score floor.",
+    "description": "Scoped, recorded keyword, vector and fused search for Laravel on PostgreSQL with versioned rankings and score floors.",
     "type": "library",
     "license": "MIT",
     "version": "0.1.0",
@@ -8,6 +8,7 @@
         "laravel",
         "postgresql",
         "full-text-search",
+        "pgvector",
         "retrieval"
     ],
     "require": {

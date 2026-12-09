@@ -6,7 +6,9 @@ namespace Citable\Retrieval\Internal;
 
 use Citable\Retrieval\Corpus;
 use Citable\Retrieval\Exceptions\InvalidCorpus;
+use Citable\Retrieval\Ranking\VectorRankingVersion;
 use Citable\Retrieval\Ranking\Weights;
+use Citable\Retrieval\VectorCorpus;
 
 /**
  * A corpus after its names were checked: every name here is quoted and safe to place in SQL.
@@ -21,6 +23,8 @@ final readonly class CorpusShape
      * @param  array<string, string>  $filterColumns  declared name to quoted name
      * @param  array<string, true>  $floatFilterColumns  declared names that take a float
      * @param  array<string, string>  $weightedFields  quoted column name to weight label
+     * @param  string|null  $vector  the quoted vector column, for a vector corpus only
+     * @param  int|null  $vectorDimensions  its dimension count, for a vector corpus only
      */
     private function __construct(
         public string $name,
@@ -33,6 +37,8 @@ final readonly class CorpusShape
         public array $filterColumns,
         public array $floatFilterColumns,
         public array $weightedFields,
+        public ?string $vector = null,
+        public ?int $vectorDimensions = null,
     ) {}
 
     public static function of(Corpus $corpus): self
@@ -79,7 +85,24 @@ final readonly class CorpusShape
             $filterColumns,
             $floatFilterColumns,
             $weightedFields,
+            ...self::vector($corpus, $name),
         );
+    }
+
+    /**
+     * @return array{?string, ?int}
+     */
+    private static function vector(Corpus $corpus, string $name): array
+    {
+        if (! $corpus instanceof VectorCorpus) {
+            return [null, null];
+        }
+        $dimensions = $corpus->vectorDimensions();
+        if ($dimensions < 1 || $dimensions > VectorRankingVersion::MAX_DIMENSIONS) {
+            throw new InvalidCorpus("Corpus {$name} declares a vector dimension count outside 1 to ".VectorRankingVersion::MAX_DIMENSIONS.'.');
+        }
+
+        return [Identifier::quote($corpus->vectorColumn()), $dimensions];
     }
 
     /**
