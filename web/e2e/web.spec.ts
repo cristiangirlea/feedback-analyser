@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import {
+  ADDRESS_SIGN_IN_LIMIT,
   CLAIMED_ADDRESS,
   LIST_PAGE_SIZE,
   PASSWORD,
@@ -12,11 +13,13 @@ import {
   apiTokens,
   createPerson,
   createWorkspace,
+  setAddressHits,
   loadFirstAccount,
   openSignIn,
   rawRequest,
   sessionToken,
   signIn,
+  unique,
   type Admin,
   type Person,
 } from './support';
@@ -218,26 +221,72 @@ test('the sign-in handler answers in its own words and hands on nothing the API 
   expect(await wrong.json()).toEqual({ error: 'credentials', message: CREDENTIALS });
 });
 
-test('too many attempts says to wait, with the delay the API gives', async ({ page }) => {
+// One attempt through the sign-in page, with the times just before it was sent and just after its
+// answer arrived, on the clock that only runs forward, and the wall clock's time beside it.
+async function attemptSignIn(page: Page) {
+  const sent = performance.now();
+  const wall = Date.now();
+  const [response] = await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith('/session/login') && r.request().method() === 'POST'),
+    page.getByRole('button', { name: 'Sign in' }).click(),
+  ]);
+  const received = performance.now();
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeEnabled();
+  return { response, sent, received, wall };
+}
+
+test('too many attempts for one email says to try again later, with no time the API did not give', async ({ page }) => {
   const person = await viewer();
   await openSignIn(page);
   await page.getByLabel('Email').fill(person.email);
   await page.getByLabel('Password').fill('wrong-password-again-1');
 
-  // One attempt, with the times just before it was sent and just after its answer arrived, on
-  // the clock that only runs forward, and the wall clock's time beside it.
-  const attempt = async () => {
-    const sent = performance.now();
-    const wall = Date.now();
-    const [response] = await Promise.all([
-      page.waitForResponse((r) => r.url().endsWith('/session/login') && r.request().method() === 'POST'),
-      page.getByRole('button', { name: 'Sign in' }).click(),
-    ]);
-    const received = performance.now();
-    await expect(page.getByRole('button', { name: 'Sign in' })).toBeEnabled();
-    return { response, sent, received, wall };
-  };
-  type Attempt = Awaited<ReturnType<typeof attempt>>;
+  let last = await attemptSignIn(page);
+  expect(last.response.status()).toBe(401);
+  for (let tries = 0; tries < 30 && last.response.status() !== 429; tries += 1) last = await attemptSignIn(page);
+
+  // The email's own budget refused; its numbers are hidden, so no time in the answer or on the page.
+  expect(last.response.status()).toBe(429);
+  expect(last.response.headers()['retry-after']).toBeUndefined();
+  await expect(formAlert(page)).toHaveText('Too many attempts. Try again later.');
+
+  // A form posted without script goes to a sign-in page whose address carries no wait.
+  const posted = await page.request.post(`${WEB_ORIGIN}/session/login`, {
+    headers: { Origin: WEB_ORIGIN },
+    form: { email: person.email, password: 'wrong-password-again-1' },
+    maxRedirects: 0,
+  });
+  expect(posted.status()).toBe(303);
+  expect(posted.headers().location).toBe('/login?error=rate');
+});
+
+test('too many attempts from one address says to wait, with the delay the API gives', async ({ page }) => {
+  // The address budget is set one below its limit, used up, measured, and then waited out, so the tests after this one can sign in.
+  test.setTimeout(120_000);
+  await openSignIn(page);
+
+  // Through this site, so they come from the address the API sees the browser's requests from.
+  const scripted = (email: string) =>
+    page.request.post(`${WEB_ORIGIN}/session/login`, {
+      headers: { Origin: WEB_ORIGIN },
+      data: { email, password: 'wrong-password-again-1' },
+      maxRedirects: 0,
+    });
+
+  // A known state, whatever the suite did before: one attempt left, the window ending this many seconds from now.
+  const FULL_FOR = 40;
+  const set = performance.now();
+  await setAddressHits(ADDRESS_SIGN_IN_LIMIT - 1, FULL_FOR);
+
+  await page.getByLabel('Email').fill(`${unique('nobody')}@example.test`);
+  await page.getByLabel('Password').fill('wrong-password-again-1');
+
+  // The last attempt is let through to the credential check, so the API counts to the configured limit, not below it.
+  const last = await attemptSignIn(page);
+  expect(last.response.status()).toBe(401);
+  await expect(formAlert(page)).toHaveText(CREDENTIALS);
+
+  type Attempt = Awaited<ReturnType<typeof attemptSignIn>>;
   // The delay the page shows, which must also be the Retry-After of the answer it came from.
   const shownFor = async (limited: Attempt) => {
     expect(limited.response.status()).toBe(429);
@@ -247,12 +296,20 @@ test('too many attempts says to wait, with the delay the API gives', async ({ pa
     return shown;
   };
 
-  let earlier = await attempt();
-  expect(earlier.response.status()).toBe(401);
-  for (let tries = 0; tries < 30 && earlier.response.status() !== 429; tries += 1) earlier = await attempt();
+  let earlier = await attemptSignIn(page);
   let shownEarlier = await shownFor(earlier);
-  expect(shownEarlier).toBeGreaterThan(0);
-  expect(shownEarlier).toBeLessThanOrEqual(60);
+  // No more than the fixture set, and less by no more than the time since; a second is allowed for whole seconds.
+  expect(shownEarlier).toBeLessThanOrEqual(FULL_FOR);
+  expect(shownEarlier).toBeGreaterThanOrEqual(FULL_FOR - Math.ceil((earlier.received - set) / 1000) - 1);
+
+  // A form posted without script goes to a sign-in page whose address carries the wait.
+  const posted = await page.request.post(`${WEB_ORIGIN}/session/login`, {
+    headers: { Origin: WEB_ORIGIN },
+    form: { email: `${unique('nobody')}@example.test`, password: 'wrong-password-again-1' },
+    maxRedirects: 0,
+  });
+  expect(posted.status()).toBe(303);
+  expect(posted.headers().location).toMatch(/^\/login\?error=rate&wait=\d+$/);
 
   // The API's delay runs down with the clock, so a refusal some seconds later must show less, by
   // the time that passed. That time lies between the two bounds below, however long the runner
@@ -261,7 +318,7 @@ test('too many attempts says to wait, with the delay the API gives', async ({ pa
   // taken again, three times at most.
   for (let round = 1; ; round += 1) {
     await page.waitForTimeout(6_000);
-    const later = await attempt();
+    const later = await attemptSignIn(page);
     const shownLater = await shownFor(later);
     const reset = Math.abs(later.wall - earlier.wall - (later.sent - earlier.sent)) > 500;
     if (!reset) {
@@ -270,12 +327,17 @@ test('too many attempts says to wait, with the delay the API gives', async ({ pa
       expect(least).toBeGreaterThanOrEqual(4);
       expect(shownEarlier - shownLater).toBeGreaterThanOrEqual(least);
       expect(shownEarlier - shownLater).toBeLessThanOrEqual(most);
-      break;
+    } else {
+      expect(round, 'the wall clock was reset during every measurement').toBeLessThan(3);
     }
-    expect(round, 'the wall clock was reset during every measurement').toBeLessThan(3);
     earlier = later;
     shownEarlier = shownLater;
+    if (!reset) break;
   }
+
+  // Once the delay has passed, the address may try again.
+  await page.waitForTimeout((shownEarlier + 1) * 1000);
+  expect((await scripted(`${unique('nobody')}@example.test`)).status()).toBe(401);
 });
 
 test('the session cookie is HttpOnly, Secure, SameSite=Strict, lives as long as the token, and the token is in no script-readable place', async ({ page }) => {
@@ -383,6 +445,7 @@ test('a switch error is tied to the control it is about, and a service failure i
     ['unreachable', UNREACHABLE],
     ['switch', `${NOT_SWITCHED} Try again in a moment.`],
     ['rate&wait=17', 'Too many attempts. Wait 17 seconds and try again.'],
+    ['rate', 'Too many attempts. Try again later.'],
   ]) {
     await page.goto(`/workspaces?error=${code}`);
     await expect(page.locator('main').getByRole('alert')).toHaveText(text);
@@ -392,33 +455,36 @@ test('a switch error is tied to the control it is about, and a service failure i
   }
 });
 
-// Uses up requests of a token, a few at a time; each must be allowed. Returns the last answer's count of what is left.
-async function spend(token: string, requests: number): Promise<number> {
-  let left = NaN;
-  for (let done = 0; done < requests; done += 8) {
-    const batch = Array.from({ length: Math.min(8, requests - done) }, () =>
-      admin.api.get('/api/v1/me', { headers: { Authorization: `Bearer ${token}` } }),
-    );
-    for (const answer of await Promise.all(batch)) {
+// Makes exactly `requests` calls with a token, 20 at a time so they finish well inside the minute,
+// and expects the API to report `leave` left after the last one it counted. The limiter counts
+// every hit once, so the remaining-requests header (the smaller of the token's and the person's
+// count) takes each value from `leave` up once; the smallest is that of the last call counted.
+async function spend(token: string, requests: number, leave: number): Promise<void> {
+  const remaining: number[] = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < requests) {
+      next++;
+      const answer = await admin.api.get('/api/v1/me', { headers: { Authorization: `Bearer ${token}` } });
       expect(answer.status()).toBe(200);
-      left = Math.min(Number.isNaN(left) ? Infinity : left, Number(answer.headers()['x-ratelimit-remaining']));
+      remaining.push(Number(answer.headers()['x-ratelimit-remaining']));
     }
-  }
-  return left;
+  };
+  await Promise.all(Array.from({ length: Math.min(20, requests) }, worker));
+  expect(Math.min(...remaining), `requests left after spending ${requests}`).toBe(leave);
+  expect(remaining.sort((a, b) => a - b)).toEqual(Array.from({ length: requests }, (_, i) => leave + i));
 }
 
 const NOT_SWITCHED = 'The workspace was not switched, because your current session could not be ended. You are still in the same workspace.';
 
 test('a workspace switch is all or nothing: when the old token cannot be revoked, the new one is revoked, the cookie stays and the page says so', async ({ page }) => {
-  // Over a hundred calls to the API before the switch; the API's limits leave a minute for them.
-  test.setTimeout(120_000);
   const person = await viewer();
   const old = await apiSignIn(admin.api, person, person.shared.id);
   await installToken(page, old);
 
   // The API allows a token 120 requests a minute. After 119 here, the handler's one read of the
   // person is the last allowed, and the revocation that follows the new sign-in is refused.
-  await spend(old, 119);
+  await spend(old, 119, 1);
 
   const answer = await page.request.post('/session/switch', {
     headers: { Origin: WEB_ORIGIN },
@@ -446,7 +512,6 @@ test('a workspace switch is all or nothing: when the old token cannot be revoked
 });
 
 test('when the new token cannot be withdrawn either, the person is told a sign-in may still be active', async ({ page }) => {
-  test.setTimeout(120_000);
   const person = await viewer();
   const old = await apiSignIn(admin.api, person, person.shared.id);
   const second = await apiSignIn(admin.api, person, person.shared.id);
@@ -456,9 +521,10 @@ test('when the new token cannot be withdrawn either, the person is told a sign-i
   // The API allows a person 300 requests a minute over all tokens, and this person has made one
   // (creating a workspace). After 298 more, the handler's read of the person is the last allowed:
   // the old token's revocation is refused, and so is the withdrawal of the new one.
-  await spend(old, 119);
-  await spend(second, 100);
-  expect(await spend(third, 79)).toBe(1);
+  // The count reported is the smaller of the token's and the person's, so each step is checked.
+  await spend(old, 119, 1);
+  await spend(second, 100, 20);
+  await spend(third, 79, 1);
 
   const answer = await page.request.post('/session/switch', {
     headers: { Origin: WEB_ORIGIN },

@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\CommentController;
 use App\Http\Controllers\ImportController;
 use App\Http\Controllers\InvitationController;
 use App\Http\Controllers\MemberController;
@@ -32,7 +33,7 @@ Route::middleware(['auth.token', 'throttle:api'])->group(function (): void {
     // Ids are bounded so an oversized number is a 404, not a database error.
     Route::prefix('/workspaces/{workspace}')
         ->middleware('workspace.match')
-        ->where(['workspace' => '[0-9]{1,18}', 'user' => '[0-9]{1,18}', 'token' => '[0-9]{1,18}', 'invitation' => '[0-9]{1,18}', 'source' => '[0-9]{1,18}', 'import' => '[0-9]{1,18}'])
+        ->where(['workspace' => '[0-9]{1,18}', 'user' => '[0-9]{1,18}', 'token' => '[0-9]{1,18}', 'invitation' => '[0-9]{1,18}', 'source' => '[0-9]{1,18}', 'import' => '[0-9]{1,18}', 'comment' => '[0-9]{1,18}'])
         ->group(function (): void {
             Route::get('/', [WorkspaceController::class, 'show'])->name('workspaces.show');
             Route::patch('/', [WorkspaceController::class, 'update'])->name('workspaces.update');
@@ -64,5 +65,8 @@ Route::middleware(['auth.token', 'throttle:api'])->group(function (): void {
             Route::post('/imports/{import}/skip', [ImportController::class, 'skip'])->name('imports.skip');
             Route::post('/imports/{import}/resume', [ImportController::class, 'resume'])->name('imports.resume');
             Route::get('/imports/{import}/rows', [ImportController::class, 'rows'])->name('imports.rows');
+
+            Route::get('/comments', [CommentController::class, 'index'])->name('comments.index');
+            Route::get('/comments/{comment}', [CommentController::class, 'show'])->name('comments.show');
         });
 });

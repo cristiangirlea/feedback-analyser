@@ -6,8 +6,10 @@ use App\Enums\ImportStatus;
 use App\Enums\Role;
 use App\Imports\ColumnMapping;
 use App\Models\ApiToken;
+use App\Models\Comment;
 use App\Models\Import;
 use App\Models\Invitation;
+use App\Models\MaskSpan;
 use App\Models\Membership;
 use App\Models\Source;
 use App\Models\User;
@@ -148,5 +150,37 @@ final class Present
         return is_array($held) && is_int($held['line'] ?? null) && is_string($held['reason'] ?? null)
             ? ['id' => null, 'line' => $held['line'], 'reason' => $held['reason'], 'since' => null, 'until' => is_string($held['until'] ?? null) ? $held['until'] : null]
             : null;
+    }
+
+    /**
+     * A comment as it is stored: its masked text, and for each masked part its place and its
+     * label only. The original text is not stored, so nothing here can hold it. Offsets are the
+     * stored ones, in Unicode code points with the end excluded. Spans load with the comment.
+     *
+     * @return array<string, mixed>
+     */
+    public static function comment(Comment $comment, ?int $importId): array
+    {
+        // Compared as text, so a column named like a number sorts among the others.
+        $labels = $comment->labels;
+        ksort($labels, SORT_STRING);
+
+        return [
+            'id' => $comment->id,
+            'source_id' => $comment->source_id,
+            'import_id' => $importId,
+            'masked_text' => $comment->masked_text,
+            'spans' => $comment->spans->map(fn (MaskSpan $span): array => [
+                'start' => $span->start_offset,
+                'end' => $span->end_offset,
+                'label' => $span->label,
+            ])->values()->all(),
+            'commented_at' => $comment->commented_at?->toIso8601ZuluString(),
+            'rating' => $comment->rating,
+            'language' => $comment->language,
+            // An object even when empty, so a client never has to tell a list from a map; in column order.
+            'labels' => (object) $labels,
+            'created_at' => $comment->created_at?->toIso8601ZuluString(),
+        ];
     }
 }

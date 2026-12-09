@@ -7,7 +7,8 @@ use Illuminate\Database\Eloquent\Model;
 
 /**
  * One masked part of a comment. Offsets are in characters (Unicode code points) of the
- * original text, which is not stored; found by a rule or by a model, never both.
+ * original text, which is not stored, with the end excluded; found by a rule or by a model,
+ * never both. Which rule or model found it, and its score, stay in the application.
  *
  * @property int $id
  * @property int $workspace_id
@@ -32,6 +33,6 @@ class MaskSpan extends Model
      */
     protected function casts(): array
     {
-        return ['score' => 'float'];
+        return ['start_offset' => 'integer', 'end_offset' => 'integer', 'score' => 'float'];
     }
 }

@@ -1,5 +1,6 @@
 <?php
 
+use App\Search\CommentCorpus;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 
@@ -10,6 +11,10 @@ use Illuminate\Support\Facades\DB;
  */
 
 const ROUND_TRIP_SCHEMA = 'migration_round_trip';
+
+const SEARCH_MIGRATION = 'database/migrations/2026_12_08_000002_search_comments_through_the_retrieval_package.php';
+
+const MASKING_MIGRATION = 'database/migrations/2026_12_09_000000_prepare_tables_for_masking.php';
 
 /**
  * Everything the migrations made in the schema, as text that can be compared.
@@ -92,7 +97,8 @@ it('migrates up, down to empty and up again to the same schema', function () {
     // The run really happened here, and not in the schema the other tests use.
     expect(count($first['row security']))->toBeGreaterThanOrEqual(20)
         ->and($first['policies'])->not->toBe([])
-        ->and($first['functions'])->toHaveCount(3)
+        // The three lookups, the trigger that fills the comments' search vector, and the package's guard on its records.
+        ->and($first['functions'])->toHaveCount(5)
         ->and(implode("\n", $first['functions']))->toContain('"'.ROUND_TRIP_SCHEMA.'".api_tokens')->not->toContain('public');
 
     $this->artisan('migrate:reset', ['--database' => 'round_trip'])->assertSuccessful();
@@ -142,8 +148,9 @@ it('rolls the upload migration back while rows carry its newer reason codes, whi
         return array_column($database->select('select reason from import_rows order by line_number'), 'reason');
     };
 
-    // The masking migration came after it and goes first.
-    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--step' => 2])->assertSuccessful();
+    // That migration by its file, after the masking migration, which sets the list of reasons again.
+    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--path' => MASKING_MIGRATION])->assertSuccessful();
+    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--path' => 'database/migrations/2026_12_08_000000_extend_imports_for_uploads.php'])->assertSuccessful();
 
     // The rows are kept: a reason the older list does not have becomes the general one.
     expect($reasons())->toBe(['malformed_row', 'malformed_row', 'missing_text'])
@@ -169,7 +176,7 @@ it('rolls the masking migration back while rows carry its reason codes, which th
         $database->insert("insert into import_rows (workspace_id, import_id, line_number, status, reason) values (7, (select id from imports), ?, 'quarantined', ?)", [$line + 1, $reason]);
     }
 
-    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--step' => 1])->assertSuccessful();
+    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--path' => MASKING_MIGRATION])->assertSuccessful();
 
     expect(array_column($database->select('select reason from import_rows order by line_number'), 'reason'))
         ->toBe(['malformed_row', 'malformed_row', 'malformed_row', 'malformed_row', 'malformed_row', 'line_too_long'])
@@ -177,4 +184,85 @@ it('rolls the masking migration back while rows carry its reason codes, which th
         ->toThrow(QueryException::class, 'import_rows_reason_check')
         ->and($database->scalar("select relforcerowsecurity from pg_class where oid = 'import_rows'::regclass"))->toBeTrue()
         ->and($database->scalar("select count(*) from pg_constraint where conrelid = 'mask_spans'::regclass and conname in ('mask_spans_label_check', 'mask_spans_rule_check')"))->toBe(0);
+});
+
+it('fills the search vector of comments stored while the trigger was away, in every workspace, when it comes back', function () {
+    $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
+    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--path' => SEARCH_MIGRATION])->assertSuccessful();
+    $database = DB::connection('round_trip');
+
+    // Without the trigger a comment is stored with no vector: listed, but no search would find it.
+    foreach ([7 => 'Umbrella broke at once.', 8 => 'Parcel came late.'] as $workspace => $text) {
+        $database->select("select set_config('app.workspace_id', ?, false)", [(string) $workspace]);
+        $database->insert("insert into workspaces (id, name, created_at, updated_at) values (?, 'W', now(), now())", [$workspace]);
+        $database->insert("insert into sources (workspace_id, name) values (?, 'S')", [$workspace]);
+        $database->insert('insert into comments (workspace_id, source_id, masked_text, dedup_key) values (?, (select id from sources), ?, ?)', [$workspace, $text, str_repeat('a', 64)]);
+    }
+    $vectors = function () use ($database): array {
+        $found = [];
+        foreach ([7, 8] as $workspace) {
+            $database->select("select set_config('app.workspace_id', ?, false)", [(string) $workspace]);
+            $found[$workspace] = $database->scalar('select search_vector::text from comments');
+        }
+        $database->select("select set_config('app.workspace_id', '', false)");
+
+        return $found;
+    };
+    expect($vectors())->toBe([7 => null, 8 => null]);
+
+    $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
+
+    $filled = $vectors();
+    expect($filled[7])->toContain("'umbrella'")
+        ->and($filled[8])->toContain("'parcel'")
+        // The policy of the workspaces is forced again after the one statement it was lifted for.
+        ->and($database->scalar("select relforcerowsecurity from pg_class where oid = 'workspaces'::regclass"))->toBeTrue();
+});
+
+it('runs the masking migration after the comment search view exists, and rolls it back with the view in place', function () {
+    $files = array_map(fn (string $file): string => 'database/migrations/'.basename($file), glob(database_path('migrations/*.php')));
+    sort($files, SORT_STRING);
+    // The masking migration sorts after every other one, so a database migrated without it runs it last.
+    expect(end($files))->toBe(MASKING_MIGRATION);
+    $earlier = array_values(array_filter($files, fn (string $file): bool => $file !== MASKING_MIGRATION));
+    expect(end($earlier))->toBe(SEARCH_MIGRATION);
+
+    $database = DB::connection('round_trip');
+    $ran = fn (): array => array_column($database->select('select migration from migrations order by id'), 'migration');
+    $maskingColumn = fn (): int => (int) $database->scalar("select count(*) from information_schema.columns where table_schema = ? and table_name = 'import_rows' and column_name = 'mask_jobs'", [ROUND_TRIP_SCHEMA]);
+    $view = fn (): ?string => $database->scalar('select pg_get_viewdef(to_regclass(?), true)', [ROUND_TRIP_SCHEMA.'.'.CommentCorpus::VIEW]);
+    $listed = function () use ($database): array {
+        $database->select("select set_config('app.workspace_id', '7', false)");
+
+        return array_map(fn (object $row): array => [(int) $row->id, (int) $row->import_id], $database->select('select id, '.CommentCorpus::IMPORT_COLUMN.' as import_id from '.CommentCorpus::VIEW.' order by id'));
+    };
+
+    $this->artisan('migrate', ['--database' => 'round_trip', '--path' => $earlier])->assertSuccessful();
+    expect($ran())->toBe(array_map(fn (string $file): string => basename($file, '.php'), $earlier))
+        ->and($maskingColumn())->toBe(0);
+
+    // A stored comment the view lists with its import, before and after the masking migration.
+    $database->select("select set_config('app.workspace_id', '7', false)");
+    $database->insert("insert into workspaces (id, name, created_at, updated_at) values (7, 'W', now(), now())");
+    $database->insert("insert into sources (workspace_id, name) values (7, 'S')");
+    $import = $database->table('imports')->insertGetId(['workspace_id' => 7, 'source_id' => $database->scalar('select id from sources'), 'file_hash' => str_repeat('a', 64), 'status' => 'finished']);
+    $database->insert("insert into import_rows (workspace_id, import_id, line_number, status, dedup_key) values (7, ?, 1, 'stored', ?)", [$import, str_repeat('b', 64)]);
+    $comment = $database->table('comments')->insertGetId(['workspace_id' => 7, 'source_id' => $database->scalar('select id from sources'), 'masked_text' => 'Late again.', 'dedup_key' => str_repeat('b', 64)]);
+    $definition = $view();
+    expect($definition)->not->toBeNull()
+        ->and($listed())->toBe([[$comment, $import]]);
+
+    $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
+    $names = $ran();
+    expect(end($names))->toBe(basename(MASKING_MIGRATION, '.php'))
+        ->and($maskingColumn())->toBe(1)
+        ->and($view())->toBe($definition)
+        ->and($listed())->toBe([[$comment, $import]]);
+
+    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--path' => MASKING_MIGRATION])->assertSuccessful();
+    expect($ran())->not->toContain(basename(MASKING_MIGRATION, '.php'))
+        ->toContain(basename(SEARCH_MIGRATION, '.php'))
+        ->and($maskingColumn())->toBe(0)
+        ->and($view())->toBe($definition)
+        ->and($listed())->toBe([[$comment, $import]]);
 });

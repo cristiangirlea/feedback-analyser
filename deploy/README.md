@@ -88,6 +88,29 @@ a failing insert of a sentinel value leaves no trace of it in the database log. 
 log this was shown for. The restore script prints object names only. Other services log through
 the app's redacting channels (see `app/README.md`) and are not covered by that check.
 
+No log records a search's words. The proxy keeps no access log, and every other line it writes
+about a request (an upstream error, for one) has the query string cut from the address and no
+`Referer`, which can carry a search address too. PHP-FPM's access line has no query string, and
+neither the web server nor the app logs request addresses. The check searches a word of its own
+through the API, a second word through the web page, with the first one's address as `Referer`,
+and once more with the web server stopped so the proxy logs an error for it, then reads the log of
+every container and fails if either word is there. For that step alone it restarts the app with
+query digests on: the page's word is written in mixed case, no record carries its keyed digest
+before the page is opened and exactly one does after, so the page searched the words it was given,
+unchanged. Once the app is back on the product's settings, one more search must leave a record
+without a digest. The development proxy filters its lines the same way. Of the development
+servers, `next dev` is set in `next.config.ts` to log no request or fetch lines. Its trace, which
+records each request's address, is not kept: `compose.dev.yaml` puts the folder it is written to
+(`/app/.next/dev`, the development build) in a tmpfs capped at 1 GiB, so nothing of it reaches the
+`web_next` volume, and the server can still rotate the file there; the folder is built again when
+the server starts. The development web container has no swap (`memswap_limit` equals its
+memory limit, whether that is `mem_limit` or `deploy.resources.limits.memory`), so no page of that tmpfs is written to the host's swap; the check holds the file to
+both. A trace written before that change stays in the
+volume until it is removed with `docker volume rm feedback-analyser-dev_web_next`. The output of
+`php artisan serve`, which has no such setting, goes through `app/docker/strip-query.php`, which
+cuts the query string from every address. The check reads these settings and runs the filter; it
+does not start the development stack.
+
 ## Backup and restore
 
 The `backup` service starts once the migrations have finished. It writes a dump of the database
@@ -452,6 +475,9 @@ second signal arrives during clean-up. The whole script has a deadline
   21 MiB upload (with a token and without), one without a length on the private listener and a
   2 MiB request elsewhere stopped by the proxy;
 - shows the database log holds no row of a failed insert;
+- searches a word through the API and the web page, also as a `Referer` and with the web server
+  stopped, and shows no container's log holds it while the proxy's error line and PHP-FPM's
+  access lines were written;
 - takes a backup, tries restores that must refuse (a connected client, no acknowledgement, a
   truncated dump), destroys the database and dump volumes, restores on the new volume and signs
   in again.

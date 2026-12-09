@@ -5,7 +5,8 @@
 # signs in through the proxy; forwarded headers a client writes are overwritten; the API counts
 # requests by the browser's address; an upload is read by the worker from the volume app, worker
 # and scheduler share, also after a restart; the proxy takes a 20 MiB upload and stops a larger
-# body; the database logs no row; and a backup restores into a new
+# body; a burst at one token gets exactly its limit through; the database logs no row; no log holds
+# a searched word; and a backup restores into a new
 # database volume (a truncated dump is refused and changes nothing), where the catalogue is the
 # source's and the account signs in again. The bridge and its model fetch are not started: they
 # download the model files, which is too much for every run. The `llm` profile's configuration is
@@ -863,8 +864,119 @@ for probe in "imports 22020097 0" "imports 22020097 1" "login 2097153 0"; do
     *) fail "the private listener answered '$answer' to $2 bytes for $1 (streamed: $3), not a refusal" ;;
   esac
 done
-rm -f "$scratch/auth.hdr" "$scratch/cookie.hdr" "$scratch"/*.csv "$scratch"/status-* "$scratch/large.json" "$scratch/answer.json"
 echo "deploy: 20 MiB uploads pass to the API and the web handler; 21 MiB and large other bodies stop at the proxy"
+
+echo "-- deploy: no log records a search's words"
+# A word no other step writes, searched through the API and through the web page, also sent as a
+# Referer, and once more while the web server is stopped, so the proxy logs an upstream error for
+# the request. Then every container's log is read for it. The web page gets a word of its own, and
+# the app keeps a keyed digest of each search for this step only, so the record shows which words
+# the page sent; digests are off in the product's settings.
+search_word="quokka$suffix"
+# Mixed case, so a page that changed the words on their way (lowercased them, say) fails the digest check.
+web_word="NumBat$suffix"
+digest_key="$("$PY" -c 'import secrets; print(secrets.token_hex(32))')"
+printf 'services:\n  app:\n    environment:\n      RETRIEVAL_QUERY_DIGEST: "true"\n      RETRIEVAL_QUERY_DIGEST_KEY: ${PROBE_DIGEST_KEY:?}\n' >"$scratch/digest.yaml"
+PROBE_DIGEST_KEY="$digest_key" cap=$((WAIT_SECONDS + 120)) compose -f "$(native "$scratch/digest.yaml")" up -d --no-deps --force-recreate \
+  --wait --wait-timeout "$WAIT_SECONDS" app >"$scratch/compose.log" 2>&1 || fail "the app did not restart with query digests on"
+search_referer="Referer: $base/comments?workspace=$workspace&q=$search_word"
+[ "$(api "$v1/comments?q=$search_word" --header "$search_referer")" = "200" ] || fail "the API search answered $(cat "$scratch/answer.json")"
+[ "$(field meta.search.outcome)" = "no_match" ] || fail "the API search was not run: $(cat "$scratch/answer.json")"
+search_records() {
+  printf 'select count(*) from retrieval_searches;\n' | dbsql | tr -d '[:space:]'
+}
+# How many records of the probed workspace carry the digest of the given words.
+records_with_digest() {
+  local expected
+  expected="$(PROBE_DIGEST_KEY="$digest_key" "$PY" -c 'import hashlib, hmac, os, sys
+print(hmac.new(os.environ["PROBE_DIGEST_KEY"].encode(), sys.argv[1].encode(), hashlib.sha256).hexdigest())' "$1")"
+  printf "select count(*) from retrieval_searches where corpus = 'comments' and scope_column = 'workspace_id' and scope_value = '%s' and query_digest = '%s';\n" \
+    "$workspace" "$expected" | dbsql | tr -d '[:space:]'
+}
+[ "$(records_with_digest "$search_word")" = "1" ] || fail "the API search left no record with the digest of its words, so digests are not on"
+[ "$(records_with_digest "$web_word")" = "0" ] || fail "a search record carries the digest of the page's word before the page was opened"
+records_before="$(search_records)"
+answer="$(status_of --header "@$(native "$scratch/cookie.hdr")" --header "$search_referer" "$base/comments?workspace=$workspace&q=$web_word")"
+[ "$answer" = "200" ] || fail "the comments page with search words answered $answer"
+# The page ran one search of its own, with the words it was given, through the path whose logs are read below.
+records_after="$(search_records)"
+[ "$records_after" = "$((records_before + 1))" ] || fail "the comments page with search words added $((records_after - records_before)) search records, not 1"
+[ "$(records_with_digest "$web_word")" = "1" ] || fail "the comments page's search record does not carry the digest of the words the page was given"
+cap=60 compose stop web >"$scratch/compose.log" 2>&1 || fail "the web server did not stop"
+answer="$(status_of --header "@$(native "$scratch/cookie.hdr")" --header "$search_referer" "$base/comments?workspace=$workspace&q=$search_word")"
+[ "$answer" = "502" ] || fail "the comments page answered $answer with the web server stopped, not 502"
+cap=$((WAIT_SECONDS + 60)) compose up --detach --wait --wait-timeout "$WAIT_SECONDS" web >"$scratch/compose.log" 2>&1 \
+  || fail "the web server did not come back"
+stack_logs="$(cap=60 compose logs --no-color 2>&1)"
+case "$stack_logs" in
+  *"$search_word"* | *"$web_word"*) fail "a log holds the search words: $(printf '%s\n' "$stack_logs" | grep -F -e "$search_word" -e "$web_word" | head -n 3)" ;;
+esac
+# The logs that could have held them were written: the proxy's upstream error and PHP-FPM's access lines.
+proxy_log="$(cap=60 compose logs --no-color proxy 2>&1)"
+case "$proxy_log" in
+  *'"status":502'*) ;;
+  *) fail "the proxy logged no upstream error, so the check proves nothing" ;;
+esac
+case "$proxy_log" in
+  *'"uri":"/comments?"'*) ;;
+  *) fail "the proxy's error line has no address without its query string: $(printf '%s\n' "$proxy_log" | grep -F '"status":502' | head -n 1)" ;;
+esac
+app_log="$(cap=60 compose logs --no-color app 2>&1)"
+case "$app_log" in
+  *'"GET /index.php" 200'*) ;;
+  *) fail "PHP-FPM logged no request, so the check proves nothing" ;;
+esac
+echo "deploy: a search's words reach no log, also through a Referer and an upstream error, and the page searched the words it was given"
+# The app goes back to the product's settings, without digests, for the steps that follow.
+cap=$((WAIT_SECONDS + 120)) compose up -d --no-deps --force-recreate --wait --wait-timeout "$WAIT_SECONDS" app >"$scratch/compose.log" 2>&1 \
+  || fail "the app did not restart without query digests"
+# A healthy app is not proof the digests are off again: one fresh search must leave a record without one.
+records_without_digest() {
+  printf "select count(*) from retrieval_searches where corpus = 'comments' and scope_column = 'workspace_id' and scope_value = '%s' and query_digest is null;\n" \
+    "$workspace" | dbsql | tr -d '[:space:]'
+}
+records_before="$(search_records)"
+undigested_before="$(records_without_digest)"
+[ "$(api "$v1/comments?q=$search_word")" = "200" ] || fail "the API search after the restart answered $(cat "$scratch/answer.json")"
+[ "$(search_records)" = "$((records_before + 1))" ] || fail "the search after the restart added no single record"
+[ "$(records_without_digest)" = "$((undigested_before + 1))" ] || fail "the search after the restart kept a digest, so digests are still on"
+digest_key=""
+rm -f "$scratch/digest.yaml" "$scratch/auth.hdr" "$scratch/cookie.hdr" "$scratch"/*.csv "$scratch"/status-* "$scratch/large.json" "$scratch/answer.json"
+
+echo "-- deploy: a burst at one token gets exactly its limit through the PHP-FPM workers"
+burst_started="$(now)"
+# The limits the running app reads, from its cached configuration: per token, then per person.
+limits="$(exec_in app php -r 'require "vendor/autoload.php"; $app = require "bootstrap/app.php"; $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap(); echo config("limits.api.per_token"), " ", config("limits.api.per_user");' | tr -d '\r')"
+per_token="${limits%% *}"
+per_user="${limits#* }"
+case "$per_token:$per_user" in
+  *[!0-9:]* | :* | *:) fail "the app's API limits could not be read: '$limits'" ;;
+esac
+burst=$((per_token + 40))
+# Only the token limit may refuse: the person limit must leave room for the burst and the sign-in.
+if [ "$per_user" -le "$burst" ]; then
+  fail "the person limit ($per_user) does not leave room for a burst of $burst at one token"
+fi
+# A fresh token of the second account, whose person limit is far above the burst and holds nothing yet.
+# The token goes to curl in a file, never on a command line.
+answer="$(http --output "$(native "$scratch/answer.json")" --write-out '%{http_code}' --request POST "$base/api/v1/login" \
+  --header 'Content-Type: application/json' --header 'Accept: application/json' \
+  --data '{"email":"second@example.invalid","password":"not-a-real-password-2"}' || true)"
+[ "$answer" = "200" ] || fail "the second account did not sign in for the burst ($answer)"
+(umask 077; printf 'Authorization: Bearer %s\n' "$(field data.token)" > "$scratch/burst.hdr")
+rm -f "$scratch/answer.json"
+mkdir -p "$scratch/burst"
+# Many at once, more than the workers, so the requests queue at the socket and meet in the limiter.
+statuses="$(bounded 60 curl --silent --max-time 30 --resolve "localhost:$http_port:127.0.0.1" --parallel --parallel-immediate --parallel-max 50 \
+  --header "@$(native "$scratch/burst.hdr")" --header 'Accept: application/json' --write-out '%{http_code}\n' \
+  --output "$(native "$scratch/burst")/#1" "$base/api/v1/me?n=[1-$burst]" || true)"
+rm -rf "$scratch/burst.hdr" "$scratch/burst"
+passed="$(printf '%s\n' "$statuses" | grep -c '^200$' || true)"
+refused="$(printf '%s\n' "$statuses" | grep -c '^429$' || true)"
+if [ "$passed" != "$per_token" ] || [ "$refused" != "$((burst - per_token))" ]; then
+  fail "a burst of $burst at a token with a limit of $per_token: $passed got 200 and $refused got 429 ($(printf '%s\n' "$statuses" | sort | uniq -c | tr -s ' \n' ' '))"
+fi
+echo "deploy: $passed of a burst of $burst got 200 and $refused got 429, in $(seconds_since "$burst_started" .1f)s"
 
 echo "-- deploy: forwarded headers a client writes are overwritten"
 # The real Caddyfile in front of an upstream that echoes what it received, on a network of its own.
@@ -1091,7 +1203,7 @@ cap=$((WAIT_SECONDS + 60)) compose up --detach --wait --wait-timeout "$WAIT_SECO
 cap=60 compose run --rm --no-deps -T db-init >"$scratch/compose.log" 2>&1 || fail "the roles were not made in the new database"
 # The documented import: the archive goes in on standard input and comes out owned by the restore user.
 cap=60 compose run --rm --no-deps -T backup import.sh "$dump" < "$scratch/$dump" >"$scratch/compose.log" 2>&1 || fail "the dump could not be imported into the new volume"
-listed="$(cap=60 compose run --rm --no-deps -T backup restore.sh | tr -d '' | sed -n 1p)"
+listed="$(cap=60 compose run --rm --no-deps -T backup restore.sh | tr -d '\r' | sed -n 1p)"
 [ "$listed" = "$dump" ] || fail "the imported dump is not listed: '$listed'"
 cap=120 compose run --rm --no-deps -T backup restore.sh "$dump" "--replace=feedback" 2>&1 || fail "the restore failed"
 # Before anything migrates: what the restore made is what was dumped.

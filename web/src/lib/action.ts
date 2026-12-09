@@ -2,6 +2,7 @@ import { cookies } from 'next/headers';
 import type { NextResponse } from 'next/server';
 import { clientAddress } from './address';
 import type { ApiResult } from './api';
+import { withCode } from './codes';
 import { SESSION_COOKIE } from './config';
 import { clearSessionCookie } from './cookie';
 import { see } from './http';
@@ -32,11 +33,7 @@ export async function callerOf(request: Request, back: string): Promise<Caller |
   return { token, address, workspaceId: identity.workspaceId };
 }
 
-export function withCode(path: string, code: string, wait?: number): string {
-  const query = new URLSearchParams({ error: code });
-  if (wait !== undefined) query.set('wait', String(wait));
-  return `${path}${path.includes('?') ? '&' : '?'}${query.toString()}`;
-}
+export { withCode };
 
 // What every handler does with an answer that is not a success, before its own cases.
 export function refusal(result: Exclude<ApiResult, { kind: 'ok' }>, back: string): NextResponse | null {

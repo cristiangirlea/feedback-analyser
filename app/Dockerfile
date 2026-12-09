@@ -18,6 +18,14 @@ RUN apk add --no-cache libpq icu-libs \
     && apk del .build-deps
 COPY --from=composer /usr/bin/composer /usr/local/bin/composer
 ENV COMPOSER_ALLOW_SUPERUSER=1
+# The retrieval package arrives through the named build context `retrieval`
+# (`--build-context retrieval=packages/retrieval`, `additional_contexts` in Compose), where the
+# path repository in composer.json finds it. Composer copies it into vendor, so the production
+# image needs nothing outside /srv/app. The package's own .dockerignore decides what the context holds.
+COPY --from=retrieval composer.json /srv/packages/retrieval/
+COPY --from=retrieval src /srv/packages/retrieval/src
+COPY --from=retrieval config /srv/packages/retrieval/config
+COPY --from=retrieval database /srv/packages/retrieval/database
 WORKDIR /srv/app
 
 FROM cli AS check

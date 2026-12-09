@@ -4,6 +4,16 @@
     "type": "project",
     "description": "The API of the feedback analyser: accounts, workspaces, roles and tokens.",
     "license": "MIT",
+    "repositories": [
+        {
+            "type": "path",
+            "url": "../packages/retrieval",
+            "options": {
+                "symlink": false,
+                "reference": "config"
+            }
+        }
+    ],
     "require": {
         "php": "^8.4.1",
         "ext-curl": "*",
@@ -11,6 +21,7 @@
         "ext-mbstring": "*",
         "ext-pdo": "*",
         "ext-pdo_pgsql": "*",
+        "citable/retrieval": "^0.1",
         "cristiangirlea/php-python-ai-bridge": "^0.7",
         "laravel/framework": "^13.0"
     },

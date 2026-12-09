@@ -4,8 +4,10 @@ use App\Enums\Role;
 use App\Jobs\MaskImportJob;
 use App\Masking\MaskingProcessor;
 use App\Masking\ModelProvenance;
+use App\Models\Comment;
 use App\Models\Import;
 use App\Models\Invitation;
+use App\Models\MaskSpan;
 use App\Models\Membership;
 use App\Models\Source;
 use App\Models\User;
@@ -37,6 +39,13 @@ pest()->extend(TestCase::class)->use(RefreshDatabaseAsOwner::class)->in('Feature
 
 // These tests commit, on two connections or as the owning role, so they clean up themselves instead of rolling back.
 pest()->extend(TestCase::class)->in('Concurrency', 'Database');
+
+// Their rate-limit counts are committed too, and must not reach the next test.
+pest()->afterEach(function (): void {
+    if (asOwner()->selectOne("select to_regclass('rate_limits') is not null as present")->present) {
+        asOwner()->statement('truncate table rate_limits');
+    }
+})->in('Concurrency', 'Database');
 
 // Uploads go to a disk of the tests' own, emptied before each test.
 pest()->beforeEach(fn () => Storage::fake('uploads'))->in('Feature', 'Bridge');
@@ -81,6 +90,12 @@ function everywhere(string $table): AcrossWorkspaces
 function asOwner(): ConnectionInterface
 {
     return DB::connection(TestCase::OWNER_CONNECTION);
+}
+
+// Rate-limit windows run on the database's clock, which a test cannot move: each window is moved back instead, as waiting would.
+function passRateLimitTime(float $seconds, ?ConnectionInterface $connection = null): void
+{
+    ($connection ?? DB::connection())->update('update rate_limits set resets_at = resets_at - make_interval(secs => ?)', [$seconds]);
 }
 
 /**
@@ -322,4 +337,31 @@ function maskImport(int $workspaceId, int $importId, int $runs = 10): string
     }
 
     return $outcome;
+}
+
+/**
+ * A stored comment as the masking stage would leave it: synthetic, already-masked text and the
+ * spans of its masked parts as [start, end, label], in code points. Written through the models.
+ *
+ * @param  list<array{int, int, string}>  $spans
+ * @param  array<string, mixed>  $attributes
+ */
+function commentIn(Workspace $workspace, Source|int $source, string $maskedText, array $spans = [], array $attributes = []): Comment
+{
+    $sourceId = $source instanceof Source ? $source->id : $source;
+
+    return app(WorkspaceContext::class)->run($workspace->id, function () use ($sourceId, $maskedText, $spans, $attributes): Comment {
+        // The given attributes win over the defaults.
+        $comment = Comment::query()->create($attributes + [
+            'source_id' => $sourceId,
+            'masked_text' => $maskedText,
+            'dedup_key' => bin2hex(random_bytes(32)),
+        ]);
+
+        foreach ($spans as [$start, $end, $label]) {
+            MaskSpan::query()->create(['comment_id' => $comment->id, 'start_offset' => $start, 'end_offset' => $end, 'label' => $label, 'rule' => 'test_rule', 'score' => 0.99]);
+        }
+
+        return $comment;
+    });
 }

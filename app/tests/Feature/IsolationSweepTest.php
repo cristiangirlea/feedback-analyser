@@ -17,6 +17,9 @@ function plantWorkspace(string $tag): object
     // A source with one import that has a good row and a bad one, so every import route has something to show.
     $source = sourceIn($owner->workspace, "Source Of {$tag}");
     $import = importFile($owner, $source, "comment_{$tag}\nfine\n\"\"\n", ['text' => "comment_{$tag}"]);
+    // A stored comment with one masked part, so the comment routes have something to show.
+    $masked = "Masked words of {$tag} for [PERSON]";
+    $comment = commentIn($owner->workspace, $source, $masked, [[strlen($masked) - 8, strlen($masked), 'PERSON']], ['labels' => ['channel' => "channel_{$tag}"]]);
 
     return (object) [
         'owner' => $owner,
@@ -26,7 +29,7 @@ function plantWorkspace(string $tag): object
             "Workspace {$tag} Holdings", "Owner Of {$tag}", "owner.{$tag}@example.test", "Member Of {$tag}", "member.{$tag}@example.test",
             "owner-token-{$tag}", "member-token-{$tag}", $owner->prefix, $member->prefix,
             "invited.{$tag}@example.test", $invitation['invitation']->prefix,
-            "Source Of {$tag}", "comment_{$tag}",
+            "Source Of {$tag}", "comment_{$tag}", "Masked words of {$tag}", "channel_{$tag}",
         ],
         'ids' => [
             '{workspace}' => $owner->workspace->id,
@@ -35,6 +38,7 @@ function plantWorkspace(string $tag): object
             '{invitation}' => $invitation['invitation']->id,
             '{source}' => $source->id,
             '{import}' => $import,
+            '{comment}' => $comment->id,
         ],
     ];
 }
@@ -110,6 +114,8 @@ it('refuses every route to a request without a token and to another workspace', 
         'POST api/v1/workspaces/{workspace}/imports/{import}/skip' => [[$theirs, ['hold' => '00000000-0000-4000-8000-000000000000'], [404]], [$mixed, ['hold' => '00000000-0000-4000-8000-000000000000'], [404]]],
         'POST api/v1/workspaces/{workspace}/imports/{import}/resume' => [[$theirs, ['hold' => '00000000-0000-4000-8000-000000000000'], [404]], [$mixed, ['hold' => '00000000-0000-4000-8000-000000000000'], [404]]],
         'GET api/v1/workspaces/{workspace}/imports/{import}/rows' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'GET api/v1/workspaces/{workspace}/comments' => [[$theirs, [], [404]]],
+        'GET api/v1/workspaces/{workspace}/comments/{comment}' => [[$theirs, [], [404]], [$mixed, [], [404]]],
     ];
 
     // The public routes are swept too: reachable without a token, and still showing nothing.
@@ -194,6 +200,8 @@ it('returns only the caller\'s workspace from every list and show route', functi
         'GET api/v1/workspaces/{workspace}/imports/{import}' => ['"rows":{"read":2,"new":1,"duplicate":0,"rejected":1}'],
         'GET api/v1/workspaces/{workspace}/imports/{import}/preview' => ['comment_Alpha'],
         'GET api/v1/workspaces/{workspace}/imports/{import}/rows' => ['missing_text'],
+        'GET api/v1/workspaces/{workspace}/comments' => ['Masked words of Alpha', 'channel_Alpha', '"label":"PERSON"'],
+        'GET api/v1/workspaces/{workspace}/comments/{comment}' => ['Masked words of Alpha', 'channel_Alpha', '"label":"PERSON"'],
     ];
 
     expect(array_keys($shows))->toEqualCanonicalizing($reads);

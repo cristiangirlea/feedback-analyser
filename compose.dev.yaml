@@ -10,13 +10,15 @@ name: feedback-analyser-dev
 
 x-dev-app: &dev-app
   # The check target: the CLI image with composer and the development dependencies.
-  build: { context: ./app, target: check }
+  build: { context: ./app, target: check, additional_contexts: { retrieval: ./packages/retrieval } }
   image: ${IMAGE_PREFIX:-feedback-analyser}/app-dev:local
   read_only: false
   tmpfs: !reset []
   volumes:
     - ./app:/srv/app
     - app_vendor:/srv/app/vendor
+    # Where the path repository finds the retrieval package when composer installs again in here.
+    - ./packages/retrieval:/srv/packages/retrieval:ro
     # The framework's server takes the same upload sizes as production.
     - ./app/docker/php-dev.ini:/usr/local/etc/php/conf.d/zz-dev.ini:ro
 
@@ -37,11 +39,18 @@ services:
   web:
     build: { context: ./web, target: check }
     image: ${IMAGE_PREFIX:-feedback-analyser}/web-dev:local
+    # next.config.ts turns the server's request and fetch lines off, here as in production. The
+    # server's trace records each request's address, so the folder it is written to is in memory,
+    # capped, and nothing of it is kept; the server can still rotate the file there.
     command: ["npm", "run", "dev", "--", "--hostname", "0.0.0.0"]
     environment:
       NODE_ENV: development
     read_only: false
-    tmpfs: !reset []
+    tmpfs: !override
+      - /app/.next/dev:size=1g
+    # No swap, so the trace in that tmpfs never reaches the host's swap; the limit leaves room for it and the build.
+    mem_limit: 2g
+    memswap_limit: 2g
     volumes:
       - ./web:/app
       - web_node_modules:/app/node_modules
@@ -51,8 +60,10 @@ services:
 
   app:
     <<: *dev-app
-    # The same refusals as in production, before the framework's server.
-    command: ["sh", "-c", "settings=\"$$(sh docker/settings-guard.sh)\" || exit 1; eval \"$$settings\"; exec php artisan serve --host=0.0.0.0 --port=8000"]
+    # The same refusals as in production, before the framework's server. Its request lines go
+    # through a filter that cuts the query string, which can hold search words; it has no setting
+    # for that. A stop ends both sides of the pipe.
+    command: ["sh", "-c", "settings=\"$$(sh docker/settings-guard.sh)\" || exit 1; eval \"$$settings\"; trap 'trap - TERM INT; kill 0' TERM INT; php artisan serve --host=0.0.0.0 --port=8000 2>&1 | php docker/strip-query.php & wait $$!"]
     environment:
       <<: *dev-env
       PHP_CLI_SERVER_WORKERS: "4"

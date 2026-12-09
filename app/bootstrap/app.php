@@ -10,6 +10,7 @@ use App\Imports\UploadCleanup;
 use App\Jobs\JobFailures;
 use App\Logging\SecretRedactor;
 use App\Masking\MaskingResume;
+use App\Support\DatabaseRateLimiter;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Database\DeadlockException;
@@ -45,6 +46,8 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
     })
     ->withSchedule(function (Schedule $schedule): void {
+        // Rows of rate-limit windows that have ended; a request never pays for this.
+        $schedule->call(fn () => app(DatabaseRateLimiter::class)->prune())->name('rate-limits:prune')->everyTenMinutes()->withoutOverlapping();
         // Uploads that are due; run by `php artisan schedule:run` every minute. The interval is the one the sweep allows for.
         $schedule->command(CleanUploadsCommand::class)->cron('*/'.UploadCleanup::SWEEP_MINUTES.' * * * *')->withoutOverlapping();
         // Masking that no queued run carries on: after an upgrade, a lost dispatch, or the synchronous queue.

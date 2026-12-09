@@ -33,6 +33,28 @@ final class RowSecurity
         DB::statement('create policy '.self::POLICY." on {$table} for all using ({$match}) with check ({$match})");
     }
 
+    /**
+     * The same one policy for the retrieval package's search records, which carry no
+     * `workspace_id`: a record names its corpus, the corpus's first scope column and that
+     * column's value as text. A record of another corpus, or of another scope column, matches no
+     * session. The setting is read as a number first, so a setting that is not one is an error.
+     */
+    public static function enableForSearchRecords(string $table, string $corpus, string $column): void
+    {
+        foreach ([$corpus, $column] as $name) {
+            if (preg_match('/^[a-z_][a-z0-9_]*$/', $name) !== 1) {
+                throw new RuntimeException('A corpus and a scope column are plain lower-case names.');
+            }
+        }
+
+        $match = "corpus = '{$corpus}' and scope_column = '{$column}'"
+            ." and scope_value = (nullif(current_setting('".WorkspaceSession::SETTING."', true), '')::bigint)::text";
+
+        DB::statement("alter table {$table} enable row level security");
+        DB::statement("alter table {$table} force row level security");
+        DB::statement('create policy '.self::POLICY." on {$table} for all using ({$match}) with check ({$match})");
+    }
+
     public static function disable(string $table): void
     {
         DB::statement('drop policy if exists '.self::POLICY." on {$table}");
@@ -92,6 +114,24 @@ final class RowSecurity
         foreach (self::sequencesOf($table) as $sequence) {
             DB::statement("grant usage on sequence {$sequence} to {$role}");
         }
+    }
+
+    /**
+     * Lets the application read a view, which must run with the caller's rights, so the policies
+     * of the tables under it bind the application as they do on the tables themselves.
+     */
+    public static function grantInvokerView(string $view): void
+    {
+        $invoker = DB::scalar(
+            "select c.relkind = 'v' and coalesce(c.reloptions, '{}') @> array['security_invoker=true'] from pg_class c where c.oid = to_regclass(?)",
+            [$view],
+        );
+
+        if ($invoker !== true) {
+            throw new RuntimeException("The view [{$view}] does not run with the caller's rights; create it with security_invoker = true.");
+        }
+
+        DB::statement("grant select on {$view} to ".self::applicationRole());
     }
 
     public static function revoke(string $table): void

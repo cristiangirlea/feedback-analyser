@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "eba6d36bf6956e49f0c6d6fc7203b02f",
+    "content-hash": "feec64943a7f4d84940283bb13f9ac6f",
     "packages": [
         {
             "name": "brick/math",
@@ -141,6 +141,60 @@
             ],
             "time": "2026-09-06T14:11:38+00:00",
             "published-time": "2026-09-06T14:15:00+00:00"
+        },
+        {
+            "name": "citable/retrieval",
+            "version": "0.1.0",
+            "dist": {
+                "type": "path",
+                "url": "../packages/retrieval",
+                "reference": "5ee3317c71b782d3a43c4142879e1e98dd8b8843"
+            },
+            "require": {
+                "ext-mbstring": "*",
+                "illuminate/database": "^13.0",
+                "illuminate/support": "^13.0",
+                "php": "^8.4"
+            },
+            "require-dev": {
+                "ext-pdo_pgsql": "*",
+                "laravel/pint": "^1.32",
+                "orchestra/testbench": "^11.3",
+                "phpstan/phpstan": "^2.4",
+                "phpunit/phpunit": "^12.5 || ^13.0"
+            },
+            "type": "library",
+            "extra": {
+                "laravel": {
+                    "providers": [
+                        "Citable\\Retrieval\\RetrievalServiceProvider"
+                    ]
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Citable\\Retrieval\\": "src/"
+                }
+            },
+            "autoload-dev": {
+                "psr-4": {
+                    "Citable\\Retrieval\\Tests\\": "tests/"
+                }
+            },
+            "license": [
+                "MIT"
+            ],
+            "description": "Scoped, recorded keyword search for Laravel on PostgreSQL with a versioned ranking and a score floor.",
+            "keywords": [
+                "full-text-search",
+                "laravel",
+                "postgresql",
+                "retrieval"
+            ],
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
         },
         {
             "name": "cristiangirlea/php-python-ai-bridge",

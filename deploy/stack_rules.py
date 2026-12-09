@@ -55,6 +55,10 @@ MODELS_WRITER = "models"
 # The masking worker reads the manifests at this setting, which must lie inside its read-only mount of the volume.
 MODELS_READER = "worker"
 MANIFEST_SETTING = "MASK_MODEL_MANIFEST_DIR"
+# The web framework's development server traces each request with its address, which can carry search
+# words, to a file in this folder, and rotates it there; the development stack keeps the folder in a
+# capped tmpfs in a container without swap, so nothing of it reaches a volume or the host's swap.
+WEB_DEV_TRACE_DIR = "/app/.next/dev"
 
 
 def _positive(value):
@@ -153,6 +157,7 @@ def findings(config, production):
             found.append(f"{name}: no log size limit")
     found.extend(_uploads(services))
     found.extend(_guarded(services))
+    found.extend(_web_dev_trace(services))
     if PROXY in services and not services[PROXY].get("ports"):
         found.append(f"{PROXY}: publishes nothing")
     found.extend(_isolation(config, services))
@@ -226,6 +231,52 @@ def _guarded(services):
         if not any(GUARD in str(word) for word in words):
             found.append(f"{name}: does not start through {GUARD}")
     return found
+
+
+def _web_dev_trace(services):
+    """A web service that runs the framework's development server keeps its trace folder in a capped
+    tmpfs, mounts nothing else on it or inside it, and cannot swap."""
+    web = services.get("web") or {}
+    command = web.get("command") or []
+    words = command.split() if isinstance(command, str) else [str(word) for word in command]
+    if "dev" not in words:
+        return []
+    capped = []
+    for entry in web.get("tmpfs") or []:
+        path, _, options = str(entry).partition(":")
+        if path.rstrip("/") == WEB_DEV_TRACE_DIR:
+            capped.append(any(option.startswith("size=") and _size(option[5:]) for option in options.split(",")))
+    # A mount on the folder or in it would put the trace, or part of the folder, back on disk.
+    targets = [str(m.get("target") or "").rstrip("/") for m in web.get("volumes") or [] if isinstance(m, dict)]
+    inside = [t for t in targets if t == WEB_DEV_TRACE_DIR or t.startswith(WEB_DEV_TRACE_DIR + "/")]
+    found = []
+    if capped != [True] or inside:
+        found.append(f"web: the development server's trace folder ({WEB_DEV_TRACE_DIR}) is not one capped tmpfs, so request addresses would be kept")
+    # A tmpfs page can be swapped out to the host's disk unless the container has no swap at all.
+    memory = _effective_memory(web)
+    if memory is None or _bytes(web.get("memswap_limit")) != memory:
+        found.append("web: the development server can swap (memswap_limit is not its memory limit), so its trace could reach the host's disk")
+    return found
+
+
+def _effective_memory(service):
+    """The memory limit the engine gets, in bytes: Compose lets deploy.resources.limits.memory win over mem_limit."""
+    limits = ((service.get("deploy") or {}).get("resources") or {}).get("limits") or {}
+    deployed = _bytes(limits.get("memory"))
+    return deployed if deployed is not None else _bytes(service.get("mem_limit"))
+
+
+def _bytes(value):
+    """A memory limit as a number of bytes, from a number or a string with an optional b, k, m or g; None when unset or unlimited."""
+    match = re.fullmatch(r"([0-9]+)([bkmg]?)b?", str(value).strip().lower()) if value is not None else None
+    if not match or int(match.group(1)) <= 0:
+        return None
+    return int(match.group(1)) * 1024 ** "bkmg".index(match.group(2) or "b")
+
+
+def _size(value):
+    """A tmpfs size Docker reads as a positive number of bytes, with an optional k, m or g."""
+    return re.fullmatch(r"[1-9][0-9]*[kmg]?", value.lower()) is not None
 
 
 def _isolation(config, services):

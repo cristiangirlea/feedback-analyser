@@ -3,10 +3,12 @@
 The Laravel API of the feedback analyser. What exists: accounts, workspaces with memberships, a
 role per person per workspace, invitations, API tokens bound to one workspace, rate limits, the
 tables of the design's data model, row-level security in the database as the second layer of
-workspace isolation, a queue worker that runs every job in its own workspace, and the first two
+workspace isolation, a queue worker that runs every job in its own workspace, the first two
 stages of the pipeline: sources, uploads of CSV and JSON files, the import job (see "Imports"),
-and masking through the bridge, which stores the comments (see "Masking"). The other stages, their
-endpoints, the tool layer and the MCP server come later.
+and masking through the bridge, which stores the comments (see "Masking"), and the comment
+browser: stored comments listed by a filter, counted by the same filter, and searched through the
+retrieval package (see "Comments"). The other stages, their endpoints, the tool layer and the MCP
+server come later.
 
 Laravel 13 on PHP 8.4, PostgreSQL with the pgvector extension (also in tests; the check runs
 PostgreSQL 16). JSON only; there are no pages.
@@ -18,7 +20,7 @@ Health, outside the API prefix and never rate limited:
 | Route | Answers |
 | --- | --- |
 | `GET /healthz` | 200 while the process runs |
-| `GET /readyz` | 200 when the database answers, 503 otherwise |
+| `GET /readyz` | 200 when the database answers, the rate limits' table is there and writable by a session that is not read-only, and `APP_KEY` is usable; 503 otherwise |
 
 Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <token>`;
 `POST /invitations/accept` takes either that or an email and password.
@@ -56,6 +58,8 @@ Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <
 | `POST /workspaces/{workspace}/imports/{import}/skip` | editor | With `hold`, the id the report gave: quarantines the held row with its reason, marks it skipped, and masking goes on with the next rows. 409 with `reason` `import_not_held` when nothing holds the import, `hold_changed` when another hold does, and `held_unresolved` when the hold ran out (the import has then failed) |
 | `POST /workspaces/{workspace}/imports/{import}/resume` | editor | With `hold`, as above: ends the hold and tries the held row again with a fresh count of retries. The same 409s |
 | `GET /workspaces/{workspace}/imports/{import}/rows` | viewer | The rows behind a count as line, status, reason code and whether a person skipped it: `show` is `rejected` (the default), `read`, `new` or `duplicate`, and `reason` narrows it. `meta.total` comes from the same filter and the same statement as the list |
+| `GET /workspaces/{workspace}/comments` | viewer | The comments of a filter, with `meta.total` from the same filter; with `q`, the best matches of a keyword search inside it (see "Comments") |
+| `GET /workspaces/{workspace}/comments/{comment}` | viewer | One comment: masked text, its spans, source, import, date, rating, language and labels |
 
 - A workspace always keeps one owner: removing or demoting the last one answers 409.
 - Lists are paged: `per_page` (default 50, at most 200) and `cursor`; the answer carries
@@ -64,6 +68,105 @@ Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <
 - An error is `{"message": ...}` and nothing more, whatever `APP_DEBUG` says.
 - Two writes that collide in the database answer 503 with `Retry-After`; the client sends the
   request again.
+
+## Comments
+
+A comment is stored masked; its original text has no column, so no answer can hold it. Comments
+are written by the masking stage (see "Masking").
+
+**A comment** in an answer is `id`, `source_id`, `import_id` (the import whose row was stored as
+this comment, or null), `masked_text`, `spans`, `commented_at` (UTC), `rating`, `language`,
+`labels` (an object of label column to value, an object also when a column is named like a
+number) and `created_at`. A span is `start`, `end` and
+`label` only: its offsets count Unicode code points of `masked_text`, the end excluded, so a
+client that counts UTF-16 units (JavaScript strings) must count code points instead. Which rule
+or model found a part, and its score, are not shown, and neither is the search vector.
+
+**The filter** is read from the raw query string, by `App\Comments\ListQuery` and not through PHP's
+reading of it, and every part of it is optional:
+
+| Parameter | Keeps |
+| --- | --- |
+| `source` | The comments of that source |
+| `import` | The comments that import added: those whose row it stored first, the same import a comment, the search and its answer name |
+| `from`, `to` | Dates (`YYYY-MM-DD`, UTC), both days included; a comment without a date is outside any period |
+| `rating` | That rating |
+| `language` | That language code |
+| `label[<n>][name]=<column>&label[<n>][value]=<value>` | A label column with that value; up to five, one per column, all must hold. `<n>` is a whole number written plainly (`0`, `1`, `100`; never `00`, `01` or an empty `[]`), of at most 18 digits, and each pair gives its name and its value once. The column travels as a value, so any column name (`0`, `a]b`) reads back as itself; name and value are taken exactly as sent, neither trimmed nor emptied |
+| `q` | Search words, at most 1,000 characters of UTF-8 without a NUL, checked as sent before a cursor or a search reads them (see below) |
+
+Each of these keys, `per_page` and `cursor` included, may be given once: a repeated key, a key
+written as a list (`q[]`) or a value that is no UTF-8 answers 422 on that parameter, and any other
+spelling of a label key 422 on `label`. Keys that are none of these are left alone. Apart from `q`
+and the label names and values, a value loses its surrounding white space, and an empty one is no
+filter. A value that cannot be read answers 422 naming the parameter, never repeating a column or a value
+that was sent. A label column must be a name an import would read, and a label value text the
+import would take (valid UTF-8 without a NUL); anything else is that 422, never a server error. An id of another workspace's source or import matches nothing.
+
+**A number and its list agree.** `App\Comments\CommentFilter::comments()` builds the one query, and
+both the page and `meta.total` come from it, in the same statement (as for the rows of an
+import); `tests/Feature/CommentTest.php` follows every page of each filter and compares.
+
+**The answer says what it applied.** `meta.query` holds the filter as it was applied (`q`, the
+words or null when there were none or only blanks, `source`, `import`, `from`, `to`, `rating`,
+`language`, and `label` as a list of `name` and `value` in the order of their indices), `sort`
+(`id`, or `best_match` for a search) and `cursor`, the next page's. The web page renders its form,
+captions and links from it; it reads the query itself only to refill its form after a refusal.
+A 422 for the list carries only `message` and `errors`, the fields it refused with their
+messages, and echoes nothing of the query. A filter field is refused before any search setting is
+read, so a bad setting never turns that refusal into an error of its own.
+
+**Paging.** Without `q` the list is in the order of the id, paged by `per_page` and `cursor` like
+every list. With `q` it is in the order of the search, best match first. The first page runs the
+search; its cursor names that search's record and a place in its ordered hits, and is sealed with
+the application's key together with the workspace and the filter, so it is refused (422 on
+`cursor`) in another workspace, with another filter or other words, and a list cursor is not one.
+A later page is the next slice of the same hits, read again through the filter: a hit that has
+been deleted or no longer passes the filter is left out, and nothing moves into its place or
+repeats. `meta.total` is then the number of that search's hits still in the filter.
+
+**Search** goes through the retrieval package's keyword mode (`citable/retrieval`, required from
+`../packages/retrieval` through a Composer path repository). `App\Search\CommentCorpus` describes
+the view `comment_search` to it: the comments with the import each came from as a column
+(`import_id`, the first import that stored its row). The view runs with the caller's rights
+(`security_invoker`), so the policies of `comments` and `import_rows` bind it, and the application
+may only read it. Key `id`, text `masked_text`, vector `search_vector`, the required scope column
+`workspace_id`, `source_id` as an optional one, and `commented_at`, `rating`, `language`,
+`import_id` and `id` as filter columns. A search:
+
+- runs inside the whole filter, so the term statistics, the ranking and the limit of 100 matches
+  are all of the filtered comments: the workspace, source, period, rating, language and import
+  go to the package as its scope, and label filters as an `in` filter on the ids of the comments
+  that carry the labels, read with the search in one repeatable-read transaction so both see one
+  moment. The package takes at most 100 such ids; when the label filters leave
+  more, the search answers 422 on `label` naming that limit, and when they leave none, no search
+  runs and none is recorded (`outcome` `no_match`, `id` null). The ranking version is
+  `keyword-en-v1`. The page and `meta.total` come from one statement. `meta.search` gives the
+  record's `id`, the `outcome` (`hits`, `empty_query`
+  for words that are all stop words or too common, `no_match`, `below_floor`), the
+  `ranking_version`, the `limit` and `limited` (true when the package returned as many as its
+  limit, so more may exist);
+- writes the package's search record (`retrieval_searches`) in the same call, also when nothing
+  is found. The record keeps the scope and the ids found, never the words: a person's words are
+  stored only once masked, and queries are not masked yet, so `store_query_text` is off and not
+  a setting;
+- answers 422 for words that are not text (a NUL character inside them), and 503 when the
+  search fails or runs out of its time budget (`RETRIEVAL_TIMEOUT_MS`).
+
+The search words travel to PostgreSQL as bound values. The application logs no statement and
+the stack's database logs none (`log_statement=none`); a server set to log statements would
+record them. PHP-FPM's access log leaves out the query string (`docker/php-fpm.conf`), and the
+deploy check shows that no container's log holds a searched word (see `deploy/README.md`).
+
+**The search vector** is a plain `tsvector` column, filled by the trigger
+`comments_search_vector` on every insert and update from `masked_text` alone, with the
+expression the package gives for the ranking version (`SearchVector::expression`). The migration
+that installs the trigger rewrites every stored comment once, inside its own workspace, so a
+comment stored without the trigger is found by a search too. A write
+that names the column is overruled, so the vector can only hold the masked text. A ranking
+version with another text search configuration comes with a migration that replaces the
+trigger's function and rewrites the column in batches, without the table rewrite a generated
+column would need; for that reason the ranking version is not a setting.
 
 ## How people join
 
@@ -187,7 +290,7 @@ call. It has no truncate, no references and no trigger right anywhere.
 reach, in every schema it can use, counting a privilege on a single column like one on the table.
 A table, view, materialised view or sequence fails it unless it is a workspace table under its
 forced policy or one of the tables above a workspace listed there (`users`, `models`, `jobs`,
-`failed_jobs`, `cache`, `cache_locks`). A sequence must belong, by the catalogue and not by its
+`failed_jobs`, `cache`, `cache_locks`, `rate_limits`). A sequence must belong, by the catalogue and not by its
 name, to a column of such a table. A view over a workspace table fails it unless it is
 `security_invoker`: an ordinary view runs as its owner.
 
@@ -244,8 +347,20 @@ sees no row and can write none. A row cannot be inserted for, or moved to, anoth
 setting that is not a number is an error, never a guess. Forced means the owning role is bound as
 well: connected as it with no setting, a query on a workspace table returns nothing.
 
-`users`, `models`, `cache`, `cache_locks`, `jobs` and `failed_jobs` sit above a workspace and
-have no policy.
+`users`, `models`, `cache`, `cache_locks`, `rate_limits`, `jobs` and `failed_jobs` sit above a
+workspace and have no policy. `rate_limits` holds hashed keys and counts, nothing of a workspace.
+
+`retrieval_searches`, the retrieval package's table of search records, has no `workspace_id`:
+a record names its corpus, the corpus's first scope column and that column's value. It has the
+same one policy, forced, keyed on those three:
+
+```sql
+corpus = 'comments' and scope_column = 'workspace_id'
+  and scope_value = (nullif(current_setting('app.workspace_id', true), '')::bigint)::text
+```
+
+The application may read and add records, never change or delete them, and `ReachTest` holds it
+to that. Records are not removed with their workspace: that comes with erasing a workspace.
 
 A row can also only point at rows of its own workspace: every reference between workspace tables
 is a foreign key on `(workspace_id, id)`, which the database checks whatever the session says.
@@ -353,9 +468,9 @@ down to nothing and up again in a schema of its own, and compares columns, index
 policies, functions, grants and what the schema itself grants. The pgvector extension belongs to the database and is neither
 created nor dropped by a migration.
 
-Models, routes and a job exist for `sources`, `imports` and `import_rows`; models for `audit_log`,
-`comments`, `mask_spans` and the `models` registry, which the masking job writes. The other tables
-have none yet.
+Models, routes and a job exist for `sources`, `imports` and `import_rows`; a model for
+`audit_log`; models for `comments`, `mask_spans` and the `models` registry, which the masking job
+writes, and read routes for `comments` and `mask_spans`. The other tables have none yet.
 
 ### Left out, and why
 
@@ -371,8 +486,6 @@ Each of these is decided by the work that first uses it.
 - **The shape inside the JSON columns** (`labels`, `settings`, `model_versions`, `figures`,
   `filters`, `scores`, `citations`, `check_results`). `column_mapping` and `report` are described
   under "Imports".
-- **How the search vector is filled.** The ranking belongs to the retrieval package and has
-  versions, so the column is plain and not generated.
 - **A vector index** on `embeddings` and `themes`: its kind and parameters wait for measurement.
 - **How a merge, split or move of a theme is stored** (the rules of the themes package), and
   whether a segment has one assignment or one per analysis run. `theme_assignments` therefore
@@ -873,7 +986,7 @@ Everything comes from the environment. No value below is a real one.
 | `QUEUE_NAME`, `QUEUE_RETRY_AFTER` | `default`, `90` | The queue a job goes to, and the seconds after which a job that was taken but not finished is offered again |
 | `QUEUE_HEARTBEAT_FILE`, `QUEUE_HEARTBEAT_MAX_AGE` | `/tmp/feedback-worker-heartbeat`, `120` | The file the worker's loop touches, and the age in seconds past which the health check calls the worker unhealthy |
 | `LOG_CHANNEL`, `LOG_LEVEL` | `stderr`, `info` | Every channel redacts passwords, tokens and invitation secrets; an unknown channel stops the start |
-| `CACHE_STORE` | `database` | Where rate limits are counted |
+| `CACHE_STORE` | `database` | The framework's cache. Rate limits are not counted there: see below the table |
 | `TRUSTED_PROXIES` | empty | Addresses of the front proxy, comma separated; with none, forwarded headers are ignored |
 | `CORS_ALLOWED_ORIGINS` | empty | Origins a browser may call the API from; with none, same origin only |
 | `REGISTRATION_OPEN` | `false` | See "How people join" |
@@ -911,10 +1024,48 @@ Everything comes from the environment. No value below is a real one.
 | `MASK_RETRY_BASE_MS`, `MASK_RETRY_MAX_MS` | `250`, `4000` | The first wait before a retry, doubling up to the second; a bridge that asks for longer pauses the import |
 | `MASK_PAUSE_SECONDS` | `60` | How long a paused import waits before its next run, when the bridge gave no `Retry-After` |
 | `MASK_MODEL_MANIFEST_DIR` | empty | The folder of the bridge's model files (`models` in its cache volume), whose `manifest.json` files give the revision and file hashes the `models` registry records; the stack mounts it read-only into the worker. Empty pauses masking |
+| `RETRIEVAL_TIMEOUT_MS` | `5000` | The time budget of one search; a search over it answers 503 and writes no record |
+| `RETRIEVAL_QUERY_DIGEST`, `RETRIEVAL_QUERY_DIGEST_KEY` | `false`, none | With the digest on, each search record keeps an HMAC-SHA-256 of the words, keyed with the secret (at least 32 bytes), so equal searches can be told apart without reading them; with it on and no key, every search is refused |
 | `MIGRATE_ON_START` | `0` | `1` on one container or a one-off run: it runs the migrations at start, as the owning role |
 
-A request over a limit answers 429 with `Retry-After`. Passwords are 12 characters or more and at
+A request over a limit answers 429, with `Retry-After` except where a hidden sign-in limit refused it
+(see below). Passwords are 12 characters or more and at
 most 72 bytes, the length bcrypt reads.
+
+**How limits are counted.** Every limit (sign-in, per token, per person, uploads, bad tokens per
+address) is counted in the `rate_limits` table of the application's database, one row per key,
+whatever `CACHE_STORE` says, always on the write connection. A request reserves a slot of its
+limits before its handler runs: in one short transaction the counters are locked in a fixed
+order, the database's clock is read once, and the request is added to every counter only if
+every one has room; otherwise nothing is added and the answer is 429. So requests that arrive
+together, in any number of PHP processes, let exactly the limit through, and a refused
+reservation charges none of its counters. A database error part-way rolls back the reservation in
+progress, so that reservation charges nothing either. The
+API's token and person limits are reserved together (an upload refused by them never reaches the upload limit).
+Sign-in and register first take a slot of the address limit on its own (an address at its limit
+is refused before any counter of an email is made or touched), then the email-and-address and
+email limits together; every credential check let through counts, a wrong password too. The
+address's slot is committed on its own before the email stage, so a sign-in that passed the
+address limit keeps that charge when an email limit then refuses it or the email reservation fails
+with a database error; refusals for one email still use up the address's budget for everyone
+behind it. So one
+address adds at most its own budget to an email's count, while guesses spread over many
+addresses still share the email's limit. A window starts with a key's first admitted request and
+lasts a minute by the database's clock, to the microsecond; the first request after it starts
+the next one. On a 429, `X-RateLimit-Reset` is the latest end of the counters that stay full,
+and `Retry-After` the seconds from the moment the answer is written to that end, both by the
+database's clock; `X-RateLimit-Remaining` on a served request is what it left of the tightest
+limit. A refused bad token gets both headers too. Sign-in answers show the address limit's
+numbers only, never those of an email's counters. A refusal by the email limits is still a 429
+with the address limit's `X-RateLimit-Limit` and `X-RateLimit-Remaining`, but without
+`Retry-After` and `X-RateLimit-Reset`: the only true time is the email counter's, which stays
+hidden, and the address's would invite a retry that is refused again. So such a 429 tells a
+client that the email has had many attempts lately, from anywhere, and not when that ends;
+changing that would change the public answer. Keys are stored as an HMAC
+under `APP_KEY`, not in clear (a new key starts every count again); the app does not serve, and
+`/readyz` answers 503, while `APP_KEY` is empty or not a valid key. The table holds nothing of a
+workspace and has no policy. The scheduler deletes the rows of windows that have ended every ten
+minutes (`rate-limits:prune`), leaving a row a request holds at that moment for the next sweep.
 
 ## Security notes
 
@@ -951,6 +1102,14 @@ most 72 bytes, the length bcrypt reads.
 `bash scripts/check.sh` from the repository root runs them all. The host needs bash, git, Python
 3.10 or newer and docker; PHP and Composer are not needed, they run in containers.
 
+The image needs the retrieval package beside the app: the `Dockerfile` takes it from a second,
+named build context, `retrieval`. Build from the repository root with
+`docker build --build-context retrieval=packages/retrieval app`; `compose.yaml` and
+`compose.dev.yaml` give it as `additional_contexts`. Composer copies the package into `vendor`,
+so the production image holds nothing outside `/srv/app`. The development stack also mounts
+`packages/retrieval` read-only where the path repository looks for it, so `composer install` in
+its container picks up a change to the package.
+
 The app's part is `scripts/check_app.sh`. It builds the `check` target of the `Dockerfile` and
 runs `composer validate`, `composer audit`, Pint, PHPStan with Larastan, and the Pest suite against
 a throwaway PostgreSQL, in which it first makes the two roles from `database/roles.sql`: the tests
@@ -974,7 +1133,10 @@ the fetch's manifests in the registry (`vendor/bin/pest tests/Bridge`, a folder 
 not list, so the ordinary run leaves it out). `bash scripts/check.sh` runs it too when
 `CHECK_BRIDGE=1` is set. It is not part of the ordinary check because of that download.
 
-The tests drop every table, so they refuse to run unless the database is named `*_test`. They
+The tests drop every table, so they refuse to run unless the database is named `*_test`.
+`migrate:fresh` drops tables but not functions, and the retrieval package refuses to take over a
+function of its name, so the tests drop its `retrieval_searches_refuse_update()` first; do the
+same before running `migrate:fresh` by hand on a development database. They
 write through the default connection, through `migration` (which drops and rebuilds the tables)
 and through their own copy of it, and each can be pointed elsewhere by its own settings; so the
 server behind each is asked, and the suite refuses to start unless all name the one database. In
