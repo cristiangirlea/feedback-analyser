@@ -87,7 +87,16 @@ final class RowSubmissions implements Submissions
 
     public function done(string $batch, string $model, array $spans): void
     {
-        $this->put($batch, ['model' => $model, 'spans' => $spans]);
+        // A row's checkpoints carry one model's name: one of another name goes in the same statement.
+        $change = function (array $saved) use ($batch, $model, $spans): array {
+            $saved = array_filter($saved, fn (string|array $value): bool => is_string($value) || $value['model'] === $model);
+            $saved[$batch] = ['model' => $model, 'spans' => $spans];
+
+            return $saved;
+        };
+
+        $this->batches = $change($this->batches);
+        $this->write($change);
     }
 
     public function answer(string $batch): ?array

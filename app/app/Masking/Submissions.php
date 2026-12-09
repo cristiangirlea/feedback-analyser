@@ -22,11 +22,12 @@ interface Submissions
     // Saves the job the bridge accepted for the batch, as soon as it answers.
     public function accepted(string $batch, string $jobId): void;
 
-    // Forgets the batch's job or answer: it is gone, ended in a way that says nothing about the row, or came from another model.
+    // Forgets the batch's job or answer: it is gone, or ended in a way that says nothing about the row.
     public function drop(string $batch): void;
 
     /**
-     * Saves the checked answer of the batch in place of its job.
+     * Saves the checked answer of the batch in place of its job, and forgets in the same write
+     * every answer saved under another model's name: a row's answers carry one name.
      *
      * @param  string  $model  the model the bridge named in that answer
      * @param  list<list<Span>>  $spans  the spans of each text of the batch, in order

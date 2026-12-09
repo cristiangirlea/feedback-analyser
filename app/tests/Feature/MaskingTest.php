@@ -13,6 +13,7 @@ use App\Masking\MaskingLease;
 use App\Masking\MaskingProcessor;
 use App\Masking\MaskingSettings;
 use App\Masking\MaskOutcome;
+use App\Masking\ModelProvenance;
 use App\Masking\SentenceSplitter;
 use App\Models\Comment;
 use App\Models\Import;
@@ -1541,7 +1542,7 @@ it('drops the work saved under another split limit and sends every batch of the 
     ($this->keysOnce)();
 });
 
-it('sends again every batch checked under other model files of the same name, and records the new revision', function () {
+it('sends again every batch checked under other model files of the same name, and records the new files', function (Closure $change, string $field, string $recorded) {
     config(['masking.max_text_chars' => 20]);
     $this->bridge->script(['ok', 'ok', 'slow']);
     $import = ($this->import)(['Ada Lovelace one. Grace Hopper two.']);
@@ -1549,37 +1550,106 @@ it('sends again every batch checked under other model files of the same name, an
     expect(($this->run)($import, 3.6)[0])->toBe(MaskingProcessor::MORE)
         ->and(preg_grep('/:done:/', ($this->saved)($import)))->toHaveCount(2);
 
-    // The model files are upgraded under the same name: a new revision in one manifest.
+    // The model files are upgraded under the same name: one manifest changes.
     $path = config('masking.model_manifest_dir').'/redact/manifest.json';
-    $manifest = json_decode((string) file_get_contents($path), true);
-    $manifest['revision'] = str_repeat('3', 40);
-    file_put_contents($path, json_encode($manifest, JSON_THROW_ON_ERROR));
+    $before = ModelProvenance::redact();
+    file_put_contents($path, json_encode($change(json_decode((string) file_get_contents($path), true)), JSON_THROW_ON_ERROR));
+
+    // Only the field the case names differs from before.
+    expect(array_keys(array_diff_assoc((array) ModelProvenance::redact(), (array) $before)))->toBe([$field]);
     $this->bridge->finishSlow();
 
     expect(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
         ->and(rowsOf($import))->toBe([2 => ['stored', null]])
         // Three batches before, all three again: nothing of the old files was read back.
         ->and($this->bridge->submissions())->toBe(6)
-        ->and(DB::table('models')->pluck('revision')->all())->toBe(['Example/stub-ner-0@'.str_repeat('3', 40).',Example/stub-ner-1@'.str_repeat('2', 40)])
+        ->and(DB::table('models')->pluck($field)->all())->toBe([$recorded])
+        ->and(DB::table('models')->pluck('name')->all())->toBe([StubBridge::MODEL])
         ->and(everywhere('mask_spans')->whereNotNull('model_id')->distinct()->pluck('model_id')->all())->toBe(DB::table('models')->pluck('id')->all());
     ($this->keysOnce)();
-});
+})->with([
+    'a new revision' => [function (array $manifest): array {
+        $manifest['revision'] = str_repeat('3', 40);
+
+        return $manifest;
+    }, 'revision', 'Example/stub-ner-0@'.str_repeat('3', 40).',Example/stub-ner-1@'.str_repeat('2', 40)],
+    'a new file hash under the same revision' => [function (array $manifest): array {
+        $manifest['files']['model.onnx']['sha256'] = str_repeat('c', 64);
+
+        return $manifest;
+    }, 'file_hash', implode(',', [
+        'redact/model.onnx:'.str_repeat('c', 64),
+        'redact/tokenizer.json:'.str_repeat('a', 63).'0',
+        'redact-uncased/model.onnx:'.str_repeat('b', 63).'1',
+        'redact-uncased/tokenizer.json:'.str_repeat('a', 63).'1',
+    ])],
+]);
 
 it('sends again a batch checked by a model of another name than the bridge now answers with', function () {
     config(['masking.max_text_chars' => 20]);
     $this->bridge->script(['ok', 'ok', 'slow']);
     $import = ($this->import)(['Ada Lovelace one. Grace Hopper two.']);
 
-    expect(($this->run)($import, 3.6)[0])->toBe(MaskingProcessor::MORE)
-        ->and(preg_grep('/:done:'.'[0-9]+:'.preg_quote(StubBridge::MODEL, '/').'\z/', ($this->saved)($import)))->toHaveCount(2);
+    $named = fn (string $model): array => preg_grep('/:done:[0-9]+:'.preg_quote($model, '/').'\z/', ($this->saved)($import));
 
-    // The bridge comes back with another model and none of its jobs.
+    expect(($this->run)($import, 3.6)[0])->toBe(MaskingProcessor::MORE)
+        ->and($named(StubBridge::MODEL))->toHaveCount(2);
+
+    // The bridge comes back with another model and none of its jobs; the first batch sent again stays out.
     $this->bridge->forget();
     $this->bridge->reportModel('stub-names-renamed');
+    $this->bridge->script(['ok', 'slow']);
+
+    // The row is still pending, and the checkpoints of the old name are already gone.
+    expect(($this->run)($import, 3.6)[0])->toBe(MaskingProcessor::MORE)
+        ->and(rowsOf($import))->toBe([2 => ['pending', null]])
+        ->and($this->bridge->submissions())->toBe(5)
+        ->and($named(StubBridge::MODEL))->toBe([])
+        ->and($named('stub-names-renamed'))->toHaveCount(1);
+
+    $this->bridge->finishSlow();
 
     expect(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
         ->and(rowsOf($import))->toBe([2 => ['stored', null]])
         // The batch still out, then the two checkpoints of the old name.
+        ->and($this->bridge->submissions())->toBe(6)
+        ->and(DB::table('models')->pluck('name')->all())->toBe(['stub-names-renamed'])
+        ->and(everywhere('mask_spans')->whereNotNull('model_id')->count())->toBe(2);
+    ($this->keysOnce)();
+});
+
+it('removes the checkpoints of the old name with the first one saved under the new, so a worker that stops right after leaves the new name alone', function () {
+    config(['masking.max_text_chars' => 20]);
+    $this->bridge->script(['ok', 'ok', 'slow']);
+    $import = ($this->import)(['Ada Lovelace one. Grace Hopper two.']);
+    $named = fn (string $model): array => preg_grep('/:done:[0-9]+:'.preg_quote($model, '/').'\z/', ($this->saved)($import));
+
+    expect(($this->run)($import, 3.6)[0])->toBe(MaskingProcessor::MORE)
+        ->and($named(StubBridge::MODEL))->toHaveCount(2);
+
+    $this->bridge->forget();
+    $this->bridge->reportModel('stub-names-renamed');
+    $stop = true;
+    $saved = false;
+    // The worker dies at the first write to the row after the checkpoint of the new name was saved.
+    ImportRow::updating(function (ImportRow $row) use (&$stop, &$saved): void {
+        if ($stop && $saved) {
+            throw new RuntimeException('stopped for the test');
+        }
+
+        $saved = $row->isDirty('mask_jobs') && preg_match('/:done:[0-9]+:stub-names-renamed[,}]/', (string) $row->mask_jobs) === 1;
+    });
+
+    expect(fn () => ($this->run)($import))->toThrow(RuntimeException::class)
+        ->and($this->bridge->submissions())->toBe(4)
+        ->and($named(StubBridge::MODEL))->toBe([])
+        ->and($named('stub-names-renamed'))->toHaveCount(1);
+
+    $stop = false;
+
+    expect(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
+        ->and(rowsOf($import))->toBe([2 => ['stored', null]])
+        // Both batches saved under the old name went to the bridge again.
         ->and($this->bridge->submissions())->toBe(6)
         ->and(DB::table('models')->pluck('name')->all())->toBe(['stub-names-renamed'])
         ->and(everywhere('mask_spans')->whereNotNull('model_id')->count())->toBe(2);
@@ -1605,7 +1675,7 @@ it('empties a row\'s checkpoints in the same transaction as every change that en
         ->and(($this->status)($import))->toBe($status)
         ->and($column($line))->toBe('{}');
 
-    if ($status === 'failed') {
+    if ($status !== 'parsed') {
         expect(everywhere('import_rows')->where('import_id', $import)->where('mask_jobs', '!=', '{}')->count())->toBe(0);
     }
 })->with([
@@ -1660,6 +1730,21 @@ it('empties a row\'s checkpoints in the same transaction as every change that en
         });
         ($this->run)($import, 3.6);
     }, 99, ['quarantined', 'malformed_row'], 'parsed'],
+    'finished' => [function (int $import, string $saved): void {
+        $this->bridge->finishSlow();
+        ($this->run)($import, 3.6);
+
+        // A checkpoint left on the stored row, which only the import's end clears.
+        app(WorkspaceContext::class)->run($this->workspace, fn () => ImportRow::query()->where('import_id', $import)->where('line_number', 2)->update(['mask_jobs' => $saved]));
+
+        expect(rowsOf($import)[2])->toBe(['stored', null])
+            ->and(substr_count((string) everywhere('import_rows')->where('import_id', $import)->where('line_number', 2)->value('mask_jobs'), ':done:'))->toBe(2);
+
+        // The second row's job ends, and with it the import.
+        $this->bridge->byText([]);
+        $this->bridge->finishSlow();
+        ($this->run)($import);
+    }, 2, ['stored', null], 'finished'],
     'the import failed' => [function (int $import): void {
         Storage::disk('uploads')->delete(Storage::disk('uploads')->allFiles());
         ($this->run)($import);

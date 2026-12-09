@@ -52,6 +52,7 @@ final class MemorySubmissions implements Submissions
     public function done(string $batch, string $model, array $spans): void
     {
         unset($this->jobs[$batch]);
+        $this->answers = array_filter($this->answers, fn (array $answer): bool => $answer['model'] === $model);
         $this->answers[$batch] = ['model' => $model, 'spans' => $spans];
     }
 

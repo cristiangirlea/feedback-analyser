@@ -676,10 +676,13 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   accepted for the batch in flight is saved as soon as it answers, and a later run reads it rather
   than sending the batch again; if that job is gone or expired, that batch alone is sent again
   under the next number. A checkpoint or job whose fingerprint differs from the current one (the
-  settings changed, so the cuts may have moved, or the model files did) is dropped and never read,
-  and so is a checkpoint whose model's name differs from the one the bridge gives in an answer of
-  the same row's run: that batch is sent again. A model upgrade under the same name changes the
-  fingerprint; one under a new name changes the answers. Every change that ends a row (stored,
+  settings changed, so the cuts may have moved, or the model files did) is dropped and never read.
+  A row's checkpoints always carry one model's name: the write that saves a checkpoint under a
+  name the bridge newly reports removes, in the same statement, every checkpoint of the row saved
+  under another name, and those batches are sent again, so a worker that stops between the two
+  never leaves both names behind. Checkpoints that all carry one name and need no fresh answer
+  are stored under that name: the fingerprint is what detects changed model files, and a name
+  that changes with identical files is the same model. Every change that ends a row (stored,
   duplicate, quarantined for any reason, skipped by a maintainer) and every end of its import
   (finished, or failed for any reason, a hold that ran out and a stall among them) empties
   `mask_jobs` in the same transaction, so no checkpoint outlives the work it was for. A busy bridge (429, or 503 while it drains or is full) or one that

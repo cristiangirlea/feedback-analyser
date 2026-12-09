@@ -69,8 +69,8 @@ final class Masker
         // Work done under other settings or model files, or for other texts, is never read again.
         $submissions->keep($names);
         $answers = [];
-        // The model each checkpoint read names, and the one the bridge answers with now.
-        $restoredBy = [];
+        // The model each answer names, and the one the bridge answered with last.
+        $models = [];
         $reported = null;
 
         foreach ($batches as $index => $job) {
@@ -80,7 +80,7 @@ final class Masker
 
             if ($restored !== null) {
                 $answers[$index] = $restored;
-                $restoredBy[$index] = $saved['model'];
+                $models[$index] = $saved['model'];
 
                 continue;
             }
@@ -92,16 +92,11 @@ final class Masker
             }
 
             $answers[$index] = $answer['texts'];
-            $reported = $answer['model'];
+            $models[$index] = $reported = $answer['model'];
         }
 
-        foreach ($restoredBy as $index => $by) {
-            // A checkpoint of another model than the bridge answers with now is done again.
-            if ($reported === null || $by === $reported) {
-                continue;
-            }
-
-            $submissions->drop($names[$index]);
+        // Saving an answer of a new name removed the checkpoints read before it: those batches are sent again.
+        while ($reported !== null && ($index = array_search(true, array_map(fn (string $by): bool => $by !== $reported, $models), true)) !== false) {
             $answer = $this->job($client, array_column($batches[$index], 'text'), $key, $submissions, $names[$index], $deadline, $settings);
 
             if ($answer instanceof MaskOutcome) {
@@ -109,6 +104,7 @@ final class Masker
             }
 
             $answers[$index] = $answer['texts'];
+            $models[$index] = $reported = $answer['model'];
         }
 
         foreach ($batches as $index => $job) {
