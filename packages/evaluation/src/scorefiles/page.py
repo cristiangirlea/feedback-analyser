@@ -11,6 +11,13 @@ from .schema import validate_results
 
 NOT_ESTABLISHED = "did not establish a difference"
 EXCLUDES_ZERO = "the interval excludes zero"
+# How the package's judged figures are calculated; a ragas figure is never published.
+DEFINITIONS = {
+    "faithfulness": "supported claims over judged claims, pooled over all answers",
+    "answer_correctness": (
+        "the mean over covered answers of stated reference claims over reference claims"
+    ),
+}
 # Characters that could end a code span, a table cell or a line, or start a heading.
 _MARKS = "\\`|#"
 # Enough digits to round the longest number the schema lets through.
@@ -104,6 +111,22 @@ def _withheld(results: Mapping[str, Any], system: Mapping[str, Any]) -> dict[str
     return lines
 
 
+def _definitions(
+    results: Mapping[str, Any], system: Mapping[str, Any], withheld: Mapping[str, str]
+) -> list[str]:
+    """One line per published judged figure saying how it is calculated."""
+    judge = results.get("judge")
+    if not judge:
+        return []
+    by_name = {measure["name"]: measure for measure in system["measures"]}
+    lines: list[str] = []
+    for measure in judge["minimum_agreement"]:
+        if measure in withheld or by_name[measure]["value"] is None:
+            continue
+        lines += [f"Definition of {_code(measure)}: {DEFINITIONS[measure]}.", ""]
+    return lines
+
+
 def _build(results: Mapping[str, Any]) -> str:
     design, boot, package = results["design"], results["bootstrap"], results["package"]
     lines = [
@@ -167,6 +190,7 @@ def _build(results: Mapping[str, Any]) -> str:
             ["Measure", "Figure", "Interval low", "Interval high", "Items", "Status"],
             _measure_rows([m for m in system["measures"] if m["name"] not in withheld], "value"),
         )
+        lines += _definitions(results, system, withheld)
         for line in withheld.values():
             lines += [line, ""]
         counts = system["counts"]

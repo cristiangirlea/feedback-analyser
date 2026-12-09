@@ -109,10 +109,10 @@ def test_the_counts_of_the_fixture(tmp_path: Path) -> None:
 
 
 def test_refusal_precision_and_recall_by_hand(tmp_path: Path) -> None:
-    # Six questions: three not answerable. Refused: two of those and one answerable.
+    # Seven questions: four not answerable. Refused: two of those and one answerable.
     reference = [
         {"id": f"r{n}", "question": "q?", "answerable": n < 3, "reference_claims": ["x"] * (n < 3)}
-        for n in range(6)
+        for n in range(7)
     ]
     refused = {"r0", "r3", "r4"}
     answers = [
@@ -123,10 +123,11 @@ def test_refusal_precision_and_recall_by_hand(tmp_path: Path) -> None:
         tmp_path, answers_design(["refusal_precision", "refusal_recall"]), answers, reference
     )
     results = run_design(path)
-    # Precision: of 3 refused, 2 not answerable. Recall: of 3 not answerable, 2 refused.
+    # Precision: of 3 refused, 2 not answerable. Recall: of 4 not answerable, 2 refused.
     assert figure(results, "refusal_precision")["value"] == pytest.approx(2 / 3)
-    assert figure(results, "refusal_recall")["value"] == pytest.approx(2 / 3)
-    assert figure(results, "refusal_recall")["n"] == 3
+    assert figure(results, "refusal_precision")["n"] == 3
+    assert figure(results, "refusal_recall")["value"] == pytest.approx(2 / 4)
+    assert figure(results, "refusal_recall")["n"] == 4
 
 
 def test_a_zero_denominator_is_absent_with_its_reason_never_zero(tmp_path: Path) -> None:

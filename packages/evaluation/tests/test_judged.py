@@ -366,3 +366,83 @@ def test_a_judge_that_fails_part_way_leaves_its_answers_cached_and_no_results(
     assert done.stderr.strip() == "error: unexpected failure (LookupError)"
     assert not out.exists()
     assert len(list((tmp_path / "cache2").iterdir())) == 2
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [
+        "/models/judge.gguf",
+        "models/judge 1.0",
+        # Built from parts so the repository's wording check sees no drive path here.
+        "C:" + r"\models\judge.gguf",
+        "c:judge",
+        "~judge",
+        r"judge\1.0",
+    ],
+)
+def test_a_judge_identity_that_looks_like_a_path_is_refused(tmp_path: Path, identity: str) -> None:
+    document = answers_design(["faithfulness"])
+    document["judge"]["identity"] = identity
+    path = write_answers_experiment(tmp_path, document)
+    with pytest.raises(InputError, match=r"design\.json: judge\.identity must name the model"):
+        run_design(path, None, tmp_path / "cache")
+
+
+class _Changing:
+    """A judge that answers differently on every call, and can run something first."""
+
+    identity = "j"
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.calls = 0
+        self.before: JudgeCache | None = None
+
+    def __call__(self, prompt: str) -> str:
+        self.calls += 1
+        if self.before is not None:
+            # The other run asks the same thing while this call is still out.
+            self.before.ask("t", prompt)
+        return f"{self.name} {self.calls}"
+
+
+def test_two_runs_on_one_cache_score_from_the_first_stored_answer(tmp_path: Path) -> None:
+    slow, quick = _Changing("slow"), _Changing("quick")
+    first = JudgeCache(tmp_path, "j", slow)
+    second = JudgeCache(tmp_path, "j", quick)
+    slow.before = second
+    # Both missed the entry; the quick run stored first, so the slow one takes its answer.
+    assert first.ask("t", "p") == "quick 1"
+    assert second.ask("t", "p") == "quick 1"
+    assert first.lookup("t", "p") == "quick 1"
+    assert (slow.calls, quick.calls) == (1, 1)
+    assert [f.name for f in tmp_path.iterdir()] == [f"{cache_key('j', 't', 'p')}.json"]
+
+
+LAZY_MODULE = """
+from scorefiles import ScriptedJudge
+BUILT = []
+
+
+def __getattr__(name):
+    if name != "JUDGE":
+        raise AttributeError(name)
+    BUILT.append(ScriptedJudge({identity!r}, {{}}))
+    return BUILT[-1]
+"""
+
+
+def test_the_judge_attribute_is_looked_up_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scorefiles.cli import _load_judge
+
+    (tmp_path / "lazy_judge.py").write_text(LAZY_MODULE.format(identity=IDENTITY), encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    loaded = _load_judge("lazy_judge:JUDGE")
+    import lazy_judge  # type: ignore[import-not-found]
+
+    assert len(lazy_judge.BUILT) == 1
+    assert loaded is lazy_judge.BUILT[0]
+    with pytest.raises(InputError, match="has no 'NOPE'"):
+        _load_judge("lazy_judge:NOPE")

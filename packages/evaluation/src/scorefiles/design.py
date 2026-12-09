@@ -59,7 +59,8 @@ class Design:
 def load_design(path: Path) -> Design:
     """Read and check a design file; an unknown field anywhere in it is an error."""
     source = path.name
-    data, digest = read_json(path, source)
+    # Numbers as written: a minimum agreement is compared exactly, never as a rounded float.
+    data, digest = read_json(path, source, exact_fractions=True)
     if not isinstance(data, dict):
         fail(source, "the design must be an object")
     task = data.get("task")

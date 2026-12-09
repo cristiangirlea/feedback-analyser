@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -229,3 +231,44 @@ def test_windows_line_endings_and_separators_inside_strings_are_read(tmp_path: P
     (tmp_path / "a.jsonl").write_bytes("\n".join(reversed(rows)).encode("utf-8"))
     results = run_design(path)
     assert [item["id"] for item in results["systems"][0]["items"]] == ["i0\u2028", "i1\u2028"]
+
+
+class _FullDisk:
+    """A stream that takes half of what it is given, then fails as a full disk would."""
+
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+
+    def __enter__(self) -> _FullDisk:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self._stream.close()
+
+    def write(self, data: bytes) -> int:
+        self._stream.write(data[: len(data) // 2])
+        self._stream.flush()
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+
+@pytest.mark.parametrize("command", ["run", "page"])
+@pytest.mark.parametrize("existing", [True, False], ids=["over a file", "new file"])
+def test_a_write_that_fails_part_way_leaves_the_output_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, existing: bool
+) -> None:
+    from scorefiles import cli
+
+    path = _classification(tmp_path)
+    results = tmp_path / "results.json"
+    results.write_bytes(to_json(run_design(path)).encode("utf-8"))
+    out = tmp_path / "out"
+    if existing:
+        out.write_bytes(b"the output of an earlier run\n")
+    before = sorted(f.name for f in tmp_path.iterdir())
+    opened = os.fdopen
+    monkeypatch.setattr(os, "fdopen", lambda *args, **kwargs: _FullDisk(opened(*args, **kwargs)))
+    source = path if command == "run" else results
+    assert cli.main([command, str(source), "--out", str(out)]) == cli.EXIT_UNUSABLE
+    assert sorted(f.name for f in tmp_path.iterdir()) == before
+    if existing:
+        assert out.read_bytes() == b"the output of an earlier run\n"

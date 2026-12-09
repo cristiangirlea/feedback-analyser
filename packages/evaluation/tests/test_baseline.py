@@ -2,18 +2,27 @@
 
 from __future__ import annotations
 
-import asyncio
+import copy
 import json
 import os
+import sys
+from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from answer_fixtures import IDENTITY, answers_design, figure, write_answers_experiment
+from answer_fixtures import (
+    ANSWERS,
+    IDENTITY,
+    REFERENCE,
+    answers_design,
+    figure,
+    write_answers_experiment,
+)
 from scorefiles import InputError, ScriptedJudge, run_design, to_json
-from support import run_cli
+from support import run_bounded, run_cli
 
 STATEMENTS = json.dumps({"statements": ["A statement."]})
 TRUE_POSITIVE = json.dumps(
@@ -154,7 +163,6 @@ def test_the_baseline_writes_nothing_outside_the_cache(
     (tmp_path / "run").mkdir()
     _run_both(tmp_path / "run")
     assert list(home.iterdir()) == []
-    assert os.environ["RAGAS_DO_NOT_TRACK"] == "true"
 
 
 @pytest.mark.baseline
@@ -192,13 +200,157 @@ def test_the_page_and_gate_treat_the_baseline_like_any_system(tmp_path: Path) ->
     assert (done.returncode, done.stdout.startswith("PASS baseline faithfulness")) == (0, True)
 
 
+BASELINE_ONLY = [{"name": "baseline", "predictions": "answers.jsonl", "scorer": "ragas"}]
+NO_STATEMENTS = json.dumps({"statements": []})
+# Host settings that make LangChain add a tracer to any callback list it builds itself.
+TRACING = {
+    "LANGSMITH_TRACING": "true",
+    "LANGCHAIN_TRACING_V2": "true",
+    "LANGSMITH_API_KEY": "fake-key-for-tests",
+    "LANGSMITH_ENDPOINT": "http://127.0.0.1:9",
+}
+
+
+def _correctness_only(folder: Path, answers: Any = None, reference: Any = None) -> Path:
+    document = answers_design(["answer_correctness"], systems=BASELINE_ONLY)
+    return write_answers_experiment(folder, document, answers, reference)
+
+
+@pytest.mark.baseline
+def test_a_covered_answer_with_no_passing_claim_scores_0_with_no_judge_call(
+    tmp_path: Path,
+) -> None:
+    _need_ragas()
+    answers: list[dict[str, Any]] = copy.deepcopy(ANSWERS)
+    # q2's one passing claim now quotes text its comment does not hold: no claim is left.
+    answers[1]["claims"][0]["citations"][0]["quote"] = "not in the comment"
+    scripted = _ragas_judge()
+    results = run_design(_correctness_only(tmp_path, answers), scripted, tmp_path / "c")
+    correctness = figure(results, "answer_correctness")
+    assert (correctness["value"], correctness["n"]) == (0.5, 2)
+    assert [item["answer_correctness"] for item in results["systems"][0]["items"]] == [
+        1.0,
+        0.0,
+        None,
+        None,
+        None,
+    ]
+    assert not any("How was support?" in prompt for prompt in scripted.prompts)
+
+
+@pytest.mark.parametrize(
+    ("emptied", "unscored", "scored"),
+    [
+        # q1's answer and reference read the same, so both sides come back empty.
+        ('"answer": "Delivery was late. The box was damaged."', 0, 1),
+        # q2's reference gains a claim, so only its answer's side comes back empty.
+        ('"answer": "Support was quick."', 1, 0),
+    ],
+)
+@pytest.mark.baseline
+def test_an_empty_statement_extraction_is_unscored_never_1(
+    tmp_path: Path, emptied: str, unscored: int, scored: int
+) -> None:
+    _need_ragas()
+    reference = copy.deepcopy(REFERENCE)
+    reference[1]["reference_claims"] = ["Support was quick.", "Support was kind."]
+    table = [(emptied, NO_STATEMENTS), *RAGAS_TABLE]
+    path = _correctness_only(tmp_path, reference=reference)
+    results = run_design(path, ScriptedJudge(IDENTITY, table), tmp_path / "c")
+    items = results["systems"][0]["items"]
+    assert items[unscored]["answer_correctness"] is None
+    assert items[scored]["answer_correctness"] == 1.0
+    counts = results["systems"][0]["counts"]
+    assert (counts["answer_correctness_answers"], counts["answer_correctness_unscored"]) == (2, 1)
+    assert figure(results, "answer_correctness")["n"] == 1
+
+
+def _analytics() -> Any:
+    return import_module("ragas._analytics")
+
+
+def _ragas_state() -> tuple[object, ...]:
+    analytics = _analytics()
+    return (
+        os.environ.get("RAGAS_DO_NOT_TRACK"),
+        analytics.user_data_dir,
+        analytics.do_not_track,
+        analytics.do_not_track.cache_info().currsize,
+        analytics.get_userid.cache_info().currsize,
+    )
+
+
+@pytest.mark.parametrize("raises", [False, True], ids=["scores", "raises"])
+@pytest.mark.baseline
+def test_the_baseline_leaves_the_hosts_ragas_settings_as_they_were(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raises: bool
+) -> None:
+    _need_ragas()
+    analytics = _analytics()
+    monkeypatch.delenv("RAGAS_DO_NOT_TRACK", raising=False)
+    # No user id is cached yet, so one made during the call would show as left behind.
+    analytics.get_userid.cache_clear()
+    before = _ragas_state()
+    inside: list[tuple[object, bool]] = []
+    scripted = _ragas_judge()
+
+    def judge_inside(prompt: str) -> str:
+        if "Break down each sentence" in prompt:
+            inside.append((os.environ.get("RAGAS_DO_NOT_TRACK"), analytics.do_not_track()))
+            if raises:
+                raise RuntimeError("the judge failed")
+        return scripted(prompt)
+
+    from scorefiles import baseline
+
+    sample = baseline.Sample("What went wrong?", "Delivery was late.", ("late",), "Late.")
+    if raises:
+        with pytest.raises(RuntimeError, match="the judge failed"):
+            baseline.score("faithfulness", [sample], judge_inside)
+    else:
+        assert baseline.score("faithfulness", [sample], judge_inside).values == [0.0]
+    # Opted out while scoring, and everything as it was afterwards.
+    assert inside
+    assert inside[0] == ("true", True)
+    assert _ragas_state() == before
+
+
+def _chain_handlers(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    from langchain_core.callbacks.manager import CallbackManager
+
+    seen: list[int] = []
+    start = CallbackManager.on_chain_start
+
+    def counted(self: Any, *args: Any, **kwargs: Any) -> Any:
+        seen.append(len(self.handlers) + len(self.inheritable_handlers))
+        return start(self, *args, **kwargs)
+
+    monkeypatch.setattr(CallbackManager, "on_chain_start", counted)
+    return seen
+
+
+@pytest.mark.baseline
+def test_the_baseline_gives_ragas_no_callback_handler_under_host_tracing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _need_ragas()
+    for variable, value in TRACING.items():
+        monkeypatch.setenv(variable, value)
+    seen = _chain_handlers(monkeypatch)
+    results, _ = _run_both(tmp_path)
+    assert figure(results, "faithfulness", 1)["value"] == 0.5
+    assert seen
+    assert sum(seen) == 0
+
+
 @pytest.mark.baseline
 def test_the_baseline_runs_from_inside_an_event_loop(tmp_path: Path) -> None:
     _need_ragas()
-    path = write_answers_experiment(tmp_path, answers_design(systems=SYSTEMS))
-
-    async def inside() -> dict[str, Any]:
-        return run_design(path, _ragas_judge(), tmp_path / "cache")
-
-    results = asyncio.run(inside())
-    assert figure(results, "faithfulness", 1)["value"] == 0.5
+    # In its own process with a time limit, so a run that waits on its own loop fails.
+    script = Path(__file__).with_name("baseline_in_loop.py")
+    done = run_bounded([sys.executable, str(script), str(tmp_path)], env={**os.environ, **TRACING})
+    assert done.returncode == 0, done.stderr
+    report = json.loads(done.stdout.strip().splitlines()[-1])
+    assert report["faithfulness"] == 0.5
+    assert report["chains"] > 0
+    assert report["handlers"] == 0

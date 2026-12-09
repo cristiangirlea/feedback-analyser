@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 from collections.abc import Callable
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -280,7 +281,7 @@ def test_an_answers_results_file_is_read_back_whole(tmp_path: Path) -> None:
             "faithfulness": "faithfulness-1",
             "answer_correctness": "answer-correctness-1",
         },
-        "minimum_agreement": {"faithfulness": 0.6, "answer_correctness": 0.7},
+        "minimum_agreement": {"faithfulness": Decimal("0.6"), "answer_correctness": Decimal("0.7")},
     }
     assert [entry["role"] for entry in results["inputs"]] == [
         "reference",
@@ -400,3 +401,80 @@ def test_a_scripted_judge_with_no_answer_raises() -> None:
         scripted("b")
     assert ScriptedJudge("j", {}, default="cannot tell")("b") == "cannot tell"
     assert scripted.calls == 2
+
+
+def _three_of_four(folder: Path, minimum: str) -> dict[str, Any]:
+    """Four claims, all judged supported; the hand scores agree on three of them.
+
+    The design holds the minimum exactly as the text given.
+    """
+    reference = [
+        {"id": f"m{n}", "question": "q?", "answerable": False, "reference_claims": []}
+        for n in range(4)
+    ]
+    rows = [
+        {
+            "id": f"m{n}",
+            "refused": False,
+            "retrieved": ["c1"],
+            "claims": [{"text": f"Claim {n}.", "citations": [{"id": "c1", "quote": "late"}]}],
+        }
+        for n in range(4)
+    ]
+    verdicts = ["supported", "supported", "supported", "not supported"]
+    hand = [
+        {"id": f"h{n}", "answer": f"m{n}", "measure": "faithfulness", "index": 0, "verdict": v}
+        for n, v in enumerate(verdicts)
+    ]
+    document = answers_design(
+        ["faithfulness"],
+        systems=[
+            {"name": "candidate", "predictions": "answers.jsonl", "hand_scores": "hand.jsonl"}
+        ],
+        minimum={"faithfulness": "MINIMUM"},
+    )
+    path = write_answers_experiment(folder, document, rows, reference, hand)
+    path.write_bytes(path.read_bytes().replace(b'"MINIMUM"', minimum.encode("ascii")))
+    table = [(f"Claim {n}.", "supported") for n in range(4)]
+    return run_design(path, ScriptedJudge(IDENTITY, table), folder / "cache")
+
+
+def test_a_minimum_keeps_its_written_decimal_to_the_page(tmp_path: Path) -> None:
+    results = _three_of_four(tmp_path, "0.75000000000000001")
+    assert figure(results, "faithfulness:agreement")["value"] == 0.75
+    written = _write(tmp_path, results).read_text(encoding="utf-8")
+    assert '"faithfulness": 0.75000000000000001' in written
+    page = _page(tmp_path, results)
+    assert "| `faithfulness` |" not in page
+    assert (
+        "Not published: `faithfulness`, agreement with the hand scores 0.750, minimum 0.750."
+        in page
+    )
+    assert "Definition of `faithfulness`" not in page
+    (tmp_path / "at").mkdir()
+    at = _page(tmp_path, _three_of_four(tmp_path / "at", "0.75"))
+    assert "| `faithfulness` | 1.000 |" in at
+
+
+def test_each_published_judged_figure_has_its_definition_beside_it(tmp_path: Path) -> None:
+    both = with_hand(minimum={"faithfulness": 0.6, "answer_correctness": 0.6})
+    page = _page(tmp_path, _results(tmp_path, both))
+    faithfulness = (
+        "Definition of `faithfulness`: supported claims over judged claims, pooled over all "
+        "answers."
+    )
+    correctness = (
+        "Definition of `answer_correctness`: the mean over covered answers of stated "
+        "reference claims over reference claims."
+    )
+    assert faithfulness in page
+    assert correctness in page
+    # Beside its figure: after the system's figure table, before its counts.
+    assert page.index("| `answer_correctness` | 0.250 |") < page.index(faithfulness)
+    assert page.index(correctness) < page.index("| Count | Value |")
+    words = {w.strip(".,:;()`|").lower() for w in page.split()}
+    assert not words & set(BANNED)
+    # A withheld figure gets no definition.
+    withheld = _page(tmp_path, _results(tmp_path))
+    assert faithfulness in withheld
+    assert "Definition of `answer_correctness`" not in withheld

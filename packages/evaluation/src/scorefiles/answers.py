@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import math
+import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, NoReturn
 
-from .checks import as_object, as_text, fail
+from .checks import as_decimal, as_object, as_text, fail
 from .files import Records, relative_input
 from .scoring import Scored, TaskKind
 
@@ -163,13 +164,33 @@ def read_answers(records: Records, corpus: Mapping[str, str]) -> dict[str, Answe
     return answers
 
 
-def _minimum(value: Any, source: str, measure: str) -> float | int:
+def _minimum(value: Any, source: str, measure: str) -> Decimal | int:
+    """The minimum as written in the design, so the page compares against that exact number."""
     what = f"the minimum agreement for {measure}"
-    if isinstance(value, bool) or not isinstance(value, int | float):
+    if isinstance(value, bool) or not isinstance(value, int | Decimal):
         fail(source, f"{what} must be a number from 0 to 1")
-    if not math.isfinite(value) or not 0 <= value <= 1:
+    if not 0 <= as_decimal(value, source, what) <= 1:
         fail(source, f"{what} must be a number from 0 to 1")
     return value
+
+
+def _identity(value: Any, source: str) -> str:
+    """A judge identity that names a model, never a place on one machine."""
+    what = "judge.identity"
+    identity = as_text(value, source, what)
+    # A path would be copied into the results file and the page.
+    if (
+        "/" in identity
+        or "\\" in identity
+        or identity.startswith("~")
+        or re.match(r"[A-Za-z]:", identity)
+    ):
+        fail(
+            source,
+            f"{what} must name the model and its version or file hash, not a path, "
+            f"found {identity!r}",
+        )
+    return identity
 
 
 def _options(data: dict[str, Any], source: str) -> dict[str, Any]:
@@ -188,7 +209,7 @@ def _options(data: dict[str, Any], source: str) -> dict[str, Any]:
         fields = as_object(data["judge"], source, "judge", ("identity", "minimum_agreement"))
         minimums = as_object(fields["minimum_agreement"], source, "judge.minimum_agreement", judged)
         judge = {
-            "identity": as_text(fields["identity"], source, "judge.identity"),
+            "identity": _identity(fields["identity"], source),
             "minimum_agreement": {m: _minimum(minimums[m], source, m) for m in judged},
         }
     elif "judge" in data:

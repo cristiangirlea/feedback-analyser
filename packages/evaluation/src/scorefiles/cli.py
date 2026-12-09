@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import os
 import sys
+import tempfile
 from collections.abc import Sequence
 from importlib import import_module
 from pathlib import Path
@@ -18,11 +21,29 @@ EXIT_UNEXPECTED = 3
 
 
 def _write(path: Path, text: str) -> None:
+    """Write beside the target and rename over it, so a failed write leaves no partial file."""
+    temporary = ""
     try:
-        # Bytes, so the file is the same on every platform.
-        path.write_bytes(text.encode("utf-8"))
+        handle, temporary = tempfile.mkstemp(
+            dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
+        )
+        with os.fdopen(handle, "wb") as stream:
+            # Bytes, so the file is the same on every platform.
+            stream.write(text.encode("utf-8"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        # A temporary file is private; the output gets the mode a plain write would give it.
+        mask = os.umask(0)
+        os.umask(mask)
+        os.chmod(temporary, 0o666 & ~mask)
+        os.replace(temporary, path)
     except OSError as err:
-        raise InputError(f"cannot write the output file ({err.strerror})") from None
+        if temporary:
+            with contextlib.suppress(OSError):
+                os.unlink(temporary)
+        raise InputError(
+            f"cannot write the output file ({err.strerror or type(err).__name__})"
+        ) from None
 
 
 def _load_judge(spec: str) -> object:
@@ -37,9 +58,11 @@ def _load_judge(spec: str) -> object:
             f"cannot import the judge module {module_name!r} ({type(err).__name__})"
         ) from None
     for part in attribute.split("."):
-        if not hasattr(found, part):
-            raise InputError(f"the judge module {module_name!r} has no {attribute!r}")
-        found = getattr(found, part)
+        # One lookup per part: a lazy attribute may build a new object on every access.
+        try:
+            found = getattr(found, part)
+        except AttributeError:
+            raise InputError(f"the judge module {module_name!r} has no {attribute!r}") from None
     return found
 
 

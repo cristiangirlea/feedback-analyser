@@ -395,9 +395,12 @@ def _score_ragas(
     scores: dict[str, list[float | None]] = {}
     for measure in judged:
         scope = [entry for entry in checked if _in_scope(measure, entry)]
+        # A covered answer with no claim left states no reference claim: 0 with no judge call,
+        # as the package's own measure scores it.
+        sent = [entry for entry in scope if entry.passing]
         result = baseline.score(
             measure,
-            [_sample(entry, corpus) for entry in scope],
+            [_sample(entry, corpus) for entry in sent],
             lambda prompt: ask(baseline.TEMPLATE, prompt),
         )
         if result.missing:
@@ -406,9 +409,12 @@ def _score_ragas(
                 f"at least {result.missing} answers for the ragas {measure} of system "
                 f"{system.name!r} are not in the cache; a run with a judge fills it",
             )
-        by_id = {entry.answer.id: value for entry, value in zip(scope, result.values, strict=True)}
+        by_id: dict[str, float | None] = {entry.answer.id: 0.0 for entry in scope}
+        by_id.update(
+            {entry.answer.id: value for entry, value in zip(sent, result.values, strict=True)}
+        )
         scores[measure] = [by_id.get(entry.answer.id) for entry in checked]
-        scored = [value for value in result.values if value is not None]
+        scored = [value for value in (by_id[e.answer.id] for e in scope) if value is not None]
         counts[f"{measure}_answers"] = len(scope)
         counts[f"{measure}_unscored"] = len(scope) - len(scored)
         if measure == ANSWER_CORRECTNESS:

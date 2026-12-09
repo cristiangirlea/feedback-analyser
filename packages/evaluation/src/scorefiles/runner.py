@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import math
+import secrets
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +15,7 @@ from numpy.typing import NDArray
 
 from . import bootstrap
 from ._version import __version__
-from .checks import fail
+from .checks import fail, show
 from .design import Design, load_design
 from .files import check_same_ids, input_path, read_records
 from .judge import Judge
@@ -216,5 +218,29 @@ def run_design(
 
 
 def to_json(results: dict[str, Any]) -> str:
-    """Serialise a results document; a figure that is not finite is refused."""
-    return json.dumps(results, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    """Serialise a results document; a figure that is not finite is refused.
+
+    A Decimal (a number read as written, such as a minimum agreement) is written as its exact
+    digits, never through a float.
+    """
+    exact: dict[str, str] = {}
+    # A fresh marker per call, so no string of the document can be taken for one.
+    nonce = secrets.token_hex(16)
+
+    def swap(value: Any) -> Any:
+        if isinstance(value, Decimal):
+            if not value.is_finite():
+                raise ValueError("a number that is not finite cannot be written")
+            marker = f"{nonce}:{len(exact)}"
+            exact[json.dumps(marker)] = show(value)
+            return marker
+        if isinstance(value, dict):
+            return {key: swap(entry) for key, entry in value.items()}
+        if isinstance(value, list | tuple):
+            return [swap(entry) for entry in value]
+        return value
+
+    text = json.dumps(swap(results), indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    for marker, digits in exact.items():
+        text = text.replace(marker, digits)
+    return text

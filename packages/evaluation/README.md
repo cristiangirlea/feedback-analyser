@@ -33,6 +33,9 @@ standard error stream as one line starting with `error:`. `gate` and `page` name
 given on the command line; `run` names the input file as the design writes it, and the id where
 there is one. A fault of the program itself exits 3 with one line and no traceback.
 
+`run` and `page` write their output to a temporary file beside it and rename it into place once
+the write has succeeded, so a failed write leaves an existing output as it was and no partial file.
+
 `run` takes `--judge-cache DIR` and `--judge MODULE:ATTRIBUTE` for a design with judged measures.
 `--judge` imports the module (it must be importable, for example through `PYTHONPATH`) and takes
 the judge object at that attribute; without it the run scores from the cache alone. A design with
@@ -122,7 +125,7 @@ JSON. An unknown field anywhere in it is an error.
 | `k` | Retrieval only, required: the cut-off, 1 or more. |
 | `relevance` | Retrieval only, required: `binary` or `graded`. |
 | `corpus` | Answers only, required: the corpus file, a path like `reference`. |
-| `judge` | Answers only: required when a judged measure is listed, refused otherwise. `identity` names the judge (it must equal the identity of the judge given to the run, and is part of every cache key) and `minimum_agreement` holds, for each judged measure listed, a number from 0 to 1. |
+| `judge` | Answers only: required when a judged measure is listed, refused otherwise. `identity` names the judge (it must equal the identity of the judge given to the run, and is part of every cache key) and `minimum_agreement` holds, for each judged measure listed, a number from 0 to 1, kept exactly as written through the results file to the page. The identity holds the model's name and version or the hash of its file, never a path: one with a slash or backslash, a drive letter or a leading `~` is refused, since it is copied into the results file and the page. |
 | `hand_scores` | Answers only, optional, on a system: the hand-scores file of that system's answers. Only for a system scored by scorefiles, and only when a judged measure is listed. |
 | `scorer` | Answers only, optional, on a system: `scorefiles` (the default) or `ragas` for the baseline column. A `ragas` system needs a judged measure. |
 
@@ -175,7 +178,10 @@ answer:
 
 Every judge call goes through the cache: a stored answer is used and the judge is not called, so
 a second run with the same inputs makes no judge call. A new answer is written to a temporary file
-in the same folder and renamed, so a reader never sees half an entry. A file that is not a valid
+in the same folder and then linked to its name only if no entry has that name yet, so a reader
+never sees half an entry and a stored answer is never replaced. When two runs share a cache and
+ask the same thing at once, the first to store wins: the other discards its own answer and both
+score from the stored one. The cache folder must be on a file system with hard links. A file that is not a valid
 entry, or whose content does not hash to its name, is an input error that names it. A run with no
 judge reads the cache only: it checks every call of the package's own prompts first and fails,
 before scoring anything and with nothing written, naming how many answers are missing for each
@@ -274,7 +280,8 @@ hit flag are not checked against the figures or against the design's options: th
 The same fields as format 1 with `format` 2 and task `answers`, plus these differences:
 
 - `judge`: `null` when the design lists no judged measure; otherwise the judge's `identity`, the
-  version of each prompt template used (`templates`) and the design's `minimum_agreement`.
+  version of each prompt template used (`templates`) and the design's `minimum_agreement`, each
+  number written with the digits the design gave it.
 - `design.options` is an empty object, and `comparisons` an empty list.
 - `inputs`: the reference, then the corpus (role `corpus`, no system, one or more records), then
   for each system its answers (role `predictions`) and, if it has them, its hand scores (role
@@ -386,7 +393,9 @@ same answers: the question, the answer's passing claims joined by spaces, the te
 `retrieved` comments as contexts, and the reference claims joined by spaces as the reference. Its
 figures are the mean over the answers it scored, over the same answers as ours; an answer Ragas
 gives no score (no statements, or a judge answer it cannot parse) is left out and counted as
-`unscored`.
+`unscored`. For answer correctness an answer with no passing claim scores 0 with no judge call, as
+ours does, and an answer whose statement extraction comes back empty for the answer or the
+reference is counted as `unscored`, never scored 1.
 
 ### Intervals
 
@@ -429,12 +438,20 @@ minimum:
 Not published: `answer_correctness`, agreement with the hand scores 0.667, minimum 0.700.
 ```
 
+A published judged figure has one line after the figure table that says how it is calculated:
+
+```
+Definition of `faithfulness`: supported claims over judged claims, pooled over all answers.
+Definition of `answer_correctness`: the mean over covered answers of stated reference claims over reference claims.
+```
+
 The agreement and kappa figures themselves are always shown.
 
 ## The judge
 
-A judge is any object with an `identity` (a string: the model's name and version or hash, and
-anything else that changes its answers) that can be called with a prompt string and returns a
+A judge is any object with an `identity` (a string: the model's name and version or the hash of
+its file, and anything else that changes its answers, never a path on one machine) that can be
+called with a prompt string and returns a
 string; `scorefiles.Judge` is that interface as a typing protocol. The package owns the prompt
 templates (`faithfulness_prompt`, `correctness_prompt`), each with a version that is part of every
 cache key, and reads the answer strictly: after trimming whitespace and case it must be exactly
@@ -455,9 +472,12 @@ does.
 going to the caller's judge through the same cache: the judge is wrapped as Ragas' text-generation
 model, with one attempt per call, and Ragas' own prompts are cached under the template version
 `ragas-0.4.4`. Answer correctness is weighted 1 for its factual part and 0 for its embedding part,
-since the judge is the only model; the results record the weights. The adapter sets
-`RAGAS_DO_NOT_TRACK=true`, so Ragas sends no usage events, and gives Ragas no user folder, so it
-writes no file outside the cache.
+since the judge is the only model; the results record the weights. For the length of a scoring
+call the adapter sets `RAGAS_DO_NOT_TRACK=true` and turns Ragas' usage events off, so Ragas sends
+none, and gives Ragas no user folder, so it writes no file outside the cache; on the way out,
+also when scoring fails, it puts the environment variable, the folder lookup and Ragas' cached
+analytics state back as they were. Every Ragas step gets a callback manager with no handlers, so
+nothing goes to a tracing or callback destination the host has configured.
 
 Without the extra the package imports and works; a design with a `ragas` system is then an input
 error that names the extra, raised before any judge call.

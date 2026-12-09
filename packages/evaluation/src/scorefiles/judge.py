@@ -207,10 +207,10 @@ class JudgeCache:
         self.calls += 1
         if not isinstance(answer, str):
             fail("the judge", f"returned a {type(answer).__name__}, not a string")
-        self._store(template_version, prompt, answer)
-        return answer
+        return self._store(template_version, prompt, answer)
 
-    def _store(self, template_version: str, prompt: str, answer: str) -> None:
+    def _store(self, template_version: str, prompt: str, answer: str) -> str:
+        """Store the answer unless another run stored one first; return the stored answer."""
         key = cache_key(self.identity, template_version, prompt)
         entry = {
             "answer": answer,
@@ -222,18 +222,26 @@ class JudgeCache:
         temporary = ""
         try:
             self.folder.mkdir(parents=True, exist_ok=True)
-            # Written beside its final name and renamed, so no reader sees half a file.
+            # Written in full beside its final name first, so no reader sees half a file.
             handle, temporary = tempfile.mkstemp(dir=self.folder, prefix=".", suffix=".tmp")
             with os.fdopen(handle, "wb") as stream:
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, self._path(key))
+            # A link is made only where no entry exists: the first writer wins, and its
+            # answer is the one every run scores from.
+            with contextlib.suppress(FileExistsError):
+                os.link(temporary, self._path(key))
         except OSError as err:
+            fail(CACHE, f"cannot write an entry ({err.strerror or type(err).__name__})")
+        finally:
             if temporary:
                 with contextlib.suppress(OSError):
                     os.unlink(temporary)
-            fail(CACHE, f"cannot write an entry ({err.strerror or type(err).__name__})")
+        stored = self.lookup(template_version, prompt)
+        if stored is None:
+            fail(CACHE, "an entry disappeared while it was stored")
+        return stored
 
 
 def check_identity(judge: Judge, stated: str) -> None:
