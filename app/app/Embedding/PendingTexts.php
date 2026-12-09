@@ -17,9 +17,10 @@ use PhpAiBridge\Client;
  * `comments.masked_text` and `segments.masked_text` and nowhere else. A comment counts as done
  * once its window 0 has a vector: the store writes window 0 only beside every other window of
  * the comment, so a comment cut short between two batches is taken up again. Text of white
- * space alone has nothing to embed and is passed over.
+ * space alone has nothing to embed and is passed over. Only windows cut with the current size
+ * count: a set left part-way under another size is cut again whole.
  *
- * @phpstan-type Pending array{kind: string, id: int, ordinal: int, windows: int, text: string}
+ * @phpstan-type Pending array{kind: string, id: int, ordinal: int, windows: int, chars: int|null, text: string}
  */
 final class PendingTexts
 {
@@ -39,7 +40,8 @@ final class PendingTexts
     public function next(?int $modelId, int $limit): array
     {
         $pending = [];
-        $windows = new Windows(max(1, Config::integer('embedding.window_chars')));
+        $chars = max(1, Config::integer('embedding.window_chars'));
+        $windows = new Windows($chars);
         $after = 0;
 
         while (count($pending) < $limit) {
@@ -53,7 +55,7 @@ final class PendingTexts
 
             $after = (int) $comments->last()->id;
             $stored = $modelId === null ? collect() : Embedding::query()->where('model_id', $modelId)->whereIn('comment_id', $comments->pluck('id'))
-                ->get(['comment_id', 'window_ordinal'])->groupBy('comment_id');
+                ->where('window_chars', $chars)->get(['comment_id', 'window_ordinal'])->groupBy('comment_id');
 
             foreach ($comments as $comment) {
                 $texts = $windows->of($comment->masked_text);
@@ -67,7 +69,7 @@ final class PendingTexts
                     }
 
                     if (! in_array($ordinal, $have, true)) {
-                        $pending[] = ['kind' => self::COMMENT, 'id' => $comment->id, 'ordinal' => $ordinal, 'windows' => count($texts), 'text' => $texts[$ordinal]];
+                        $pending[] = ['kind' => self::COMMENT, 'id' => $comment->id, 'ordinal' => $ordinal, 'windows' => count($texts), 'chars' => $chars, 'text' => $texts[$ordinal]];
                     }
                 }
             }
@@ -90,7 +92,7 @@ final class PendingTexts
                 $text = self::segmentText($segment->masked_text);
 
                 if ($text !== null) {
-                    $pending[] = ['kind' => self::SEGMENT, 'id' => $segment->id, 'ordinal' => 0, 'windows' => 1, 'text' => $text];
+                    $pending[] = ['kind' => self::SEGMENT, 'id' => $segment->id, 'ordinal' => 0, 'windows' => 1, 'chars' => null, 'text' => $text];
                 }
 
                 if (count($pending) >= $limit) {

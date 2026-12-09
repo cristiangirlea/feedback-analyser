@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Console\WorkspaceCommand;
 use App\Embedding\EmbeddingProcessor;
+use App\Embedding\EmbeddingSettings;
 use App\Masking\MaskingClock;
 use App\Models\Embedding;
 use Illuminate\Support\Facades\Config;
@@ -26,7 +27,7 @@ final class RebuildEmbeddingsCommand extends WorkspaceCommand
 
         while (true) {
             $started = $clock->now();
-            [$outcome, $wait, $reason, $stored] = $processor->run($workspaceId, $started + Config::integer('embedding.job_seconds'), $started + max(1, Config::integer('embedding.job_timeout') - 3), rebuild: true);
+            [$outcome, $wait, $reason, $stored] = $processor->run($workspaceId, $started + Config::integer('embedding.job_seconds'), $started + max(1, Config::integer('embedding.job_timeout') - EmbeddingSettings::END_MARGIN_SECONDS), rebuild: true);
 
             if ($outcome === EmbeddingProcessor::DONE) {
                 $this->line(sprintf('Rebuilt. Vectors of the current model: %d', Embedding::query()->ofCurrentModel()->count()));

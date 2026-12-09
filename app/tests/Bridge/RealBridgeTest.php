@@ -45,7 +45,7 @@ it('stores comments masked by the real bridge: emails and phone numbers by rule,
     $comments = everywhere('comments')->orderBy('id')->pluck('masked_text')->all();
     $stored = implode("\n", $comments);
     $spans = everywhere('mask_spans')->get();
-    $model = DB::table('models')->value('name');
+    $model = DB::table('models')->where('task', 'redact')->value('name');
     $maskedNames = array_values(array_filter($names, fn (string $name): bool => ! str_contains($stored, $name)));
 
     fwrite(STDERR, sprintf(
@@ -60,7 +60,7 @@ it('stores comments masked by the real bridge: emails and phone numbers by rule,
         implode("\n", array_map(fn (string $text): string => '  '.mb_strimwidth($text, 0, 140, '...').(mb_strlen($text) > 140 ? ' ... '.mb_substr($text, -90) : ''), $comments)),
     ));
 
-    $registered = DB::table('models')->first();
+    $registered = DB::table('models')->where('task', 'redact')->first();
 
     // The revisions and file hashes the model fetch checked, read from its manifests.
     expect($registered->revision)->toMatch('/\AXenova\/bert-base-NER@[0-9a-f]{40},Xenova\/bert-base-NER-uncased@[0-9a-f]{40}\z/')

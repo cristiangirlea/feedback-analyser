@@ -211,9 +211,11 @@ final readonly class SentenceSplitter
     }
 
     /**
+     * The text's graphemes in order, as ICU's rules find them.
+     *
      * @return list<string>
      */
-    private static function graphemes(string $text): array
+    public static function graphemes(string $text): array
     {
         $graphemes = [];
         $start = 0;

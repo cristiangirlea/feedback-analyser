@@ -916,10 +916,15 @@ from an upload.
   sentence of the window before when that sentence and the next fit together, so a sentence at a
   window's edge is read whole in one of them. A sentence longer than the limit is cut as masking
   cuts one (after its last white space within the limit, or after its last whole grapheme), and
-  each part is a window of its own, with no overlap into it. `window_ordinal` counts from 0; a
-  short comment has window 0 only. The same text and limit give the same windows on every run.
-  Changing `EMBED_WINDOW_CHARS` changes the windows of comments embedded after; the vectors stored
-  before keep the windows they were made from.
+  each part is a window of its own, with no overlap into it. A single grapheme longer than the
+  limit (an emoji of several code points under a small limit) is a window of its own too, and the
+  rest of the comment is cut as above. `window_ordinal` counts from 0; a short comment has window 0
+  only. The same text and limit give the same windows on every run. Each comment window's vector
+  keeps the limit it was cut with (`embeddings.window_chars`; null for a segment). Changing
+  `EMBED_WINDOW_CHARS` changes the windows of comments embedded after; a comment whose windows are
+  all stored keeps them, and one whose windows were stored only in part under another limit has
+  that part deleted and is cut again whole with the new one, so no part of its text goes without a
+  window.
 - **How the default limit was chosen.** The embedding model reads 256 word pieces, two of them its
   own markers, and the bridge cuts what is longer rather than refusing it. English prose runs at
   four to five characters a word piece; numbers, codes, misspellings and words of other languages
@@ -931,7 +936,13 @@ from an upload.
   per workspace while it waits. A run takes the workspace's lease (`workspaces.embed_lease`, until
   `embed_lease_until`: `EMBED_JOB_TIMEOUT` plus 5 seconds), sends up to `EMBED_BATCH_TEXTS` texts
   (at most 32) to one bridge job, and starts no new job after `EMBED_JOB_SECONDS`; then it queues
-  the next run. A run that finds another run's lease or a pause in force touches nothing and
+  the next run at once. A batch also stays within both byte limits of the bridge's client: 200,000
+  bytes of text and 262,144 bytes of the encoded request, counted as the client encodes it, so
+  escaped quotes and control characters count at their escaped size. Texts are taken in order
+  until the next would pass either; a text that alone would pass one (none within 8,192 characters
+  can) is cut to its start. A run submits no batch it could not wait out before its own end (the
+  request, `EMBED_TASK_TIMEOUT_MS` and 2 seconds of polling); it ends instead and queues the next
+  run, which has the time. A run that finds another run's lease or a pause in force touches nothing and
   queues itself for when that ends. Each batch's vectors are stored in one transaction under the
   workspace's lock, after a check that the run still holds its lease. A text that already has its
   vector under the workspace's model is skipped. A comment's window 0 is stored last and only
@@ -953,10 +964,26 @@ from an upload.
   embedding model; the first stored vector sets it. When the manifest gives other files than the
   current model's, the stage sends nothing; when the bridge answers with another model's name, it
   stores nothing and registers nothing. Either way it pauses with `reembed_needed`.
+- **What ties a vector to its files.** The bridge's `embed` answer names the model only
+  (`model`, `dimensions`, `vectors`): no revision and no file hashes. So the files a vector is
+  recorded with are the manifest's word, and the manifest is read again under the workspace's lock
+  before each batch is stored: when it changed since the run read it, the batch is not stored and
+  the stage pauses with `reembed_needed`. A bridge that still serves the old files from memory
+  after a fetch cannot be told apart by the app, so a model upgrade goes in this order:
+  1. pause embedding: stop the queue workers (the masking stage pauses with them);
+  2. fetch the new model files;
+  3. restart the bridge, so it loads the files the manifest names;
+  4. start the workers again and run `php artisan embeddings:rebuild --workspace=<id>` for each
+     workspace.
 - **Rebuild.** `php artisan embeddings:rebuild --workspace=<id>` embeds every comment and segment of
   the workspace under the model the bridge has now, beside the old vectors. Only once every text
   has its new vector does it, in one transaction under the workspace's lock, make the new model
-  current and delete every other model's vectors. It takes the lease past a pause but never past
+  current and delete every other model's vectors. It switches only to the model the bridge named
+  in an answer of that run, with the files the manifest names at the switch. When nothing is left
+  to embed (an empty workspace, or vectors all staged by an earlier rebuild), it learns that model
+  from one request with a fixed synthetic sentence, never a customer's text; staged vectors of a
+  model the bridge no longer serves are not promoted, and the texts are embedded again under the
+  one it serves. It takes the lease past a pause but never past
   another run's lease (then it stops and says so). A rebuild that stops part-way (a bridge problem,
   a run that stored nothing) leaves the old model current and its new vectors stored; run it again
   and it goes on from them. It exits non-zero, with the pause code, whenever it has not switched.
@@ -994,8 +1021,10 @@ from an upload.
 - **Settings refused at boot.** The app does not start when `EMBED_WINDOW_CHARS` is not between 1
   and 8,192, `EMBED_BATCH_TEXTS` not between 1 and 32, `EMBED_TASK_TIMEOUT_MS` not between 100 and
   298,000, `EMBED_JOB_SECONDS` not above `BRIDGE_REQUEST_TIMEOUT_MS` plus 2 seconds,
-  `EMBED_JOB_TIMEOUT` less than `EMBED_JOB_SECONDS` plus 5, or `QUEUE_RETRY_AFTER` not above
-  `EMBED_JOB_TIMEOUT`.
+  `EMBED_JOB_TIMEOUT` less than `EMBED_JOB_SECONDS` plus 5, `EMBED_JOB_TIMEOUT` so short that a
+  run cannot wait out one task (it must be at least `EMBED_TASK_TIMEOUT_MS` plus
+  `BRIDGE_REQUEST_TIMEOUT_MS` plus 6.1 seconds: the poll, the run's margins), or
+  `QUEUE_RETRY_AFTER` not above `EMBED_JOB_TIMEOUT`.
 - **What is logged.** Ids, counts and codes only: `Embedding paused.` (workspace, code, seconds),
   `Embedding answer refused.` (workspace, number of texts) and `Embeddings rebuilt.` (workspace,
   model id). The client's exceptions are caught and reduced to the codes above; the payload holds

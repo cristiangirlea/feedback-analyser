@@ -357,7 +357,8 @@ it('stores a row once its job comes back failed from a bridge restarted while th
 it('retries a run killed at its timeout after the bridge answered and before the commit, and stores the row once from the answer it saved', function () {
     ($this->startBridge)();
     // A short run, so the worker's alarm ends it while the database holds the comment's insert.
-    $this->settings = ['MASK_JOB_SECONDS' => '3', 'MASK_JOB_TIMEOUT' => '8', 'QUEUE_RETRY_AFTER' => '10'];
+    // The embedding run's timeout follows the masking one's, so its task must fit the four seconds of waits that leaves.
+    $this->settings = ['MASK_JOB_SECONDS' => '3', 'MASK_JOB_TIMEOUT' => '8', 'QUEUE_RETRY_AFTER' => '10', 'EMBED_TASK_TIMEOUT_MS' => '1000'];
     asOwner()->statement('create sequence test_slow_once');
     asOwner()->statement("create function test_slow_comment() returns trigger language plpgsql security definer as \$\$ begin if nextval('test_slow_once') = 1 then perform pg_sleep(12); end if; return new; end \$\$");
     asOwner()->statement('create trigger test_slow_comments before insert on comments for each row execute function test_slow_comment()');

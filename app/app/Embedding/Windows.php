@@ -12,7 +12,8 @@ use PhpAiBridge\Client;
  * cut with the masking stage's sentence splitter into overlapping windows of whole sentences,
  * each within the limit, each starting with the last sentence of the one before when the two fit
  * together. A sentence longer than the limit is cut as masking cuts one, and each part is a
- * window of its own. The same text and limit give the same windows on every run.
+ * window of its own, and so is a single grapheme longer than the limit. The same text and limit
+ * give the same windows on every run.
  */
 final readonly class Windows
 {
@@ -34,8 +35,7 @@ final readonly class Windows
         try {
             $units = (new SentenceSplitter($this->limit))->sentencesWithin($text);
         } catch (UnsplittableText) {
-            // A grapheme longer than the limit: pieces of what the bridge takes, each a window, which the model reads as far as it can.
-            $units = array_map(fn (array $piece): array => [$piece[0], $piece[1], true], (new SentenceSplitter(Client::MAX_TEXT_CHARACTERS))->split($text));
+            $units = $this->aroundLongGraphemes($text);
         }
 
         $windows = [];
@@ -74,5 +74,52 @@ final readonly class Windows
         }
 
         return array_values(array_filter($windows, fn (string $window): bool => ! BridgeCalls::blank($window)));
+    }
+
+    /**
+     * The sentence units of a text that holds graphemes longer than the limit: each such grapheme
+     * a unit alone (in pieces of what the bridge takes, if it is longer still), and the text
+     * between them cut as any other.
+     *
+     * @return list<array{int, string, bool}>
+     */
+    private function aroundLongGraphemes(string $text): array
+    {
+        $units = [];
+        $run = '';
+
+        foreach (SentenceSplitter::graphemes($text) as $grapheme) {
+            if (mb_strlen($grapheme, 'UTF-8') <= $this->limit) {
+                $run .= $grapheme;
+
+                continue;
+            }
+
+            $units = [...$units, ...$this->unitsOf($run)];
+            $run = '';
+
+            foreach (mb_str_split($grapheme, Client::MAX_TEXT_CHARACTERS, 'UTF-8') as $piece) {
+                $units[] = [0, $piece, true];
+            }
+        }
+
+        return [...$units, ...$this->unitsOf($run)];
+    }
+
+    /**
+     * @return list<array{int, string, bool}>
+     */
+    private function unitsOf(string $run): array
+    {
+        if ($run === '') {
+            return [];
+        }
+
+        try {
+            return (new SentenceSplitter($this->limit))->sentencesWithin($run);
+        } catch (UnsplittableText) {
+            // Graphemes found anew in the shorter text: cut by code points, each piece alone.
+            return array_map(fn (string $piece): array => [0, $piece, true], mb_str_split($run, $this->limit, 'UTF-8'));
+        }
     }
 }

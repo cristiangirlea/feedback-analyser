@@ -69,6 +69,18 @@ final readonly class EmbeddingProcessor
 
     public const string TASK = 'embed';
 
+    // A rebuild with nothing left to embed sends this, never a customer's text, to learn which model the bridge serves.
+    public const string PROBE_TEXT = 'A short sentence that asks which model answers.';
+
+    private const string PROBE = 'probe';
+
+    // What the end of a rebuild found, besides a pause's code.
+    private const string SWITCHED = 'switched';
+
+    private const string TEXTS_LEFT = 'texts_left';
+
+    private const string OTHER_MODEL = 'other_model';
+
     public function __construct(
         private PendingTexts $pending,
         private Embedder $embedder,
@@ -135,6 +147,8 @@ final readonly class EmbeddingProcessor
         $client = null;
         // The model the run stores under: the current one, or for a rebuild the one it began before.
         $target = $rebuild ? ($provenance === null ? null : self::rebuildUnder($provenance, $current)) : $current?->id;
+        // The model the bridge named in its last answer of this run: a rebuild switches only to that one.
+        $served = null;
         $stop = $rebuild && $provenance === null ? [self::PAUSED, self::PROVENANCE_MISSING, Config::integer('masking.pause_seconds')] : null;
 
         while ($stop === null) {
@@ -144,14 +158,35 @@ final readonly class EmbeddingProcessor
             }
 
             $items = $this->pending->next($target, $limit);
+            $probing = false;
 
             if ($items === []) {
-                if ($rebuild && ! $this->switchTo($workspaceId, $token, $target ?? $current?->id)) {
+                if (! $rebuild) {
+                    $stop = [self::DONE, null, 0];
+                    break;
+                }
+
+                // An answer of this run set the target and the files with it.
+                if ($served !== null) {
+                    $switch = $this->switchTo($workspaceId, $token, $target, $served, $provenance);
+
+                    if ($switch === self::SWITCHED) {
+                        $stop = [self::DONE, null, 0];
+                        break;
+                    }
+
+                    if ($switch === self::OTHER_MODEL) {
+                        $served = null;
+                    } elseif ($switch !== self::TEXTS_LEFT) {
+                        $stop = [self::PAUSED, $switch, Config::integer('masking.pause_seconds')];
+                        break;
+                    }
+
                     continue;
                 }
 
-                $stop = [self::DONE, null, 0];
-                break;
+                $items = [['kind' => self::PROBE, 'id' => 0, 'ordinal' => 0, 'windows' => 1, 'chars' => null, 'text' => self::PROBE_TEXT]];
+                $probing = true;
             }
 
             // Read only once a text needs the bridge.
@@ -175,24 +210,32 @@ final readonly class EmbeddingProcessor
                 break;
             }
 
+            // A batch this run could not wait out is left to the next run, which has the time.
+            if (! $this->calls->fits($deadline, Embedder::batchMs())) {
+                $stop = [self::MORE, null, 0];
+                break;
+            }
+
+            $items = Batch::fill($items, Config::integer('embedding.task_timeout_ms'));
             $counts['texts_sent'] += count($items);
             $outcome = $this->embedder->embed($client, array_column($items, 'text'), $nextKey, $deadline);
 
             if ($outcome->kind === EmbedOutcome::EMBEDDED) {
                 $stored = $this->store($workspaceId, $token, $items, $outcome, $provenance, $rebuild);
 
-                if ($stored === null) {
-                    $stop = [self::PAUSED, self::REEMBED_NEEDED, Config::integer('masking.pause_seconds')];
+                if (is_string($stored)) {
+                    $stop = [self::PAUSED, $stored, Config::integer('masking.pause_seconds')];
                     break;
                 }
 
+                $served = $outcome->model;
                 $before = $target;
                 [$count, $target] = $stored;
                 $counts['batches']++;
                 $counts['vectors_stored'] += $count;
 
                 // Nothing stored under a model already known, as for texts deleted meanwhile: the next run looks again.
-                if ($count === 0 && $target === $before) {
+                if (! $probing && $count === 0 && $target === $before) {
                     $stop = [self::MORE, null, 0];
                 }
             } elseif ($outcome->kind === EmbedOutcome::WRONG) {
@@ -262,25 +305,38 @@ final readonly class EmbeddingProcessor
 
     /**
      * The vectors of one batch, in one transaction under the workspace's lock, for a run that
-     * still holds the lease. Outside a rebuild a vector is stored only under the workspace's
-     * current model, which the first stored vector sets; any other model stores nothing. A
-     * comment's window 0 is stored only beside every other window of it. Texts deleted meanwhile
-     * and vectors stored meanwhile are left out.
+     * still holds the lease, and only while the manifest still names the files the run began
+     * with: the bridge reports a model's name only, so the files are the manifest's word. Outside
+     * a rebuild a vector is stored only under the workspace's current model, which the first
+     * stored vector sets; any other model stores nothing. A comment's window 0 is stored only
+     * beside every other window of it, of the same size; a set left part-way under another size
+     * is deleted first. Texts deleted meanwhile and vectors stored meanwhile are left out.
      *
      * @param  list<Pending>  $items
      * @param  array{revision: string, file_hash: string}  $provenance
-     * @return array{int, int}|null the vectors stored and the model they carry; null when the model is not the current one
+     * @return array{int, int}|string the vectors stored and the model they carry, or the code to pause with
      */
-    private function store(int $workspaceId, string $token, array $items, EmbedOutcome $outcome, array $provenance, bool $rebuild): ?array
+    private function store(int $workspaceId, string $token, array $items, EmbedOutcome $outcome, array $provenance, bool $rebuild): array|string
     {
-        return DB::transaction(function () use ($workspaceId, $token, $items, $outcome, $provenance, $rebuild): ?array {
+        return DB::transaction(function () use ($workspaceId, $token, $items, $outcome, $provenance, $rebuild): array|string {
             $this->locks->workspace();
             $locked = $this->locked($workspaceId, $token);
+            $manifest = ModelProvenance::embed();
+
+            if ($manifest === null) {
+                return self::PROVENANCE_MISSING;
+            }
+
+            // New files fetched while the batch was out: the answer may come from either.
+            if ($manifest !== $provenance) {
+                return self::REEMBED_NEEDED;
+            }
+
             $current = $locked->embedding_model_id === null ? null : RegisteredModel::query()->find($locked->embedding_model_id);
 
             if (! $rebuild && $current !== null) {
                 if ($current->name !== $outcome->model || $current->revision !== $provenance['revision'] || $current->file_hash !== $provenance['file_hash']) {
-                    return null;
+                    return self::REEMBED_NEEDED;
                 }
 
                 $modelId = $current->id;
@@ -298,6 +354,25 @@ final readonly class EmbeddingProcessor
                 PendingTexts::COMMENT => array_flip(Comment::query()->whereIn('id', $byKind(PendingTexts::COMMENT))->pluck('id')->all()),
                 PendingTexts::SEGMENT => array_flip(Segment::query()->whereIn('id', $byKind(PendingTexts::SEGMENT))->pluck('id')->all()),
             ];
+            $complete = [];
+            $stale = [];
+            $chars = array_column(array_filter($items, fn (array $item): bool => $item['kind'] === PendingTexts::COMMENT), 'chars', 'id');
+
+            foreach (Embedding::query()->where('model_id', $modelId)->whereIn('comment_id', array_keys($chars))->get(['id', 'comment_id', 'window_ordinal', 'window_chars'])->groupBy('comment_id') as $commentId => $windows) {
+                if ($windows->contains(fn (Embedding $window): bool => $window->window_ordinal === 0)) {
+                    $complete[$commentId] = true;
+
+                    continue;
+                }
+
+                // Cut with another size: its ordinals name other windows now, so the set is cut again whole.
+                $stale = [...$stale, ...$windows->filter(fn (Embedding $window): bool => $window->window_chars !== $chars[$commentId])->pluck('id')->all()];
+            }
+
+            if ($stale !== []) {
+                Embedding::query()->whereKey($stale)->delete();
+            }
+
             $have = [];
 
             foreach (Embedding::query()->where('model_id', $modelId)->where(fn ($query) => $query->whereIn('comment_id', $byKind(PendingTexts::COMMENT))->orWhereIn('segment_id', $byKind(PendingTexts::SEGMENT)))->get(['comment_id', 'segment_id', 'window_ordinal']) as $vector) {
@@ -309,7 +384,7 @@ final readonly class EmbeddingProcessor
             foreach ($items as $index => $item) {
                 $key = "{$item['kind']}:{$item['id']}:{$item['ordinal']}";
 
-                if (! isset($live[$item['kind']][$item['id']]) || isset($have[$key])) {
+                if (! isset($live[$item['kind']][$item['id']]) || isset($have[$key]) || ($item['kind'] === PendingTexts::COMMENT && isset($complete[$item['id']]))) {
                     continue;
                 }
 
@@ -326,6 +401,7 @@ final readonly class EmbeddingProcessor
                     'comment_id' => $item['kind'] === PendingTexts::COMMENT ? $item['id'] : null,
                     'segment_id' => $item['kind'] === PendingTexts::SEGMENT ? $item['id'] : null,
                     'window_ordinal' => $item['ordinal'],
+                    'window_chars' => $item['kind'] === PendingTexts::COMMENT ? $item['chars'] : null,
                     'model_id' => $modelId,
                     'embedding' => '['.implode(',', $outcome->vectors[$index]).']',
                 ]);
@@ -339,28 +415,44 @@ final readonly class EmbeddingProcessor
 
     /**
      * The end of a rebuild, in one transaction under the workspace's lock: once every text has
-     * its vector under the new model, that model becomes current and every other model's
-     * vectors go. False, and nothing changed, when a text stored meanwhile still waits.
+     * its vector under the target, and the target is the model the bridge answered with in this
+     * run with the files the manifest names now, it becomes current and every other model's
+     * vectors go. Anything else changes nothing: a text stored meanwhile, a staged model the
+     * bridge no longer serves, or new files, which pause the rebuild.
+     *
+     * @param  array{revision: string, file_hash: string}  $provenance
+     * @return string SWITCHED, TEXTS_LEFT, OTHER_MODEL, or the code to pause with
      */
-    private function switchTo(int $workspaceId, string $token, ?int $target): bool
+    private function switchTo(int $workspaceId, string $token, int $target, string $served, array $provenance): string
     {
-        if ($target === null) {
-            return true;
-        }
-
-        return DB::transaction(function () use ($workspaceId, $token, $target): bool {
+        return DB::transaction(function () use ($workspaceId, $token, $target, $served, $provenance): string {
             $this->locks->workspace();
             $this->locked($workspaceId, $token);
+            $manifest = ModelProvenance::embed();
+
+            if ($manifest === null) {
+                return self::PROVENANCE_MISSING;
+            }
+
+            if ($manifest !== $provenance) {
+                return self::REEMBED_NEEDED;
+            }
+
+            $model = RegisteredModel::query()->find($target);
+
+            if ($model === null || $model->name !== $served || $model->revision !== $provenance['revision'] || $model->file_hash !== $provenance['file_hash']) {
+                return self::OTHER_MODEL;
+            }
 
             if ($this->pending->next($target, 1) !== []) {
-                return false;
+                return self::TEXTS_LEFT;
             }
 
             Workspace::withoutTimestamps(fn (): int => Workspace::query()->whereKey($workspaceId)->update(['embedding_model_id' => $target, 'embed_paused_until' => null]));
             Embedding::query()->where('model_id', '!=', $target)->delete();
             Log::info('Embeddings rebuilt.', ['workspace' => $workspaceId, 'model' => $target]);
 
-            return true;
+            return self::SWITCHED;
         });
     }
 

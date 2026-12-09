@@ -23,7 +23,16 @@ final readonly class Embedder
     // The width of the embeddings column; an answer of another width is not stored.
     public const int DIMENSIONS = 384;
 
+    // How long a wait goes on past the bridge's deadline for the job, in milliseconds.
+    public const int POLL_MARGIN_MS = 2000;
+
     public function __construct(private BridgeCalls $calls, private MaskingClock $clock) {}
+
+    // Milliseconds a batch may take from its submission to its answer: the request, the task and the wait past it.
+    public static function batchMs(): int
+    {
+        return BridgeCalls::requestTimeout() + Config::integer('embedding.task_timeout_ms') + self::POLL_MARGIN_MS;
+    }
 
     /**
      * @param  list<string>  $texts  masked texts, none blank
@@ -34,7 +43,6 @@ final readonly class Embedder
     {
         $retries = max(0, Config::integer('masking.retries'));
         $timeout = Config::integer('embedding.task_timeout_ms');
-        $requestTimeout = BridgeCalls::requestTimeout();
         $transient = 0;
         $lost = 0;
         /** @var string|null $id */
@@ -44,7 +52,8 @@ final readonly class Embedder
 
         while (true) {
             if ($id === null) {
-                if (! $this->calls->fits($deadline, $requestTimeout)) {
+                // A job the run could not wait out would only be sent again by the next run.
+                if (! $this->calls->fits($deadline, self::batchMs())) {
                     return EmbedOutcome::later();
                 }
 
@@ -74,14 +83,14 @@ final readonly class Embedder
 
             while ($job === null || ! $job->isTerminal()) {
                 $budget = (int) floor(($deadline - BridgeCalls::MARGIN - $this->clock->now()) * 1000);
-                $cappedByRun = $budget < $timeout + 2000;
+                $cappedByRun = $budget < $timeout + self::POLL_MARGIN_MS;
 
                 if ($budget < 1) {
                     return EmbedOutcome::later();
                 }
 
                 try {
-                    $job = $client->wait($id, min($budget, $timeout + 2000));
+                    $job = $client->wait($id, min($budget, $timeout + self::POLL_MARGIN_MS));
                 } catch (BridgeException $e) {
                     $kind = BridgeCalls::kindOf($e, submitting: false);
 

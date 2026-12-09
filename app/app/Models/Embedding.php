@@ -18,6 +18,7 @@ use Illuminate\Database\Eloquent\Model;
  * @property int|null $comment_id
  * @property int|null $segment_id
  * @property int $window_ordinal
+ * @property int|null $window_chars
  * @property int $model_id
  * @property string $embedding
  */
@@ -27,7 +28,7 @@ class Embedding extends Model
 
     public $timestamps = false;
 
-    protected $fillable = ['comment_id', 'segment_id', 'window_ordinal', 'model_id', 'embedding'];
+    protected $fillable = ['comment_id', 'segment_id', 'window_ordinal', 'window_chars', 'model_id', 'embedding'];
 
     /**
      * The vectors of the workspace's current embedding model only; none while it has none.

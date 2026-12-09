@@ -1,5 +1,6 @@
 <?php
 
+use App\Embedding\Batch;
 use App\Embedding\EmbeddingLease;
 use App\Embedding\EmbeddingProcessor;
 use App\Embedding\EmbeddingSettings;
@@ -31,6 +32,30 @@ use Tests\Support\StubBridge;
  * The embedding stage against the stub bridge in this process: what gets a vector, the checks on
  * an answer, the pauses, the guard against mixing two models and the rebuild, and isolation.
  */
+
+// The job as a worker of a real queue runs it, which queues the next run itself.
+function onTheQueue(EmbedWorkspaceJob $job): EmbedWorkspaceJob
+{
+    $job->setJob(new class extends Job implements JobContract
+    {
+        public function getJobId(): string
+        {
+            return '1';
+        }
+
+        public function getRawBody(): string
+        {
+            return '{}';
+        }
+
+        public function attempts(): int
+        {
+            return 1;
+        }
+    });
+
+    return $job;
+}
 
 beforeEach(function () {
     $this->editor = actor(Role::Editor);
@@ -181,7 +206,8 @@ it('sends only masked text: a planted original never reaches the bridge\'s embed
     $planted = ['Ada Lovelace', 'planted.value@example.test'];
 
     importFile($this->editor, $this->source, "comment\n\"Ada Lovelace wrote from planted.value@example.test. The parcel was late.\"\n");
-    Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0]);
+    // Capped, so a run that keeps queuing itself ends the worker; the empty queue asserted below then fails.
+    Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0, '--max-jobs' => 50, '--max-time' => 120]);
 
     $sent = embedTextsSent($this->transport);
     $everything = [json_encode($sent), implode("\n", $payloads), implode("\n", $this->logged)];
@@ -455,7 +481,8 @@ it('queues the embedding of a workspace when a comment is stored, with the works
         ->and($payloads[0]['workspaceId'])->toBe($this->workspace)
         ->and(unserialize($payloads[0]['data']['command'])->workspaceId)->toBe($this->workspace);
 
-    Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0]);
+    // Capped, so a run that keeps queuing itself ends the worker; the empty queue asserted below then fails.
+    Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0, '--max-jobs' => 50, '--max-time' => 120]);
 
     expect(($this->vectors)())->toHaveCount(2)
         ->and(DB::table('jobs')->count())->toBe(0)
@@ -487,24 +514,7 @@ it('queues the next run at once when its time is up, after a delay for a bridge 
     config(['masking.retries' => 0]);
     ($this->comment)('The parcel came late.');
     $this->bridge->embedScript($script);
-    $job = new EmbedWorkspaceJob($this->workspace);
-    $job->setJob(new class extends Job implements JobContract
-    {
-        public function getJobId(): string
-        {
-            return '1';
-        }
-
-        public function getRawBody(): string
-        {
-            return '{}';
-        }
-
-        public function attempts(): int
-        {
-            return 1;
-        }
-    });
+    $job = onTheQueue(new EmbedWorkspaceJob($this->workspace));
 
     app(WorkspaceContext::class)->run($this->workspace, fn () => $job->handle(app(EmbeddingProcessor::class)));
 
@@ -519,6 +529,28 @@ it('queues the next run at once when its time is up, after a delay for a bridge 
     'done' => [['ok'], null],
 ]);
 
+it('queues the next run at once, with no delay, when a run reaches its deadline with texts left, and sends no batch it cannot wait out', function (Closure $shorten) {
+    Bus::fake([EmbedWorkspaceJob::class]);
+    ($this->comment)('The parcel came late.');
+    $job = onTheQueue(new EmbedWorkspaceJob($this->workspace));
+    $shorten($job);
+
+    app(WorkspaceContext::class)->run($this->workspace, fn () => $job->handle(app(EmbeddingProcessor::class)));
+
+    Bus::assertDispatchedTimes(EmbedWorkspaceJob::class, 1);
+    Bus::assertDispatched(EmbedWorkspaceJob::class, fn (EmbedWorkspaceJob $next): bool => $next->workspaceId === $this->workspace && $next->delay === null);
+    expect($this->bridge->embedSubmissions())->toBe(0)
+        ->and(($this->vectors)())->toBe([])
+        ->and(($this->workspaceRow)()->embed_paused_until)->toBeNull();
+})->with([
+    // The run may start no batch at all.
+    'no time to start a batch' => [fn (EmbedWorkspaceJob $job) => config(['embedding.job_seconds' => 0])],
+    // Seven seconds of waits, short of the request, the task's 20 seconds and the poll.
+    'too little time to wait out one' => [function (EmbedWorkspaceJob $job): void {
+        $job->timeout = 10;
+    }],
+]);
+
 it('refuses at boot a window, a batch or time limits that cannot work', function () {
     expect(EmbeddingSettings::problems(512, 32, 20000, 40, 55, 2000, 90))->toBe([])
         ->and(EmbeddingSettings::problems(0, 32, 20000, 40, 55, 2000, 90)[0])->toContain('EMBED_WINDOW_CHARS')
@@ -528,12 +560,21 @@ it('refuses at boot a window, a batch or time limits that cannot work', function
         ->and(EmbeddingSettings::problems(512, 32, 99, 40, 55, 2000, 90)[0])->toContain('EMBED_TASK_TIMEOUT_MS')
         ->and(EmbeddingSettings::problems(512, 32, 20000, 4, 55, 2000, 90)[0])->toContain('EMBED_JOB_SECONDS')
         ->and(EmbeddingSettings::problems(512, 32, 20000, 40, 44, 2000, 90)[0])->toContain('EMBED_JOB_TIMEOUT')
-        ->and(EmbeddingSettings::problems(512, 32, 20000, 40, 55, 2000, 55)[0])->toContain('QUEUE_RETRY_AFTER');
+        ->and(EmbeddingSettings::problems(512, 32, 20000, 40, 55, 2000, 55)[0])->toContain('QUEUE_RETRY_AFTER')
+        // A run's waits (the timeout less four seconds) must hold the request, the task and the poll: 24.1 seconds here.
+        ->and(EmbeddingSettings::problems(512, 32, 20000, 5, 29, 2000, 90))->toBe([])
+        ->and(EmbeddingSettings::problems(512, 32, 20000, 5, 28, 2000, 90))->toHaveCount(1)
+        ->and(EmbeddingSettings::problems(512, 32, 20000, 5, 28, 2000, 90)[0])->toContain('EMBED_JOB_TIMEOUT', 'EMBED_TASK_TIMEOUT_MS');
 
     config(['embedding.batch_texts' => 33]);
     $refuse = (new ReflectionMethod(AppServiceProvider::class, 'refuseMaskingSettingsThatCannotWork'))->getClosure(new AppServiceProvider(app()));
 
     expect($refuse)->toThrow(RuntimeException::class, 'EMBED_BATCH_TEXTS must be between 1 and 32');
+
+    // The review's settings: a job that takes eight seconds would outlast every run.
+    config(['embedding.batch_texts' => 32, 'embedding.job_seconds' => 5, 'embedding.job_timeout' => 10, 'embedding.task_timeout_ms' => 20000]);
+
+    expect($refuse)->toThrow(RuntimeException::class, 'or a run cannot wait out one embedding task');
 });
 
 it('refuses text in a run\'s counts or code, by constraint', function (array $values) {
@@ -545,3 +586,169 @@ it('refuses text in a run\'s counts or code, by constraint', function (array $va
     'a count that is text' => [['counts' => ['texts_sent' => 'Ada Lovelace']]],
     'a code with spaces' => [['reason' => 'Ada Lovelace']],
 ]);
+
+it('keeps every batch within the bytes the client takes, in order, and stores every vector', function () {
+    config(['embedding.window_chars' => Client::MAX_TEXT_CHARACTERS]);
+    // 25 windows of 8,192 characters: 204,800 bytes, past the 200,000 the client takes in one job.
+    foreach (range(1, 25) as $n) {
+        ($this->comment)(str_pad("Window {$n} ", Client::MAX_TEXT_CHARACTERS, 'a'));
+    }
+
+    expect(($this->embed)()[0])->toBe(EmbeddingProcessor::DONE)
+        ->and($this->bridge->embedBatches())->toBe([24, 1])
+        ->and(($this->vectors)())->toHaveCount(25);
+
+    // Escaped text: within the texts' bytes, past the encoded request's once each quote is escaped.
+    $escaped = array_map(fn (int $n): string => "Quote {$n} ".str_repeat('"', 4096), range(1, 32));
+
+    foreach ($escaped as $text) {
+        ($this->comment)($text);
+    }
+
+    expect(array_sum(array_map(strlen(...), $escaped)))->toBeLessThan(Client::MAX_TOTAL_BYTES)
+        ->and(($this->embed)()[0])->toBe(EmbeddingProcessor::DONE);
+
+    $batches = array_slice($this->bridge->embedBatches(), 2);
+
+    expect(count($batches))->toBeGreaterThan(1)
+        ->and(array_sum($batches))->toBe(32)
+        ->and(($this->vectors)())->toHaveCount(57)
+        ->and(array_merge(...array_slice(embedTextsSent($this->transport), 2)))->toBe($escaped)
+        ->and(max(array_map(strlen(...), $this->transport->bodies)))->toBeLessThanOrEqual(Batch::REQUEST_BYTES);
+
+    // A text that alone passes a limit is cut to its start, never sent whole.
+    $item = ['kind' => 'comment', 'id' => 1, 'ordinal' => 0, 'windows' => 1, 'chars' => 8192, 'text' => 'Short one. '.str_repeat('b', 100)];
+    $cut = Batch::fill([$item, $item], 20000, textBytes: 60);
+
+    expect($cut)->not->toBeEmpty()
+        ->and(array_sum(array_map(fn (array $one): int => strlen($one['text']), $cut)))->toBeLessThanOrEqual(60)
+        ->and(array_map(fn (array $one): bool => $one['text'] !== '' && str_starts_with($item['text'], $one['text']), $cut))->each->toBeTrue();
+});
+
+it('cuts again whole, with the current size, a comment whose windows were stored in part under another size', function () {
+    config(['embedding.window_chars' => 6, 'embedding.batch_texts' => 1]);
+    $comment = ($this->comment)('abcdefghijkl');
+    $unpause = fn () => app(WorkspaceContext::class)->run($this->workspace, fn () => Workspace::withoutTimestamps(fn () => Workspace::query()->whereKey($this->workspace)->update(['embed_paused_until' => null])));
+    $windowsOf = fn (?int $model = null): array => collect(($this->vectors)())->where('comment_id', $comment->id)->when($model !== null, fn ($rows) => $rows->where('model_id', $model))
+        ->sortBy('window_ordinal')->map(fn (array $row): array => [$row['window_ordinal'], $row['window_chars'], $row['embedding']])->values()->all();
+    // Window 1 ('ghijkl') is stored; window 0 is refused, so the set stays part-way.
+    $this->bridge->embedScript(['ok', 'refuse']);
+    ($this->embed)();
+
+    expect($windowsOf())->toBe([[1, 6, ($this->vectorText)('ghijkl')]]);
+
+    $unpause();
+    config(['embedding.window_chars' => 4]);
+
+    // Every part of the text has a window of the new size; ordinal 1 is 'efgh' now, not the old 'ghijkl'.
+    expect(($this->embed)()[0])->toBe(EmbeddingProcessor::DONE)
+        ->and($windowsOf())->toBe([[0, 4, ($this->vectorText)('abcd')], [1, 4, ($this->vectorText)('efgh')], [2, 4, ($this->vectorText)('ijkl')]]);
+
+    // A rebuild left part-way under one size is not promoted with the other.
+    $this->bridge->reportEmbedModel('stub-embed-model-b');
+    config(['embedding.window_chars' => 6]);
+    $this->bridge->embedScript(['ok', 'refuse']);
+
+    expect(($this->rebuild)())->toBe(1);
+
+    $modelB = RegisteredModel::query()->where('name', 'stub-embed-model-b')->sole()->id;
+
+    expect($windowsOf($modelB))->toBe([[1, 6, ($this->vectorText)('ghijkl')]]);
+
+    config(['embedding.window_chars' => 4]);
+
+    expect(($this->rebuild)())->toBe(0)
+        ->and(($this->workspaceRow)()->embedding_model_id)->toBe($modelB)
+        ->and($windowsOf())->toBe([[0, 4, ($this->vectorText)('abcd')], [1, 4, ($this->vectorText)('efgh')], [2, 4, ($this->vectorText)('ijkl')]]);
+});
+
+it('stores nothing of an answer that came while the manifest changed, and pauses for a re-embed', function (bool $rebuild) {
+    ($this->comment)('The parcel came late.');
+    // The model fetch writes new files while the batch is out.
+    $this->transport->afterFirstSubmission(fn () => config(['embedding.model_manifest_dir' => embeddingManifest('2')]));
+
+    if ($rebuild) {
+        expect(($this->rebuild)())->toBe(1)
+            ->and(Artisan::output())->toContain('The rebuild paused (reembed_needed)');
+    } else {
+        expect(($this->embed)())->toBe([EmbeddingProcessor::STOPPED, 30, EmbeddingProcessor::REEMBED_NEEDED, 0]);
+    }
+
+    expect($this->bridge->embedSubmissions())->toBe(1)
+        ->and(($this->vectors)())->toBe([])
+        ->and(RegisteredModel::query()->where('task', 'embed')->count())->toBe(0)
+        ->and(($this->workspaceRow)()->embedding_model_id)->toBeNull();
+})->with(['a run' => false, 'a rebuild' => true]);
+
+it('rebuilds a workspace with nothing to embed onto the model the bridge serves now, asking it with a synthetic text', function () {
+    ($this->comment)('The parcel came late.');
+    ($this->embed)();
+    $modelA = ($this->workspaceRow)()->embedding_model_id;
+    // The workspace's last comment goes, and its vector with it.
+    app(WorkspaceContext::class)->run($this->workspace, fn () => Comment::query()->delete());
+    $this->bridge->reportEmbedModel('stub-embed-model-b');
+    config(['embedding.model_manifest_dir' => embeddingManifest('2')]);
+
+    expect(($this->rebuild)())->toBe(0)
+        ->and(Artisan::output())->toContain('Rebuilt. Vectors of the current model: 0');
+
+    $modelB = RegisteredModel::query()->where('name', 'stub-embed-model-b')->sole();
+
+    expect(($this->workspaceRow)()->embedding_model_id)->toBe($modelB->id)->not->toBe($modelA)
+        ->and($modelB->revision)->toBe('Example/stub-embedder@'.str_repeat('2', 40))
+        ->and(($this->workspaceRow)()->embed_paused_until)->toBeNull()
+        ->and(array_slice(embedTextsSent($this->transport), 1))->toBe([[EmbeddingProcessor::PROBE_TEXT]]);
+
+    // The next comment is embedded under the new model, with no pause.
+    ($this->comment)('Stored after the rebuild.');
+
+    expect(($this->embed)()[0])->toBe(EmbeddingProcessor::DONE)
+        ->and(collect(($this->vectors)())->pluck('model_id')->all())->toBe([$modelB->id]);
+});
+
+it('promotes a staged model only while the bridge still serves it', function () {
+    foreach (range(1, 3) as $n) {
+        ($this->comment)("Comment number {$n}.");
+    }
+
+    ($this->embed)();
+    $this->bridge->reportEmbedModel('stub-embed-model-b');
+    config(['embedding.batch_texts' => 2]);
+    $this->bridge->embedScript(['ok', 'error']);
+
+    expect(($this->rebuild)())->toBe(1);
+
+    // The comment left out goes, so model B holds a vector of every text: fully staged.
+    $modelB = RegisteredModel::query()->where('name', 'stub-embed-model-b')->sole()->id;
+    $staged = collect(($this->vectors)())->where('model_id', $modelB)->pluck('comment_id')->all();
+    app(WorkspaceContext::class)->run($this->workspace, fn () => Comment::query()->whereNotIn('id', $staged)->delete());
+    // The bridge now serves another model with the same files.
+    $this->bridge->reportEmbedModel('stub-embed-model-c');
+
+    expect(($this->rebuild)())->toBe(0);
+
+    $modelC = RegisteredModel::query()->where('name', 'stub-embed-model-c')->sole()->id;
+
+    expect(($this->workspaceRow)()->embedding_model_id)->toBe($modelC)
+        ->and(collect(($this->vectors)())->countBy('model_id')->all())->toBe([$modelC => 2])
+        // The probe asked which model answers, and the two texts went again under that one.
+        ->and(array_slice(embedTextsSent($this->transport), -2))->toBe([[EmbeddingProcessor::PROBE_TEXT], ['Comment number 1.', 'Comment number 2.']]);
+});
+
+it('gives a grapheme longer than the window a window of its own, and cuts the rest with the limit and overlap', function () {
+    // A family of four: seven code points, one grapheme.
+    $family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
+    $text = "A. B. C. {$family} D. E. F.";
+
+    expect(mb_strlen($family))->toBe(7)
+        // Before, one such grapheme sent the whole comment through as one piece of 8,192.
+        // Two sentences of three fit in six, and the next window repeats the last of them.
+        ->and((new Windows(6))->of($text))->toBe(['A. B. ', 'B. C. ', $family, ' D. ', 'E. F.']);
+
+    config(['embedding.window_chars' => 6]);
+    $comment = ($this->comment)($text);
+    ($this->embed)();
+
+    expect(collect(($this->vectors)())->where('comment_id', $comment->id)->sortBy('window_ordinal')->pluck('embedding')->values()->all())
+        ->toBe(array_map($this->vectorText, (new Windows(6))->of($text)));
+});

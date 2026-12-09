@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Embedding\EmbeddingLease;
 use App\Embedding\EmbeddingProcessor;
+use App\Embedding\EmbeddingSettings;
 use App\Masking\MaskingClock;
 use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
 use Illuminate\Queue\Jobs\SyncJob;
@@ -47,7 +48,7 @@ final class EmbedWorkspaceJob extends WorkspaceJob implements ShouldBeUniqueUnti
         }
 
         $started = app(MaskingClock::class)->now();
-        [$outcome, $delay] = $processor->run($this->workspaceId, $started + Config::integer('embedding.job_seconds'), $started + max(1, $this->timeout - 3));
+        [$outcome, $delay] = $processor->run($this->workspaceId, $started + Config::integer('embedding.job_seconds'), $started + max(1, $this->timeout - EmbeddingSettings::END_MARGIN_SECONDS));
 
         // The synchronous queue would run the next one inside this one; there the scheduled resume goes on.
         if ($this->job instanceof SyncJob) {

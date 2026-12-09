@@ -15,6 +15,8 @@ return new class extends Migration
 
         // The vectors of one model in a workspace: what the read helper, the guard and the rebuild ask for.
         DB::statement('create index embeddings_workspace_model_index on embeddings (workspace_id, model_id)');
+        // The window size a comment's windows were cut with, so a set cut short is never finished with another size.
+        DB::statement('alter table embeddings add column window_chars integer, add constraint embeddings_window_chars_check check (window_chars between 1 and 8192)');
 
         // What a run did, as counts, and the code it paused with; text has no shape that fits either.
         DB::statement("alter table analysis_runs add column counts jsonb not null default '{}', add column reason varchar(32)");
@@ -51,6 +53,7 @@ return new class extends Migration
         DB::statement('alter table analysis_runs drop constraint analysis_runs_counts_check');
         DB::statement('alter table analysis_runs drop constraint analysis_runs_reason_check');
         DB::statement('alter table analysis_runs drop column reason, drop column counts');
+        DB::statement('alter table embeddings drop column window_chars');
         DB::statement('drop index if exists embeddings_workspace_model_index');
         DB::statement('alter table workspaces drop column embed_paused_until, drop column embed_lease_until, drop column embed_lease, drop column embedding_model_id');
     }
