@@ -931,19 +931,24 @@ from an upload.
   break into shorter pieces. 512 characters stay within 254 pieces down to two characters a piece,
   so a window is read whole in nearly all feedback. Where a window is cut short anyway, its last
   sentence opens the next window.
-- **Jobs.** `App\Jobs\EmbedWorkspaceJob` is a workspace job whose payload is the workspace id. It
-  is queued when a comment is stored, once the transaction that stored it commits, and is unique
+- **Jobs.** `App\Jobs\EmbedWorkspaceJob` is a workspace job whose payload is the workspace id and
+  the count of runs in a row that stored nothing. It is queued when a comment is stored, once the transaction that stored it commits, and is unique
   per workspace while it waits. A run takes the workspace's lease (`workspaces.embed_lease`, until
   `embed_lease_until`: `EMBED_JOB_TIMEOUT` plus 5 seconds), sends up to `EMBED_BATCH_TEXTS` texts
-  (at most 32) to one bridge job, and starts no new job after `EMBED_JOB_SECONDS`; then it queues
-  the next run at once. A batch also stays within both byte limits of the bridge's client: 200,000
+  (at most 32) to one bridge job, and starts no new job after `EMBED_JOB_SECONDS`; then a run
+  that stored vectors queues the next run at once. A batch also stays within both byte limits of the bridge's client: 200,000
   bytes of text and 262,144 bytes of the encoded request, counted as the client encodes it, so
   escaped quotes and control characters count at their escaped size. Texts are taken in order
   until the next would pass either; a text that alone would pass one (none within 8,192 characters
   can) is cut to its start. A run submits no batch it could not wait out before its own end (the
   request, `EMBED_TASK_TIMEOUT_MS` and 2 seconds of polling); it ends instead and queues the next
-  run, which has the time. A run that has sent nothing yet ends with a pause instead
-  (`run_too_short`), so it never queues itself again at once without progress. A run that finds
+  run, which has the time. **A run that stored nothing never queues the next run at once**,
+  whatever ended it (its setup, its time, a busy or unreachable bridge, wrong answers): it pauses
+  with its own code (`run_too_short` when the bridge gave none) for at least 5 seconds, doubling
+  with each such run in a row up to 300, and the count starts again after a run that stores
+  vectors. A pause for a bridge's wait lasts at least that wait: the queue and the pause keep
+  whole seconds, so a wait is rounded up and given one more second when it starts part-way
+  through one. A run that finds
   another run's lease or a pause in force touches nothing and queues itself for when that ends. Each batch's vectors are stored in one transaction under the
   workspace's lock, after a check that the run still holds its lease. A text that already has its
   vector under the workspace's model is skipped. A comment's window 0 is stored last and only
@@ -1001,12 +1006,12 @@ from an upload.
 | Code | When | Next run |
 | --- | --- | --- |
 | `bridge_busy` | The bridge stayed full (429, 503) past the retries, asked to wait longer than `MASK_RETRY_MAX_MS`, or asked for a wait after which the run has no time left to submit | Queued after the pause, at least that wait |
-| `bridge_unreachable` | Nothing answered past the retries | Queued after the pause |
+| `bridge_unreachable` | Nothing answered past the retries, or a submission found nothing answering and the run has no time left to submit again | Queued after the pause |
 | `bridge_unavailable` | A server error, 401, 404, a page or anything that is not a job, or jobs that vanish past the retries | Queued after the pause |
 | `bridge_failing` | Jobs that timed out, crashed or failed, past the retries | Queued after the pause |
 | `bridge_interrupted` | A job the bridge as a whole ended (a restart, a cancel) | Queued after the pause |
 | `bridge_invalid_answer` | Wrong answers past the retries | Queued after the pause |
-| `run_too_short` | A run whose setup (the lease, the pending texts) took so long that it had no time left for its first batch | Queued after the pause |
+| `run_too_short` | A run that ended its time without storing a batch and without a bridge code: its setup (the lease, the pending texts) or its batch took the time | Queued after the pause |
 | `bridge_refused` | The bridge or its client refused the request (400, 413) | None; the scheduled resume tries again after the pause |
 | `bridge_not_configured` | `BRIDGE_*` settings missing or malformed | None; as above |
 | `model_provenance_missing` | No readable `embed/manifest.json` | None; as above |

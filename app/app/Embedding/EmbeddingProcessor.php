@@ -64,8 +64,14 @@ final readonly class EmbeddingProcessor
     // The bridge or the manifest names a model other than the workspace's current one.
     public const string REEMBED_NEEDED = 'reembed_needed';
 
-    // A fresh run had no time left for its first batch.
+    // A run ended without storing a batch: its setup or the bridge took its time.
     public const string NO_TIME = 'run_too_short';
+
+    // A run that stored nothing waits at least this before the next, so a run that cannot get a batch through never spins.
+    public const int IDLE_MIN_SECONDS = 5;
+
+    // Within the unique lock of a queued run (EmbedWorkspaceJob::uniqueFor()), so the resume never queues a second one.
+    public const int IDLE_MAX_SECONDS = 300;
 
     // Pauses that a run on the queue cannot end by waiting.
     private const array FOR_A_MAINTAINER = [self::BRIDGE_REFUSED, self::BRIDGE_NOT_CONFIGURED, self::PROVENANCE_MISSING, self::REEMBED_NEEDED];
@@ -99,9 +105,10 @@ final readonly class EmbeddingProcessor
      *
      * @param  float  $until  clock time after which no new batch is started
      * @param  float  $deadline  clock time by which every wait for the bridge has ended
+     * @param  int  $idleRuns  the runs in a row before this one that stored nothing
      * @return array{string, int, string|null, int} the outcome, the seconds to wait, the pause's code, and the vectors stored
      */
-    public function run(int $workspaceId, float $until, float $deadline, bool $rebuild = false): array
+    public function run(int $workspaceId, float $until, float $deadline, bool $rebuild = false, int $idleRuns = 0): array
     {
         $token = $this->lease->take($workspaceId, pastPause: $rebuild);
 
@@ -116,7 +123,7 @@ final readonly class EmbeddingProcessor
         }
 
         try {
-            return $this->work($workspaceId, $token, $until, $deadline, $rebuild);
+            return $this->work($workspaceId, $token, $until, $deadline, $rebuild, $idleRuns);
         } catch (LeaseLost) {
             // Another run holds the workspace now and goes on; a rebuild must say it did not finish.
             return [$rebuild ? self::BUSY : self::DONE, 0, null, 0];
@@ -128,7 +135,7 @@ final readonly class EmbeddingProcessor
     /**
      * @return array{string, int, string|null, int}
      */
-    private function work(int $workspaceId, string $token, float $until, float $deadline, bool $rebuild): array
+    private function work(int $workspaceId, string $token, float $until, float $deadline, bool $rebuild, int $idleRuns): array
     {
         $workspace = Workspace::query()->find($workspaceId);
 
@@ -264,7 +271,45 @@ final readonly class EmbeddingProcessor
             }
         }
 
+        if (! $rebuild) {
+            $stop = self::beforeNextRun($stop, $counts['vectors_stored'], $idleRuns);
+        }
+
         return $this->end($workspaceId, $token, $stop, $counts, $rebuild, $target, $started);
+    }
+
+    /**
+     * How long the queued next run waits. A bridge's wait is kept to the second. A run that
+     * stored nothing and would queue the next run pauses with its own code (`run_too_short` when
+     * it had none) for at least idleDelay(). A run that stored vectors queues the next as it was.
+     *
+     * @param  array{string, string|null, int}  $stop
+     * @return array{string, string|null, int}
+     */
+    private static function beforeNextRun(array $stop, int $stored, int $idleRuns): array
+    {
+        [$outcome, $reason, $seconds] = $stop;
+
+        // The queue and the pause keep whole seconds and drop the fraction of now, which would end a bridge's wait early.
+        if ($outcome === self::PAUSED && in_array($reason, [BridgeCalls::BUSY, BridgeCalls::UNREACHABLE], true) && now()->micro > 0) {
+            $seconds++;
+        }
+
+        if ($stored > 0 || ! in_array($outcome, [self::MORE, self::PAUSED], true) || in_array($reason, self::FOR_A_MAINTAINER, true)) {
+            return [$outcome, $reason, $seconds];
+        }
+
+        if ($outcome === self::MORE) {
+            [$reason, $seconds] = [self::NO_TIME, Config::integer('masking.pause_seconds')];
+        }
+
+        return [self::PAUSED, $reason, max($seconds, self::idleDelay($idleRuns))];
+    }
+
+    // The least wait after a run that stored nothing: doubling with each such run in a row, up to the cap.
+    public static function idleDelay(int $idleRuns): int
+    {
+        return min(self::IDLE_MAX_SECONDS, self::IDLE_MIN_SECONDS * 2 ** min(max(0, $idleRuns), 16));
     }
 
     /**

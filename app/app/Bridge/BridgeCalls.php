@@ -92,8 +92,8 @@ final readonly class BridgeCalls
     /**
      * After a busy, unreachable or slow bridge: null to try again after the wait, a pause once
      * the retries are spent or the bridge asks for longer than a retry may wait, or later when
-     * the wait would pass the run's deadline. A busy bridge whose wait leaves too little of the
-     * run for the next submission (`$thenMs`, when given) pauses for at least that wait.
+     * the wait would pass the run's deadline. A busy or unreachable bridge whose wait leaves too
+     * little of the run for the next submission (`$thenMs`, when given) pauses for at least that wait.
      *
      * @return array{string|null, int}|null the pause's code (null for later) and its seconds
      */
@@ -110,9 +110,9 @@ final readonly class BridgeCalls
 
         $ms = self::waitMs($transient, $retryAfter);
 
-        // Requeued at once, the next run would meet the busy bridge again with its retries counted from zero.
-        if ($kind === 'busy' && $thenMs > 0 && ! $this->fits($deadline - $ms / 1000, $thenMs)) {
-            return [self::BUSY, max(1, (int) ceil($ms / 1000))];
+        // Requeued at once, the next run would meet the same bridge again with its retries counted from zero.
+        if (($kind === 'busy' || $kind === 'transient') && $thenMs > 0 && ! $this->fits($deadline - $ms / 1000, $thenMs)) {
+            return [$kind === 'busy' ? self::BUSY : self::UNREACHABLE, max(1, (int) ceil($ms / 1000))];
         }
 
         return $this->backOff($ms, $deadline) ? null : [null, 0];

@@ -11,9 +11,10 @@ use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Support\Facades\Config;
 
 /**
- * Embeds the pending texts of one workspace, a batch at a time. The payload is the workspace id.
- * One run works for a bounded time and queues the next; a bridge that is out of reach, full or
- * failing queues the next with a delay. A pause that needs a maintainer (no bridge settings, no
+ * Embeds the pending texts of one workspace, a batch at a time. The payload is the workspace id
+ * and the count of runs in a row that stored nothing. One run works for a bounded time and queues
+ * the next; a run that stored nothing, or a bridge that is out of reach, full or failing, queues
+ * the next with a delay. A pause that needs a maintainer (no bridge settings, no
  * model manifest, a re-embed) queues nothing: the scheduled resume tries again once it ends.
  */
 final class EmbedWorkspaceJob extends WorkspaceJob implements ShouldBeUniqueUntilProcessing
@@ -23,7 +24,10 @@ final class EmbedWorkspaceJob extends WorkspaceJob implements ShouldBeUniqueUnti
     // Seconds after which the worker ends a run that hangs; the retry takes it up again.
     public int $timeout;
 
-    public function __construct(?int $workspaceId)
+    /**
+     * @param  int  $idleRuns  the runs in a row before this one that stored nothing; a count, never text
+     */
+    public function __construct(?int $workspaceId, public readonly int $idleRuns = 0)
     {
         parent::__construct($workspaceId);
 
@@ -48,17 +52,19 @@ final class EmbedWorkspaceJob extends WorkspaceJob implements ShouldBeUniqueUnti
         }
 
         $started = app(MaskingClock::class)->now();
-        [$outcome, $delay] = $processor->run($this->workspaceId, $started + Config::integer('embedding.job_seconds'), $started + max(1, $this->timeout - EmbeddingSettings::END_MARGIN_SECONDS));
+        [$outcome, $delay, $reason, $stored] = $processor->run($this->workspaceId, $started + Config::integer('embedding.job_seconds'), $started + max(1, $this->timeout - EmbeddingSettings::END_MARGIN_SECONDS), idleRuns: $this->idleRuns);
 
         // The synchronous queue would run the next one inside this one; there the scheduled resume goes on.
         if ($this->job instanceof SyncJob) {
             return;
         }
 
+        // Only a run that stored vectors ends with more; the processor turns one that stored nothing into a pause.
         if ($outcome === EmbeddingProcessor::MORE) {
             self::dispatch($this->workspaceId);
         } elseif ($outcome === EmbeddingProcessor::PAUSED) {
-            self::dispatch($this->workspaceId)->delay(max(1, $delay));
+            // A pause without a code met another run's lease or pause: no run of its own, so the count stays.
+            self::dispatch($this->workspaceId, $stored > 0 ? 0 : ($reason === null ? $this->idleRuns : $this->idleRuns + 1))->delay(max(1, $delay));
         }
     }
 }
