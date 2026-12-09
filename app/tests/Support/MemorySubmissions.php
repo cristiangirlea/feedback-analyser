@@ -10,7 +10,7 @@ use Closure;
  * and the accepted jobs and the saved answers stay until the Masker replaces them or the test
  * forgets them.
  *
- * @phpstan-import-type Span from Submissions
+ * @phpstan-import-type Checkpoint from Submissions
  */
 final class MemorySubmissions implements Submissions
 {
@@ -19,7 +19,7 @@ final class MemorySubmissions implements Submissions
     /** @var array<string, string> */
     public array $jobs = [];
 
-    /** @var array<string, list<list<Span>>> */
+    /** @var array<string, Checkpoint> */
     public array $answers = [];
 
     // Runs before each number is given, as a wait for a lock would.
@@ -46,13 +46,13 @@ final class MemorySubmissions implements Submissions
 
     public function drop(string $batch): void
     {
-        unset($this->jobs[$batch]);
+        unset($this->jobs[$batch], $this->answers[$batch]);
     }
 
-    public function done(string $batch, array $spans): void
+    public function done(string $batch, string $model, array $spans): void
     {
         unset($this->jobs[$batch]);
-        $this->answers[$batch] = $spans;
+        $this->answers[$batch] = ['model' => $model, 'spans' => $spans];
     }
 
     public function answer(string $batch): ?array

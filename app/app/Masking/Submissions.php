@@ -4,10 +4,12 @@ namespace App\Masking;
 
 /**
  * What the Masker keeps of one row's work at the bridge, by batch: the job the bridge accepted for
- * a batch still in flight, or the checked answer of a batch done (its spans by offset, label,
- * source and score, never text), and the next number for a key never sent before.
+ * a batch still in flight, or the checked answer of a batch done (the model the bridge named, and
+ * its spans by offset, label, source and score, never text), and the next number for a key never
+ * sent before.
  *
  * @phpstan-type Span array{start: int, end: int, label: string, source: string, score: float, model: string}
+ * @phpstan-type Checkpoint array{model: string, spans: list<list<Span>>}
  */
 interface Submissions
 {
@@ -20,20 +22,21 @@ interface Submissions
     // Saves the job the bridge accepted for the batch, as soon as it answers.
     public function accepted(string $batch, string $jobId): void;
 
-    // Forgets the batch's job: it is gone, or ended in a way that says nothing about the row.
+    // Forgets the batch's job or answer: it is gone, ended in a way that says nothing about the row, or came from another model.
     public function drop(string $batch): void;
 
     /**
      * Saves the checked answer of the batch in place of its job.
      *
+     * @param  string  $model  the model the bridge named in that answer
      * @param  list<list<Span>>  $spans  the spans of each text of the batch, in order
      */
-    public function done(string $batch, array $spans): void;
+    public function done(string $batch, string $model, array $spans): void;
 
     /**
      * The saved answer of the batch, as done() was given it; null when there is none.
      *
-     * @return list<list<Span>>|null
+     * @return Checkpoint|null
      */
     public function answer(string $batch): ?array;
 

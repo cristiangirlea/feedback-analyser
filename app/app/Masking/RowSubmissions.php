@@ -4,14 +4,16 @@ namespace App\Masking;
 
 use App\Models\ImportRow;
 use Closure;
+use Illuminate\Database\Eloquent\Builder;
 
 /**
  * A row's submissions as its own columns keep them: `mask_attempts` for the numbers, `mask_jobs`
- * for its batches. A batch in flight is one `batch:job id`; a batch done is `batch:done:texts`
- * with the model, and one `batch:text:start:end:LABEL:source:score` per span: offsets and codes,
- * never text. Every write goes through the processor, under the import's locks.
+ * for its batches. A batch in flight is one `batch:job id`; a batch done is
+ * `batch:done:texts:model`, with the model the bridge named, and one
+ * `batch:text:start:end:LABEL:source:score` per span: offsets and codes, never text. Every write goes through the processor, under the import's locks.
  *
  * @phpstan-import-type Span from Submissions
+ * @phpstan-import-type Checkpoint from Submissions
  */
 final class RowSubmissions implements Submissions
 {
@@ -21,11 +23,11 @@ final class RowSubmissions implements Submissions
     // Each entry as the column's constraint takes it; anything else is not read.
     private const string JOB = '/\A([0-9]{1,6}:[0-9a-f]{16}):((?:[a-z0-9][a-z0-9-]{0,15}-)?[a-f0-9]{32})\z/';
 
-    private const string DONE = '/\A([0-9]{1,6}:[0-9a-f]{16}):done:([0-9]{1,2})(?::([A-Za-z0-9._:\/+-]{1,255}))?\z/';
+    private const string DONE = '/\A([0-9]{1,6}:[0-9a-f]{16}):done:([0-9]{1,2}):([A-Za-z0-9._:\/+-]{1,255})\z/';
 
     private const string SPAN = '/\A([0-9]{1,6}:[0-9a-f]{16}):([0-9]{1,2}):([0-9]{1,5}):([0-9]{1,5}):([A-Z][A-Z0-9_]{0,31}):(rule:[a-z][a-z0-9_]{0,63}|model:[A-Z][A-Z0-9_]{0,31}):([0-9](?:\.[0-9]{1,17})?(?:e-[0-9]{1,3})?)\z/';
 
-    /** @var array<string, string|list<list<Span>>> */
+    /** @var array<string, string|Checkpoint> */
     private array $batches;
 
     /**
@@ -41,6 +43,18 @@ final class RowSubmissions implements Submissions
     public static function withoutJobs(string $saved): string
     {
         return self::encode(array_filter(self::decode($saved), is_array(...)));
+    }
+
+    /**
+     * Every change that ends a row's masking, or its import, goes through here: what is no longer
+     * pending keeps no checkpoint, in the same statement as the change.
+     *
+     * @param  ImportRow|Builder<ImportRow>  $rows
+     * @param  array<string, mixed>  $changes
+     */
+    public static function end(ImportRow|Builder $rows, array $changes = []): void
+    {
+        $rows->update($changes + ['mask_jobs' => self::NONE]);
     }
 
     public function next(): ?int
@@ -71,9 +85,9 @@ final class RowSubmissions implements Submissions
         $this->put($batch, null);
     }
 
-    public function done(string $batch, array $spans): void
+    public function done(string $batch, string $model, array $spans): void
     {
-        $this->put($batch, $spans);
+        $this->put($batch, ['model' => $model, 'spans' => $spans]);
     }
 
     public function answer(string $batch): ?array
@@ -96,7 +110,7 @@ final class RowSubmissions implements Submissions
     }
 
     /**
-     * @param  string|list<list<Span>>|null  $value  a job, an answer, or nothing
+     * @param  string|Checkpoint|null  $value  a job, an answer, or nothing
      */
     private function put(string $batch, string|array|null $value): void
     {
@@ -118,7 +132,7 @@ final class RowSubmissions implements Submissions
     }
 
     /**
-     * @param  Closure(array<string, string|list<list<Span>>>): array<string, string|list<list<Span>>>  $change
+     * @param  Closure(array<string, string|Checkpoint>): array<string, string|Checkpoint>  $change
      */
     private function write(Closure $change): void
     {
@@ -130,7 +144,7 @@ final class RowSubmissions implements Submissions
     }
 
     /**
-     * @param  array<string, string|list<list<Span>>>  $batches
+     * @param  array<string, string|Checkpoint>  $batches
      */
     private static function encode(array $batches): string
     {
@@ -143,18 +157,15 @@ final class RowSubmissions implements Submissions
                 continue;
             }
 
-            $model = null;
-
-            foreach ($saved as $index => $spans) {
+            foreach ($saved['spans'] as $index => $spans) {
                 foreach ($spans as $span) {
-                    $model ??= $span['model'];
                     // The shortest form that reads back as the same number; abs() keeps a negative zero out.
                     $score = json_encode(abs($span['score']), JSON_THROW_ON_ERROR);
                     $entries[] = "{$batch}:{$index}:{$span['start']}:{$span['end']}:{$span['label']}:{$span['source']}:{$score}";
                 }
             }
 
-            $entries[] = "{$batch}:done:".count($saved).($model === null ? '' : ":{$model}");
+            $entries[] = "{$batch}:done:".count($saved['spans']).":{$saved['model']}";
         }
 
         // Entries are digits, letters, codes and the marks of a model's name: none needs quoting in an array literal.
@@ -162,7 +173,7 @@ final class RowSubmissions implements Submissions
     }
 
     /**
-     * @return array<string, string|list<list<Span>>>
+     * @return array<string, string|Checkpoint>
      */
     private static function decode(string $saved): array
     {
@@ -176,7 +187,7 @@ final class RowSubmissions implements Submissions
                 $jobs[$m[1]] = $m[2];
             } elseif (preg_match(self::DONE, $entry, $m) === 1) {
                 $counts[$m[1]] = (int) $m[2];
-                $models[$m[1]] = $m[3] ?? '';
+                $models[$m[1]] = $m[3];
             } elseif (preg_match(self::SPAN, $entry, $m) === 1) {
                 $spans[$m[1]][(int) $m[2]][] = ['start' => (int) $m[3], 'end' => (int) $m[4], 'label' => $m[5], 'source' => $m[6], 'score' => (float) $m[7]];
             }
@@ -200,7 +211,7 @@ final class RowSubmissions implements Submissions
                 $texts[] = array_map(fn (array $span): array => $span + ['model' => $models[$batch]], $list);
             }
 
-            $batches[$batch] = $texts;
+            $batches[$batch] = ['model' => $models[$batch], 'spans' => $texts];
         }
 
         return $batches;

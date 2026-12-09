@@ -86,6 +86,16 @@ final class StubBridge
         });
     }
 
+    // The model's name in every answer from now on, as after an upgrade of the bridge.
+    public function reportModel(string $name): void
+    {
+        $this->change(function (array $state) use ($name): array {
+            $state['model'] = $name;
+
+            return $state;
+        });
+    }
+
     // Lets every slow job succeed when it is next read.
     public function finishSlow(): void
     {
@@ -285,7 +295,8 @@ final class StubBridge
             $entries[] = end($entries);
         }
         // One text answers as a single job does, several as a batch.
-        $result = $batch ? ['model' => self::MODEL, 'results' => $entries] : ['model' => self::MODEL] + $entries[0];
+        $model = $state['model'] ?? self::MODEL;
+        $result = $batch ? ['model' => $model, 'results' => $entries] : ['model' => $model] + $entries[0];
         $job = ['id' => bin2hex(random_bytes(16)), 'status' => 'queued', 'timeout_ms' => $request['timeout_ms'], 'result' => $result, 'error' => null, 'ending' => 'succeeded'];
 
         match ($step) {

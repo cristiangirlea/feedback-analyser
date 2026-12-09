@@ -33,10 +33,11 @@ final class Masker
     /**
      * @param  array<string, string>  $extras  short texts stored beside the comment, by name
      * @param  string  $key  printable ASCII naming this row, the same on every run
+     * @param  string  $model  the identity of the model files the bridge loads, as the app reads it before it submits
      * @param  Submissions  $submissions  the row's submission numbers and the jobs the bridge accepted for it
      * @param  float  $deadline  clock time in seconds by which every wait has ended
      */
-    public function mask(string $text, array $extras, string $key, Submissions $submissions, float $deadline): MaskOutcome
+    public function mask(string $text, array $extras, string $key, string $model, Submissions $submissions, float $deadline): MaskOutcome
     {
         $settings = self::settings();
 
@@ -64,21 +65,55 @@ final class Masker
         $found = [];
 
         $batches = self::jobs($texts, $settings['limit']);
-        $names = array_map(fn (int $index, array $job): string => $index.':'.self::fingerprint(array_column($job, 'text'), $key, $settings), array_keys($batches), $batches);
-        // Work done under other settings, or for other texts, is never read again.
+        $names = array_map(fn (int $index, array $job): string => $index.':'.self::fingerprint(array_column($job, 'text'), $key, $model, $settings), array_keys($batches), $batches);
+        // Work done under other settings or model files, or for other texts, is never read again.
         $submissions->keep($names);
+        $answers = [];
+        // The model each checkpoint read names, and the one the bridge answers with now.
+        $restoredBy = [];
+        $reported = null;
 
         foreach ($batches as $index => $job) {
             $jobTexts = array_column($job, 'text');
-            $answers = self::restored($submissions->answer($names[$index]), $jobTexts)
-                ?? $this->job($client, $jobTexts, $key, $submissions, $names[$index], $deadline, $settings);
+            $saved = $submissions->answer($names[$index]);
+            $restored = $saved === null ? null : self::restored($saved['spans'], $jobTexts);
 
-            if ($answers instanceof MaskOutcome) {
-                return $answers;
+            if ($restored !== null) {
+                $answers[$index] = $restored;
+                $restoredBy[$index] = $saved['model'];
+
+                continue;
             }
 
+            $answer = $this->job($client, $jobTexts, $key, $submissions, $names[$index], $deadline, $settings);
+
+            if ($answer instanceof MaskOutcome) {
+                return $answer;
+            }
+
+            $answers[$index] = $answer['texts'];
+            $reported = $answer['model'];
+        }
+
+        foreach ($restoredBy as $index => $by) {
+            // A checkpoint of another model than the bridge answers with now is done again.
+            if ($reported === null || $by === $reported) {
+                continue;
+            }
+
+            $submissions->drop($names[$index]);
+            $answer = $this->job($client, array_column($batches[$index], 'text'), $key, $submissions, $names[$index], $deadline, $settings);
+
+            if ($answer instanceof MaskOutcome) {
+                return $answer;
+            }
+
+            $answers[$index] = $answer['texts'];
+        }
+
+        foreach ($batches as $index => $job) {
             foreach ($job as $position => $item) {
-                [$masked, $itemSpans] = $answers[$position];
+                [$masked, $itemSpans] = $answers[$index][$position];
 
                 if ($item['extra'] !== null) {
                     $found[$item['extra']] = ['text' => $masked, 'found' => $itemSpans !== []];
@@ -244,31 +279,31 @@ final class Masker
     }
 
     /**
-     * What names a batch beside its place in the row: the row's key, every setting (the split
-     * limit moves the cuts) and the length of each text, never the text, so a saved job or answer
-     * is only read for the texts it was made for.
+     * What names a batch beside its place in the row: the row's key, the model files, every
+     * setting (the split limit moves the cuts) and the length of each text, never the text, so a
+     * saved job or answer is only read for the texts and the model it was made for.
      *
      * @param  list<string>  $texts
      * @param  array{entities: list<string>, min_score: float, timeout: int, limit: int}  $settings
      */
-    private static function fingerprint(array $texts, string $key, array $settings): string
+    private static function fingerprint(array $texts, string $key, string $model, array $settings): string
     {
         $lengths = array_map(fn (string $text): int => mb_strlen($text, 'UTF-8'), $texts);
 
-        return substr(hash('sha256', json_encode([$key, $settings['entities'], $settings['min_score'], $settings['limit'], $settings['timeout'], $lengths], JSON_THROW_ON_ERROR)), 0, 16);
+        return substr(hash('sha256', json_encode([$key, $model, $settings['entities'], $settings['min_score'], $settings['limit'], $settings['timeout'], $lengths], JSON_THROW_ON_ERROR)), 0, 16);
     }
 
     /**
      * A batch's saved answer applied to its texts again, as read() would give it; null when there
      * is none, or it does not fit the texts, and the batch goes to the bridge.
      *
-     * @param  list<list<array{start: int, end: int, label: string, source: string, score: float, model: string}>>|null  $saved
+     * @param  list<list<array{start: int, end: int, label: string, source: string, score: float, model: string}>>  $saved
      * @param  list<string>  $texts
      * @return list<array{string, list<array{start: int, end: int, label: string, source: string, score: float, model: string}>}>|null
      */
-    private static function restored(?array $saved, array $texts): ?array
+    private static function restored(array $saved, array $texts): ?array
     {
-        if ($saved === null || count($saved) !== count($texts)) {
+        if (count($saved) !== count($texts)) {
             return null;
         }
 
@@ -307,11 +342,12 @@ final class Masker
      * One job of the bridge for the given texts, retried as README.md says. A job the bridge
      * accepted for the batch before, in this run or an earlier one, is read again; only a batch
      * with no live job is submitted, under a number of the row's never used before, so the bridge
-     * never meets a key twice, even one whose job it lost. A checked answer is saved for the batch.
+     * never meets a key twice, even one whose job it lost. A checked answer is saved for the batch
+     * with the model the bridge named.
      *
      * @param  list<string>  $texts
      * @param  array{entities: list<string>, min_score: float, timeout: int, limit: int}  $settings
-     * @return list<array{string, list<array{start: int, end: int, label: string, source: string, score: float, model: string}>}>|MaskOutcome
+     * @return array{model: string, texts: list<array{string, list<array{start: int, end: int, label: string, source: string, score: float, model: string}>}>}|MaskOutcome
      */
     private function job(Client $client, array $texts, string $key, Submissions $submissions, string $batch, float $deadline, array $settings): array|MaskOutcome
     {
@@ -415,7 +451,7 @@ final class Masker
 
                 // Checked: later steps and runs rebuild the batch from its spans and never ask the bridge again.
                 if (is_array($answers)) {
-                    $submissions->done($batch, array_column($answers, 1));
+                    $submissions->done($batch, $answers['model'], array_column($answers['texts'], 1));
                 }
 
                 return $answers;
@@ -454,7 +490,7 @@ final class Masker
      * is the original with each span replaced by its label.
      *
      * @param  list<string>  $texts
-     * @return list<array{string, list<array{start: int, end: int, label: string, source: string, score: float, model: string}>}>|MaskOutcome
+     * @return array{model: string, texts: list<array{string, list<array{start: int, end: int, label: string, source: string, score: float, model: string}>}>}|MaskOutcome
      */
     private static function read(Job $job, array $texts): array|MaskOutcome
     {
@@ -497,7 +533,7 @@ final class Masker
             $answers[] = [$rebuilt, $spans];
         }
 
-        return $answers;
+        return ['model' => $batch->model, 'texts' => $answers];
     }
 
     /**

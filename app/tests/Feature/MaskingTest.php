@@ -59,7 +59,7 @@ beforeEach(function () {
     $this->status = fn (int $import): string => importOf($this->editor, $import)->status->value;
     // Each submission of the Masker called alone takes the next number, as a row's do.
     $this->submissions = new MemorySubmissions;
-    $this->masker = fn (string $text, array $extras = []): MaskOutcome => app(Masker::class)->mask($text, $extras, 'fa-mask-1-abc', $this->submissions, microtime(true) + 30);
+    $this->masker = fn (string $text, array $extras = []): MaskOutcome => app(Masker::class)->mask($text, $extras, 'fa-mask-1-abc', 'test-model-files', $this->submissions, microtime(true) + 30);
     // The entries of a row's `mask_jobs`: its jobs in flight and the spans of its batches done.
     $this->saved = fn (int $import): array => array_values(array_filter(explode(',', trim((string) everywhere('import_rows')->where('import_id', $import)->value('mask_jobs'), '{}')), fn (string $entry): bool => $entry !== ''));
     $this->attempts = fn (int $import): array => everywhere('import_rows')->where('import_id', $import)->orderBy('line_number')->get(['mask_faults', 'mask_attempts'])->map(fn (object $row): array => (array) $row)->all();
@@ -1507,10 +1507,24 @@ it('drops the work saved under another split limit and sends every batch of the 
         ->and($this->bridge->submissions())->toBe(3)
         ->and(($this->saved)($import))->not->toBe([]);
 
+    // The batches saved under the old limit, by place and fingerprint.
+    $old = array_unique(array_map(fn (string $entry): string => implode(':', array_slice(explode(':', $entry), 0, 2)), ($this->saved)($import)));
     // The old third job now has an answer, for the text it was given under the old limit.
     $this->bridge->finishSlow();
     config(['masking.max_text_chars' => 210]);
     $before = $this->bridge->submissions();
+    $this->bridge->script(['ok', 'slow']);
+
+    // The run ends with the row still pending, before storing it could empty the column.
+    expect(($this->run)($import, 3.6)[0])->toBe(MaskingProcessor::MORE)
+        ->and(rowsOf($import))->toBe([2 => ['pending', null]]);
+
+    $kept = ($this->saved)($import);
+
+    expect($kept)->not->toBe([])
+        ->and(array_filter($kept, fn (string $entry): bool => array_any($old, fn (string $batch): bool => str_starts_with($entry, "{$batch}:"))))->toBe([]);
+
+    $this->bridge->finishSlow();
 
     expect(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
         ->and(rowsOf($import))->toBe([2 => ['stored', null]])
@@ -1526,6 +1540,143 @@ it('drops the work saved under another split limit and sends every batch of the 
         ->and($sent)->toBeGreaterThan(3);
     ($this->keysOnce)();
 });
+
+it('sends again every batch checked under other model files of the same name, and records the new revision', function () {
+    config(['masking.max_text_chars' => 20]);
+    $this->bridge->script(['ok', 'ok', 'slow']);
+    $import = ($this->import)(['Ada Lovelace one. Grace Hopper two.']);
+
+    expect(($this->run)($import, 3.6)[0])->toBe(MaskingProcessor::MORE)
+        ->and(preg_grep('/:done:/', ($this->saved)($import)))->toHaveCount(2);
+
+    // The model files are upgraded under the same name: a new revision in one manifest.
+    $path = config('masking.model_manifest_dir').'/redact/manifest.json';
+    $manifest = json_decode((string) file_get_contents($path), true);
+    $manifest['revision'] = str_repeat('3', 40);
+    file_put_contents($path, json_encode($manifest, JSON_THROW_ON_ERROR));
+    $this->bridge->finishSlow();
+
+    expect(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
+        ->and(rowsOf($import))->toBe([2 => ['stored', null]])
+        // Three batches before, all three again: nothing of the old files was read back.
+        ->and($this->bridge->submissions())->toBe(6)
+        ->and(DB::table('models')->pluck('revision')->all())->toBe(['Example/stub-ner-0@'.str_repeat('3', 40).',Example/stub-ner-1@'.str_repeat('2', 40)])
+        ->and(everywhere('mask_spans')->whereNotNull('model_id')->distinct()->pluck('model_id')->all())->toBe(DB::table('models')->pluck('id')->all());
+    ($this->keysOnce)();
+});
+
+it('sends again a batch checked by a model of another name than the bridge now answers with', function () {
+    config(['masking.max_text_chars' => 20]);
+    $this->bridge->script(['ok', 'ok', 'slow']);
+    $import = ($this->import)(['Ada Lovelace one. Grace Hopper two.']);
+
+    expect(($this->run)($import, 3.6)[0])->toBe(MaskingProcessor::MORE)
+        ->and(preg_grep('/:done:'.'[0-9]+:'.preg_quote(StubBridge::MODEL, '/').'\z/', ($this->saved)($import)))->toHaveCount(2);
+
+    // The bridge comes back with another model and none of its jobs.
+    $this->bridge->forget();
+    $this->bridge->reportModel('stub-names-renamed');
+
+    expect(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
+        ->and(rowsOf($import))->toBe([2 => ['stored', null]])
+        // The batch still out, then the two checkpoints of the old name.
+        ->and($this->bridge->submissions())->toBe(6)
+        ->and(DB::table('models')->pluck('name')->all())->toBe(['stub-names-renamed'])
+        ->and(everywhere('mask_spans')->whereNotNull('model_id')->count())->toBe(2);
+    ($this->keysOnce)();
+});
+
+it('empties a row\'s checkpoints in the same transaction as every change that ends it or its import', function (Closure $end, int $line, array $row, string $status) {
+    config(['masking.max_text_chars' => 20]);
+    // The second row never gets an answer, so the import stays open unless the change ends it.
+    $this->bridge->byText(['Turing' => 'slow']);
+    $this->bridge->script(['ok', 'ok', 'slow']);
+    // A combining mark: a split limit of one code point cannot cut it.
+    $import = ($this->import)(["Ada Lovelace one. Grace Hopper two\u{301}.", 'Alan Turing waits']);
+    $column = fn (int $line): string => (string) everywhere('import_rows')->where('import_id', $import)->where('line_number', $line)->value('mask_jobs');
+
+    expect(($this->run)($import, 3.6)[0])->toBe(MaskingProcessor::MORE)
+        ->and(rowsOf($import))->toBe([2 => ['pending', null], 3 => ['pending', null]])
+        ->and(substr_count($column(2), ':done:'))->toBe(2);
+
+    $end->call($this, $import, $column(2));
+
+    expect(rowsOf($import)[$line])->toBe($row)
+        ->and(($this->status)($import))->toBe($status)
+        ->and($column($line))->toBe('{}');
+
+    if ($status === 'failed') {
+        expect(everywhere('import_rows')->where('import_id', $import)->where('mask_jobs', '!=', '{}')->count())->toBe(0);
+    }
+})->with([
+    'stored' => [function (int $import): void {
+        $this->bridge->finishSlow();
+        ($this->run)($import, 3.6);
+    }, 2, ['stored', null], 'parsed'],
+    'duplicate' => [function (int $import): void {
+        $key = everywhere('import_rows')->where('import_id', $import)->where('line_number', 2)->value('dedup_key');
+        app(WorkspaceContext::class)->run($this->workspace, fn () => Comment::query()->create(['source_id' => $this->source->id, 'masked_text' => '[PER] one', 'dedup_key' => $key, 'labels' => '{}']));
+        ($this->run)($import, 3.6);
+    }, 2, ['duplicate', null], 'parsed'],
+    'skipped by a maintainer' => [function (int $import, string $saved): void {
+        config(['masking.retries' => 0]);
+        $this->bridge->forgetLast();
+        $this->bridge->script(['timed_out']);
+        ($this->run)($import, 3.6);
+
+        // The hold keeps the checked batches; only the skip ends them.
+        expect(importOf($this->editor, $import)->mask_held_line)->toBe(2)
+            ->and(substr_count((string) everywhere('import_rows')->where('import_id', $import)->where('line_number', 2)->value('mask_jobs'), ':done:'))->toBe(2);
+
+        call($this->editor->token, 'POST', "api/v1/workspaces/{$this->workspace}/imports/{$import}/skip", holdOf($import))->assertOk();
+    }, 2, ['quarantined', 'mask_timed_out'], 'parsed'],
+    'quarantined for a failed job' => [function (int $import): void {
+        $this->bridge->forgetLast();
+        $this->bridge->script(['failed']);
+        ($this->run)($import, 3.6);
+    }, 2, ['quarantined', 'mask_failed'], 'parsed'],
+    'quarantined for an answer that does not fit' => [function (int $import): void {
+        $this->bridge->forgetLast();
+        $this->bridge->script(['fewer_results']);
+        ($this->run)($import, 3.6);
+    }, 2, ['quarantined', 'mask_invalid_answer'], 'parsed'],
+    'quarantined for a refused text' => [function (int $import): void {
+        $this->bridge->forgetLast();
+        $this->bridge->script(['refuse']);
+        ($this->run)($import, 3.6);
+    }, 2, ['quarantined', 'mask_refused'], 'parsed'],
+    'quarantined for a grapheme longer than a piece' => [function (int $import): void {
+        config(['masking.max_text_chars' => 1]);
+        // Under this limit no batch of the second row holds its marker.
+        $this->bridge->otherwise('slow');
+        ($this->run)($import, 3.6);
+    }, 2, ['quarantined', 'mask_grapheme_too_long'], 'parsed'],
+    'quarantined as a row the upload no longer reads' => [function (int $import, string $saved): void {
+        // A line past the end of the file, carrying the checkpoints the first row has.
+        app(WorkspaceContext::class)->run($this->workspace, function () use ($import, $saved): void {
+            // Rows tried before come last: the new row is reached before the slow one.
+            ImportRow::query()->where('import_id', $import)->update(['mask_fault_at' => now()->utc()->format('Y-m-d H:i:s.u')]);
+            ImportRow::query()->create(['import_id' => $import, 'line_number' => 99, 'dedup_key' => str_repeat('b', 64), 'status' => RowStatus::Pending, 'mask_jobs' => $saved]);
+        });
+        ($this->run)($import, 3.6);
+    }, 99, ['quarantined', 'malformed_row'], 'parsed'],
+    'the import failed' => [function (int $import): void {
+        Storage::disk('uploads')->delete(Storage::disk('uploads')->allFiles());
+        ($this->run)($import);
+    }, 2, ['pending', null], 'failed'],
+    'the import stalled' => [function (int $import): void {
+        $this->travel(config('imports.failed_upload_hours') + 1)->hours();
+        ($this->run)($import, 3.6);
+    }, 2, ['pending', null], 'failed'],
+    'the hold ran out' => [function (int $import): void {
+        config(['masking.retries' => 0]);
+        $this->bridge->forgetLast();
+        $this->bridge->script(['timed_out']);
+        ($this->run)($import, 3.6);
+        $this->travel(config('imports.failed_upload_hours') + 1)->hours();
+        ($this->run)($import, 3.6);
+    }, 2, ['pending', null], 'failed'],
+]);
 
 it('keeps the job that ended past the retries saved when the hold cannot be written, and counts it once when the run is tried again', function () {
     config(['masking.retries' => 0]);
@@ -1573,7 +1724,7 @@ it('sends nothing when saving the submission number took the time the request ne
     $submissions = new MemorySubmissions(fn () => $clock->advance(2));
 
     // Three seconds left: enough for a request of two and the margin before the number, not after it.
-    $outcome = app(Masker::class)->mask('Ada Lovelace', [], 'fa-mask-1-abc', $submissions, $clock->now() + 4);
+    $outcome = app(Masker::class)->mask('Ada Lovelace', [], 'fa-mask-1-abc', 'test-model-files', $submissions, $clock->now() + 4);
 
     expect($outcome->kind)->toBe(MaskOutcome::LATER)
         ->and($submissions->number)->toBe(1)
@@ -1609,7 +1760,7 @@ it('counts a row whose key another import stored while its job failed as a dupli
 
 it('submits nothing it could not finish before the run must end', function () {
     // Less than the request timeout (2000 ms) and the margin is left.
-    $outcome = app(Masker::class)->mask('Ada Lovelace', [], 'fa-mask-1-abc', $this->submissions, microtime(true) + 2.5);
+    $outcome = app(Masker::class)->mask('Ada Lovelace', [], 'fa-mask-1-abc', 'test-model-files', $this->submissions, microtime(true) + 2.5);
 
     expect($outcome->kind)->toBe(MaskOutcome::LATER)
         ->and($this->bridge->submissions())->toBe(0);

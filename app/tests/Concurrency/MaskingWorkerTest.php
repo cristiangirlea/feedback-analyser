@@ -373,6 +373,9 @@ it('retries a run killed at its timeout after the bridge answered and before the
         ->and(everywhere('comments')->count())->toBe(0)
         ->and(DB::table('jobs')->count())->toBe(1);
 
+    // The bridge forgets the job: only the answer the killed run saved can spare a second submission.
+    $this->bridge->forget();
+
     // The reserved run comes back after QUEUE_RETRY_AFTER, once the killed connection's transaction is gone.
     usleep(11_000_000);
     ($this->workUntilEnded)($import);

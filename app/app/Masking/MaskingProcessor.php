@@ -181,7 +181,7 @@ final readonly class MaskingProcessor
             }
 
             $submissions = new RowSubmissions(fn (Closure $change): mixed => $this->onRow($import->id, $token, $row->id, $change), $row->mask_jobs);
-            $outcome = $this->masker->mask($mapped->text, self::extras($mapped), self::keyOf($row), $submissions, $deadline);
+            $outcome = $this->masker->mask($mapped->text, self::extras($mapped), self::keyOf($row), $provenance['revision'].' '.$provenance['file_hash'], $submissions, $deadline);
 
             if ($outcome->kind === MaskOutcome::MASKED) {
                 if ($this->store($import, $token, $row->id, $mapped, $outcome, $provenance)) {
@@ -406,7 +406,7 @@ final readonly class MaskingProcessor
             return false;
         }
 
-        $row->update(['status' => RowStatus::Duplicate, 'mask_jobs' => RowSubmissions::NONE]);
+        RowSubmissions::end($row, ['status' => RowStatus::Duplicate]);
         $current->update(ImportProcessor::counts($current->id));
         $current->touch();
 
@@ -483,7 +483,7 @@ final readonly class MaskingProcessor
                 ]);
             }
 
-            $row->update(['status' => RowStatus::Stored, 'mask_jobs' => RowSubmissions::NONE]);
+            RowSubmissions::end($row, ['status' => RowStatus::Stored]);
             // A step forward: an import that waits for the bridge counts its hours from here.
             $current->touch();
 
@@ -506,7 +506,7 @@ final readonly class MaskingProcessor
                 return true;
             }
 
-            $row->update(['status' => RowStatus::Quarantined, 'reason' => $reason, 'mask_jobs' => RowSubmissions::NONE]);
+            RowSubmissions::end($row, ['status' => RowStatus::Quarantined, 'reason' => $reason]);
             $current->update(ImportProcessor::counts($current->id));
             $current->touch();
 

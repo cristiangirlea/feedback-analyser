@@ -6,6 +6,7 @@ use App\Enums\ImportStatus;
 use App\Enums\RowReason;
 use App\Enums\RowStatus;
 use App\Jobs\MaskImportJob;
+use App\Masking\RowSubmissions;
 use App\Models\Import;
 use App\Models\ImportRow;
 use App\Models\Source;
@@ -46,7 +47,7 @@ final readonly class ImportHold
             $row = $this->heldRow($import);
 
             if ($row !== null) {
-                $row->update(['status' => RowStatus::Quarantined, 'reason' => RowReason::from((string) $import->mask_held_reason), 'mask_skipped' => true]);
+                RowSubmissions::end($row, ['status' => RowStatus::Quarantined, 'reason' => RowReason::from((string) $import->mask_held_reason), 'mask_skipped' => true]);
                 Audit::record(Audit::IMPORT_ROW_SKIPPED, Audit::SUBJECT_IMPORT_ROW, $row->id, $userId);
             }
 

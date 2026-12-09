@@ -7,6 +7,7 @@ use App\Enums\RowStatus;
 use App\Jobs\ImportFileJob;
 use App\Jobs\MaskImportJob;
 use App\Masking\MaskingLease;
+use App\Masking\RowSubmissions;
 use App\Models\Import;
 use App\Models\ImportRow;
 use App\Models\Source;
@@ -179,6 +180,11 @@ final readonly class ImportLifecycle
 
         if ($status === ImportStatus::Finished) {
             $this->release($import);
+        }
+
+        // No row of an ended import is masked again: none keeps a checkpoint.
+        if ($status->hasEnded()) {
+            RowSubmissions::end(ImportRow::query()->where('import_id', $import->id)->where('mask_jobs', '!=', RowSubmissions::NONE));
         }
 
         // Queued, and its unique lock taken, only once this transaction commits: a rollback leaves no lock without a run.
