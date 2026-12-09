@@ -267,6 +267,18 @@ test('a refused field is shown and marked, the rest of the sent filter stays in 
   expect(await total(page)).toBe(1);
 });
 
+test('a rating the number control sends but the API refuses stays in the field, marked', async ({ page }) => {
+  await page.goto(`/comments?workspace=${own}`);
+  const form = page.getByRole('search', { name: 'Filter comments' });
+  await form.locator('input[name="rating"]').fill('100000');
+  await page.getByRole('button', { name: 'Show' }).click();
+
+  await expect(page).toHaveURL(/[?&]rating=100000(&|$)/);
+  await expect(page.getByTestId('filter-problem').locator('[data-field="rating"]')).toBeVisible();
+  await expect(form.locator('input[name="rating"]')).toHaveValue('100000');
+  await expect(form.locator('input[name="rating"]')).toHaveAttribute('aria-invalid', 'true');
+});
+
 test('a search asked to narrow its label filters keeps every label and the words in the form', async ({ page }) => {
   const bulk = seeded.bulk.workspace;
   await signedIn(page, bulk);

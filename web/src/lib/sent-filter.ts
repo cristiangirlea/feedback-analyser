@@ -39,7 +39,8 @@ const SENT: Record<Exclude<keyof FilterForm, 'labels'>, (value: string) => boole
   import: (value) => /^[1-9][0-9]{0,17}$/.test(value),
   from: (value) => DATE.test(value),
   to: (value) => DATE.test(value),
-  rating: (value) => /^(|-?[0-9]{1,5})$/.test(value),
+  // Any number the browser's number control submits, of any size, so a refused one can be corrected.
+  rating: (value) => /^(|-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?)$/.test(value),
   language: (value) => value.length <= 35 && !CONTROL.test(value),
 };
 

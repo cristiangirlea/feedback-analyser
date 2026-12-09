@@ -20,6 +20,12 @@ test('the form is refilled with what the page\'s own form sent, the refused valu
   });
 });
 
+test('a rating keeps any number the browser\'s number control submits, however long', () => {
+  for (const rating of ['100000', '-100000', '1'.repeat(40), '007', '1.5', '1e5', '1E+2', '-2e-3']) {
+    assert.equal(sentForm(`rating=${encodeURIComponent(rating)}&source=7`).rating, rating, rating);
+  }
+});
+
 test('a field the form would not send that way is left out, and the rest kept', () => {
   const kept = '&source=7';
   for (const [sent, field] of [
@@ -29,7 +35,12 @@ test('a field the form would not send that way is left out, and the rest kept', 
     [`q=${'a'.repeat(1001)}`, 'q'],
     ['language', 'language'],
     [`language=${'e'.repeat(36)}`, 'language'],
-    ['rating=1.5', 'rating'],
+    ['rating=%2B1', 'rating'],
+    ['rating=1.', 'rating'],
+    ['rating=.5', 'rating'],
+    ['rating=0x10', 'rating'],
+    ['rating=Infinity', 'rating'],
+    ['rating=1e', 'rating'],
     ['from=1%2F11%2F2026', 'from'],
     ['import=', 'import'],
   ] as const) {

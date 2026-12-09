@@ -26,6 +26,7 @@ POSTGRES_IMAGE="pgvector/pgvector:0.8.7-pg16"
 # The front proxy that turns the app's FastCGI into HTTP, pinned by digest.
 NGINX_IMAGE="nginx@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de"
 WAIT_SECONDS="${CHECK_WEB_WAIT_SECONDS:-90}"
+SEED_SECONDS="${CHECK_WEB_SEED_SECONDS:-120}"
 started="$SECONDS"
 
 suffix="$(od -An -N6 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || true)"
@@ -360,9 +361,17 @@ for ids in "$seed_args" "$bulk_args"; do
     *[!0-9\ ]* | "") echo "the set-up for the comment pages wrote no usable ids" >&2; exit 1 ;;
   esac
 done
+# Each seed run has a wall-clock bound: a database that stops answering mid-insert would otherwise hang it.
+seed() {
+  status=0
+  timeout --kill-after=5 "$SEED_SECONDS" docker exec --interactive "$app" php -- "$@" < app/tests/E2e/seed_comments.php || status=$?
+  if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+    echo "storing the comments for the comment pages took more than ${SEED_SECONDS}s" >&2
+  fi
+  return "$status"
+}
 # shellcheck disable=SC2086 # the ids, split on purpose
-{ docker exec --interactive "$app" php -- $seed_args < app/tests/E2e/seed_comments.php \
-  && docker exec --interactive "$app" php -- bulk $bulk_args < app/tests/E2e/seed_comments.php; } || {
+{ seed $seed_args && seed bulk $bulk_args; } || {
   echo "the comments for the comment pages could not be stored" >&2
   dump_logs
   exit 1
