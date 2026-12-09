@@ -6,6 +6,8 @@ use Database\Factories\UserFactory;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\DB;
 
+require_once __DIR__.'/server.php';
+
 /*
  * Every limit is exact when requests arrive together. Each burst is many more separate
  * processes (rate_limit_worker.php) than the limit allows, each with its own database session,
@@ -24,17 +26,17 @@ beforeEach(function () {
 
     /*
      * Starts every worker, waits until all are ready, releases them together and returns their
-     * statuses. The limits and the token go to each worker in its environment, never on its
-     * command line.
+     * statuses. The limits, the token and the test's own connection go to each worker in its
+     * environment, never on its command line.
      *
-     * @param  array<string, int>  $limits  environment name => value
+     * @param  array<string, int|string>  $limits  environment name => value
      * @param  list<string>  $tokens  given out in turn
      * @param  list<string>  $addresses  client addresses, given out in turn
-     * @param  (Closure(list<array{pid: int, lockTimeout: int}>): void)|null  $whileWaiting  runs once every worker has been released, before any answer is read, with each worker's session
+     * @param  (Closure(list<array{pid: int, lockTimeout: int, statementTimeout: int}>): void)|null  $whileWaiting  runs once every worker has been released, before any answer is read, with each worker's session
      * @return list<int>
      */
     $this->burst = function (array $limits, string $method, string $uri, array $body, array $tokens = [''], array $addresses = ['127.0.0.1'], int $count = BURST_WORKERS, ?Closure $whileWaiting = null): array {
-        $environment = array_merge(getenv(), array_map(strval(...), $limits));
+        $environment = array_merge(getenv(), concurrencyEnvironment(), array_map(strval(...), $limits));
         $workers = [];
 
         try {
@@ -56,10 +58,10 @@ beforeEach(function () {
 
             $sessions = [];
             foreach ($workers as $worker) {
-                if (preg_match('/^ready (\d+) (\d+)$/', trim((string) fgets($worker['pipes'][1])), $ready) !== 1) {
+                if (preg_match('/^ready (\d+) (\d+) (\d+)$/', trim((string) fgets($worker['pipes'][1])), $ready) !== 1) {
                     throw new RuntimeException('a worker did not start: '.$said($worker));
                 }
-                $sessions[] = ['pid' => (int) $ready[1], 'lockTimeout' => (int) $ready[2]];
+                $sessions[] = ['pid' => (int) $ready[1], 'lockTimeout' => (int) $ready[2], 'statementTimeout' => (int) $ready[3]];
             }
 
             foreach ($workers as $worker) {
@@ -342,6 +344,54 @@ it('leaves nothing charged or locked when PostgreSQL rejects a counter part-way,
     }
 });
 
+it('keeps the address charge when the email stage of a sign-in fails at the database, and charges neither email counter', function () {
+    $credentials = ['email' => 'person@example.test', 'password' => UserFactory::PASSWORD];
+    $address = md5('auth'.'address:127.0.0.1');
+    $emails = [md5('auth'.'email:person@example.test|127.0.0.1'), md5('auth'.'email-anywhere:person@example.test')];
+    $hits = fn (array $keys): array => array_map(fn (string $key): int => $this->limiter->attempts($key), $keys);
+    // The email counter locked and updated second; the first one's update goes through before this one fails.
+    $second = max(array_map(fn (string $key): string => hash_hmac('sha256', $key, config('app.key')), $emails));
+    $drop = function (): void {
+        asOwner()->statement('drop trigger if exists test_reject_counter on rate_limits');
+        asOwner()->statement('drop function if exists test_reject_counter()');
+    };
+
+    call(null, 'POST', 'api/v1/login', $credentials)->assertOk();
+    expect($hits([$address, ...$emails]))->toBe([1, 1, 1]);
+
+    try {
+        asOwner()->statement(sprintf(<<<'SQL'
+            create function test_reject_counter() returns trigger language plpgsql as $$
+            begin
+                if new.key = '%s' then
+                    raise exception 'rejected for the test';
+                end if;
+                return new;
+            end $$
+            SQL, $second));
+        asOwner()->statement('create trigger test_reject_counter before update on rate_limits for each row execute function test_reject_counter()');
+
+        call(null, 'POST', 'api/v1/login', $credentials)->assertStatus(500);
+
+        // The address stage committed on its own before the email stage began.
+        expect($hits([$address]))->toBe([2])
+            ->and($hits($emails))->toBe([1, 1])
+            ->and(DB::connection()->transactionLevel())->toBe(0);
+    } finally {
+        $drop();
+    }
+});
+
+it('refuses to run a burst worker whose connection reaches another server than the test checked', function () {
+    $tokenKey = md5('api'.'token:'.$this->person->tokenId);
+    $elsewhere = json_encode(array_merge(json_decode(concurrencyEnvironment()[CONCURRENCY_SERVER], true), ['system' => '0']), JSON_THROW_ON_ERROR);
+    $before = $this->limiter->attempts($tokenKey);
+
+    expect(fn () => ($this->burst)([CONCURRENCY_SERVER => $elsewhere], 'GET', '/api/v1/me', [], [$this->person->token], ['127.0.0.1'], 1))
+        ->toThrow(RuntimeException::class, 'wrong server')
+        ->and($this->limiter->attempts($tokenKey))->toBe($before);
+});
+
 it('locks a counter whose winning row is swept between the lost insert and the second look, or names the fault past its tries', function (int $vanishings, bool $locked) {
     config(['database.connections.second' => config('database.connections.pgsql')]);
     $other = DB::connection('second');
@@ -404,6 +454,10 @@ it('ends every worker of a burst when it fails while they wait on a held lock, s
             $seen->exchangeArray($sessions);
             if (array_values(array_unique(array_column($sessions, 'lockTimeout'))) !== [$lockTimeoutMs]) {
                 throw new RuntimeException('a worker runs with another lock_timeout');
+            }
+            // Only the lock timeout bounds a wait, and it is longer than the bound: no statement timeout may end one sooner.
+            if (array_values(array_unique(array_column($sessions, 'statementTimeout'))) !== [0]) {
+                throw new RuntimeException('a worker runs with a statement_timeout');
             }
 
             // Each worker waits only on the test's lock or on a worker queued behind it, and one waits on the test's directly.

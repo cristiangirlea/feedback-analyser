@@ -4,6 +4,8 @@ use Database\Factories\UserFactory;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\DB;
 
+require_once __DIR__.'/server.php';
+
 /*
  * Sign-in and sign-out of one account, truly at the same time: the sign-out runs in a second
  * process (sign_out_worker.php) while the test signs in through the application. Whichever
@@ -19,9 +21,10 @@ beforeEach(function () {
     $this->person = actor(userAttributes: ['email' => 'person@example.test']);
     $this->signIn = fn () => call(null, 'POST', 'api/v1/login', ['email' => 'person@example.test', 'password' => UserFactory::PASSWORD]);
 
-    $this->startSignOut = function (int $holdMs) {
+    // The test's own connection goes to the worker in its environment, with the server it must reach.
+    $this->startSignOut = function (int $holdMs, array $environment = []) {
         $command = [PHP_BINARY, __DIR__.'/sign_out_worker.php', $this->person->workspace->id, $this->person->user->id, $this->person->tokenId, $holdMs];
-        $this->worker = proc_open(array_map(strval(...), $command), [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $this->worker = proc_open(array_map(strval(...), $command), [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, array_merge(getenv(), concurrencyEnvironment(), $environment));
         $this->output = $pipes[1];
 
         return $this->worker;
@@ -74,7 +77,13 @@ it('answers both when the sign-in holds its first lock as the sign-out starts', 
     // on to insert its token only once PostgreSQL shows the sign-out waiting on it.
     $started = false;
     $blocked = false;
-    DB::listen(function (QueryExecuted $query) use (&$started, &$blocked): void {
+    $first = null;
+    DB::listen(function (QueryExecuted $query) use (&$started, &$blocked, &$first): void {
+        // Which of the workspace and membership rows sign-in locks first; every write takes the workspace first.
+        if ($first === null && str_ends_with($query->sql, 'for update') && preg_match('/from "(workspaces|memberships)"/', $query->sql, $table) === 1) {
+            $first = $table[1];
+        }
+
         // The workspace row, not a rate-limit counter, which is locked before it.
         if (! $started && str_contains($query->sql, 'from "workspaces"') && str_ends_with($query->sql, 'for update')) {
             $started = true;
@@ -91,7 +100,8 @@ it('answers both when the sign-in holds its first lock as the sign-out starts', 
     });
 
     $answer = ($this->signIn)();
-    expect($started)->toBeTrue()
+    expect($first)->toBe('workspaces')
+        ->and($started)->toBeTrue()
         ->and($blocked)->toBeTrue('the sign-out never waited on the sign-in');
     $answer->assertOk()->assertJsonStructure(['data' => ['token']]);
 
@@ -99,4 +109,14 @@ it('answers both when the sign-in holds its first lock as the sign-out starts', 
 
     expect(everywhere('api_tokens')->where('id', $this->person->tokenId)->value('revoked_at'))->not->toBeNull()
         ->and(everywhere('api_tokens')->where('user_id', $this->person->user->id)->whereNull('revoked_at')->count())->toBe(1);
+});
+
+it('stops the sign-out worker before any application SQL when its connection reaches another server than the test checked', function () {
+    $elsewhere = json_encode(array_merge(json_decode(concurrencyEnvironment()[CONCURRENCY_SERVER], true), ['system' => '0']), JSON_THROW_ON_ERROR);
+
+    ($this->startSignOut)(0, [CONCURRENCY_SERVER => $elsewhere]);
+
+    expect(trim((string) fgets($this->output)))->toBe('failed wrong-server')
+        ->and(proc_close($this->worker))->toBe(2)
+        ->and(everywhere('api_tokens')->where('id', $this->person->tokenId)->value('revoked_at'))->toBeNull();
 });

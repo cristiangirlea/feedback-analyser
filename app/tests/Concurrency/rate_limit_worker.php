@@ -2,9 +2,10 @@
 
 /*
  * A second process for RateLimitBurstTest: one request through the application's HTTP kernel,
- * as a PHP-FPM worker would handle it. It boots and opens its database session first, prints
- * `ready <backend pid> <lock_timeout in ms>`, and sends the request only when a line arrives on
- * its input, so every worker of a burst goes at the same moment. Then it prints `status <code>`.
+ * as a PHP-FPM worker would handle it. It boots, opens its database session on the connection
+ * the test hands it (server.php) and confirms the server, prints `ready <backend pid>
+ * <lock_timeout in ms> <statement_timeout in ms>`, and sends the request only when a line
+ * arrives on its input, so every worker of a burst goes at the same moment. Then it prints `status <code>`.
  *
  * Arguments: method, uri, JSON body. The limits, the bearer token in BURST_TOKEN (empty for
  * none), the client address in BURST_ADDRESS and an optional session lock_timeout in ms in
@@ -19,18 +20,32 @@ $token = (string) getenv('BURST_TOKEN');
 $address = (string) (getenv('BURST_ADDRESS') ?: '127.0.0.1');
 
 require __DIR__.'/../../vendor/autoload.php';
+require_once __DIR__.'/server.php';
 
 $app = require __DIR__.'/../../bootstrap/app.php';
 $kernel = $app->make(Kernel::class);
 $kernel->bootstrap();
-$db = $app->make('db')->connection();
+// The test's connection, not whatever local settings this boot read.
+$name = $app->make('config')->get('database.default');
+$app->make('config')->set("database.connections.{$name}", concurrencyConnection());
+$app->make('db')->purge($name);
+$db = $app->make('db')->connection($name);
+
+if (($mismatch = concurrencyMismatch($db->getPdo())) !== null) {
+    fwrite(STDERR, 'wrong server: '.$mismatch.PHP_EOL);
+    exit(2);
+}
+
 if (getenv('BURST_LOCK_TIMEOUT') !== false) {
     $db->statement("select set_config('lock_timeout', ?, false)", [(string) (int) getenv('BURST_LOCK_TIMEOUT')]);
 }
+// Off, so only the lock timeout or the test can end a wait.
+$db->statement("select set_config('statement_timeout', '0', false)");
 // What the session really has, so a test can rely on it and find this worker in PostgreSQL.
-$session = $db->selectOne("select pg_backend_pid() as pid, setting from pg_settings where name = 'lock_timeout'");
+$session = $db->selectOne("select pg_backend_pid() as pid, (select setting from pg_settings where name = 'lock_timeout') as lock_ms,
+    (select setting from pg_settings where name = 'statement_timeout') as statement_ms");
 
-echo 'ready ', $session->pid, ' ', $session->setting, PHP_EOL;
+echo 'ready ', $session->pid, ' ', $session->lock_ms, ' ', $session->statement_ms, PHP_EOL;
 flush();
 
 if (fgets(STDIN) === false) {
