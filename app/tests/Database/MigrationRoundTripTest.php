@@ -267,10 +267,30 @@ it('runs the masking migration after the comment search view exists, and rolls i
         ->toBe([['original_start' => 5, 'original_end' => 10, 'masked_start' => 5, 'masked_end' => 10]]);
 
     // Each pair by constraint: start not after end, nothing negative.
-    foreach ([[0, 1, 2, 1, 'mask_spans_masked_check'], [0, 1, -1, 1, 'mask_spans_masked_check'], [2, 1, 0, 1, 'mask_spans_original_check'], [-1, 1, 0, 1, 'mask_spans_original_check'], [0, 1, null, null, 'masked_start']] as [$originalStart, $originalEnd, $maskedStart, $maskedEnd, $refusal]) {
+    foreach ([[0, 1, 2, 1, 'mask_spans_masked_check'], [0, 1, -1, 1, 'mask_spans_masked_check'], [2, 1, 0, 1, 'mask_spans_original_check'], [-1, 1, 0, 1, 'mask_spans_original_check']] as [$originalStart, $originalEnd, $maskedStart, $maskedEnd, $refusal]) {
         expect(fn () => $database->transaction(fn () => $database->insert("insert into mask_spans (workspace_id, comment_id, original_start, original_end, masked_start, masked_end, label, rule) values (7, ?, ?, ?, ?, ?, 'WORD', 'test')", [$comment, $originalStart, $originalEnd, $maskedStart, $maskedEnd])))
             ->toThrow(QueryException::class, $refusal);
     }
+
+    // Each masked column refuses a null on its own, by the database's not-null rule.
+    foreach ([[null, 1, 'masked_start'], [0, null, 'masked_end']] as [$maskedStart, $maskedEnd, $column]) {
+        $refused = null;
+        try {
+            $database->transaction(fn () => $database->insert("insert into mask_spans (workspace_id, comment_id, original_start, original_end, masked_start, masked_end, label, rule) values (7, ?, 0, 1, ?, ?, 'WORD', 'test')", [$comment, $maskedStart, $maskedEnd]));
+        } catch (QueryException $refusal) {
+            $refused = $refusal;
+        }
+        expect($refused)->toBeInstanceOf(QueryException::class)
+            ->and($refused?->getCode())->toBe('23502')
+            ->and($refused?->getMessage())->toContain("\"{$column}\"");
+    }
+
+    // Pairs that differ, so only the rollback's copy of the masked pair restores these.
+    $database->update('update mask_spans set original_start = 1, original_end = 3');
+    expect(array_map(fn (object $row): array => (array) $row, $database->select('select original_start, original_end, masked_start, masked_end from mask_spans')))
+        ->toBe([['original_start' => 1, 'original_end' => 3, 'masked_start' => 5, 'masked_end' => 10]]);
+    // No workspace on the session, so the rollback must reach every row on its own.
+    $database->select("select set_config('app.workspace_id', '', false)");
 
     $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--path' => MASKING_MIGRATION])->assertSuccessful();
     expect($ran())->not->toContain(basename(MASKING_MIGRATION, '.php'))

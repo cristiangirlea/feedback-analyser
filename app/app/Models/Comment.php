@@ -61,10 +61,14 @@ class Comment extends Model
     }
 
     /**
+     * The spans as the comment API gives them: the masked pair and the label, never the original pair.
+     *
      * @return HasMany<MaskSpan, $this>
      */
     public function spans(): HasMany
     {
-        return $this->hasMany(MaskSpan::class)->orderBy('masked_start')->orderBy('masked_end')->orderBy('id');
+        return $this->hasMany(MaskSpan::class)
+            ->select(['mask_spans.comment_id', 'mask_spans.masked_start', 'mask_spans.masked_end', 'mask_spans.label'])
+            ->orderBy('masked_start')->orderBy('masked_end')->orderBy('id');
     }
 }

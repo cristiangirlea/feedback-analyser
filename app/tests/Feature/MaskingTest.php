@@ -2014,7 +2014,8 @@ it('reads no rows in a job that carries no workspace', function () {
 // Values longer and shorter than their labels, after emoji and combining marks, so the two pairs of offsets differ.
 const TWO_PAIRS_TEXTS = [
     "Zoe\u{0308} \u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467} wrote: Grace Hopper, grace@example.test, call +44 20 7946 0958",
-    "Ada Lovelace and Alan Turing met at 192.0.2.1 \u{1F61E} today",
+    // An e-mail shorter than its label, before other spans, so the masked text grows there.
+    "Mail a@b.c: Ada Lovelace and Alan Turing met at 192.0.2.1 \u{1F61E} today",
     'Nothing personal here',
 ];
 
@@ -2045,7 +2046,7 @@ it('stores each span where its label sits in the masked text, which the original
             ->and($spans->map(fn (object $s): array => [$s->masked_start, $s->masked_end])->all())->toBe($placed);
     }
 
-    expect(everywhere('mask_spans')->count())->toBe(6);
+    expect(everywhere('mask_spans')->count())->toBe(7);
 });
 
 it('stores the original pair of each span as long as the value the bridge reported', function () {
@@ -2059,8 +2060,8 @@ it('stores the original pair of each span as long as the value the bridge report
             ->toBe(array_map(fn (array $s): array => [$s['label'], $s['end'] - $s['start']], $reported));
     }
 
-    // A label shorter than its value, so the masked pair alone would not give these lengths.
-    expect(everywhere('mask_spans')->where('label', 'EMAIL')->value('original_end') - everywhere('mask_spans')->where('label', 'EMAIL')->value('original_start'))->toBe(18);
+    // Values shorter and longer than their label, so the masked pair alone would not give these lengths.
+    expect(everywhere('mask_spans')->where('label', 'EMAIL')->get()->map(fn (object $s): int => $s->original_end - $s->original_start)->sort()->values()->all())->toBe([5, 18]);
 });
 
 it('gives through the comment API span offsets that cut each placeholder out of the masked text', function () {
