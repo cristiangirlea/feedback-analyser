@@ -37,7 +37,8 @@ final class KeywordSearch
 
         [$sql, $bindings] = $this->statement($corpus, $scope, $version, $words, $limit);
 
-        return self::read($connection->select($sql, $bindings));
+        // On the write connection, inside the search's transaction and time limit.
+        return self::read($connection->select($sql, $bindings, false));
     }
 
     /**

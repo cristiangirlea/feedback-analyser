@@ -69,7 +69,7 @@ final readonly class Retriever
      *
      * @throws Exceptions\RetrievalException
      */
-    public function search(Corpus $corpus, SearchRequest $request): SearchResult
+    public function search(Corpus $corpus, #[\SensitiveParameter] SearchRequest $request): SearchResult
     {
         $started = hrtime(true);
 
@@ -142,7 +142,7 @@ final readonly class Retriever
 
             // A local setting outlives a savepoint, so a caller's transaction gets its own value back.
             if ($outerTimeout !== null) {
-                $connection->select("SELECT set_config('statement_timeout', CAST(? AS text), true)", [$outerTimeout]);
+                $connection->select("SELECT set_config('statement_timeout', CAST(? AS text), true)", [$outerTimeout], false);
             }
 
             return new SearchResult($record->id, $hits, $outcome, $request->mode, $versionName, $limit);
@@ -166,7 +166,7 @@ final readonly class Retriever
      *
      * @param  Closure(): SearchResult  $work
      */
-    private function underSavepoint(ConnectionInterface $connection, Closure $work): SearchResult
+    private function underSavepoint(ConnectionInterface $connection, #[\SensitiveParameter] Closure $work): SearchResult
     {
         // Random, so it can never be a savepoint of the caller or of the framework.
         $savepoint = 'retrieval_'.bin2hex(random_bytes(8));
@@ -195,7 +195,7 @@ final readonly class Retriever
      *
      * @param  Closure(): SearchResult  $work
      */
-    private function inTransaction(ConnectionInterface $connection, Closure $work): SearchResult
+    private function inTransaction(ConnectionInterface $connection, #[\SensitiveParameter] Closure $work): SearchResult
     {
         $committed = false;
         try {
@@ -237,7 +237,8 @@ final readonly class Retriever
     }
 
     /**
-     * Sets the local statement timeout.
+     * Sets the local statement timeout. Every statement of a search goes to the write connection,
+     * where its transaction and its time limit are; a read connection would see neither.
      *
      * @return string|null the timeout that was in force, when asked for it
      */
@@ -246,12 +247,12 @@ final readonly class Retriever
         $previous = null;
         if ($returnPrevious) {
             // A single value, read the same way under any fetch mode; no guess stands in for it.
-            $previous = $connection->scalar("SELECT current_setting('statement_timeout')");
+            $previous = $connection->scalar("SELECT current_setting('statement_timeout')", [], false);
             if (! is_string($previous) || $previous === '') {
                 throw new SearchFailed(null);
             }
         }
-        $connection->select("SELECT set_config('statement_timeout', CAST(? AS text), true)", [$milliseconds.'ms']);
+        $connection->select("SELECT set_config('statement_timeout', CAST(? AS text), true)", [$milliseconds.'ms'], false);
 
         return $previous;
     }

@@ -12,6 +12,7 @@ use Citable\Retrieval\Ranking\FusionVersion;
 use Citable\Retrieval\Ranking\RankingVersion;
 use Citable\Retrieval\Ranking\VectorRankingVersion;
 use Illuminate\Database\ConnectionInterface;
+use UnexpectedValueException;
 
 /**
  * The fused mode: the keyword and the vector list, each cut by its own floor, read in one
@@ -40,21 +41,25 @@ final class FusedSearch
         $words = KeywordSearch::words($keyword, $query);
         if ($words === []) {
             $keywordList = [[], Outcome::EmptyQuery];
-            $vectorList = VectorSearch::read($connection->select($vectorSql, $vectorBindings));
+            $vectorList = VectorSearch::read($connection->select($vectorSql, $vectorBindings, false));
         } else {
             [$keywordSql, $keywordBindings] = (new KeywordSearch)->statement($corpus, $scope, $keyword, $words, $fusion->candidates);
+            // Derived tables, not sibling common tables, so no name of ours can shadow the corpus table.
             $sql = <<<SQL
-                WITH keyword_list AS MATERIALIZED (
+                SELECT 'keyword' AS list, keyword_rows.live_terms, keyword_rows.common_terms, keyword_rows.candidates,
+                    keyword_rows.key, keyword_rows.score, keyword_rows.excerpt, keyword_rows.rank
+                FROM (
                     {$keywordSql}
-                ),
-                vector_list AS MATERIALIZED (
-                    {$vectorSql}
-                )
-                SELECT 'keyword' AS list, live_terms, common_terms, candidates, key, score, excerpt, rank FROM keyword_list
+                ) AS keyword_rows
                 UNION ALL
-                SELECT 'vector' AS list, NULL, NULL, candidates, key, score, excerpt, rank FROM vector_list
+                SELECT 'vector' AS list, NULL, NULL, vector_rows.candidates,
+                    vector_rows.key, vector_rows.score, vector_rows.excerpt, vector_rows.rank
+                FROM (
+                    {$vectorSql}
+                ) AS vector_rows
                 SQL;
-            $rows = $connection->select($sql, [...$keywordBindings, ...$vectorBindings]);
+            // On the write connection, inside the search's transaction and time limit.
+            $rows = $connection->select($sql, [...$keywordBindings, ...$vectorBindings], false);
 
             $byList = ['keyword' => [], 'vector' => []];
             foreach ($rows as $row) {
@@ -75,29 +80,37 @@ final class FusedSearch
 
     /**
      * Sums 1 / (k + rank) over the lists in the order given, ranks counted from 1; the highest
-     * sum comes first, and equal sums go by key.
+     * sum comes first, and equal sums go by key. The order compares the sums as exact fractions,
+     * so two equal sums are equal even where their doubles differ in the last bit.
      *
      * @param  array<string, list<Hit>>  $lists  list name to its hits in rank order
      * @return list<Hit>
      */
     public static function fuse(FusionVersion $fusion, array $lists, int $limit): array
     {
-        /** @var array<array-key, array{key: int|string, score: float, excerpt: string, lists: array<string, ListRank>}> $fused */
+        /** @var array<array-key, array{key: int|string, score: float, numerator: int, denominator: int, excerpt: string, lists: array<string, ListRank>}> $fused */
         $fused = [];
         foreach ($lists as $name => $hits) {
             foreach (array_slice($hits, 0, $fusion->candidates) as $position => $hit) {
                 $rank = $position + 1;
                 // Keyed by type and value, so a key 1 and a key '1' never merge.
                 $slot = get_debug_type($hit->key).':'.$hit->key;
-                $fused[$slot] ??= ['key' => $hit->key, 'score' => 0.0, 'excerpt' => $hit->excerpt, 'lists' => []];
+                $fused[$slot] ??= ['key' => $hit->key, 'score' => 0.0, 'numerator' => 0, 'denominator' => 1, 'excerpt' => $hit->excerpt, 'lists' => []];
                 $fused[$slot]['score'] += 1.0 / ($fusion->k + $rank);
+                // a/b + 1/d = (a*d + b) / (b*d), reduced so the next step stays small.
+                $numerator = self::product($fused[$slot]['numerator'], $fusion->k + $rank) + $fused[$slot]['denominator'];
+                $denominator = self::product($fused[$slot]['denominator'], $fusion->k + $rank);
+                $divisor = self::gcd($numerator, $denominator);
+                $fused[$slot]['numerator'] = intdiv($numerator, $divisor);
+                $fused[$slot]['denominator'] = intdiv($denominator, $divisor);
                 $fused[$slot]['lists'][$name] = new ListRank($rank, $hit->score);
             }
         }
 
         $entries = array_values($fused);
         usort($entries, static function (array $a, array $b): int {
-            $order = $b['score'] <=> $a['score'];
+            // a/b against c/d by a*d against c*b, all positive.
+            $order = self::product($b['numerator'], $a['denominator']) <=> self::product($a['numerator'], $b['denominator']);
 
             return $order !== 0 ? $order : self::compareKeys($a['key'], $b['key']);
         });
@@ -106,6 +119,25 @@ final class FusedSearch
             static fn (array $entry): Hit => new Hit($entry['key'], $entry['score'], $entry['excerpt'], $entry['lists']),
             array_slice($entries, 0, $limit),
         );
+    }
+
+    // Both factors are never negative; a product past the integers would be a rounded float, no longer exact.
+    private static function product(int $a, int $b): int
+    {
+        if ($a > 0 && $b > intdiv(PHP_INT_MAX, $a)) {
+            throw new UnexpectedValueException('A fused score is too large to compare exactly.');
+        }
+
+        return $a * $b;
+    }
+
+    private static function gcd(int $a, int $b): int
+    {
+        while ($b !== 0) {
+            [$a, $b] = [$b, $a % $b];
+        }
+
+        return $a;
     }
 
     // Integers by value, text byte by byte, so the order never depends on a locale.

@@ -9,8 +9,13 @@ use Citable\Retrieval\Internal\FusedSearch;
 use Citable\Retrieval\ListRank;
 use Citable\Retrieval\Mode;
 use Citable\Retrieval\Outcome;
+use Citable\Retrieval\QueryVector;
 use Citable\Retrieval\Ranking\FusionVersion;
 use Citable\Retrieval\Ranking\VectorRankingVersion;
+use Citable\Retrieval\Scope;
+use Citable\Retrieval\SearchRequest;
+use Citable\Retrieval\Tests\Fixtures\NotesCorpus;
+use Citable\Retrieval\Tests\Fixtures\VectorNotesCorpus;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\DB;
 
@@ -99,6 +104,43 @@ final class FusedSearchTest extends VectorTestCase
         self::assertSame(['keyword'], array_keys($result->hits[1]->lists));
     }
 
+    public function test_the_statement_itself_returns_no_more_candidates_per_list_than_the_version_allows(): void
+    {
+        // Three rows in each list, one more than the version below allows.
+        $this->fixture();
+        $this->registry()->register(new FusionVersion('fused-two', self::KEYWORD, self::VECTOR, candidates: 2));
+
+        self::assertSame(['keyword' => 3, 'vector' => 3], $this->rowsPerList(self::FUSED));
+        self::assertSame(['keyword' => 2, 'vector' => 2], $this->rowsPerList('fused-two'));
+    }
+
+    /**
+     * The rows the fused statement returns for each list, counted by running it again.
+     *
+     * @return array<string, int>
+     */
+    private function rowsPerList(string $ranking): array
+    {
+        $statements = [];
+        DB::listen(static function (QueryExecuted $query) use (&$statements): void {
+            if (str_contains($query->sql, '<=>') && str_contains($query->sql, 'ts_rank')) {
+                $statements[] = [$query->sql, $query->bindings];
+            }
+        });
+        $this->fusedSearch('parcel', [1, 0, 0], ranking: $ranking);
+        self::assertCount(1, $statements);
+
+        $counts = [];
+        foreach (DB::select("SELECT list, count(*) AS n FROM ({$statements[0][0]}) AS fused GROUP BY list ORDER BY list", $statements[0][1]) as $row) {
+            $values = (array) $row;
+            self::assertIsString($values['list']);
+            self::assertIsInt($values['n']);
+            $counts[$values['list']] = $values['n'];
+        }
+
+        return $counts;
+    }
+
     public function test_each_list_is_cut_by_its_own_floor_before_fusion(): void
     {
         $this->fixture();
@@ -182,6 +224,92 @@ final class FusedSearchTest extends VectorTestCase
         self::assertCount(1, $statements);
         self::assertStringContainsString('<=>', $statements[0]);
         self::assertStringContainsString('ts_rank', $statements[0]);
+    }
+
+    public function test_a_corpus_table_named_like_a_list_of_the_statement_is_searched(): void
+    {
+        $this->fixture();
+
+        foreach (['keyword_list', 'vector_list', 'keyword_rows', 'vector_rows'] as $table) {
+            DB::unprepared("ALTER TABLE notes RENAME TO {$table}");
+            try {
+                $result = $this->retriever()->search(new VectorNotesCorpus(notes: new NotesCorpus(table: $table)), new SearchRequest(
+                    'parcel', Scope::where('tenant_id', 1), mode: Mode::Fused, ranking: self::FUSED, vector: new QueryVector([1, 0, 0], self::MODEL),
+                ));
+            } finally {
+                DB::unprepared("ALTER TABLE {$table} RENAME TO notes");
+            }
+
+            self::assertSame([2, 1, 3, 4], $result->keys(), $table);
+        }
+    }
+
+    public function test_equal_sums_whose_doubles_differ_are_ordered_by_key(): void
+    {
+        // 1 / (60 + 12) + 1 / (60 + 28) and 1 / (60 + 6) + 1 / (60 + 39) are both 5 / 198.
+        $keyword = [...self::filler('k', 5), new Hit(2, 0.0, ''), ...self::filler('kk', 5), new Hit(1, 0.0, '')];
+        $vector = [...self::filler('v', 27), new Hit(1, 0.0, ''), ...self::filler('vv', 10), new Hit(2, 0.0, '')];
+        self::assertSame([6, 12], [self::rankOf(2, $keyword), self::rankOf(1, $keyword)]);
+        self::assertSame([28, 39], [self::rankOf(1, $vector), self::rankOf(2, $vector)]);
+
+        $hits = FusedSearch::fuse(new FusionVersion('fused-unit', self::KEYWORD, self::VECTOR), ['keyword' => $keyword, 'vector' => $vector], 2);
+
+        self::assertSame([1, 2], array_map(static fn (Hit $hit): int|string => $hit->key, $hits));
+        // The scores stay the doubles of the sums, which differ in the last bit.
+        self::assertSame([1.0 / 72 + 1.0 / 88, 1.0 / 66 + 1.0 / 99], array_map(static fn (Hit $hit): float => $hit->score, $hits));
+        self::assertLessThan($hits[1]->score, $hits[0]->score);
+    }
+
+    /**
+     * Hits with text keys of their own, which no other list shares.
+     *
+     * @return list<Hit>
+     */
+    private static function filler(string $list, int $count): array
+    {
+        return array_map(static fn (int $i): Hit => new Hit("{$list}-{$i}", 0.0, ''), range(1, $count));
+    }
+
+    /**
+     * @param  list<Hit>  $hits
+     */
+    private static function rankOf(int $key, array $hits): int
+    {
+        foreach ($hits as $position => $hit) {
+            if ($hit->key === $key) {
+                return $position + 1;
+            }
+        }
+        self::fail("Key {$key} is not in the list.");
+    }
+
+    public function test_only_a_fused_hit_carries_its_list_ranks_in_json(): void
+    {
+        $this->fixture();
+
+        $keyword = $this->search('parcel', ranking: self::KEYWORD)->hits[0];
+        // The shape a keyword hit has always had: key, score and excerpt, nothing else.
+        self::assertSame(
+            json_encode(['key' => $keyword->key, 'score' => $keyword->score, 'excerpt' => $keyword->excerpt], JSON_THROW_ON_ERROR),
+            json_encode($keyword, JSON_THROW_ON_ERROR),
+        );
+        self::assertSame(['key', 'score', 'excerpt'], array_keys(self::decoded($this->vectorSearch([1, 0, 0])->hits[0])));
+
+        $fused = self::decoded($this->fusedSearch('parcel', [1, 0, 0])->hits[0]);
+        self::assertSame(['key', 'score', 'excerpt', 'lists'], array_keys($fused));
+        self::assertIsArray($fused['lists']);
+        self::assertSame(['keyword', 'vector'], array_keys($fused['lists']));
+    }
+
+    /**
+     * @return array<array-key, mixed>
+     */
+    private static function decoded(Hit $hit): array
+    {
+        $decoded = json_decode(json_encode($hit, JSON_THROW_ON_ERROR), true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($decoded);
+
+        return $decoded;
     }
 
     public function test_a_text_key_ties_and_merges_by_its_exact_value(): void

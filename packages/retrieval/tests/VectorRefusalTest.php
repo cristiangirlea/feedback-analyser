@@ -18,6 +18,7 @@ use Citable\Retrieval\Mode;
 use Citable\Retrieval\QueryVector;
 use Citable\Retrieval\Ranking\FusionVersion;
 use Citable\Retrieval\Ranking\VectorRankingVersion;
+use Citable\Retrieval\Retriever;
 use Citable\Retrieval\Scope;
 use Citable\Retrieval\SearchRequest;
 use Citable\Retrieval\Settings;
@@ -79,7 +80,24 @@ final class VectorRefusalTest extends VectorTestCase
             'zero in single precision' => [[1.0e-50, 0.0, 0.0]],
             'too small to measure' => [[1.0e-30, 0.0, 1.0e-30]],
             'length beyond single precision' => [[1.0e25, 1.0, 0.0]],
+            // Its square alone is finite in single precision, but rounding while adding could still overflow.
+            'length within the rounding margin' => [[1.8446742974197924e19, 0.0, 0.0]],
         ];
+    }
+
+    public function test_a_length_that_overflows_only_in_another_order_of_addition_is_refused(): void
+    {
+        // Added in order in single precision, the small squares vanish beside the first; added apart, they overflow.
+        $values = [1.8446742974197924e19, ...array_fill(0, 63, 2e15)];
+        $this->registry()->register(new VectorRankingVersion('vector-64', self::MODEL, 64, -1.0));
+        $this->registry()->register(new FusionVersion('fused-64', self::KEYWORD, 'vector-64'));
+
+        foreach ([[Mode::Vector, 'vector-64', ''], [Mode::Fused, 'fused-64', 'parcel']] as [$mode, $ranking, $query]) {
+            $this->assertRefused(InvalidVector::class, fn () => $this->retriever()->search(
+                new VectorNotesCorpus(dimensions: 64),
+                new SearchRequest($query, Scope::where('tenant_id', 1), mode: $mode, ranking: $ranking, vector: new QueryVector($values, self::MODEL)),
+            ));
+        }
     }
 
     /**
@@ -171,18 +189,11 @@ final class VectorRefusalTest extends VectorTestCase
                 } catch (SearchFailed $e) {
                     self::assertNull($e->getPrevious());
                     self::assertNotNull($e->sqlState);
-                    // No frame may hold the driver's exception or the vector as bound text.
-                    $pending = array_map(static fn (array $frame): mixed => $frame['args'] ?? [], $e->getTrace());
-                    while ($pending !== []) {
-                        $value = array_pop($pending);
-                        if (is_array($value)) {
-                            array_push($pending, ...array_values($value));
-                        }
-                        self::assertNotInstanceOf(\Throwable::class, $value);
-                        if (is_string($value)) {
-                            self::assertStringNotContainsString('0.8125', $value);
-                        }
-                    }
+                    // The search's own frame is there, and no frame may hold the driver's exception or the vector.
+                    $frames = array_filter($e->getTrace(), static fn (array $frame): bool => ($frame['class'] ?? null) === Retriever::class && $frame['function'] === 'search');
+                    self::assertCount(1, $frames);
+                    self::assertNotSame([], array_values($frames)[0]['args'] ?? []);
+                    self::assertNoVector(array_map(static fn (array $frame): mixed => $frame['args'] ?? [], $e->getTrace()));
                     self::assertStringNotContainsString('0.8125', $e->getMessage());
                 }
             }
@@ -193,6 +204,39 @@ final class VectorRefusalTest extends VectorTestCase
         }
 
         self::assertSame(0, $this->recordCount());
+    }
+
+    /**
+     * Walks arrays, objects of the package and closures, and fails on the vector [0.8125, ...] as
+     * a float or as text. Other objects (the test case, the container) are only checked by type:
+     * walking them would read the whole application.
+     */
+    private static function assertNoVector(mixed $root): void
+    {
+        $seen = new \SplObjectStorage;
+        $pending = [$root];
+        while ($pending !== []) {
+            $value = array_pop($pending);
+            self::assertNotInstanceOf(\Throwable::class, $value);
+            if (is_string($value)) {
+                self::assertStringNotContainsString('0.8125', $value);
+            }
+            self::assertNotSame(0.8125, $value);
+            if (is_array($value)) {
+                array_push($pending, ...array_values($value));
+            }
+            // A redacted parameter is the point of the check, so its hidden value is not read.
+            if (! is_object($value) || $value instanceof \SensitiveParameterValue || $seen->contains($value)) {
+                continue;
+            }
+            $seen->attach($value);
+            if ($value instanceof Closure) {
+                array_push($pending, ...array_values((new \ReflectionFunction($value))->getClosureUsedVariables()));
+            } elseif (str_starts_with($value::class, 'Citable\\Retrieval\\') && ! str_starts_with($value::class, 'Citable\\Retrieval\\Tests\\')) {
+                // Private and protected properties too.
+                array_push($pending, ...array_values((array) $value));
+            }
+        }
     }
 
     public function test_a_corpus_dimension_count_outside_its_range_is_refused(): void

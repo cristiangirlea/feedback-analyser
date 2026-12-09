@@ -137,6 +137,8 @@ final class VectorSearchTest extends VectorTestCase
 
         try {
             $this->vectorSearch([0.123456789, 1, 0]);
+            // The search gave the host its own setting back.
+            self::assertSame('3', ini_get('serialize_precision'));
         } finally {
             ini_set('serialize_precision', (string) $precision);
         }
@@ -144,6 +146,5 @@ final class VectorSearchTest extends VectorTestCase
         // The single-precision value of 0.123456789, written so it reads back as itself.
         $vectors = array_values(array_unique(array_filter($bindings, static fn (mixed $b): bool => is_string($b) && preg_match('/\A\[[-0-9]/', $b) === 1)));
         self::assertSame(['[0.12345679104328156,1,0]'], $vectors);
-        self::assertSame((string) $precision, ini_get('serialize_precision'));
     }
 }

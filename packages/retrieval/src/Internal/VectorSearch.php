@@ -35,7 +35,8 @@ final class VectorSearch
     ): array {
         [$sql, $bindings] = $this->statement($connection, $corpus, $scope, $version, $vector, $limit);
 
-        return self::read($connection->select($sql, $bindings));
+        // On the write connection, inside the search's transaction and time limit.
+        return self::read($connection->select($sql, $bindings, false));
     }
 
     /**
@@ -66,11 +67,11 @@ final class VectorSearch
     }
 
     /**
-     * The nearest rows come from Laravel's builder, with the scope as one bound fragment before
-     * the limit; the floor is applied to them in the outer statement. Ordered by distance and
-     * then key, the query is an exact scan of the scope's rows: PostgreSQL takes an HNSW index
-     * only for an order by the distance alone, which would let a filter cut the index's
-     * candidates short and leave ties at the limit to chance.
+     * Laravel's builder computes the distance of every row in the scope, with the scope as one
+     * bound fragment, in a materialised step that has no order and no limit; only its output is
+     * sorted by distance and key and cut to the limit, and the floor is applied after that. No
+     * order reaches a scan of the table, so no planner can take an approximate index for it,
+     * which would let the scope cut the index's candidates short and leave ties to chance.
      *
      * @return array{string, list<mixed>}
      */
@@ -84,12 +85,11 @@ final class VectorSearch
     ): array {
         $vectorColumn = $corpus->vector ?? throw new UnexpectedValueException('The vector mode reached a corpus without a vector column.');
         $column = Sql::checked("d.{$vectorColumn}");
-        $key = Sql::checked("d.{$corpus->key}");
 
         // Laravel encodes the vector as JSON; full precision whatever the host set.
         $precision = ini_set('serialize_precision', '-1');
         try {
-            $nearest = (new Builder($connection))->from(Sql::checked("{$corpus->table} AS d"))
+            $scoped = (new Builder($connection))->from(Sql::checked("{$corpus->table} AS d"))
                 ->select([
                     Sql::checked("d.{$corpus->key} AS k"),
                     Sql::checked("left(coalesce(d.{$corpus->text}, ''), ".self::EXCERPT_LENGTH.') AS excerpt'),
@@ -97,10 +97,7 @@ final class VectorSearch
                 // Always a list of numbers: a string here would make Laravel embed it.
                 ->selectVectorDistance($column, $vector->values, 'distance')
                 ->whereRaw(Sql::checked("({$scope->sql})"), $scope->bindings)
-                ->whereNotNull($column)
-                ->orderByVectorDistance($column, $vector->values)
-                ->orderBy($key)
-                ->limit($limit);
+                ->whereNotNull($column);
         } finally {
             if ($precision !== false) {
                 ini_set('serialize_precision', $precision);
@@ -111,8 +108,11 @@ final class VectorSearch
 
         // A stored vector of zeros has no cosine (NaN); it is never a candidate.
         $sql = <<<SQL
-            WITH nearest AS MATERIALIZED (
-                {$nearest->toSql()}
+            WITH scoped AS MATERIALIZED (
+                {$scoped->toSql()}
+            ),
+            nearest AS MATERIALIZED (
+                SELECT k, excerpt, distance FROM scoped ORDER BY distance ASC, k ASC LIMIT {$limit}
             ),
             scored AS MATERIALIZED (
                 SELECT k, excerpt, distance, CAST(1 AS float8) - distance AS similarity
@@ -133,6 +133,6 @@ final class VectorSearch
             ORDER BY top.distance ASC NULLS LAST, top.k ASC
             SQL;
 
-        return [$sql, [...array_values($nearest->getBindings()), ...$floor]];
+        return [$sql, [...array_values($scoped->getBindings()), ...$floor]];
     }
 }

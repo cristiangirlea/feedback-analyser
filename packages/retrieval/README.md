@@ -277,16 +277,17 @@ A request is refused before any query (`InvalidVector`) when its vector is missi
 number of values than the version names, holds anything other than floats and integers, holds a
 value that is not finite in single precision (pgvector stores single precision, and the values are
 sent as such), has no length pgvector can measure (all zeros, values so small that their squares
-vanish, or so large that their sum overflows), or comes from another model than the version
+vanish, or so large that their sum could overflow single precision in any order of addition), or comes from another model than the version
 names. A connection that is not PostgreSQL is refused with `InvalidConfiguration`. A corpus that is
 not a `VectorCorpus`, or whose dimension count differs from the version's, is refused with
 `InvalidCorpus`. Outcomes: `Hits`, `BelowFloor` (rows have vectors and the floor refused them
 all), `NoMatch` (no row in the scope has a vector).
 
-**Exact, not approximate.** The query orders by distance and then by key, and PostgreSQL takes an
-HNSW or IVFFlat index only for an order by the distance alone. So the vector mode reads every row
-of the scope that has a vector and computes its distance: the result is exact, a filter can never
-leave it short of rows, and ties are the same on every run. An approximate index on the vector
+**Exact, not approximate.** The query first computes the distance of every row of the scope that
+has a vector, in a materialised step with no order and no limit, and only then sorts that output by
+distance and key and cuts it to the limit. No order reaches the scan of the table, so no planner
+can answer it from an HNSW or IVFFlat index: the result is exact, a filter can never leave it short
+of rows, and ties are the same on every run. An approximate index on the vector
 column is not used by this mode and needs no setting for it. The work grows with the number of
 rows in the scope, as the keyword mode's does: keep an index on the scope columns, narrow the
 scope with filters, and lower `timeout_ms` where a slow search is worse than none.
@@ -349,10 +350,17 @@ they reach the package.
 - A recorder of your own that writes somewhere else is outside that transaction; what it has
   written stays if a later step throws.
 
-**What others see.** The query words and the scope values travel to PostgreSQL as bound
-parameters. Laravel's query listeners (`DB::listen`, a debug bar, a query log) receive those
-bindings for every search, and PostgreSQL's own logs can hold them when statement logging is on.
-Turning `store_query_text` off does not change that; it is for the host to configure both.
+**What others see.** The query words, the query vector and the scope values travel to PostgreSQL
+as bound parameters. Laravel's query listeners (`DB::listen`, a debug bar, a query log) receive
+those bindings for every search, the vector of a successful search included, as they receive every
+bound value, and PostgreSQL's own logs can hold them when statement or parameter logging is on.
+Turning `store_query_text` off does not change that; it is for the host to configure both. The
+request is a sensitive parameter of `search()`, so a stack trace that keeps arguments shows it
+redacted.
+
+**One connection.** Every statement of a search, the time limit included, runs on the write
+connection of the configured connection, also where the host has set a separate read connection:
+the search stays inside the caller's transaction and its own time limit.
 
 **Row policies.** The record stores the corpus name as `corpus`, the corpus's first required
 scope column as `scope_column` and that column's value as `scope_value` (text, at most 255
