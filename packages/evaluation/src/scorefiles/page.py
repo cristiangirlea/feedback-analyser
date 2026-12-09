@@ -61,17 +61,47 @@ def _table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> list[str]:
 
 
 def _measure_rows(measures: Sequence[Mapping[str, Any]], figure: str) -> list[list[str]]:
-    return [
-        [
-            _code(measure["name"]),
-            format_figure(measure[figure]),
-            format_figure(measure["interval"]["low"]),
-            format_figure(measure["interval"]["high"]),
-            str(measure["n"]),
-            _code(measure["status"]),
-        ]
-        for measure in measures
-    ]
+    rows: list[list[str]] = []
+    for measure in measures:
+        if measure[figure] is None:
+            # An absent figure is not a number: no figure, no interval, only the reason.
+            shown, low, high = f"absent: {_code(measure['reason'])}", "", ""
+        else:
+            shown = format_figure(measure[figure])
+            low = format_figure(measure["interval"]["low"])
+            high = format_figure(measure["interval"]["high"])
+        rows.append(
+            [_code(measure["name"]), shown, low, high, str(measure["n"]), _code(measure["status"])]
+        )
+    return rows
+
+
+def _exact(value: Any) -> Decimal:
+    return value if isinstance(value, Decimal) else Decimal(repr(value))
+
+
+def _withheld(results: Mapping[str, Any], system: Mapping[str, Any]) -> dict[str, str]:
+    """The judged measures this system may not show, each with the line that says so.
+
+    A judged figure is shown only when its agreement with the hand scores is measured and at
+    or above the design's minimum.
+    """
+    judge = results.get("judge")
+    if not judge:
+        return {}
+    by_name = {measure["name"]: measure for measure in system["measures"]}
+    lines: dict[str, str] = {}
+    for measure, minimum in judge["minimum_agreement"].items():
+        agreement = by_name[f"{measure}:agreement"]
+        value = agreement["value"]
+        if value is not None and _exact(value) >= _exact(minimum):
+            continue
+        found = f"absent ({_code(agreement['reason'])})" if value is None else format_figure(value)
+        lines[measure] = (
+            f"Not published: {_code(measure)}, agreement with the hand scores {found}, "
+            f"minimum {format_figure(minimum)}."
+        )
+    return lines
 
 
 def _build(results: Mapping[str, Any]) -> str:
@@ -101,6 +131,13 @@ def _build(results: Mapping[str, Any]) -> str:
         ["Bit generator", _code(boot["bit_generator"])],
     ]
     run_rows.extend([_code(key), _cell(value)] for key, value in design["options"].items())
+    judge = results.get("judge")
+    if judge:
+        run_rows.append(["Judge identity", _code(judge["identity"])])
+        for measure, version in judge["templates"].items():
+            run_rows.append([f"Prompt template, {_code(measure)}", _code(version)])
+        for measure, minimum in judge["minimum_agreement"].items():
+            run_rows.append([f"Minimum agreement, {_code(measure)}", format_figure(minimum)])
     lines += _table(["Field", "Value"], run_rows)
 
     lines += ["## Input files", ""]
@@ -120,12 +157,25 @@ def _build(results: Mapping[str, Any]) -> str:
 
     for system in results["systems"]:
         lines += [f"## System {_code(system['name'])}", ""]
+        if "scorer" in system:
+            lines += _table(
+                ["Scorer", "Value"],
+                [[_code(key), _cell(value)] for key, value in system["scorer"].items()],
+            )
+        withheld = _withheld(results, system)
         lines += _table(
             ["Measure", "Figure", "Interval low", "Interval high", "Items", "Status"],
-            _measure_rows(system["measures"], "value"),
+            _measure_rows([m for m in system["measures"] if m["name"] not in withheld], "value"),
         )
+        for line in withheld.values():
+            lines += [line, ""]
         counts = system["counts"]
-        scalars = [[_code(k), _cell(v)] for k, v in counts.items() if not isinstance(v, list)]
+        # A withheld figure's counts would give the figure back, so they are withheld too.
+        scalars = [
+            [_code(k), _cell(v)]
+            for k, v in counts.items()
+            if not isinstance(v, list) and not any(k.startswith(f"{m}_") for m in withheld)
+        ]
         lines += _table(["Count", "Value"], scalars)
         if "confusion" in counts:
             lines += _table(

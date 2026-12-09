@@ -5,13 +5,16 @@ compares the scores with a thresholds file, and builds a results page from the r
 
 An experiment is a design file, prediction files and a reference file. The package reads those
 files and nothing else: it runs no model, uses no network, and never produces a prediction itself.
+Judged measures of answers call a judge the caller supplies (see [The judge](#the-judge)); the
+package scores what the answers hold and never writes, repairs or drops an answer.
 
-Python 3.12 or newer. Dependencies: numpy and scikit-learn. Licence: MIT.
+Python 3.12 or newer. Dependencies: numpy and scikit-learn. Licence: MIT. The optional extra
+`baseline` adds Ragas (see [The baseline extra](#the-baseline-extra)).
 
 ## Commands
 
 ```
-scorefiles run DESIGN --out RESULTS
+scorefiles run DESIGN --out RESULTS [--judge-cache DIR] [--judge MODULE:ATTRIBUTE]
 scorefiles gate RESULTS THRESHOLDS
 scorefiles page RESULTS --out PAGE
 scorefiles --version
@@ -30,6 +33,12 @@ standard error stream as one line starting with `error:`. `gate` and `page` name
 given on the command line; `run` names the input file as the design writes it, and the id where
 there is one. A fault of the program itself exits 3 with one line and no traceback.
 
+`run` takes `--judge-cache DIR` and `--judge MODULE:ATTRIBUTE` for a design with judged measures.
+`--judge` imports the module (it must be importable, for example through `PYTHONPATH`) and takes
+the judge object at that attribute; without it the run scores from the cache alone. A design with
+judged measures and no `--judge-cache`, or `--judge` without `--judge-cache`, exits 2. A judge
+that raises is a fault of the run, exit 3; the cache keeps every answer stored before it.
+
 `gate` takes the thresholds path as an argument every time. There is no default thresholds file,
 and no option or environment variable that skips or softens a comparison. Each output line is
 `PASS` or `FAIL`, the system, the measure, the figure in the text the results file writes it in,
@@ -42,7 +51,10 @@ PASS candidate accuracy: 0.875 >= 0.8 (tolerance 0, effective bound 0.8)
 FAIL candidate accuracy: 0.875 >= 0.88 (tolerance 0, effective bound 0.88) does not hold
 PASS candidate accuracy: 0.875 >= 0.88 (tolerance 0.005, effective bound 0.875)
 FAIL candidate coverage: the measure is not in the results
+FAIL candidate refusal_precision: the figure is absent, 'no refused answer'
 ```
+
+An absent figure (see [Answers](#answers)) fails every threshold on it, as a missing measure does.
 
 ## Files
 
@@ -63,6 +75,8 @@ Ids are joined exactly. An id that is missing from a prediction file, is in it t
 the reference file is an error that names the id and the file. No record is dropped. A blank line,
 a field that is not listed above, or a missing field is an error. The order of lines does not
 matter; results follow the order of the reference file.
+
+The answers task reads other records; see [Answer files](#answer-files).
 
 In retrieval, `ranked` lists ids from the first rank down and may be empty. An id twice in one
 list is an error that names the query and the id. A reference record with an empty `relevant` is a
@@ -96,19 +110,79 @@ JSON. An unknown field anywhere in it is an error.
 | --- | --- |
 | `format` | 1. |
 | `name` | The experiment's name, shown on the results page. |
-| `task` | `classification`, `grouping` or `retrieval`. |
+| `task` | `classification`, `grouping`, `retrieval` or `answers`. |
 | `reference`, `predictions` | Paths relative to the design file, with forward slashes. An absolute path or a `..` segment is an error, and so is a file that a symbolic link takes outside the design file's folder. |
 | `systems` | One or more named prediction files, all scored against the same reference file. |
 | `measures` | The measures to compute, from the task's list below. |
 | `bootstrap` | `seed` (a whole number from 0 to 18446744073709551615, which is 2^64 - 1) and `repeats` (1 or more) for the intervals. |
-| `comparisons` | Optional. Pairs of systems whose difference is computed, as `system` minus `baseline`. The same pair twice is an error. |
+| `comparisons` | Optional. Pairs of systems whose difference is computed, as `system` minus `baseline`. The same pair twice is an error. Not available for answers: each system's figures there cover its own set of answers, so two systems share no resamples. |
 | `labels` | Classification only, required: the label set, two or more labels. |
 | `unknown_label` | Classification only, optional: `error` (the default) or `wrong`. |
 | `unassigned` | Grouping only, optional: `one_group` (the default) or `singletons`. |
 | `k` | Retrieval only, required: the cut-off, 1 or more. |
 | `relevance` | Retrieval only, required: `binary` or `graded`. |
+| `corpus` | Answers only, required: the corpus file, a path like `reference`. |
+| `judge` | Answers only: required when a judged measure is listed, refused otherwise. `identity` names the judge (it must equal the identity of the judge given to the run, and is part of every cache key) and `minimum_agreement` holds, for each judged measure listed, a number from 0 to 1. |
+| `hand_scores` | Answers only, optional, on a system: the hand-scores file of that system's answers. Only for a system scored by scorefiles, and only when a judged measure is listed. |
+| `scorer` | Answers only, optional, on a system: `scorefiles` (the default) or `ragas` for the baseline column. A `ragas` system needs a judged measure. |
 
 A field of another task is an unknown field.
+
+An answers design:
+
+```json
+{
+  "format": 1,
+  "name": "answers",
+  "task": "answers",
+  "reference": "questions.jsonl",
+  "corpus": "corpus.jsonl",
+  "systems": [
+    {"name": "candidate", "predictions": "answers.jsonl", "hand_scores": "hand.jsonl"},
+    {"name": "baseline", "predictions": "answers.jsonl", "scorer": "ragas"}
+  ],
+  "measures": ["citation_validity", "refusal_precision", "refusal_recall", "faithfulness", "answer_correctness"],
+  "judge": {"identity": "model-name 1.2 sha256:...", "minimum_agreement": {"faithfulness": 0.7, "answer_correctness": 0.7}},
+  "bootstrap": {"seed": 7, "repeats": 1000}
+}
+```
+
+### Answer files
+
+JSON Lines, read like the files above: every line has an `id`, every answer has a reference line
+and the other way round, and a field not listed here is an error.
+
+| File | Record |
+| --- | --- |
+| Reference | `{"id": "q1", "question": "How was delivery?", "answerable": true, "reference_claims": ["Delivery was late."]}`. An answerable question has one or more reference claims; one that is not answerable has `[]`. |
+| Answers (the predictions) | `{"id": "q1", "refused": false, "retrieved": ["c1", "c3"], "claims": [{"text": "Delivery was late.", "citations": [{"id": "c1", "quote": "arrived two days late"}]}]}`. `retrieved` lists the comment ids the writer saw, each once and each in the corpus. A refused answer has no claims. |
+| Corpus | `{"id": "c1", "text": "The parcel arrived two days late."}` for every comment an answer may cite. |
+| Hand scores | `{"id": "h1", "answer": "q1", "measure": "faithfulness", "index": 0, "verdict": "supported"}`. `id` names the line; `answer` is a reference id; `measure` is a judged measure of the design; `index` is the claim's place in the answer (faithfulness) or the reference claim's place in the reference (answer correctness), from 0; `verdict` is `supported`, `not supported` or `cannot tell`. The same answer, measure and index twice is an error, and so is a hand score with no judged item to match. |
+
+A claim's text and a quote are any strings; a claim's text is not empty. An error names the file,
+the id, and the claim by its place where there is one.
+
+### Judge cache
+
+One JSON file per judge call in the folder given to `run`, named by the call's key: the SHA-256 of
+the canonical JSON (keys sorted, no spaces, non-ASCII written as escapes) of the judge identity,
+the prompt template's version and the prompt. The file holds those three and the judge's raw
+answer:
+
+```json
+{"answer": "supported", "identity": "model-name 1.2 sha256:...", "prompt": "...", "template_version": "faithfulness-1"}
+```
+
+Every judge call goes through the cache: a stored answer is used and the judge is not called, so
+a second run with the same inputs makes no judge call. A new answer is written to a temporary file
+in the same folder and renamed, so a reader never sees half an entry. A file that is not a valid
+entry, or whose content does not hash to its name, is an input error that names it. A run with no
+judge reads the cache only: it checks every call of the package's own prompts first and fails,
+before scoring anything and with nothing written, naming how many answers are missing for each
+measure. The baseline's calls depend on earlier answers, so its missing calls are found as it
+runs; the run still writes nothing.
+
+The folder is the caller's to keep or delete; nothing in it is ever changed after it is written.
 
 ### Thresholds file
 
@@ -146,7 +220,8 @@ is not in the results fails, so a file whose every entry is unknown exits 1.
 
 ### Results file
 
-One JSON document per run:
+One JSON document per run. Classification, grouping and retrieval write format 1, described
+first; answers write format 2, described after it. `gate` and `page` read both.
 
 | Field | Holds |
 | --- | --- |
@@ -194,9 +269,35 @@ states the size of a list; they do not score again. Per-item fields such as a pr
 hit flag are not checked against the figures or against the design's options: the figures are what
 `run` computed, and a document edited by hand can as easily change a figure.
 
+#### Format 2: answers
+
+The same fields as format 1 with `format` 2 and task `answers`, plus these differences:
+
+- `judge`: `null` when the design lists no judged measure; otherwise the judge's `identity`, the
+  version of each prompt template used (`templates`) and the design's `minimum_agreement`.
+- `design.options` is an empty object, and `comparisons` an empty list.
+- `inputs`: the reference, then the corpus (role `corpus`, no system, one or more records), then
+  for each system its answers (role `predictions`) and, if it has them, its hand scores (role
+  `hand_scores`, named by the system).
+- Each system has a `scorer`: `{"name": "scorefiles"}`, or for the baseline column the name
+  `ragas`, its `version`, the cache `template` its calls are stored under, the
+  `answer_correctness_weights` and the `contexts` it reads (`retrieved`).
+- A figure is `measured` as in format 1, or `absent`: `value` and `interval` are `null`, `n` is 0
+  and `reason` says why, such as `no refused answer`.
+- Items: for scorefiles, per answer, `answerable`, `refused`, each claim's `check` (`passed` or
+  the reason it failed), the judge's `verdict` and the `hand` verdict, the same two per reference
+  claim, and the answer's `answer_correctness`; for ragas, `answerable`, `refused`,
+  `passing_claims` and the score of each judged measure.
+
+The readers check these as they check format 1: every count is recounted from the items, every
+figure's `n` from the items it covers, a verdict appears exactly where the judge was asked, a hand
+verdict only beside a judge verdict, and a figure is absent only when it covers no item (kappa
+also when it is undefined). A ragas system's checked and agreement figures are always absent.
+
 ## Measures
 
-A denominator of zero gives 0 throughout.
+In classification, grouping and retrieval a denominator of zero gives 0 throughout. In answers a
+figure whose denominator is zero is absent, with the reason, and never 0.
 
 ### Classification
 
@@ -243,9 +344,53 @@ reference is relevant whatever its grade.
 Queries with no answer are left out of the first three measures, and queries with an answer out of
 the last. A measure that is asked for and has no query to score is an error.
 
+### Answers
+
+The checks that need no model run on every claim, in this order, and a claim is reported with the
+first that fails: `no_citation` (it cites nothing); `invented_citation` (a cited id is not in the
+corpus); `not_retrieved` (a cited id is not in that answer's `retrieved`); `quote_not_found` (a
+quote is empty or is not an exact substring of the cited comment: compared by code point, with no
+normalisation and no case folding). A claim passes when every citation passes all four. The checks
+count what the product's own checks would catch; they never change an answer.
+
+| Measure | Figure | Over |
+| --- | --- | --- |
+| `citation_validity` | Passing claims over claims. | Answers with at least one claim, resampled by answer. |
+| `refusal_precision` | The share of refused answers whose question is not answerable. | Refused answers. |
+| `refusal_recall` | The share of questions that are not answerable that the system refused. | Questions that are not answerable. |
+| `faithfulness` | Claims judged `supported` over claims judged; `cannot tell` and an unparsed answer count as not supported. | Answers with at least one claim that passed the checks, resampled by answer. |
+| `answer_correctness` | The mean over answers of the reference claims the answer states over its reference claims. | Answers to answerable questions the system did not refuse. |
+
+Each system's `counts` hold the answers, refused answers, answerable questions, claims, passing
+claims, the count of each failure reason and the answers with at least one failing claim (the
+count a run with the checks off would show), and for the judged measures the number judged and the
+count of each verdict, `unparsed` included. `answer_correctness_answerable_refused` counts the
+answerable questions the system refused, which answer correctness leaves out.
+
+Faithfulness asks the judge once per passing claim, with the claim and the quotes it cites (not
+the whole comments). Answer correctness asks once per reference claim of a covered answer, with
+that reference claim and the answer's passing claims, whether the answer states it. A covered
+answer with no passing claim states none of its reference claims and scores 0 with no call.
+Failing claims never reach the judge.
+
+Each judged measure also gives `<measure>:agreement` and `<measure>:kappa`: the judge's
+agreement with the system's hand scores, over the hand-scored items matched to a judge verdict
+(an unparsed answer is compared as `cannot tell`). Raw agreement is the share of matched items
+with the same verdict; Cohen's kappa is (observed - chance) / (1 - chance) over the three
+verdicts, with chance the sum over verdicts of the product of the two sides' shares. With no hand
+scores both are absent. Kappa is absent when chance agreement is 1, and when it is 1 on any
+resample: an interval over the other resamples would describe a different quantity.
+
+The baseline column (`scorer: ragas`) holds Ragas' faithfulness and answer correctness for the
+same answers: the question, the answer's passing claims joined by spaces, the texts of its
+`retrieved` comments as contexts, and the reference claims joined by spaces as the reference. Its
+figures are the mean over the answers it scored, over the same answers as ours; an answer Ragas
+gives no score (no statements, or a judge answer it cannot parse) is left out and counted as
+`unscored`.
+
 ### Intervals
 
-Every figure has a 95% percentile bootstrap interval over items: `repeats` resamples of the items
+Every measured figure has a 95% percentile bootstrap interval over items: `repeats` resamples of the items
 with replacement, the measure computed again on each, and the 2.5th and 97.5th percentiles taken
 with linear interpolation between neighbouring values.
 
@@ -273,17 +418,62 @@ Every string from the results file is shown in a code span, with a backslash, ba
 sign, line break or other non-printing character written as a `\uXXXX` escape, so a name cannot
 add a heading, a row or a line to the page.
 
+An absent figure is shown as `absent` with its reason and no interval. For answers the page also
+shows the judge's identity, the prompt template versions and each minimum agreement, and each
+system's scorer. A judged figure is shown only when its agreement with the hand scores is
+measured and at or above the design's minimum, compared as written; otherwise its row and its
+counts are left out and one line says so, with the agreement (or the reason it is absent) and the
+minimum:
+
+```
+Not published: `answer_correctness`, agreement with the hand scores 0.667, minimum 0.700.
+```
+
+The agreement and kappa figures themselves are always shown.
+
+## The judge
+
+A judge is any object with an `identity` (a string: the model's name and version or hash, and
+anything else that changes its answers) that can be called with a prompt string and returns a
+string; `scorefiles.Judge` is that interface as a typing protocol. The package owns the prompt
+templates (`faithfulness_prompt`, `correctness_prompt`), each with a version that is part of every
+cache key, and reads the answer strictly: after trimming whitespace and case it must be exactly
+`supported`, `not supported` or `cannot tell`; anything else is recorded as `unparsed`, counted,
+and scored as `cannot tell`. The judge given to a run must have the identity the design names.
+
+`ScriptedJudge(identity, table, default=None)` is a judge for tests and examples: it answers with
+the answer of the first key of the table found in the prompt, else the default, else raises
+`LookupError`, and keeps the prompts it received (`prompts`, `calls`).
+
+The package imports no model client and opens no connection; the caller's judge does whatever it
+does.
+
+## The baseline extra
+
+`pip install 'scorefiles[baseline]'` installs Ragas 0.4.4 (Apache-2.0). A system with
+`"scorer": "ragas"` is then scored with Ragas' faithfulness and answer correctness, every call
+going to the caller's judge through the same cache: the judge is wrapped as Ragas' text-generation
+model, with one attempt per call, and Ragas' own prompts are cached under the template version
+`ragas-0.4.4`. Answer correctness is weighted 1 for its factual part and 0 for its embedding part,
+since the judge is the only model; the results record the weights. The adapter sets
+`RAGAS_DO_NOT_TRACK=true`, so Ragas sends no usage events, and gives Ragas no user folder, so it
+writes no file outside the cache.
+
+Without the extra the package imports and works; a design with a `ragas` system is then an input
+error that names the extra, raised before any judge call.
+
 ## Library
 
 The same functions are importable: `run_design`, `to_json`, `compare`, `build_page`,
 `format_figure`, `classification_scores`, `grouping_scores`, `hit_at_k`, `reciprocal_rank_at_k`,
-`ndcg_at_k`, `mean_interval`, `paired_mean_difference`. An unusable input file raises
-`InputError`. The retrieval functions raise `ValueError` for an id ranked twice or a grade outside
-1 to 1000000. The package is typed.
+`ndcg_at_k`, `mean_interval`, `paired_mean_difference`, `check_claim`, `parse_verdict`,
+`faithfulness_prompt`, `correctness_prompt`, `cache_key`, `raw_agreement`, `cohen_kappa`, and the
+classes `Judge`, `ScriptedJudge` and `JudgeCache`. `run_design(design, judge=None,
+judge_cache=None)` takes the judge and the cache folder as arguments; without a judge it scores
+from the cache alone. An unusable input file raises `InputError`. The retrieval functions raise
+`ValueError` for an id ranked twice or a grade outside 1 to 1000000. The package is typed.
 
 ## Not built yet
 
-- Answer checks: citation validity, quote exactness, refusal precision and recall.
-- Judged measures and the cache of judge calls.
-- The adapter for a baseline's judged measures, as an optional extra.
 - Thresholds on the difference between two systems.
+- Comparisons between systems of an answers design.

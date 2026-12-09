@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
+from importlib import import_module
 from pathlib import Path
 
 from ._version import __version__
@@ -24,11 +25,36 @@ def _write(path: Path, text: str) -> None:
         raise InputError(f"cannot write the output file ({err.strerror})") from None
 
 
+def _load_judge(spec: str) -> object:
+    """Import MODULE and return its ATTRIBUTE: a judge object the caller wrote."""
+    module_name, _, attribute = spec.partition(":")
+    if not module_name or not attribute:
+        raise InputError(f"--judge must be MODULE:ATTRIBUTE, found {spec!r}")
+    try:
+        found: object = import_module(module_name)
+    except ImportError as err:
+        raise InputError(
+            f"cannot import the judge module {module_name!r} ({type(err).__name__})"
+        ) from None
+    for part in attribute.split("."):
+        if not hasattr(found, part):
+            raise InputError(f"the judge module {module_name!r} has no {attribute!r}")
+        found = getattr(found, part)
+    return found
+
+
 def _run(args: argparse.Namespace) -> int:
     # Imported here: only this command needs the scoring libraries.
+    from .judge import Judge
     from .runner import run_design, to_json
 
-    results = run_design(args.design)
+    judge = None
+    if args.judge is not None:
+        loaded = _load_judge(args.judge)
+        if not isinstance(loaded, Judge):
+            raise InputError(f"{args.judge} is not a judge: it needs an identity and a call")
+        judge = loaded
+    results = run_design(args.design, judge, args.judge_cache)
     _write(args.out, to_json(results))
     print(f"scored {results['counts']['systems']} system(s) on {results['counts']['items']} items")
     return EXIT_OK
@@ -63,6 +89,14 @@ def _parser() -> argparse.ArgumentParser:
     run = commands.add_parser("run", help="score the systems of a design file")
     run.add_argument("design", type=Path, help="the design file (JSON)")
     run.add_argument("--out", type=Path, required=True, help="where to write the results (JSON)")
+    run.add_argument(
+        "--judge-cache", type=Path, help="the folder of cached judge calls, for judged measures"
+    )
+    run.add_argument(
+        "--judge",
+        metavar="MODULE:ATTRIBUTE",
+        help="the judge object to import; without it the run scores from the cache alone",
+    )
     run.set_defaults(handler=_run)
 
     gate = commands.add_parser("gate", help="compare a results file with a thresholds file")
@@ -78,7 +112,10 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if getattr(args, "judge", None) is not None and args.judge_cache is None:
+        parser.error("--judge needs --judge-cache: every judge call goes through the cache")
     try:
         code: int = args.handler(args)
     except InputError as err:
