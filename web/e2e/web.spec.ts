@@ -455,33 +455,36 @@ test('a switch error is tied to the control it is about, and a service failure i
   }
 });
 
-// Uses up requests of a token, a few at a time; each must be allowed. Returns the last answer's count of what is left.
-async function spend(token: string, requests: number): Promise<number> {
-  let left = NaN;
-  for (let done = 0; done < requests; done += 8) {
-    const batch = Array.from({ length: Math.min(8, requests - done) }, () =>
-      admin.api.get('/api/v1/me', { headers: { Authorization: `Bearer ${token}` } }),
-    );
-    for (const answer of await Promise.all(batch)) {
+// Makes exactly `requests` calls with a token, 20 at a time so they finish well inside the minute,
+// and expects the API to report `leave` left after the last one it counted. The limiter counts
+// every hit once, so the remaining-requests header (the smaller of the token's and the person's
+// count) takes each value from `leave` up once; the smallest is that of the last call counted.
+async function spend(token: string, requests: number, leave: number): Promise<void> {
+  const remaining: number[] = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < requests) {
+      next++;
+      const answer = await admin.api.get('/api/v1/me', { headers: { Authorization: `Bearer ${token}` } });
       expect(answer.status()).toBe(200);
-      left = Math.min(Number.isNaN(left) ? Infinity : left, Number(answer.headers()['x-ratelimit-remaining']));
+      remaining.push(Number(answer.headers()['x-ratelimit-remaining']));
     }
-  }
-  return left;
+  };
+  await Promise.all(Array.from({ length: Math.min(20, requests) }, worker));
+  expect(Math.min(...remaining), `requests left after spending ${requests}`).toBe(leave);
+  expect(remaining.sort((a, b) => a - b)).toEqual(Array.from({ length: requests }, (_, i) => leave + i));
 }
 
 const NOT_SWITCHED = 'The workspace was not switched, because your current session could not be ended. You are still in the same workspace.';
 
 test('a workspace switch is all or nothing: when the old token cannot be revoked, the new one is revoked, the cookie stays and the page says so', async ({ page }) => {
-  // Over a hundred calls to the API before the switch; the API's limits leave a minute for them.
-  test.setTimeout(120_000);
   const person = await viewer();
   const old = await apiSignIn(admin.api, person, person.shared.id);
   await installToken(page, old);
 
   // The API allows a token 120 requests a minute. After 119 here, the handler's one read of the
   // person is the last allowed, and the revocation that follows the new sign-in is refused.
-  await spend(old, 119);
+  await spend(old, 119, 1);
 
   const answer = await page.request.post('/session/switch', {
     headers: { Origin: WEB_ORIGIN },
@@ -509,7 +512,6 @@ test('a workspace switch is all or nothing: when the old token cannot be revoked
 });
 
 test('when the new token cannot be withdrawn either, the person is told a sign-in may still be active', async ({ page }) => {
-  test.setTimeout(120_000);
   const person = await viewer();
   const old = await apiSignIn(admin.api, person, person.shared.id);
   const second = await apiSignIn(admin.api, person, person.shared.id);
@@ -519,9 +521,10 @@ test('when the new token cannot be withdrawn either, the person is told a sign-i
   // The API allows a person 300 requests a minute over all tokens, and this person has made one
   // (creating a workspace). After 298 more, the handler's read of the person is the last allowed:
   // the old token's revocation is refused, and so is the withdrawal of the new one.
-  await spend(old, 119);
-  await spend(second, 100);
-  expect(await spend(third, 79)).toBe(1);
+  // The count reported is the smaller of the token's and the person's, so each step is checked.
+  await spend(old, 119, 1);
+  await spend(second, 100, 20);
+  await spend(third, 79, 1);
 
   const answer = await page.request.post('/session/switch', {
     headers: { Origin: WEB_ORIGIN },
