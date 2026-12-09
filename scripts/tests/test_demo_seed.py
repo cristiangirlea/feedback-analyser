@@ -1,4 +1,4 @@
-"""The demo seed script, run against a stand-in docker, Python and rm that record every call."""
+"""The demo seed script, run against a stand-in docker, Python and rm that record every call, and a stand-in tee."""
 import os
 import re
 import shutil
@@ -75,6 +75,16 @@ echo "rm $*" >> "$STUB_LOG"
 PATH=/usr/bin:/bin exec rm "$@"
 """
 
+# Plays tee: the real one, unless the run is told it fails. Then the whole output still reaches the
+# file, so a script that ignores the failure would read a complete result from it.
+TEE = r"""#!/usr/bin/env bash
+if [ "${STUB_FAIL_TEE:-0}" = "1" ]; then
+  cat > "$1"
+  exit 1
+fi
+PATH=/usr/bin:/bin exec tee "$@"
+"""
+
 
 def find_bash():
     """A bash that can run the script from this checkout, or None."""
@@ -106,7 +116,7 @@ class DemoSeedScriptTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.folder, True)
         self.bin = os.path.join(self.folder, "bin")
         os.mkdir(self.bin)
-        for name, body in (("docker", DOCKER), ("python3", PYTHON), ("python", PYTHON), ("rm", RM)):
+        for name, body in (("docker", DOCKER), ("python3", PYTHON), ("python", PYTHON), ("rm", RM), ("tee", TEE)):
             path = os.path.join(self.bin, name)
             with open(path, "w", encoding="utf-8", newline="\n") as handle:
                 handle.write(body)
@@ -294,6 +304,25 @@ class DemoSeedScriptTest(unittest.TestCase):
         self.assertIn("skips or resumes", done.stderr)
         self.assertNotIn("goes on by itself", done.stderr)
         self.assertNotIn("demo seed done", done.stdout)
+
+    def test_a_failed_capture_is_reported_and_its_output_is_never_read(self):
+        for status, says, expected in (
+            ("0", "", 1),
+            ("3", "import 9 is held: masking waits for a person to skip or resume line 3", 3),
+            ("3", "import 9 is paused: masking waits for the bridge", 3),
+        ):
+            with self.subTest(status=status, says=says):
+                done, calls = self.run_script("--owner", "maintainer@example.test", STUB_FAIL_TEE="1",
+                                              STUB_SEED_STATUS=status, STUB_SEED_SAYS=says)
+
+                self.assertEqual(done.returncode, expected, done.stderr)
+                self.assertIn("output could not be kept", done.stderr)
+                self.assertIn(f"the command itself exited {status}", done.stderr)
+                self.assertNotIn("demo seed done", done.stdout)
+                self.assertNotIn("held for review", done.stderr)
+                self.assertNotIn("paused for the bridge", done.stderr)
+                self.assertNotIn("paused or held", done.stderr)
+                self.assert_local_copy_removed()
 
     def test_refuses_bad_arguments_before_anything_runs(self):
         for args in (

@@ -956,12 +956,15 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   file's rows) with a fixed seed, writes them as a CSV file with a header row to a temporary file,
   and imports that through `App\Imports\ImportIntake`, the code the upload endpoint uses: the same
   checks, fingerprint, upload disk, queued job and masking.
-  - **Temporary files.** With `--file=-` it reads standard input into a temporary file of its own.
-    Its temporary files are in the system's temporary directory, named `demo-seed-*`, and both are
-    removed as soon as the upload disk has its copy, and on every exit; the original text is kept
-    nowhere else. A file it cannot remove is named by its path, and the command exits 1. At start
-    it removes its own `demo-seed-*` files older than an hour, which a stopped run left, and
-    nothing else.
+  - **Temporary files.** With `--file=-` it reads standard input into a temporary file of its own,
+    at most the size of the pinned file: a larger input is refused with exit 2 and what was read is
+    removed. Each run keeps its temporary files in a directory of its own in the system's temporary
+    directory, named `demo-seed-*`, mode 700, and holds a lock on a file in it until the directory
+    is gone. They are removed as soon as the upload disk has its copy, and on every exit; the
+    original text is kept nowhere else. A file it cannot remove is named by its path, and the
+    command exits 1. At start it removes the `demo-seed-*` directories a stopped run left: those
+    older than an hour whose lock it can take at once, so never one a running run still holds. It
+    removes no single file and nothing else.
   - It makes only what a person would make through the API: a workspace with the account of
     `--owner` as its owner, a source named "Bitext customer support sample" with `instruction` as
     the text and `category` and `intent` as labels, and one import. The account must exist; the

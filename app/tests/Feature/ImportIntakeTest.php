@@ -25,13 +25,15 @@ beforeEach(function () {
     $this->file = tempnam(sys_get_temp_dir(), 'intake-');
     file_put_contents($this->file, "comment,channel\nLate again,email\n");
     $this->in = fn (Closure $callback): mixed => app(WorkspaceContext::class)->run($this->editor->workspace->id, $callback);
-    $this->refusing = function (): void {
-        throw new AuthorizationException;
-    };
-    // The transaction level each caller's step ran at, by its name.
-    $this->levels = (object) ['seen' => []];
+    // Every call of a caller's step, in order, with the transaction level it ran at: a step called twice shows twice.
+    $this->calls = (object) ['seen' => []];
     $this->noting = fn (string $name): Closure => function () use ($name): void {
-        $this->levels->seen[$name] = DB::transactionLevel();
+        $this->calls->seen[] = [$name, DB::transactionLevel()];
+    };
+    $this->refusing = function (): void {
+        $this->calls->seen[] = ['authorize', DB::transactionLevel()];
+
+        throw new AuthorizationException;
     };
 });
 
@@ -40,19 +42,19 @@ afterEach(fn () => @unlink($this->file));
 it('runs the locks and the check inside the transaction of a new file, and keeps neither the import nor the file when the check refuses', function () {
     $before = DB::transactionLevel();
 
+    $inside = [['lock', $before + 1], ['authorize', $before + 1]];
+
     expect(fn () => ($this->in)(fn () => app(ImportIntake::class)->receive($this->source->id, $this->file, true, ($this->noting)('lock'), $this->refusing, $this->editor->user->id)))
         ->toThrow(AuthorizationException::class)
         ->and(everywhere('imports')->count())->toBe(0)
         ->and(Storage::disk('uploads')->allFiles())->toBe([])
-        ->and($this->levels->seen['lock'])->toBeGreaterThan($before);
+        ->and($this->calls->seen)->toBe($inside);
 
-    $this->levels->seen = [];
+    $this->calls->seen = [];
     [$import, $created] = ($this->in)(fn () => app(ImportIntake::class)->receive($this->source->id, $this->file, true, ($this->noting)('lock'), ($this->noting)('authorize'), $this->editor->user->id));
 
     expect($created)->toBeTrue()
-        ->and(array_keys($this->levels->seen))->toBe(['lock', 'authorize'])
-        ->and($this->levels->seen['lock'])->toBeGreaterThan($before)
-        ->and($this->levels->seen['authorize'])->toBeGreaterThan($before)
+        ->and($this->calls->seen)->toBe($inside)
         ->and($import->status->value)->toBe('uploaded')
         ->and(Storage::disk('uploads')->allFiles())->toHaveCount(1);
 });
@@ -61,17 +63,16 @@ it('runs the locks and the check inside the transaction of a start, and starts n
     [$import] = ($this->in)(fn () => app(ImportIntake::class)->receive($this->source->id, $this->file, true, fn () => null, fn () => null, $this->editor->user->id));
     $start = fn (Closure $lock, Closure $authorize): Import => ($this->in)(fn (): Import => app(ImportIntake::class)->start($import, ColumnMapping::from(['text' => 'comment']), app(Preview::class)->of($import), $lock, $authorize, $this->editor->user->id));
     $before = DB::transactionLevel();
+    $inside = [['lock', $before + 1], ['authorize', $before + 1]];
 
     expect(fn () => $start(($this->noting)('lock'), $this->refusing))->toThrow(AuthorizationException::class)
         ->and(importOf($this->editor, $import->id)->status->value)->toBe('uploaded')
-        ->and($this->levels->seen['lock'])->toBeGreaterThan($before);
+        ->and($this->calls->seen)->toBe($inside);
 
-    $this->levels->seen = [];
+    $this->calls->seen = [];
 
     expect($start(($this->noting)('lock'), ($this->noting)('authorize'))->status->value)->toBe('parsed')
-        ->and(array_keys($this->levels->seen))->toBe(['lock', 'authorize'])
-        ->and($this->levels->seen['lock'])->toBeGreaterThan($before)
-        ->and($this->levels->seen['authorize'])->toBeGreaterThan($before);
+        ->and($this->calls->seen)->toBe($inside);
 });
 
 /*

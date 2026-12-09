@@ -51,6 +51,10 @@ setting. In order, it:
     out. Then running the script again follows it.
 - Past the time limit it exits with status 4; the import goes on in the queue, and running the
   script again follows it.
+- The script keeps the command's output in its private folder to tell the two cases of status 3
+  apart. If that copy cannot be written, it says so, reads nothing from it and exits non-zero (the
+  command's own status, or 1 where the command succeeded); running the script again follows the
+  import.
 
 **What the demo workspace holds.** A workspace named "Demo: Bitext customer support", marked as the
 demo's so a later run finds it again and never a workspace a person made, with one source, "Bitext

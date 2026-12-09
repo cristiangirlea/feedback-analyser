@@ -124,8 +124,20 @@ if [ -n "$rows" ]; then
 fi
 # The command prints ids, counts and codes only; kept here to tell its two kinds of pause apart.
 said="$private/seed.out"
-status=0
-docker compose exec -T app "${seed[@]}" < "$snapshot" 2>&1 | tee "$said" || status="${PIPESTATUS[0]}"
+set +e
+docker compose exec -T app "${seed[@]}" < "$snapshot" 2>&1 | tee "$said"
+statuses=("${PIPESTATUS[@]}")
+set -e
+status="${statuses[0]}"
+captured="${statuses[1]}"
+# Without the whole output the result cannot be told, so nothing is read from it.
+if [ "$captured" -ne 0 ]; then
+  echo "the command's output could not be kept (tee exit $captured), so its result cannot be told; the command itself exited $status. Run this script again to follow the import; it adds nothing twice." >&2
+  if [ "$status" -eq 0 ]; then
+    status=1
+  fi
+  exit "$status"
+fi
 
 case "$status" in
   0) echo "demo seed done" ;;

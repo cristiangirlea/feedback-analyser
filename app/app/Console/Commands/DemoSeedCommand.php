@@ -55,10 +55,13 @@ final class DemoSeedCommand extends Command
 
     public const int TIMED_OUT = 4;
 
-    // Every temporary file of the command starts with this, in the system's temporary directory.
+    // Each run keeps its temporary files in a directory of its own named with this, in the system's temporary directory.
     public const string TEMPORARY_PREFIX = 'demo-seed-';
 
-    // A run removes its files within seconds; one this old was left by a run that was stopped.
+    // Held by a run until its directory is gone, so a clean-up never removes a live run's files.
+    public const string LOCK_FILE = 'lock';
+
+    // Only a directory this old whose lock is free was left by a run that was stopped.
     public const int STALE_SECONDS = 3600;
 
     private const int POLL_SECONDS = 5;
@@ -77,6 +80,12 @@ final class DemoSeedCommand extends Command
 
     /** @var list<string> the temporary files of this run that are not removed yet */
     private array $temporaries = [];
+
+    // This run's own temporary directory, and the handle that holds its lock.
+    private ?string $directory = null;
+
+    /** @var resource|null */
+    private $lock = null;
 
     public function handle(WorkspaceContext $context, ImportIntake $intake, Preview $preview): int
     {
@@ -148,7 +157,10 @@ final class DemoSeedCommand extends Command
 
         if ($file === '-') {
             $path = $this->temporary('input');
-            $this->copyStandardInput($path);
+
+            if (! $this->copyStandardInput($path)) {
+                return $this->refuse(sprintf('The input is larger than the %d bytes of the pinned file; nothing of it was used.', BitextSample::MAX_INPUT_BYTES));
+            }
         }
 
         try {
@@ -389,26 +401,53 @@ final class DemoSeedCommand extends Command
 
     private function temporary(string $kind): string
     {
-        $path = tempnam(sys_get_temp_dir(), self::TEMPORARY_PREFIX.$kind.'-');
-
-        if ($path === false) {
-            throw new RuntimeException('A temporary file cannot be made.');
-        }
-
+        $path = $this->directory().'/'.$kind;
         $this->temporaries[] = $path;
 
         return $path;
     }
 
-    // The file as the script streams it in, into this run's own temporary file and nowhere else.
-    private function copyStandardInput(string $to): void
+    // A directory of this run's own, readable by nobody else, locked until it is removed.
+    private function directory(): string
+    {
+        if ($this->directory !== null) {
+            return $this->directory;
+        }
+
+        $path = sys_get_temp_dir().'/'.self::TEMPORARY_PREFIX.bin2hex(random_bytes(8));
+
+        if (! @mkdir($path, 0700)) {
+            throw new RuntimeException('A temporary directory cannot be made.');
+        }
+
+        $this->directory = $path;
+        $lock = fopen($path.'/'.self::LOCK_FILE, 'xb');
+
+        if ($lock === false || ! flock($lock, LOCK_EX | LOCK_NB)) {
+            throw new RuntimeException('The temporary directory cannot be locked.');
+        }
+
+        $this->lock = $lock;
+
+        return $path;
+    }
+
+    /**
+     * The file as the script streams it in, into this run's own temporary file and nowhere else,
+     * and no more of it than the pinned file can be.
+     *
+     * @return bool false when the input is larger than the pinned file
+     */
+    private function copyStandardInput(string $to): bool
     {
         $given = $this->input instanceof StreamableInputInterface ? $this->input->getStream() : null;
         $from = is_resource($given) ? $given : fopen('php://stdin', 'rb');
         $into = fopen($to, 'wb');
 
         try {
-            if ($from === false || $into === false || stream_copy_to_stream($from, $into) === false) {
+            $copied = $from === false || $into === false ? false : stream_copy_to_stream($from, $into, BitextSample::MAX_INPUT_BYTES + 1);
+
+            if ($copied === false) {
                 throw new RuntimeException('The file on standard input cannot be read.');
             }
         } finally {
@@ -416,6 +455,8 @@ final class DemoSeedCommand extends Command
                 fclose($into);
             }
         }
+
+        return $copied <= BitextSample::MAX_INPUT_BYTES;
     }
 
     // A file that cannot be removed is named by its path only, and the run fails: it holds rows of the file.
@@ -432,24 +473,87 @@ final class DemoSeedCommand extends Command
 
         $this->temporaries = [];
 
+        if ($this->directory !== null) {
+            // The lock is let go only once the directory is gone.
+            if (! self::remove($this->directory.'/'.self::LOCK_FILE) || ! @rmdir($this->directory)) {
+                $this->error("The temporary directory {$this->directory} could not be removed; remove it, since it may hold rows of the file.");
+                $removed = false;
+            }
+
+            if (is_resource($this->lock)) {
+                fclose($this->lock);
+            }
+
+            $this->directory = null;
+            $this->lock = null;
+        }
+
         return $removed;
     }
 
-    // Files of this command that a stopped run left behind, and nothing else of the directory.
+    /**
+     * Directories of this command that a stopped run left: old, and with a lock no run holds.
+     * Nothing else of the system's temporary directory is touched.
+     */
     private function removeStale(): bool
     {
         $removed = true;
 
-        foreach (glob(sys_get_temp_dir().'/'.self::TEMPORARY_PREFIX.'*', GLOB_NOSORT) ?: [] as $path) {
-            $changed = is_file($path) && ! is_link($path) ? filemtime($path) : false;
+        foreach (glob(sys_get_temp_dir().'/'.self::TEMPORARY_PREFIX.'*', GLOB_NOSORT | GLOB_ONLYDIR) ?: [] as $path) {
+            clearstatcache(true, $path);
+            $changed = is_link($path) || ! is_dir($path) ? false : filemtime($path);
 
-            if ($changed !== false && $changed < time() - self::STALE_SECONDS && ! self::remove($path)) {
-                $this->error("The temporary file {$path} that an earlier run left could not be removed; remove it, since it holds rows of the file.");
-                $removed = false;
+            if ($changed === false || $changed >= time() - self::STALE_SECONDS) {
+                continue;
+            }
+
+            // Opened, never made: a directory without its lock file is not one this command can tell is free.
+            $lock = @fopen($path.'/'.self::LOCK_FILE, 'rb');
+
+            if ($lock === false) {
+                continue;
+            }
+
+            try {
+                if (! flock($lock, LOCK_EX | LOCK_NB)) {
+                    continue;
+                }
+
+                if (! self::removeDirectory($path)) {
+                    $this->error("The temporary directory {$path} that an earlier run left could not be removed; remove it, since it may hold rows of the file.");
+                    $removed = false;
+                }
+            } finally {
+                fclose($lock);
             }
         }
 
         return $removed;
+    }
+
+    // The files of a left directory, its lock file last, then the directory.
+    private static function removeDirectory(string $path): bool
+    {
+        clearstatcache(true, $path);
+
+        // Its own run may have removed it between the look and the lock.
+        if (! is_dir($path)) {
+            return true;
+        }
+
+        $names = scandir($path);
+
+        if ($names === false) {
+            return false;
+        }
+
+        $removed = true;
+
+        foreach (array_diff($names, ['.', '..', self::LOCK_FILE]) as $name) {
+            $removed = self::remove($path.'/'.$name) && $removed;
+        }
+
+        return $removed && self::remove($path.'/'.self::LOCK_FILE) && @rmdir($path);
     }
 
     private static function remove(string $path): bool

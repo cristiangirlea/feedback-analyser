@@ -18,6 +18,12 @@ final class BitextSample
     /** @var list<string> the columns the demo imports, in the order it writes them */
     public const array COLUMNS = [self::TEXT, 'category', 'intent'];
 
+    // The size of the pinned file, as docs/data.md records it.
+    public const int PINNED_BYTES = 19202474;
+
+    // Only the pinned file is supported, so no input larger than it is read or kept.
+    public const int MAX_INPUT_BYTES = self::PINNED_BYTES;
+
     // Fixed, so the same number of rows gives the same rows, and so the same file, on every run.
     private const int SEED = 20261209;
 
