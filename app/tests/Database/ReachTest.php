@@ -14,6 +14,14 @@ use Tests\TestCase;
 // The tables above a workspace. A new one is added here on purpose, with its reason in the README.
 const ABOVE_A_WORKSPACE = ['cache', 'cache_locks', 'failed_jobs', 'jobs', 'models', 'rate_limits', 'users'];
 
+// The retrieval package's search records name their workspace by scope column and value, not by a
+// workspace_id; each is under the same forced policy, keyed on those, and append-only.
+const KEYED_BY_SCOPE = ['retrieval_searches'];
+
+// The view the retrieval package searches: read only, and with the caller's rights, so the
+// policies of the comments and import rows under it bind the application.
+const INVOKER_VIEWS = ['comment_search'];
+
 /**
  * @return list<string> what is wrong with what the application role can reach, one line each
  */
@@ -87,6 +95,10 @@ function reachProblems(): array
             $problems[] = "{$relation->name}: the audit log can be changed, on the table or on a column";
         }
 
+        if (in_array($relation->name, KEYED_BY_SCOPE, true) && $relation->changes) {
+            $problems[] = "{$relation->name}: a search record can be changed, on the table or on a column";
+        }
+
         if ($relation->more) {
             $problems[] = "{$relation->name}: more than rows is granted (truncate, references or trigger)";
         }
@@ -99,8 +111,16 @@ function reachProblems(): array
 
         if ($relation->kind === 'f') {
             $problems[] = "{$relation->name}: a foreign table the application can reach";
+        } elseif ($isView && in_array($relation->name, INVOKER_VIEWS, true)) {
+            if ($relation->kind !== 'v' || ! str_contains($relation->options, 'security_invoker=true') || $relation->changes || ! $relation->over_a_workspace_table) {
+                $problems[] = "{$relation->name}: a listed view that is not a read-only view with the caller's rights";
+            }
         } elseif ($isView) {
             $problems[] = "{$relation->name}: a view the application can reach";
+        } elseif (in_array($relation->name, KEYED_BY_SCOPE, true)) {
+            if (! $relation->forced) {
+                $problems[] = "{$relation->name}: a table keyed by its scope without a forced policy";
+            }
         } elseif ($relation->of_a_workspace && ! $relation->forced) {
             $problems[] = "{$relation->name}: a workspace table without a forced policy";
         } elseif (! $relation->of_a_workspace && ! in_array($relation->name, ABOVE_A_WORKSPACE, true)) {
@@ -139,6 +159,10 @@ it('lets the application reach workspace tables under their policy, a short list
         ->and($can('audit_log', 'insert'))->toBeTrue()
         ->and($can('audit_log', 'update') || $can('audit_log', 'delete'))->toBeFalse()
         ->and($can('failed_jobs', 'update'))->toBeFalse()
+        ->and($can('retrieval_searches', 'insert') && $can('retrieval_searches', 'select'))->toBeTrue()
+        ->and($can('retrieval_searches', 'update') || $can('retrieval_searches', 'delete'))->toBeFalse()
+        ->and($can('comment_search', 'select'))->toBeTrue()
+        ->and($can('comment_search', 'insert') || $can('comment_search', 'update') || $can('comment_search', 'delete'))->toBeFalse()
         ->and(DB::scalar("select has_schema_privilege(current_schema(), 'create')"))->toBeFalse()
         ->and(DB::scalar('select count(*) from pg_default_acl where defaclnamespace = current_schema()::regnamespace'))->toBe(0);
 });
@@ -168,6 +192,8 @@ it('finds a table, a view or a sequence that reaches the application any other w
         asOwner()->statement("grant select on reach_flagged to {$role}");
         // One column of the audit log, which the table-level rights do not show.
         asOwner()->statement("grant update (action) on audit_log to {$role}");
+        // One column of the search records, which are append-only like the audit log.
+        asOwner()->statement("grant update (query_text) on retrieval_searches to {$role}");
         // One column only: the table as a whole is not granted.
         asOwner()->statement('create table reach_columns (id bigserial primary key, note text)');
         asOwner()->statement("grant select (id) on reach_columns to {$role}");
@@ -195,6 +221,7 @@ it('finds a table, a view or a sequence that reaches the application any other w
             'reach_plain: more than rows is granted (truncate, references or trigger)',
             'reach_plain: neither a workspace table nor on the list of tables above one',
             'reach_scoped: a workspace table without a forced policy',
+            'retrieval_searches: a search record can be changed, on the table or on a column',
             "reach_side.reach_mat: outside the application's schema",
             'reach_loose_id_seq: a sequence that no column of a reachable table owns',
             'users_id_seq: the sequence can be read or set, not only used',
@@ -202,6 +229,7 @@ it('finds a table, a view or a sequence that reaches the application any other w
     } finally {
         asOwner()->statement("revoke select on sequence users_id_seq from {$role}");
         asOwner()->statement("revoke update (action) on audit_log from {$role}");
+        asOwner()->statement("revoke update (query_text) on retrieval_searches from {$role}");
 
         foreach ($planted as $statement) {
             asOwner()->statement($statement);

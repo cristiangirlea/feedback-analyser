@@ -54,6 +54,8 @@ export function signInProblem(code: unknown, wait: unknown): Problem | null {
 }
 
 // Sources and imports. A code travels in a page address or comes from the API; the words stay here.
+export const OTHER_WORKSPACE_TEXT =
+  'This address is of a list in another workspace than the one you are signed in to. Switch to that workspace to see it.';
 export const FORBIDDEN_TEXT = 'Your role in this workspace does not allow this.';
 
 export const IMPORT_STATUS: Record<string, string> = {

@@ -42,7 +42,7 @@ RUN addgroup -g 10001 -S web && adduser -u 10001 -S -G web -H -s /sbin/nologin w
 COPY --from=build /app/.next/standalone ./
 COPY --from=build /app/.next/static ./.next/static
 COPY --from=build /app/public ./public
-COPY entry/start.mjs entry/address.mjs entry/headers.mjs ./entry/
+COPY entry/start.mjs entry/address.mjs entry/headers.mjs entry/query.mjs ./entry/
 USER 10001:10001
 EXPOSE 3000
 

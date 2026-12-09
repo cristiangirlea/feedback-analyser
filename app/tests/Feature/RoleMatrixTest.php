@@ -39,6 +39,8 @@ function roleMatrix(): array
         'preview an upload' => ['GET api/v1/workspaces/{workspace}/imports/{import}/preview', [], [200, 200, 403]],
         'start an import' => ['POST api/v1/workspaces/{workspace}/imports/{import}/start', ['column_mapping' => ['text' => 'comment']], [202, 202, 403]],
         'list bad rows' => ['GET api/v1/workspaces/{workspace}/imports/{import}/rows', [], [200, 200, 200]],
+        'list comments' => ['GET api/v1/workspaces/{workspace}/comments', [], [200, 200, 200]],
+        'show a comment' => ['GET api/v1/workspaces/{workspace}/comments/{comment}', [], [200, 200, 200]],
     ];
 }
 
@@ -58,6 +60,7 @@ it('gives each role exactly what it may do', function (Role $role, string $route
     $pending = inviteTo($workspace, 'pending@example.test');
     $source = sourceIn($workspace);
     $import = upload($founder, $source, "comment\nAlready here\n")->assertCreated()->json('data.id');
+    $comment = commentIn($workspace, $source, 'Already masked for [PERSON]', [[19, 27, 'PERSON']]);
 
     // An invitation from another workspace, addressed to the actor.
     $elsewhere = actor(Role::Owner);
@@ -71,6 +74,7 @@ it('gives each role exactly what it may do', function (Role $role, string $route
         '{invitation}' => (string) $pending['invitation']->id,
         '{source}' => (string) $source->id,
         '{import}' => (string) $import,
+        '{comment}' => (string) $comment->id,
     ]);
     $body = array_map(fn ($value) => match ($value) {
         '{secret}' => $forActor['plainText'],

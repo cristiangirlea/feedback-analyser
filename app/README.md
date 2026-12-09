@@ -4,8 +4,10 @@ The Laravel API of the feedback analyser. What exists: accounts, workspaces with
 role per person per workspace, invitations, API tokens bound to one workspace, rate limits, the
 tables of the design's data model, row-level security in the database as the second layer of
 workspace isolation, a queue worker that runs every job in its own workspace, and the first stage
-of the pipeline: sources, uploads of CSV and JSON files, and the import job (see "Imports"). The
-other stages, their endpoints, the tool layer and the MCP server come later.
+of the pipeline: sources, uploads of CSV and JSON files, and the import job (see "Imports"), and
+the comment browser: stored comments listed by a filter, counted by the same filter, and searched
+through the retrieval package (see "Comments"). The other stages, their endpoints, the tool layer
+and the MCP server come later.
 
 Laravel 13 on PHP 8.4, PostgreSQL with the pgvector extension (also in tests; the check runs
 PostgreSQL 16). JSON only; there are no pages.
@@ -53,6 +55,8 @@ Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <
 | `GET /workspaces/{workspace}/imports/{import}/preview` | editor | The columns, and for the first records the kind of each cell and a rough length of a text cell. Never a value, and never an exact length |
 | `POST /workspaces/{workspace}/imports/{import}/start` | editor | Starts the import with `column_mapping`, or with the one saved on the source; 202. The mapping is saved on the source |
 | `GET /workspaces/{workspace}/imports/{import}/rows` | viewer | The rows behind a count as line, status and reason code: `show` is `rejected` (the default), `read`, `new` or `duplicate`, and `reason` narrows it. `meta.total` comes from the same filter and the same statement as the list |
+| `GET /workspaces/{workspace}/comments` | viewer | The comments of a filter, with `meta.total` from the same filter; with `q`, the best matches of a keyword search inside it (see "Comments") |
+| `GET /workspaces/{workspace}/comments/{comment}` | viewer | One comment: masked text, its spans, source, import, date, rating, language and labels |
 
 - A workspace always keeps one owner: removing or demoting the last one answers 409.
 - Lists are paged: `per_page` (default 50, at most 200) and `cursor`; the answer carries
@@ -61,6 +65,106 @@ Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <
 - An error is `{"message": ...}` and nothing more, whatever `APP_DEBUG` says.
 - Two writes that collide in the database answer 503 with `Retry-After`; the client sends the
   request again.
+
+## Comments
+
+A comment is stored masked; its original text has no column, so no answer can hold it. Comments
+are written by the masking stage, which is not built yet: until then the list is empty outside
+tests.
+
+**A comment** in an answer is `id`, `source_id`, `import_id` (the import whose row was stored as
+this comment, or null), `masked_text`, `spans`, `commented_at` (UTC), `rating`, `language`,
+`labels` (an object of label column to value, an object also when a column is named like a
+number) and `created_at`. A span is `start`, `end` and
+`label` only: its offsets count Unicode code points of `masked_text`, the end excluded, so a
+client that counts UTF-16 units (JavaScript strings) must count code points instead. Which rule
+or model found a part, and its score, are not shown, and neither is the search vector.
+
+**The filter** is read from the raw query string, by `App\Comments\ListQuery` and not through PHP's
+reading of it, and every part of it is optional:
+
+| Parameter | Keeps |
+| --- | --- |
+| `source` | The comments of that source |
+| `import` | The comments that import added: those whose row it stored first, the same import a comment, the search and its answer name |
+| `from`, `to` | Dates (`YYYY-MM-DD`, UTC), both days included; a comment without a date is outside any period |
+| `rating` | That rating |
+| `language` | That language code |
+| `label[<n>][name]=<column>&label[<n>][value]=<value>` | A label column with that value; up to five, one per column, all must hold. `<n>` is a whole number written plainly (`0`, `1`, `100`; never `00`, `01` or an empty `[]`), of at most 18 digits, and each pair gives its name and its value once. The column travels as a value, so any column name (`0`, `a]b`) reads back as itself; name and value are taken exactly as sent, neither trimmed nor emptied |
+| `q` | Search words, at most 1,000 characters of UTF-8 without a NUL, checked as sent before a cursor or a search reads them (see below) |
+
+Each of these keys, `per_page` and `cursor` included, may be given once: a repeated key, a key
+written as a list (`q[]`) or a value that is no UTF-8 answers 422 on that parameter, and any other
+spelling of a label key 422 on `label`. Keys that are none of these are left alone. Apart from `q`
+and the label names and values, a value loses its surrounding white space, and an empty one is no
+filter. A value that cannot be read answers 422 naming the parameter, never repeating a column or a value
+that was sent. A label column must be a name an import would read, and a label value text the
+import would take (valid UTF-8 without a NUL); anything else is that 422, never a server error. An id of another workspace's source or import matches nothing.
+
+**A number and its list agree.** `App\Comments\CommentFilter::comments()` builds the one query, and
+both the page and `meta.total` come from it, in the same statement (as for the rows of an
+import); `tests/Feature/CommentTest.php` follows every page of each filter and compares.
+
+**The answer says what it applied.** `meta.query` holds the filter as it was applied (`q`, the
+words or null when there were none or only blanks, `source`, `import`, `from`, `to`, `rating`,
+`language`, and `label` as a list of `name` and `value` in the order of their indices), `sort`
+(`id`, or `best_match` for a search) and `cursor`, the next page's. The web page renders its form,
+captions and links from it; it reads the query itself only to refill its form after a refusal.
+A 422 for the list carries only `message` and `errors`, the fields it refused with their
+messages, and echoes nothing of the query. A filter field is refused before any search setting is
+read, so a bad setting never turns that refusal into an error of its own.
+
+**Paging.** Without `q` the list is in the order of the id, paged by `per_page` and `cursor` like
+every list. With `q` it is in the order of the search, best match first. The first page runs the
+search; its cursor names that search's record and a place in its ordered hits, and is sealed with
+the application's key together with the workspace and the filter, so it is refused (422 on
+`cursor`) in another workspace, with another filter or other words, and a list cursor is not one.
+A later page is the next slice of the same hits, read again through the filter: a hit that has
+been deleted or no longer passes the filter is left out, and nothing moves into its place or
+repeats. `meta.total` is then the number of that search's hits still in the filter.
+
+**Search** goes through the retrieval package's keyword mode (`citable/retrieval`, required from
+`../packages/retrieval` through a Composer path repository). `App\Search\CommentCorpus` describes
+the view `comment_search` to it: the comments with the import each came from as a column
+(`import_id`, the first import that stored its row). The view runs with the caller's rights
+(`security_invoker`), so the policies of `comments` and `import_rows` bind it, and the application
+may only read it. Key `id`, text `masked_text`, vector `search_vector`, the required scope column
+`workspace_id`, `source_id` as an optional one, and `commented_at`, `rating`, `language`,
+`import_id` and `id` as filter columns. A search:
+
+- runs inside the whole filter, so the term statistics, the ranking and the limit of 100 matches
+  are all of the filtered comments: the workspace, source, period, rating, language and import
+  go to the package as its scope, and label filters as an `in` filter on the ids of the comments
+  that carry the labels, read with the search in one repeatable-read transaction so both see one
+  moment. The package takes at most 100 such ids; when the label filters leave
+  more, the search answers 422 on `label` naming that limit, and when they leave none, no search
+  runs and none is recorded (`outcome` `no_match`, `id` null). The ranking version is
+  `keyword-en-v1`. The page and `meta.total` come from one statement. `meta.search` gives the
+  record's `id`, the `outcome` (`hits`, `empty_query`
+  for words that are all stop words or too common, `no_match`, `below_floor`), the
+  `ranking_version`, the `limit` and `limited` (true when the package returned as many as its
+  limit, so more may exist);
+- writes the package's search record (`retrieval_searches`) in the same call, also when nothing
+  is found. The record keeps the scope and the ids found, never the words: a person's words are
+  stored only once masked, and queries are not masked yet, so `store_query_text` is off and not
+  a setting;
+- answers 422 for words that are not text (a NUL character inside them), and 503 when the
+  search fails or runs out of its time budget (`RETRIEVAL_TIMEOUT_MS`).
+
+The search words travel to PostgreSQL as bound values. The application logs no statement and
+the stack's database logs none (`log_statement=none`); a server set to log statements would
+record them. PHP-FPM's access log leaves out the query string (`docker/php-fpm.conf`), and the
+deploy check shows that no container's log holds a searched word (see `deploy/README.md`).
+
+**The search vector** is a plain `tsvector` column, filled by the trigger
+`comments_search_vector` on every insert and update from `masked_text` alone, with the
+expression the package gives for the ranking version (`SearchVector::expression`). The migration
+that installs the trigger rewrites every stored comment once, inside its own workspace, so a
+comment stored without the trigger is found by a search too. A write
+that names the column is overruled, so the vector can only hold the masked text. A ranking
+version with another text search configuration comes with a migration that replaces the
+trigger's function and rewrites the column in batches, without the table rewrite a generated
+column would need; for that reason the ranking version is not a setting.
 
 ## How people join
 
@@ -244,6 +348,18 @@ well: connected as it with no setting, a query on a workspace table returns noth
 `users`, `models`, `cache`, `cache_locks`, `rate_limits`, `jobs` and `failed_jobs` sit above a
 workspace and have no policy. `rate_limits` holds hashed keys and counts, nothing of a workspace.
 
+`retrieval_searches`, the retrieval package's table of search records, has no `workspace_id`:
+a record names its corpus, the corpus's first scope column and that column's value. It has the
+same one policy, forced, keyed on those three:
+
+```sql
+corpus = 'comments' and scope_column = 'workspace_id'
+  and scope_value = (nullif(current_setting('app.workspace_id', true), '')::bigint)::text
+```
+
+The application may read and add records, never change or delete them, and `ReachTest` holds it
+to that. Records are not removed with their workspace: that comes with erasing a workspace.
+
 A row can also only point at rows of its own workspace: every reference between workspace tables
 is a foreign key on `(workspace_id, id)`, which the database checks whatever the session says.
 
@@ -351,7 +467,7 @@ policies, functions, grants and what the schema itself grants. The pgvector exte
 created nor dropped by a migration.
 
 Models, routes and a job exist for `sources`, `imports` and `import_rows`, a model for `audit_log`,
-and a minimal one for `comments`. The other tables have none yet.
+and models and read routes for `comments` and `mask_spans`. The other tables have none yet.
 
 ### Left out, and why
 
@@ -367,8 +483,6 @@ Each of these is decided by the work that first uses it.
 - **The shape inside the JSON columns** (`labels`, `settings`, `model_versions`, `figures`,
   `filters`, `scores`, `citations`, `check_results`). `column_mapping` and `report` are described
   under "Imports".
-- **How the search vector is filled.** The ranking belongs to the retrieval package and has
-  versions, so the column is plain and not generated.
 - **A vector index** on `embeddings` and `themes`: its kind and parameters wait for measurement.
 - **How a merge, split or move of a theme is stored** (the rules of the themes package), and
   whether a segment has one assignment or one per analysis run. `theme_assignments` therefore
@@ -696,6 +810,8 @@ Everything comes from the environment. No value below is a real one.
 | `IMPORT_PREVIEW_ROWS` | `20` | Records the preview reads, and an upload is looked at before it is kept |
 | `IMPORT_FAILED_UPLOAD_HOURS` | `24` | The upload of a failed import is deleted within this many hours of the failure; an import never started, or with no step forward for as long, fails and loses its upload |
 | `LIMIT_UPLOADS_PER_USER` | `10` | File uploads per minute for one person, on top of the API's limits |
+| `RETRIEVAL_TIMEOUT_MS` | `5000` | The time budget of one search; a search over it answers 503 and writes no record |
+| `RETRIEVAL_QUERY_DIGEST`, `RETRIEVAL_QUERY_DIGEST_KEY` | `false`, none | With the digest on, each search record keeps an HMAC-SHA-256 of the words, keyed with the secret (at least 32 bytes), so equal searches can be told apart without reading them; with it on and no key, every search is refused |
 | `MIGRATE_ON_START` | `0` | `1` on one container or a one-off run: it runs the migrations at start, as the owning role |
 
 A request over a limit answers 429, with `Retry-After` except where a hidden sign-in limit refused it
@@ -772,6 +888,14 @@ minutes (`rate-limits:prune`), leaving a row a request holds at that moment for 
 `bash scripts/check.sh` from the repository root runs them all. The host needs bash, git, Python
 3.10 or newer and docker; PHP and Composer are not needed, they run in containers.
 
+The image needs the retrieval package beside the app: the `Dockerfile` takes it from a second,
+named build context, `retrieval`. Build from the repository root with
+`docker build --build-context retrieval=packages/retrieval app`; `compose.yaml` and
+`compose.dev.yaml` give it as `additional_contexts`. Composer copies the package into `vendor`,
+so the production image holds nothing outside `/srv/app`. The development stack also mounts
+`packages/retrieval` read-only where the path repository looks for it, so `composer install` in
+its container picks up a change to the package.
+
 The app's part is `scripts/check_app.sh`. It builds the `check` target of the `Dockerfile` and
 runs `composer validate`, `composer audit`, Pint, PHPStan with Larastan, and the Pest suite against
 a throwaway PostgreSQL, in which it first makes the two roles from `database/roles.sql`: the tests
@@ -784,7 +908,10 @@ worker must run the one with a workspace inside it and the one without reading n
 queue, and pass the image's health check. Everything it created is removed; anything left is
 reported and fails the run.
 
-The tests drop every table, so they refuse to run unless the database is named `*_test`. They
+The tests drop every table, so they refuse to run unless the database is named `*_test`.
+`migrate:fresh` drops tables but not functions, and the retrieval package refuses to take over a
+function of its name, so the tests drop its `retrieval_searches_refuse_update()` first; do the
+same before running `migrate:fresh` by hand on a development database. They
 write through the default connection, through `migration` (which drops and rebuilds the tables)
 and through their own copy of it, and each can be pointed elsewhere by its own settings; so the
 server behind each is asked, and the suite refuses to start unless all name the one database. In

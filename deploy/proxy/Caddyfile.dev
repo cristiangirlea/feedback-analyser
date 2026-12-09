@@ -2,6 +2,18 @@
 {
 	admin off
 	auto_https off
+	# Access logs stay off. Every other log line that describes a request (an upstream error, for
+	# one) loses the query string of its address and the Referer, either of which can hold search words.
+	log default {
+		output stderr
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp \?.* ?
+				request>headers>Referer delete
+			}
+		}
+	}
 }
 
 (forwarding) {

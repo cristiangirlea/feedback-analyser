@@ -3,6 +3,7 @@ import { clientAddress } from '@/lib/address';
 import { callApi } from '@/lib/api';
 import { SESSION_COOKIE, siteOrigin } from '@/lib/config';
 import { clearSessionCookie } from '@/lib/cookie';
+import { REQUEST_QUERY_HEADER, entryQuery } from '@/lib/request-query';
 import { FIXED_HEADERS, noncePolicy } from '@/lib/security-headers';
 
 function secure(response: NextResponse, policy: string): NextResponse {
@@ -38,6 +39,9 @@ export async function proxy(request: NextRequest) {
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set('x-nonce', nonce);
   requestHeaders.set('Content-Security-Policy', policy);
+  // Always set here, so a page never reads one a client wrote. Without the entry (`next dev`) the
+  // framework's own writing of the query is the closest there is.
+  requestHeaders.set(REQUEST_QUERY_HEADER, entryQuery(request.headers) ?? request.nextUrl.search.slice(1));
 
   return secure(NextResponse.next({ request: { headers: requestHeaders } }), policy);
 }

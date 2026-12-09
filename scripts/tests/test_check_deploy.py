@@ -399,18 +399,38 @@ def docker_compose_renders():
     return done.returncode == 0
 
 
-def render(profile):
+def render(profile, development=False):
     """The real compose.yaml as Compose renders it, with the caller's settings out of the way: no
     inherited LLM_ or COMPOSE_ variable, and an empty settings file in place of the checkout's own."""
     env = {name: value for name, value in os.environ.items() if not name.startswith(("LLM_", "COMPOSE_"))}
     with tempfile.TemporaryDirectory(prefix="render-test-") as folder:
         empty = os.path.join(folder, "empty.vars")
         open(empty, "w", encoding="utf-8").close()
-        command = ["docker", "compose", "--env-file", empty, "-f", "compose.yaml"] + (["--profile", "llm"] if profile else []) + ["config", "--format", "json"]
+        files = ["-f", "compose.yaml"] + (["-f", "compose.dev.yaml"] if development else [])
+        command = ["docker", "compose", "--env-file", empty] + files + (["--profile", "llm"] if profile else []) + ["config", "--format", "json"]
         done = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
     if done.returncode != 0:
         raise AssertionError(done.stderr)
     return json.loads(done.stdout)
+
+
+@unittest.skipUnless(docker_compose_renders(), "docker compose is not available here")
+class RealDevelopmentRenderTest(unittest.TestCase):
+    """What Compose makes of the development override: its web server's trace folder is in memory."""
+
+    def test_the_web_trace_folder_is_a_capped_tmpfs_on_top_of_the_build_volume(self):
+        config = render(False, development=True)
+        web = config["services"]["web"]
+        self.assertIn("dev", web["command"])
+        self.assertEqual(web["tmpfs"], [f"{rules.WEB_DEV_TRACE_DIR}:size=1g"])
+        # No swap: the swap limit is the memory limit.
+        self.assertEqual(rules._bytes(web["memswap_limit"]), rules._bytes(web["mem_limit"]))
+        self.assertIsNotNone(rules._bytes(web["mem_limit"]))
+        by_target = {m["target"]: m for m in web["volumes"]}
+        self.assertNotIn(rules.WEB_DEV_TRACE_DIR, by_target)
+        self.assertNotIn(rules.WEB_DEV_TRACE_DIR + "/trace", by_target)
+        self.assertEqual(by_target["/app/.next"]["type"], "volume")
+        self.assertNotIn("web: the development server's trace", " ".join(rules.findings(config, False)))
 
 
 @unittest.skipUnless(docker_compose_renders(), "docker compose is not available here")
@@ -695,6 +715,127 @@ class ModelPinTest(unittest.TestCase):
         self.assertNotIn("nothing changes", readme.lower())
         self.assertIn("the key is what stands in the way", readme)
         self.assertIn("/slots", readme)
+
+
+class DevServerLogsTest(unittest.TestCase):
+    """The development servers keep a search's words out of their logs, as the production stack does."""
+
+    def test_the_app_server_output_goes_through_the_query_filter(self):
+        dev = read("compose.dev.yaml")
+        app = dev[dev.index("\n  app:\n"):]
+        command = re.search(r"\n    command: (.+)\n", app).group(1)
+        self.assertIn("php artisan serve --host=0.0.0.0 --port=8000 2>&1 | php docker/strip-query.php", command)
+        # No other copy of the server's output, and a stop reaches both sides of the pipe.
+        self.assertEqual(dev.count("php artisan serve"), 1)
+        self.assertIn("kill 0", command)
+        self.assertTrue(os.path.isfile(os.path.join(ROOT, "app", "docker", "strip-query.php")))
+
+    def test_the_web_server_logs_no_request_or_fetch_address(self):
+        self.assertRegex(read("web", "next.config.ts"), r"\n  logging: false,\n")
+        self.assertIn('"npm", "run", "dev"', read("compose.dev.yaml"))
+
+    def test_the_web_development_trace_folder_is_one_capped_tmpfs(self):
+        dev_web = service(
+            command=["npm", "run", "dev", "--", "--hostname", "0.0.0.0"],
+            tmpfs=[f"{rules.WEB_DEV_TRACE_DIR}:size=1g"],
+            volumes=[{"type": "volume", "source": "web_next", "target": "/app/.next"}],
+            memswap_limit="134217728",
+        )
+        config = good_config()
+        config["services"]["web"] = copy.deepcopy(dev_web)
+        self.assertEqual(rules.findings(config, False), [])
+        expected = ["web: the development server's trace folder (/app/.next/dev) is not one capped tmpfs, so request addresses would be kept"]
+        for change in (
+            lambda web: web.pop("tmpfs"),
+            lambda web: web.update(tmpfs=[rules.WEB_DEV_TRACE_DIR]),
+            lambda web: web.update(tmpfs=[f"{rules.WEB_DEV_TRACE_DIR}:mode=1777"]),
+            lambda web: web.update(tmpfs=[f"{rules.WEB_DEV_TRACE_DIR}:size=0"]),
+            lambda web: web.update(tmpfs=["/app/.next/cache:size=1g"]),
+            # The file bound to /dev/null, which the server's rotation cannot unlink.
+            lambda web: web["volumes"].append({"type": "bind", "source": "/dev/null", "target": rules.WEB_DEV_TRACE_DIR + "/trace"}),
+            lambda web: web["volumes"].append({"type": "volume", "source": "web_trace", "target": rules.WEB_DEV_TRACE_DIR}),
+        ):
+            config["services"]["web"] = copy.deepcopy(dev_web)
+            change(config["services"]["web"])
+            self.assertEqual(rules.findings(config, False), expected)
+        # The production server writes no request trace, so it needs no such folder.
+        config["services"]["web"] = service(command=["node", "server.js"])
+        self.assertEqual(rules.findings(config, False), [])
+
+    def test_the_web_development_server_cannot_swap(self):
+        dev_web = service(
+            command=["npm", "run", "dev"],
+            tmpfs=[f"{rules.WEB_DEV_TRACE_DIR}:size=1g"],
+            mem_limit="2147483648",
+            memswap_limit="2147483648",
+        )
+        config = good_config()
+        config["services"]["web"] = copy.deepcopy(dev_web)
+        self.assertEqual(rules.findings(config, False), [])
+        swaps = ["web: the development server can swap (memswap_limit is not its memory limit), so its trace could reach the host's disk"]
+        for change in (
+            lambda web: web.pop("memswap_limit"),
+            # Twice the memory: as much swap again.
+            lambda web: web.update(memswap_limit="4g"),
+            # Unlimited swap.
+            lambda web: web.update(memswap_limit="-1"),
+            lambda web: web.update(memswap_limit="0"),
+            lambda web: web.update(memswap_limit="2147483648", mem_limit="1073741824"),
+        ):
+            config["services"]["web"] = copy.deepcopy(dev_web)
+            change(config["services"]["web"])
+            self.assertEqual(rules.findings(config, False), swaps)
+        # The same limit under deploy.resources is what the engine gets, so it is the same setup.
+        deployed = copy.deepcopy(dev_web)
+        del deployed["mem_limit"]
+        deployed["deploy"] = {"resources": {"limits": {"memory": "2147483648"}}}
+        config["services"]["web"] = copy.deepcopy(deployed)
+        self.assertEqual(rules.findings(config, False), [])
+        config["services"]["web"]["deploy"]["resources"]["limits"]["memory"] = "2g"
+        self.assertEqual(rules.findings(config, False), [])
+        for change in (
+            lambda web: web.update(memswap_limit="4294967296"),
+            lambda web: web.pop("memswap_limit"),
+            lambda web: web["deploy"]["resources"]["limits"].update(memory="1073741824"),
+            # A mem_limit equal to the swap does not count when deploy.resources sets another limit.
+            lambda web: web.update(mem_limit="2147483648") or web["deploy"]["resources"]["limits"].update(memory="1073741824"),
+        ):
+            config["services"]["web"] = copy.deepcopy(deployed)
+            change(config["services"]["web"])
+            self.assertEqual(rules.findings(config, False), swaps)
+        # The production server keeps no trace, so its swap is not judged here.
+        config["services"]["web"] = service(command=["node", "server.js"])
+        self.assertEqual(rules.findings(config, False), [])
+
+    def test_the_readme_says_the_development_trace_is_not_kept(self):
+        readme = read("deploy", "README.md")
+        self.assertIn("Its trace, which\nrecords each request's address, is not kept", readme)
+        self.assertIn("in a tmpfs capped at 1 GiB", readme)
+        self.assertIn("The development web container has no swap (`memswap_limit` equals its\nmemory limit, whether that is `mem_limit` or `deploy.resources.limits.memory`)", readme)
+        self.assertNotIn("/dev/null", readme)
+
+    def test_the_probe_checks_the_web_page_searched_its_own_word_with_digests_on_for_that_step_only(self):
+        script = read("scripts", "check_deploy.sh")
+        # Mixed case, so a page that changed the words (lowercased them, say) fails the digest check.
+        self.assertIn('web_word="NumBat$suffix"', script)
+        self.assertIn('"$base/comments?workspace=$workspace&q=$web_word"', script)
+        before = script.index('[ "$(records_with_digest "$web_word")" = "0" ]')
+        after = script.index('[ "$(records_with_digest "$web_word")" = "1" ]')
+        self.assertLess(before, script.index('"$base/comments?workspace=$workspace&q=$web_word"'))
+        self.assertLess(script.index('"$base/comments?workspace=$workspace&q=$web_word"'), after)
+        # Turned on through an override of the probe's own, and the app goes back without it.
+        self.assertIn('RETRIEVAL_QUERY_DIGEST: "true"', script)
+        self.assertNotIn("RETRIEVAL_QUERY_DIGEST", read("compose.yaml"))
+        restored = script.index("the app did not restart without query digests")
+        self.assertLess(after, restored)
+        # After the restart, a fresh search leaves a record without a digest.
+        self.assertLess(restored, script.index("records_without_digest"))
+        self.assertIn("the search after the restart kept a digest", script)
+
+    def test_the_readme_no_longer_leaves_the_development_servers_out(self):
+        readme = read("deploy", "README.md")
+        self.assertNotIn("are not covered.", readme)
+        self.assertIn("strip-query.php", readme)
 
 
 class VariablesTest(unittest.TestCase):

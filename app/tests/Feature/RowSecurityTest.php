@@ -214,6 +214,46 @@ it('takes a write for the workspace that is set', function () {
         ->and(attempt('delete from sources where name = ?', ['Renamed']))->toBe(1);
 });
 
+it('keeps the search records of a workspace to it, by corpus, scope column and value', function () {
+    $columns = 'id, searched_at, corpus, mode, ranking_version, scope_column, scope_value, scope, result_limit, results, result_count, floor_refused, duration_us';
+    $record = fn (string $corpus, string $column, int|string $value): int|string => attempt(
+        "insert into retrieval_searches ({$columns}) values (gen_random_uuid(), now(), ?, 'keyword', 'keyword-en-v1', ?, ?, '{}', 10, '[]', 0, false, 1)",
+        [$corpus, $column, (string) $value],
+    );
+    $match = "((corpus)::text = 'comments'::text) AND ((scope_column)::text = 'workspace_id'::text) AND ((scope_value)::text = ((NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::bigint)::text)";
+    $flags = DB::selectOne("select relrowsecurity, relforcerowsecurity from pg_class where oid = 'retrieval_searches'::regclass");
+    $policies = DB::select("select policyname, cmd, qual, with_check from pg_policies where schemaname = current_schema() and tablename = 'retrieval_searches'");
+
+    expect([$flags->relrowsecurity, $flags->relforcerowsecurity])->toBe([true, true])
+        ->and(array_map(fn (object $policy): array => (array) $policy, $policies))->toBe([[
+            'policyname' => 'workspace_isolation', 'cmd' => 'ALL', 'qual' => "({$match})", 'with_check' => "({$match})",
+        ]]);
+
+    // No workspace set: nothing to see and nothing to add.
+    expect($record('comments', 'workspace_id', $this->idA))->toStartWith('42501');
+
+    $this->context->set($this->idB);
+    expect($record('comments', 'workspace_id', $this->idB))->toBe(1);
+
+    $this->context->set($this->idA);
+    expect($record('comments', 'workspace_id', $this->idA))->toBe(1)
+        ->and($record('comments', 'workspace_id', $this->idB))->toStartWith('42501')
+        // Another corpus or another scope column with the same number names no workspace.
+        ->and($record('articles', 'workspace_id', $this->idA))->toStartWith('42501')
+        ->and($record('comments', 'source_id', $this->idA))->toStartWith('42501')
+        ->and(DB::select('select scope_value from retrieval_searches'))->toHaveCount(1)
+        ->and(DB::scalar('select scope_value from retrieval_searches'))->toBe((string) $this->idA)
+        // Append-only for the application.
+        ->and(attempt('update retrieval_searches set result_count = 2'))->toStartWith('42501')
+        ->and(attempt('delete from retrieval_searches'))->toStartWith('42501');
+
+    $this->context->clear();
+    expect(DB::scalar('select count(*) from retrieval_searches'))->toBe(0);
+
+    DB::select("select set_config('app.workspace_id', 'everything', false)");
+    expect(attempt('select count(*) from retrieval_searches'))->toStartWith('22P02');
+});
+
 it('refuses a setting that is not a workspace id instead of guessing', function () {
     DB::select("select set_config('app.workspace_id', 'everything', false)");
 

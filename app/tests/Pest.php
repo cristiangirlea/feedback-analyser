@@ -1,8 +1,10 @@
 <?php
 
 use App\Enums\Role;
+use App\Models\Comment;
 use App\Models\Import;
 use App\Models\Invitation;
+use App\Models\MaskSpan;
 use App\Models\Membership;
 use App\Models\Source;
 use App\Models\User;
@@ -241,4 +243,31 @@ function rowsOf(int $importId): array
 function importOf(object $actor, int $importId): Import
 {
     return app(WorkspaceContext::class)->run($actor->workspace->id, fn (): Import => Import::query()->findOrFail($importId));
+}
+
+/**
+ * A stored comment as the masking stage would leave it: synthetic, already-masked text and the
+ * spans of its masked parts as [start, end, label], in code points. Written through the models.
+ *
+ * @param  list<array{int, int, string}>  $spans
+ * @param  array<string, mixed>  $attributes
+ */
+function commentIn(Workspace $workspace, Source|int $source, string $maskedText, array $spans = [], array $attributes = []): Comment
+{
+    $sourceId = $source instanceof Source ? $source->id : $source;
+
+    return app(WorkspaceContext::class)->run($workspace->id, function () use ($sourceId, $maskedText, $spans, $attributes): Comment {
+        // The given attributes win over the defaults.
+        $comment = Comment::query()->create($attributes + [
+            'source_id' => $sourceId,
+            'masked_text' => $maskedText,
+            'dedup_key' => bin2hex(random_bytes(32)),
+        ]);
+
+        foreach ($spans as [$start, $end, $label]) {
+            MaskSpan::query()->create(['comment_id' => $comment->id, 'start_offset' => $start, 'end_offset' => $end, 'label' => $label, 'rule' => 'test_rule', 'score' => 0.99]);
+        }
+
+        return $comment;
+    });
 }
