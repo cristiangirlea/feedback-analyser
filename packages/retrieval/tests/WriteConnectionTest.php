@@ -43,10 +43,10 @@ final class WriteConnectionTest extends VectorTestCase
         parent::tearDown();
     }
 
-    private function searchIn(Mode $mode): SearchResult
+    private function searchIn(Mode $mode, ?string $query = null): SearchResult
     {
         return $this->retriever()->search(new VectorNotesCorpus, new SearchRequest(
-            $mode === Mode::Vector ? '' : 'parcel',
+            $query ?? ($mode === Mode::Vector ? '' : 'parcel'),
             Scope::where('tenant_id', 1),
             mode: $mode,
             ranking: match ($mode) {
@@ -86,15 +86,18 @@ final class WriteConnectionTest extends VectorTestCase
             // Only this transaction sees the row.
             $pdo->exec("INSERT INTO notes (id, tenant_id, body, embedding) VALUES (9, 1, 'the parcel arrived late', '[1,0,0]')");
 
-            foreach (Mode::cases() as $mode) {
-                self::assertSame([9], $this->searchIn($mode)->keys(), $mode->value);
+            // A fused search with no words runs only the vector list, through its own statement.
+            $searches = [...array_map(fn (Mode $mode) => [$mode, null], Mode::cases()), [Mode::Fused, '']];
+            foreach ($searches as [$mode, $query]) {
+                $label = $mode->value.($query === '' ? ' without words' : '');
+                self::assertSame([9], $this->searchIn($mode, $query)->keys(), $label);
                 $timeout = $pdo->query('SHOW statement_timeout');
                 self::assertNotFalse($timeout);
-                self::assertSame('4321ms', $timeout->fetchColumn(), $mode->value);
+                self::assertSame('4321ms', $timeout->fetchColumn(), $label);
             }
             $records = $pdo->query('SELECT count(*) FROM retrieval_searches');
             self::assertNotFalse($records);
-            self::assertSame(3, (int) $records->fetchColumn());
+            self::assertSame(4, (int) $records->fetchColumn());
             self::assertSame(0, DB::connection('split')->transactionLevel());
         } finally {
             if ($pdo->inTransaction()) {
