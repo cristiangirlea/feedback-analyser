@@ -455,36 +455,29 @@ test('a switch error is tied to the control it is about, and a service failure i
   }
 });
 
-// Uses up requests of a token until the API reports `leave` left, which it must do exactly.
-// The bulk goes 20 at a time so it finishes in seconds; concurrent hits can be counted short, so
-// the rest are single requests read from the remaining-requests header, which is the smaller of
-// the token's and the person's count.
+// Makes exactly `requests` calls with a token, 20 at a time so they finish well inside the minute,
+// and expects the API to report `leave` left after the last one it counted. The limiter counts
+// every hit once, so the remaining-requests header (the smaller of the token's and the person's
+// count) takes each value from `leave` up once; the smallest is that of the last call counted.
 async function spend(token: string, requests: number, leave: number): Promise<void> {
-  let left = Infinity;
-  const get = async () => {
-    const answer = await admin.api.get('/api/v1/me', { headers: { Authorization: `Bearer ${token}` } });
-    expect(answer.status()).toBe(200);
-    return Number(answer.headers()['x-ratelimit-remaining']);
-  };
-  // Either counter can lose concurrent hits, so the bulk stops short and never overshoots the other.
-  const bulk = Math.max(0, requests - 10);
+  const remaining: number[] = [];
   let next = 0;
   const worker = async () => {
-    while (next < bulk) {
+    while (next < requests) {
       next++;
-      left = Math.min(left, await get());
+      const answer = await admin.api.get('/api/v1/me', { headers: { Authorization: `Bearer ${token}` } });
+      expect(answer.status()).toBe(200);
+      remaining.push(Number(answer.headers()['x-ratelimit-remaining']));
     }
   };
   await Promise.all(Array.from({ length: Math.min(20, requests) }, worker));
-  while (left > leave) left = await get();
-  expect(left).toBe(leave);
+  expect(Math.min(...remaining), `requests left after spending ${requests}`).toBe(leave);
+  expect(remaining.sort((a, b) => a - b)).toEqual(Array.from({ length: requests }, (_, i) => leave + i));
 }
 
 const NOT_SWITCHED = 'The workspace was not switched, because your current session could not be ended. You are still in the same workspace.';
 
 test('a workspace switch is all or nothing: when the old token cannot be revoked, the new one is revoked, the cookie stays and the page says so', async ({ page }) => {
-  // Over a hundred calls to the API before the switch; the API's limits leave a minute for them.
-  test.setTimeout(120_000);
   const person = await viewer();
   const old = await apiSignIn(admin.api, person, person.shared.id);
   await installToken(page, old);
@@ -519,7 +512,6 @@ test('a workspace switch is all or nothing: when the old token cannot be revoked
 });
 
 test('when the new token cannot be withdrawn either, the person is told a sign-in may still be active', async ({ page }) => {
-  test.setTimeout(120_000);
   const person = await viewer();
   const old = await apiSignIn(admin.api, person, person.shared.id);
   const second = await apiSignIn(admin.api, person, person.shared.id);
