@@ -4,7 +4,8 @@
  * A second process for RateLimitBurstTest: one request through the application's HTTP kernel,
  * as a PHP-FPM worker would handle it. It boots, opens its database session on the connection
  * the test hands it (server.php) and confirms the server, prints `ready <backend pid>
- * <lock_timeout in ms> <statement_timeout in ms>`, and sends the request only when a line
+ * <lock_timeout in ms> <statement_timeout in ms> <statement_timeout it opened with, in ms>`, and
+ * sends the request only when a line
  * arrives on its input, so every worker of a burst goes at the same moment. Then it prints `status <code>`.
  *
  * Arguments: method, uri, JSON body. The limits, the bearer token in BURST_TOKEN (empty for
@@ -32,9 +33,12 @@ $app->make('db')->purge($name);
 $db = $app->make('db')->connection($name);
 
 if (($mismatch = concurrencyMismatch($db->getPdo())) !== null) {
-    fwrite(STDERR, 'wrong server: '.$mismatch.PHP_EOL);
+    fwrite(STDERR, $mismatch);
     exit(2);
 }
+
+// What the session opened with, before this worker sets anything, so a test can see the reset take effect.
+$opened = $db->selectOne("select setting from pg_settings where name = 'statement_timeout'")->setting;
 
 if (getenv('BURST_LOCK_TIMEOUT') !== false) {
     $db->statement("select set_config('lock_timeout', ?, false)", [(string) (int) getenv('BURST_LOCK_TIMEOUT')]);
@@ -45,7 +49,7 @@ $db->statement("select set_config('statement_timeout', '0', false)");
 $session = $db->selectOne("select pg_backend_pid() as pid, (select setting from pg_settings where name = 'lock_timeout') as lock_ms,
     (select setting from pg_settings where name = 'statement_timeout') as statement_ms");
 
-echo 'ready ', $session->pid, ' ', $session->lock_ms, ' ', $session->statement_ms, PHP_EOL;
+echo 'ready ', $session->pid, ' ', $session->lock_ms, ' ', $session->statement_ms, ' ', $opened, PHP_EOL;
 flush();
 
 if (fgets(STDIN) === false) {

@@ -4,7 +4,9 @@ use App\Support\DatabaseRateLimiter;
 use App\Support\RateBudget;
 use Database\Factories\UserFactory;
 use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Exceptions;
 
 require_once __DIR__.'/server.php';
 
@@ -32,7 +34,7 @@ beforeEach(function () {
      * @param  array<string, int|string>  $limits  environment name => value
      * @param  list<string>  $tokens  given out in turn
      * @param  list<string>  $addresses  client addresses, given out in turn
-     * @param  (Closure(list<array{pid: int, lockTimeout: int, statementTimeout: int}>): void)|null  $whileWaiting  runs once every worker has been released, before any answer is read, with each worker's session
+     * @param  (Closure(list<array{pid: int, lockTimeout: int, statementTimeout: int, openedStatementTimeout: int}>): void)|null  $whileWaiting  runs once every worker has been released, before any answer is read, with each worker's session
      * @return list<int>
      */
     $this->burst = function (array $limits, string $method, string $uri, array $body, array $tokens = [''], array $addresses = ['127.0.0.1'], int $count = BURST_WORKERS, ?Closure $whileWaiting = null): array {
@@ -45,7 +47,6 @@ beforeEach(function () {
                 $own = $environment + ['BURST_TOKEN' => $tokens[$n % count($tokens)], 'BURST_ADDRESS' => $addresses[$n % count($addresses)]];
                 $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $own);
                 expect($process)->toBeResource();
-                stream_set_timeout($pipes[1], 60);
                 $workers[] = ['process' => $process, 'pipes' => $pipes];
             }
 
@@ -58,10 +59,10 @@ beforeEach(function () {
 
             $sessions = [];
             foreach ($workers as $worker) {
-                if (preg_match('/^ready (\d+) (\d+) (\d+)$/', trim((string) fgets($worker['pipes'][1])), $ready) !== 1) {
+                if (preg_match('/^ready (\d+) (\d+) (\d+) (\d+)$/', trim((string) concurrencyLine($worker['pipes'][1], 60)), $ready) !== 1) {
                     throw new RuntimeException('a worker did not start: '.$said($worker));
                 }
-                $sessions[] = ['pid' => (int) $ready[1], 'lockTimeout' => (int) $ready[2], 'statementTimeout' => (int) $ready[3]];
+                $sessions[] = ['pid' => (int) $ready[1], 'lockTimeout' => (int) $ready[2], 'statementTimeout' => (int) $ready[3], 'openedStatementTimeout' => (int) $ready[4]];
             }
 
             foreach ($workers as $worker) {
@@ -75,7 +76,7 @@ beforeEach(function () {
 
             $statuses = [];
             foreach ($workers as $worker) {
-                $line = trim((string) fgets($worker['pipes'][1]));
+                $line = trim((string) concurrencyLine($worker['pipes'][1], 60));
                 if (! str_starts_with($line, 'status ')) {
                     throw new RuntimeException('a worker gave no answer: '.$said($worker));
                 }
@@ -112,6 +113,14 @@ beforeEach(function () {
 afterEach(function () {
     asOwner()->statement('truncate table users, workspaces restart identity cascade');
 });
+
+// One identity field at a time set to what no session here reaches, so each comparison is proved on its own.
+dataset('elsewhere', [
+    'another database' => ['database', 'elsewhere_test'],
+    'another address' => ['host', '192.0.2.1'],
+    'another port' => ['port', '1'],
+    'another cluster' => ['system', '0'],
+]);
 
 dataset('moments', [
     'at the start of a window' => [0],
@@ -349,8 +358,10 @@ it('keeps the address charge when the email stage of a sign-in fails at the data
     $address = md5('auth'.'address:127.0.0.1');
     $emails = [md5('auth'.'email:person@example.test|127.0.0.1'), md5('auth'.'email-anywhere:person@example.test')];
     $hits = fn (array $keys): array => array_map(fn (string $key): int => $this->limiter->attempts($key), $keys);
-    // The email counter locked and updated second; the first one's update goes through before this one fails.
-    $second = max(array_map(fn (string $key): string => hash_hmac('sha256', $key, config('app.key')), $emails));
+    // The email counters as stored, in the order they are locked and updated.
+    $stored = array_map(fn (string $key): string => hash_hmac('sha256', $key, config('app.key')), $emails);
+    sort($stored);
+    [$first, $second] = $stored;
     $drop = function (): void {
         asOwner()->statement('drop trigger if exists test_reject_counter on rate_limits');
         asOwner()->statement('drop function if exists test_reject_counter()');
@@ -360,18 +371,36 @@ it('keeps the address charge when the email stage of a sign-in fails at the data
     expect($hits([$address, ...$emails]))->toBe([1, 1, 1]);
 
     try {
+        // A state of its own, so the failure seen below is this trigger's and no other fault's.
         asOwner()->statement(sprintf(<<<'SQL'
             create function test_reject_counter() returns trigger language plpgsql as $$
             begin
                 if new.key = '%s' then
-                    raise exception 'rejected for the test';
+                    raise exception 'rejected for the test' using errcode = 'ZT001';
                 end if;
                 return new;
             end $$
             SQL, $second));
         asOwner()->statement('create trigger test_reject_counter before update on rate_limits for each row execute function test_reject_counter()');
 
+        // Only an update that went through raises this event.
+        $updated = [];
+        DB::listen(function (QueryExecuted $query) use (&$updated): void {
+            if (str_starts_with($query->sql, 'update rate_limits set hits')) {
+                $updated[] = end($query->bindings);
+            }
+        });
+        Exceptions::fake();
+
         call(null, 'POST', 'api/v1/login', $credentials)->assertStatus(500);
+
+        // The first email update ran and the second failed in the trigger, so the rollback undid a real write.
+        expect(array_values(array_intersect($updated, $stored)))->toBe([$first]);
+        Exceptions::assertReported(function (QueryException $e) use ($second): bool {
+            $bindings = $e->getBindings();
+
+            return ($e->errorInfo[0] ?? null) === 'ZT001' && end($bindings) === $second;
+        });
 
         // The address stage committed on its own before the email stage began.
         expect($hits([$address]))->toBe([2])
@@ -382,14 +411,32 @@ it('keeps the address charge when the email stage of a sign-in fails at the data
     }
 });
 
-it('refuses to run a burst worker whose connection reaches another server than the test checked', function () {
+it('refuses to run a burst worker whose connection reaches another server than the test checked, naming only what differs', function (string $field, string $value) {
     $tokenKey = md5('api'.'token:'.$this->person->tokenId);
-    $elsewhere = json_encode(array_merge(json_decode(concurrencyEnvironment()[CONCURRENCY_SERVER], true), ['system' => '0']), JSON_THROW_ON_ERROR);
+    $elsewhere = json_encode(array_merge(json_decode(concurrencyEnvironment()[CONCURRENCY_SERVER], true), [$field => $value]), JSON_THROW_ON_ERROR);
     $before = $this->limiter->attempts($tokenKey);
+    $refusal = null;
 
-    expect(fn () => ($this->burst)([CONCURRENCY_SERVER => $elsewhere], 'GET', '/api/v1/me', [], [$this->person->token], ['127.0.0.1'], 1))
-        ->toThrow(RuntimeException::class, 'wrong server')
+    try {
+        ($this->burst)([CONCURRENCY_SERVER => $elsewhere], 'GET', '/api/v1/me', [], [$this->person->token], ['127.0.0.1'], 1);
+    } catch (RuntimeException $e) {
+        $refusal = $e->getMessage();
+    }
+
+    // The whole message: the field's name and no value of either side.
+    expect($refusal)->toBe("a worker did not start: wrong server, differs in: {$field}")
         ->and($this->limiter->attempts($tokenKey))->toBe($before);
+})->with('elsewhere');
+
+it('runs a burst worker on the connection it was handed, not on the database settings it inherits', function () {
+    $tokenKey = md5('api'.'token:'.$this->person->tokenId);
+    $before = $this->limiter->attempts($tokenKey);
+    // Nothing listens on port 1, so a worker that used these could not answer at all.
+    $inherited = ['DB_URL' => '', 'DB_HOST' => '127.0.0.1', 'DB_PORT' => '1', 'DB_DATABASE' => 'unusable_test', 'DB_USERNAME' => 'unusable', 'DB_PASSWORD' => 'unusable'];
+    expect(fn () => new PDO('pgsql:host=127.0.0.1;port=1;dbname=unusable_test;connect_timeout=5', 'unusable', 'unusable'))->toThrow(PDOException::class);
+
+    expect(($this->burst)($inherited, 'GET', '/api/v1/me', [], [$this->person->token], ['127.0.0.1'], 1))->toBe([200])
+        ->and($this->limiter->attempts($tokenKey))->toBe($before + 1);
 });
 
 it('locks a counter whose winning row is swept between the lost insert and the second look, or names the fault past its tries', function (int $vanishings, bool $locked) {
@@ -437,7 +484,9 @@ it('ends every worker of a burst when it fails while they wait on a held lock, s
     // Longer than the bound: a worker that was not ended cannot leave by itself in time, so the test fails rather than hangs.
     $lockTimeoutMs = 30_000;
     $bound = 15;
-    $limits = ['LIMIT_API_PER_TOKEN' => PLENTY, 'LIMIT_API_PER_USER' => PLENTY, 'BURST_LOCK_TIMEOUT' => $lockTimeoutMs];
+    // Each session opens with a statement timeout shorter than the bound, which the worker must turn off.
+    $openedStatementMs = 2_000;
+    $limits = ['LIMIT_API_PER_TOKEN' => PLENTY, 'LIMIT_API_PER_USER' => PLENTY, 'BURST_LOCK_TIMEOUT' => $lockTimeoutMs, 'PGOPTIONS' => "-c statement_timeout={$openedStatementMs}"];
     $stored = hash_hmac('sha256', md5('api'.'token:'.$this->person->tokenId), config('app.key'));
     call($this->person->token, 'GET', 'api/v1/me')->assertOk();
 
@@ -450,10 +499,13 @@ it('ends every worker of a burst when it fails while they wait on a held lock, s
         asOwner()->select('select 1 from rate_limits where key = ? for update', [$stored]);
         $holder = (int) asOwner()->selectOne('select pg_backend_pid() as pid')->pid;
 
-        expect(fn () => ($this->burst)($limits, 'GET', '/api/v1/me', [], [$this->person->token], ['127.0.0.1'], 4, function (array $sessions) use ($holder, $lockTimeoutMs, $started, $bound, $seen): void {
+        expect(fn () => ($this->burst)($limits, 'GET', '/api/v1/me', [], [$this->person->token], ['127.0.0.1'], 4, function (array $sessions) use ($holder, $lockTimeoutMs, $openedStatementMs, $started, $bound, $seen): void {
             $seen->exchangeArray($sessions);
             if (array_values(array_unique(array_column($sessions, 'lockTimeout'))) !== [$lockTimeoutMs]) {
                 throw new RuntimeException('a worker runs with another lock_timeout');
+            }
+            if (array_values(array_unique(array_column($sessions, 'openedStatementTimeout'))) !== [$openedStatementMs]) {
+                throw new RuntimeException('a worker did not open with the statement_timeout it was given');
             }
             // Only the lock timeout bounds a wait, and it is longer than the bound: no statement timeout may end one sooner.
             if (array_values(array_unique(array_column($sessions, 'statementTimeout'))) !== [0]) {

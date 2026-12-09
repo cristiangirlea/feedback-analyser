@@ -50,13 +50,45 @@ function concurrencyConnection(): array
     return json_decode((string) getenv(CONCURRENCY_CONNECTION), true, 8, JSON_THROW_ON_ERROR);
 }
 
-// For a worker: null when its session is on the server the parent checked, otherwise what differs.
+/*
+ * For a worker: null when its session is on the server the parent checked, otherwise a fixed
+ * refusal that names the fields that differ and none of their values, which are connection details.
+ */
 function concurrencyMismatch(PDO $pdo): ?string
 {
     $expected = json_decode((string) getenv(CONCURRENCY_SERVER), true, 4, JSON_THROW_ON_ERROR);
     $actual = concurrencyServerOf($pdo);
-    ksort($expected);
-    ksort($actual);
+    $differ = array_values(array_filter(
+        ['database', 'host', 'port', 'system'],
+        fn (string $field): bool => ! isset($expected[$field]) || (string) $expected[$field] !== $actual[$field],
+    ));
 
-    return $expected === $actual ? null : sprintf('expected %s, connected to %s', json_encode($expected), json_encode($actual));
+    return $differ === [] ? null : 'wrong server, differs in: '.implode(', ', $differ);
+}
+
+/*
+ * For the parent: the next line a worker writes, or null once the bound passes first or the
+ * worker closes its output. A pipe ignores stream_set_timeout, so the wait is a select.
+ *
+ * @param  resource  $stream
+ */
+function concurrencyLine($stream, float $seconds): ?string
+{
+    $until = microtime(true) + $seconds;
+
+    while (($left = $until - microtime(true)) > 0) {
+        $read = [$stream];
+        $none = null;
+        $ready = stream_select($read, $none, $none, (int) $left, (int) (fmod($left, 1) * 1_000_000));
+        if ($ready === false) {
+            return null;
+        }
+        if ($ready > 0) {
+            $line = fgets($stream);
+
+            return $line === false ? null : $line;
+        }
+    }
+
+    return null;
 }

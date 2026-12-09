@@ -26,15 +26,27 @@ beforeEach(function () {
         $command = [PHP_BINARY, __DIR__.'/sign_out_worker.php', $this->person->workspace->id, $this->person->user->id, $this->person->tokenId, $holdMs];
         $this->worker = proc_open(array_map(strval(...), $command), [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, array_merge(getenv(), concurrencyEnvironment(), $environment));
         $this->output = $pipes[1];
+        $this->errors = $pipes[2];
 
         return $this->worker;
     };
 
+    // The worker's next line, or null once it has closed its output; past the bound it is ended and reaped, so nothing waits on it.
+    $this->nextLine = function (): ?string {
+        $line = concurrencyLine($this->output, 15);
+        if ($line === null && ! feof($this->output)) {
+            proc_terminate($this->worker);
+            proc_close($this->worker);
+
+            throw new RuntimeException('the sign-out worker said nothing within the bound and was ended');
+        }
+
+        return $line;
+    };
+
     // Reads the worker's steps until the given one and returns what follows its word; fails if it ends or stalls first.
     $this->waitFor = function (string $step): string {
-        stream_set_timeout($this->output, 15);
-
-        while (($line = fgets($this->output)) !== false) {
+        while (($line = ($this->nextLine)()) !== null) {
             [$word, $rest] = explode(' ', trim($line), 2) + [1 => ''];
             if ($word === $step) {
                 return $rest;
@@ -77,11 +89,11 @@ it('answers both when the sign-in holds its first lock as the sign-out starts', 
     // on to insert its token only once PostgreSQL shows the sign-out waiting on it.
     $started = false;
     $blocked = false;
-    $first = null;
-    DB::listen(function (QueryExecuted $query) use (&$started, &$blocked, &$first): void {
-        // Which of the workspace and membership rows sign-in locks first; every write takes the workspace first.
-        if ($first === null && str_ends_with($query->sql, 'for update') && preg_match('/from "(workspaces|memberships)"/', $query->sql, $table) === 1) {
-            $first = $table[1];
+    $locks = [];
+    DB::listen(function (QueryExecuted $query) use (&$started, &$blocked, &$locks): void {
+        // Every lock sign-in takes on workspace and membership rows, in order; every write takes the workspace first.
+        if (str_ends_with($query->sql, 'for update') && preg_match('/from "(workspaces|memberships)"/', $query->sql, $table) === 1) {
+            $locks[] = $table[1];
         }
 
         // The workspace row, not a rate-limit counter, which is locked before it.
@@ -100,7 +112,7 @@ it('answers both when the sign-in holds its first lock as the sign-out starts', 
     });
 
     $answer = ($this->signIn)();
-    expect($first)->toBe('workspaces')
+    expect($locks)->toBe(['workspaces', 'memberships'])
         ->and($started)->toBeTrue()
         ->and($blocked)->toBeTrue('the sign-out never waited on the sign-in');
     $answer->assertOk()->assertJsonStructure(['data' => ['token']]);
@@ -111,12 +123,21 @@ it('answers both when the sign-in holds its first lock as the sign-out starts', 
         ->and(everywhere('api_tokens')->where('user_id', $this->person->user->id)->whereNull('revoked_at')->count())->toBe(1);
 });
 
-it('stops the sign-out worker before any application SQL when its connection reaches another server than the test checked', function () {
-    $elsewhere = json_encode(array_merge(json_decode(concurrencyEnvironment()[CONCURRENCY_SERVER], true), ['system' => '0']), JSON_THROW_ON_ERROR);
+it('stops the sign-out worker before any application SQL when its connection reaches another server than the test checked, naming only what differs', function (string $field, string $value) {
+    $elsewhere = json_encode(array_merge(json_decode(concurrencyEnvironment()[CONCURRENCY_SERVER], true), [$field => $value]), JSON_THROW_ON_ERROR);
 
     ($this->startSignOut)(0, [CONCURRENCY_SERVER => $elsewhere]);
 
-    expect(trim((string) fgets($this->output)))->toBe('failed wrong-server')
+    // Its last word, then its output closes: it has stopped, so the reads below cannot wait.
+    expect(trim((string) ($this->nextLine)()))->toBe('failed wrong-server')
+        ->and(($this->nextLine)())->toBeNull()
+        // The whole message: the field's name and no value of either side.
+        ->and(trim((string) concurrencyLine($this->errors, 15)))->toBe("wrong server, differs in: {$field}")
         ->and(proc_close($this->worker))->toBe(2)
         ->and(everywhere('api_tokens')->where('id', $this->person->tokenId)->value('revoked_at'))->toBeNull();
-});
+})->with([
+    'another database' => ['database', 'elsewhere_test'],
+    'another address' => ['host', '192.0.2.1'],
+    'another port' => ['port', '1'],
+    'another cluster' => ['system', '0'],
+]);
