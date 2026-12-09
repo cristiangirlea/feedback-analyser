@@ -11,7 +11,6 @@ use Citable\Retrieval\Operator;
 use Citable\Retrieval\Scope;
 use Citable\Retrieval\Settings;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 
@@ -25,9 +24,6 @@ final readonly class CommentFilter
     public const int MAX_LABELS = 5;
 
     public const int MAX_LABEL_VALUE_CHARACTERS = 255;
-
-    // Read exactly as sent: neither trimmed nor turned into null on the way in, so what is validated is what is used.
-    public const array AS_SENT = ['q', 'label.*.name', 'label.*.value'];
 
     // A comment's import is the first import that stored its row: the same rule as the search view and the answer.
     private const string FIRST_IMPORT = '(select r.import_id from import_rows r where r.workspace_id = comments.workspace_id'
@@ -50,23 +46,23 @@ final readonly class CommentFilter
         public ?string $words,
     ) {}
 
-    public static function fromRequest(Request $request): self
+    public static function fromQuery(ListQuery $query): self
     {
-        $given = Validator::make($request->query(), [
-            'source' => ['sometimes', 'nullable', 'string', self::ID],
-            'import' => ['sometimes', 'nullable', 'string', self::ID],
-            'from' => ['sometimes', 'nullable', 'date_format:Y-m-d'],
-            'to' => ['sometimes', 'nullable', 'date_format:Y-m-d'],
-            'rating' => ['sometimes', 'nullable', 'integer', 'between:-32768,32767'],
-            'language' => ['sometimes', 'nullable', 'string', 'max:35', 'regex:/^[A-Za-z0-9_-]+$/'],
-            'q' => ['sometimes', 'nullable', 'string'],
+        $values = $query->values();
+        $given = Validator::make($values, [
+            'source' => ['sometimes', 'string', self::ID],
+            'import' => ['sometimes', 'string', self::ID],
+            'from' => ['sometimes', 'date_format:Y-m-d'],
+            'to' => ['sometimes', 'date_format:Y-m-d'],
+            'rating' => ['sometimes', 'integer', 'between:-32768,32767'],
+            'language' => ['sometimes', 'string', 'max:35', 'regex:/^[A-Za-z0-9_-]+$/'],
         ])->validate();
 
         if (isset($given['from'], $given['to']) && $given['to'] < $given['from']) {
             throw ValidationException::withMessages(['to' => ['The end of the period is before its start.']]);
         }
 
-        $query = isset($given['q']) ? trim(self::words((string) $given['q'])) : null;
+        $words = isset($values['q']) ? trim(self::words($values['q'])) : null;
 
         return new self(
             isset($given['source']) ? (int) $given['source'] : null,
@@ -76,9 +72,28 @@ final readonly class CommentFilter
             isset($given['to']) ? (CarbonImmutable::createFromFormat('!Y-m-d', $given['to'], 'UTC') ?: null)?->addDay() : null,
             isset($given['rating']) ? (int) $given['rating'] : null,
             $given['language'] ?? null,
-            self::labels($request->query('label')),
-            $query === '' ? null : $query,
+            self::labels($query->labels),
+            $words === '' ? null : $words,
         );
+    }
+
+    /**
+     * The filter as it was applied, for the answer: the page renders its form and links from it.
+     *
+     * @return array{q: string|null, source: int|null, import: int|null, from: string|null, to: string|null, rating: int|null, language: string|null, label: list<array{name: string, value: string}>}
+     */
+    public function applied(): array
+    {
+        return [
+            'q' => $this->words,
+            'source' => $this->source,
+            'import' => $this->import,
+            'from' => $this->from?->format('Y-m-d'),
+            'to' => $this->until?->subDay()->format('Y-m-d'),
+            'rating' => $this->rating,
+            'language' => $this->language,
+            'label' => array_map(fn (array $label): array => ['name' => $label[0], 'value' => $label[1]], $this->labels),
+        ];
     }
 
     /**
@@ -169,29 +184,25 @@ final readonly class CommentFilter
      * column travels as a value, so any column name reads back as itself. A refusal names the
      * field, never a column or a value that was sent.
      *
+     * @param  list<array{name?: string, value?: string}>  $given
      * @return list<array{string, string}>
      */
-    private static function labels(mixed $given): array
+    private static function labels(array $given): array
     {
-        if ($given === null) {
-            return [];
-        }
-
-        if (! is_array($given) || $given === [] || count($given) > self::MAX_LABELS) {
+        if (count($given) > self::MAX_LABELS) {
             self::refuseLabels();
         }
 
         $labels = [];
         $seen = [];
-        foreach ($given as $index => $pair) {
-            // PHP keys a plain index as a number; `label[00]` stays text and would be a second pair under the same index.
-            if (! is_int($index) || $index < 0 || ! is_array($pair) || count($pair) !== 2 || ! isset($pair['name'], $pair['value'])) {
+        foreach ($given as $pair) {
+            if (! isset($pair['name'], $pair['value'])) {
                 self::refuseLabels();
             }
             [$column, $value] = [$pair['name'], $pair['value']];
             // The import's own tests: a name as a column name is read, a value as text the database can hold.
-            if (! is_string($column) || ! Text::isName($column) || isset($seen[$column])
-                || ! is_string($value) || $value === '' || ! Text::isValid($value) || mb_strlen($value) > self::MAX_LABEL_VALUE_CHARACTERS) {
+            if (! Text::isName($column) || isset($seen[$column])
+                || $value === '' || ! Text::isValid($value) || mb_strlen($value) > self::MAX_LABEL_VALUE_CHARACTERS) {
                 self::refuseLabels();
             }
             $seen[$column] = true;
@@ -207,16 +218,21 @@ final readonly class CommentFilter
      */
     private static function words(string $sent): string
     {
-        $limit = app(Settings::class)->maxQueryLength;
+        $settings = app(Settings::class);
+        $limit = $settings->maxQueryLength;
 
         if (! Text::isValid($sent) || mb_strlen($sent) > $limit) {
             throw ValidationException::withMessages(['q' => ["The search words must be UTF-8 text without NUL characters, of at most {$limit} characters."]]);
+        }
+        if (trim($sent) !== '') {
+            // A search will run, so a digest setting it cannot run with stops it here, before any shortcut or cursor.
+            $settings->digestKey();
         }
 
         return $sent;
     }
 
-    private static function refuseLabels(): never
+    public static function refuseLabels(): never
     {
         throw ValidationException::withMessages([
             'label' => ['Each label filter is label[n][name]=column and label[n][value]=value: at most '.self::MAX_LABELS

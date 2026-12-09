@@ -72,7 +72,10 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   that address. Every list address names its workspace: an address without one is sent on to the
   same list of the current workspace, and one of another workspace shows that it belongs there,
   with a link to switch, never the current workspace's rows. A label filter carries its column as
-  a value, so any column name, also `0` or `a]b`, reads back as itself. A label name and value go to the API exactly as written, and an address that writes one pair twice (`label[0]` and `label[00]`, or one name twice) is not read. The form sends the filter with `GET`, so it works without script, and keeps the
+  a value, so any column name, also `0` or `a]b`, reads back as itself. The site reads nothing of the address but the workspace: the production entry passes the query
+  string on as it arrived (`entry/query.mjs`), before the framework decodes it, and the page
+  forwards it to the API unread. The API alone reads it, and the page's form, captions and links
+  come from the query the API says it applied, and its refusals are shown in its own words. The form sends the filter with `GET`, so it works without script, and keeps the
   import and the label filters it has no field for. A source, a rating, a language or a label on
   a comment links to the list narrowed by it. With search words the list is the API's keyword
   search inside the filter, best match first, at most the 100 best matches; the page says when

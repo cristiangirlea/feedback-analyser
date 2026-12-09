@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { test, expect, type Page } from '@playwright/test';
-import { COMMENTS_FILE, LIST_PAGE_SIZE, SESSION_COOKIE, WEB_ORIGIN, apiContext, apiSignIn, type Person } from './support';
+import { COMMENTS_FILE, LIST_PAGE_SIZE, PASSWORD, SESSION_COOKIE, WEB_ORIGIN, apiContext, apiSignIn, type Person } from './support';
 
 /*
  * The comment pages against the real API. The comments were stored by the check script, through
@@ -223,45 +223,140 @@ test('a comment that does not exist, and an address the list cannot read, say so
   await page.goto('/comments/999999999');
   await expect(page.getByTestId('service-problem')).toHaveText('This comment does not exist.');
 
+  // The API's own words, as it gave them.
   await page.goto(`/comments?workspace=${own}&cursor=not-one`);
-  await expect(page.getByTestId('filter-problem')).toHaveText('The page in the address is not one this list gave out. Start again from the first page.');
+  await expect(page.getByTestId('filter-problem').locator('[data-field="cursor"]')).toHaveText('The cursor is not one this list gave out.');
 
   await page.goto(`/comments?workspace=${own}&label%5Bchannel%5D=web`);
-  await expect(page.getByTestId('filter-problem')).toHaveText('The label filters cannot be read: at most five, each a column and a value.');
+  await expect(page.getByTestId('filter-problem').locator('[data-field="label"]')).toContainText('Each label filter is label[n][name]=column');
+
+  await page.goto('/comments?workspace=mine');
+  await expect(page.getByTestId('filter-problem')).toHaveText('The workspace in the address is not one.');
 });
 
-// The status and the fields the API names for a query, asked directly.
-async function apiRefusal(query: string): Promise<{ status: number; fields: string[] }> {
+type Applied = {
+  q: string | null;
+  source: number | null;
+  import: number | null;
+  from: string | null;
+  to: string | null;
+  rating: number | null;
+  language: string | null;
+  label: { name: string; value: string }[];
+  sort: 'id' | 'best_match';
+  cursor: string | null;
+};
+type Outcome = { applied: Applied; total: number } | { errors: Record<string, string> };
+
+// What the API makes of a query string, asked directly: the query it applied, or its first word on each field it refused.
+async function apiOutcome(query: string): Promise<Outcome> {
   const api = await apiContext();
   try {
     const response = await api.get(`/api/v1/workspaces/${own}/comments?${query}`, { headers: { Authorization: `Bearer ${token}` } });
-    const body = (await response.json()) as { errors?: Record<string, unknown> };
-    return { status: response.status(), fields: Object.keys(body.errors ?? {}) };
+    const body = (await response.json()) as { meta?: { query: Applied; total: number }; errors?: Record<string, string[]> };
+    if (response.status() === 422) return { errors: Object.fromEntries(Object.entries(body.errors ?? {}).map(([field, messages]) => [field, messages[0]])) };
+    expect(response.status(), query).toBe(200);
+    if (!body.meta) throw new Error(`no meta for ${query}`);
+    return { applied: body.meta.query, total: body.meta.total };
   } finally {
     await api.dispose();
   }
 }
 
-test('search words reach the API as sent: 997 spaces before a word are too long there, and the page shows that refusal', async ({ page }) => {
-  const q = `q=${encodeURIComponent(`${' '.repeat(997)}late`)}`;
-  expect(await apiRefusal(q)).toEqual({ status: 422, fields: ['q'] });
+// What the page shows for the same query string: the query its form and caption say, or the refusals it shows.
+async function pageOutcome(page: Page): Promise<Outcome> {
+  const service = page.getByTestId('service-problem');
+  if ((await service.count()) > 0) throw new Error(`the page could not list: ${await service.innerText()}`);
+  const problem = page.getByTestId('filter-problem');
+  if ((await problem.count()) > 0) {
+    await expect(page.getByTestId('comments-total')).toHaveCount(0);
+    const shown = await problem.locator('[data-field]').evaluateAll((items) => items.map((item) => [item.getAttribute('data-field') ?? '', item.textContent ?? '']));
+    return { errors: Object.fromEntries(shown) };
+  }
+  const form = page.getByRole('search', { name: 'Filter comments' });
+  const value = async (name: string): Promise<string> => form.locator(`[name="${name}"]`).inputValue();
+  const orNull = (text: string) => (text === '' ? null : text);
+  const orNumber = (text: string) => (text === '' ? null : Number(text));
+  const hidden = await form.locator('input[type="hidden"][name^="label["]').evaluateAll((items) => items.map((item) => (item as HTMLInputElement).value));
+  const pairs: { name: string; value: string }[] = [];
+  for (let n = 0; n < hidden.length; n += 2) pairs.push({ name: hidden[n], value: hidden[n + 1] });
+  const caption = await page.getByTestId('comments-total').locator('xpath=..').innerText();
+  const next = page.getByRole('link', { name: 'Next comments' });
+  const nextCursor = (await next.count()) > 0 ? new URL((await next.getAttribute('href')) ?? '', WEB_ORIGIN).searchParams.get('cursor') : null;
+  return {
+    applied: {
+      q: orNull(await value('q')),
+      source: orNumber(await value('source')),
+      import: (await form.locator('[name="import"]').count()) > 0 ? orNumber(await value('import')) : null,
+      from: orNull(await value('from')),
+      to: orNull(await value('to')),
+      rating: orNumber(await value('rating')),
+      language: orNull(await value('language')),
+      label: pairs,
+      sort: caption.includes('best match first') ? 'best_match' : 'id',
+      // A cursor is sealed afresh for every answer, so only whether there is one can be compared.
+      cursor: nextCursor === null ? null : 'given',
+    },
+    total: await total(page),
+  };
+}
 
-  await page.goto(`/comments?workspace=${own}&${q}`);
-  await expect(page.getByTestId('filter-problem')).toHaveText('The search words cannot be searched for: keep them under 1,000 characters of plain text.');
-  await expect(page.getByTestId('comments')).toHaveCount(0);
-  await expect(page.getByTestId('comments-total')).toHaveCount(0);
-});
+// A second reader of the seeded workspace, signed in here: the API counts a person's requests per
+// minute, and the table below makes more of them than the other tests leave the first person.
+async function signedInAsSecondReader(page: Page): Promise<void> {
+  const api = await apiContext();
+  try {
+    const owner = await apiSignIn(api, seeded.person, own);
+    const invited = await api.post(`/api/v1/workspaces/${own}/members`, {
+      data: { email: `reader-${Date.now().toString(36)}@example.test`, role: 'viewer' },
+      headers: { Authorization: `Bearer ${owner}` },
+    });
+    expect(invited.status()).toBe(201);
+    const { secret } = ((await invited.json()) as { data: { secret: string } }).data;
+    const registered = await api.post('/api/v1/register', { data: { name: 'Second reader', password: PASSWORD, invitation: secret } });
+    expect(registered.status()).toBe(201);
+    token = ((await registered.json()) as { data: { token: string } }).data.token;
+  } finally {
+    await api.dispose();
+  }
+  await page.context().addCookies([{ name: SESSION_COOKIE, value: token, url: WEB_ORIGIN, httpOnly: true, secure: true, sameSite: 'Strict' }]);
+}
 
-test('the page and the API take the same label indices: 100 lists the API\'s rows, a leading zero is refused by both', async ({ page }) => {
-  const hundred = label(100, 'channel', 'app');
-  const expected = (await apiList(hundred)).total;
-  expect(expected).toBeGreaterThan(0);
-  await page.goto(`/comments?workspace=${own}&${hundred}`);
-  await agreesWithApi(page, hundred, expected);
-  await expect(page.getByTestId('active-filters')).toContainText('channel: app');
+test('the page and the API read one query string the same way: the same applied query, or the same refusal', async ({ page }) => {
+  await signedInAsSecondReader(page);
+  const six =Array.from({ length: 6 }, (_, n) => label(n, `c${n}`, 'v')).join('&');
+  const cases = [
+    'q=late&q=parcel',
+    'q=&q=late',
+    'q=%20%20%20',
+    `q=${'%20'.repeat(997)}late`,
+    'q=late%FF',
+    'q=%EF%BF%BD',
+    'q=+LaTe+',
+    label(100, 'channel', 'app'),
+    'label%5B01%5D%5Bname%5D=channel&label%5B01%5D%5Bvalue%5D=app',
+    'label%5B0%5D%5Bname%5D=channel&label%5B0%5D%5Bvalue%5D=app&label%5B0%5D%5Bvalue%5D=web',
+    'label%5B%5D%5Bname%5D=channel&label%5B0%5D%5Bvalue%5D=app',
+    six,
+    `source=${webShop}&source=${webShop}`,
+    `rating=2&${label(3, 'channel', 'app')}&${label(1, 'product', 'Shoes')}`,
+  ];
+  for (const query of cases) {
+    const fromApi = await apiOutcome(query);
+    await page.goto(`/comments?workspace=${own}&${query}`);
+    const fromPage = await pageOutcome(page);
+    if ('applied' in fromApi) fromApi.applied.cursor = fromApi.applied.cursor === null ? null : 'given';
+    expect(fromPage, query).toEqual(fromApi);
+  }
 
-  const leadingZero = 'label%5B01%5D%5Bname%5D=channel&label%5B01%5D%5Bvalue%5D=app';
-  expect(await apiRefusal(leadingZero)).toEqual({ status: 422, fields: ['label'] });
-  await page.goto(`/comments?workspace=${own}&${leadingZero}`);
-  await expect(page.getByTestId('filter-problem')).toHaveText('The label filters cannot be read: at most five, each a column and a value.');
+  // The redirect that adds the workspace keeps every byte of the rest.
+  await page.goto('/comments?q=late%FF');
+  await expect(page).toHaveURL(new RegExp(`/comments\\?workspace=${own}&q=late%FF$`));
+  expect(await pageOutcome(page)).toEqual(await apiOutcome('q=late%FF'));
+
+  // Blank search words are no search, and the page does not call the list ranked.
+  await page.goto(`/comments?workspace=${own}&q=%20%20%20`);
+  expect(await total(page)).toBe(6);
+  await expect(page.getByTestId('comments-total').locator('xpath=..')).toHaveText('6 comments in this filter.');
+  await expect(page.getByLabel('Search words')).toHaveValue('');
 });

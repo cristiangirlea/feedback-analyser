@@ -1,10 +1,8 @@
 <?php
 
-use App\Comments\CommentFilter;
 use App\Console\Commands\CleanUploadsCommand;
 use App\Http\Controllers\HealthController;
 use App\Http\Middleware\AuthenticateApiToken;
-use App\Http\Middleware\ConvertEmptyStringsToNull;
 use App\Http\Middleware\EnsureWorkspaceMatchesToken;
 use App\Http\Middleware\ThrottleByTokenOrCredentials;
 use App\Imports\UploadCleanup;
@@ -16,7 +14,6 @@ use Illuminate\Database\DeadlockException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
-use Illuminate\Foundation\Http\Middleware\ConvertEmptyStringsToNull as FrameworkConvertEmptyStringsToNull;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Log;
@@ -38,9 +35,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // The token is read before the limiter, which counts per token and per person.
         $middleware->prependToPriorityList(before: ThrottleRequests::class, prepend: AuthenticateApiToken::class);
         // An address reaches its one normaliser as it was sent, so a control character at either end is refused, not dropped.
-        $middleware->trimStrings(except: ['email', ...CommentFilter::AS_SENT]);
-        // The comment filter's words and labels are validated as sent, so an empty one is refused, not dropped.
-        $middleware->replace(FrameworkConvertEmptyStringsToNull::class, ConvertEmptyStringsToNull::class);
+        $middleware->trimStrings(except: ['email']);
         $middleware->alias([
             'auth.token' => AuthenticateApiToken::class,
             'throttle.either' => ThrottleByTokenOrCredentials::class,

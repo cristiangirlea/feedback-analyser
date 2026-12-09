@@ -872,7 +872,8 @@ echo "-- deploy: no log records a search's words"
 # the app keeps a keyed digest of each search for this step only, so the record shows which words
 # the page sent; digests are off in the product's settings.
 search_word="quokka$suffix"
-web_word="numbat$suffix"
+# Mixed case, so a page that changed the words on their way (lowercased them, say) fails the digest check.
+web_word="NumBat$suffix"
 digest_key="$("$PY" -c 'import secrets; print(secrets.token_hex(32))')"
 printf 'services:\n  app:\n    environment:\n      RETRIEVAL_QUERY_DIGEST: "true"\n      RETRIEVAL_QUERY_DIGEST_KEY: ${PROBE_DIGEST_KEY:?}\n' >"$scratch/digest.yaml"
 PROBE_DIGEST_KEY="$digest_key" cap=$((WAIT_SECONDS + 120)) compose -f "$(native "$scratch/digest.yaml")" up -d --no-deps --force-recreate \
@@ -892,6 +893,7 @@ print(hmac.new(os.environ["PROBE_DIGEST_KEY"].encode(), sys.argv[1].encode(), ha
     "$workspace" "$expected" | dbsql | tr -d '[:space:]'
 }
 [ "$(records_with_digest "$search_word")" = "1" ] || fail "the API search left no record with the digest of its words, so digests are not on"
+[ "$(records_with_digest "$web_word")" = "0" ] || fail "a search record carries the digest of the page's word before the page was opened"
 records_before="$(search_records)"
 answer="$(status_of --header "@$(native "$scratch/cookie.hdr")" --header "$search_referer" "$base/comments?workspace=$workspace&q=$web_word")"
 [ "$answer" = "200" ] || fail "the comments page with search words answered $answer"
@@ -927,6 +929,16 @@ echo "deploy: a search's words reach no log, also through a Referer and an upstr
 # The app goes back to the product's settings, without digests, for the steps that follow.
 cap=$((WAIT_SECONDS + 120)) compose up -d --no-deps --force-recreate --wait --wait-timeout "$WAIT_SECONDS" app >"$scratch/compose.log" 2>&1 \
   || fail "the app did not restart without query digests"
+# A healthy app is not proof the digests are off again: one fresh search must leave a record without one.
+records_without_digest() {
+  printf "select count(*) from retrieval_searches where corpus = 'comments' and scope_column = 'workspace_id' and scope_value = '%s' and query_digest is null;\n" \
+    "$workspace" | dbsql | tr -d '[:space:]'
+}
+records_before="$(search_records)"
+undigested_before="$(records_without_digest)"
+[ "$(api "$v1/comments?q=$search_word")" = "200" ] || fail "the API search after the restart answered $(cat "$scratch/answer.json")"
+[ "$(search_records)" = "$((records_before + 1))" ] || fail "the search after the restart added no single record"
+[ "$(records_without_digest)" = "$((undigested_before + 1))" ] || fail "the search after the restart kept a digest, so digests are still on"
 digest_key=""
 rm -f "$scratch/digest.yaml" "$scratch/auth.hdr" "$scratch/cookie.hdr" "$scratch"/*.csv "$scratch"/status-* "$scratch/large.json" "$scratch/answer.json"
 

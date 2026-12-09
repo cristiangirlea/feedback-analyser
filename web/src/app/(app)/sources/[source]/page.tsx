@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { Alert, LINK } from '@/components/Notice';
-import { NO_FILTER, commentsAddress } from '@/lib/comment-shapes';
+import { NO_FILTER, commentsAddress, filterQuery } from '@/lib/comment-shapes';
 import { readComments } from '@/lib/comments';
 import { sizeText } from '@/lib/import-shapes';
 import { NO_SUCH, listImports, readSource } from '@/lib/imports';
@@ -32,7 +32,7 @@ export default async function SourcePage({ params }: { params: Promise<{ source:
   const { id, name, mapping } = source.value;
   const imports = await listImports(page.caller, id);
   const ofSource = { ...NO_FILTER, source: id };
-  const comments = await readComments(page.caller, ofSource, null, 1);
+  const comments = await readComments(page.caller, `${filterQuery(ofSource).toString()}&per_page=1`);
 
   return (
     <>

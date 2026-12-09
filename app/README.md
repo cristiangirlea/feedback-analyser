@@ -80,7 +80,8 @@ number) and `created_at`. A span is `start`, `end` and
 client that counts UTF-16 units (JavaScript strings) must count code points instead. Which rule
 or model found a part, and its score, are not shown, and neither is the search vector.
 
-**The filter** is read from the query string, and every part of it is optional:
+**The filter** is read from the raw query string, by `App\Comments\ListQuery` and not through PHP's
+reading of it, and every part of it is optional:
 
 | Parameter | Keeps |
 | --- | --- |
@@ -89,16 +90,26 @@ or model found a part, and its score, are not shown, and neither is the search v
 | `from`, `to` | Dates (`YYYY-MM-DD`, UTC), both days included; a comment without a date is outside any period |
 | `rating` | That rating |
 | `language` | That language code |
-| `label[<n>][name]=<column>&label[<n>][value]=<value>` | A label column with that value; up to five, one per column, all must hold. `<n>` is a whole number written plainly (`0`, `1`, `100`; never `00` or `01`), at most 9223372036854775807. The column travels as a value, so any column name (`0`, `a]b`) reads back as itself; name and value are taken exactly as sent, neither trimmed nor emptied |
+| `label[<n>][name]=<column>&label[<n>][value]=<value>` | A label column with that value; up to five, one per column, all must hold. `<n>` is a whole number written plainly (`0`, `1`, `100`; never `00`, `01` or an empty `[]`), of at most 18 digits, and each pair gives its name and its value once. The column travels as a value, so any column name (`0`, `a]b`) reads back as itself; name and value are taken exactly as sent, neither trimmed nor emptied |
 | `q` | Search words, at most 1,000 characters of UTF-8 without a NUL, checked as sent before a cursor or a search reads them (see below) |
 
-A value that cannot be read answers 422 naming the parameter, never repeating a column or a value
+Each of these keys, `per_page` and `cursor` included, may be given once: a repeated key, a key
+written as a list (`q[]`) or a value that is no UTF-8 answers 422 on that parameter, and any other
+spelling of a label key 422 on `label`. Keys that are none of these are left alone. Apart from `q`
+and the label names and values, a value loses its surrounding white space, and an empty one is no
+filter. A value that cannot be read answers 422 naming the parameter, never repeating a column or a value
 that was sent. A label column must be a name an import would read, and a label value text the
 import would take (valid UTF-8 without a NUL); anything else is that 422, never a server error. An id of another workspace's source or import matches nothing.
 
 **A number and its list agree.** `App\Comments\CommentFilter::comments()` builds the one query, and
 both the page and `meta.total` come from it, in the same statement (as for the rows of an
 import); `tests/Feature/CommentTest.php` follows every page of each filter and compares.
+
+**The answer says what it applied.** `meta.query` holds the filter as it was applied (`q`, the
+words or null when there were none or only blanks, `source`, `import`, `from`, `to`, `rating`,
+`language`, and `label` as a list of `name` and `value` in the order of their indices), `sort`
+(`id`, or `best_match` for a search) and `cursor`, the next page's. The web page renders its form,
+captions and links from it, and reads nothing of the query itself.
 
 **Paging.** Without `q` the list is in the order of the id, paged by `per_page` and `cursor` like
 every list. With `q` it is in the order of the search, best match first. The first page runs the

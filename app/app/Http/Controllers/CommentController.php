@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Comments\CommentFilter;
+use App\Comments\ListQuery;
 use App\Enums\RowStatus;
 use App\Http\Present;
 use App\Models\Comment;
@@ -40,9 +41,11 @@ final class CommentController extends Controller
     {
         $workspaceRow = $this->currentWorkspace();
         Gate::authorize('view', $workspaceRow);
+        // The one reading of the query string: the web page forwards its own address here unread.
+        $query = ListQuery::fromRequest($request);
         try {
             // Search words are checked against the package's settings, so a bad setting can show here first.
-            $filter = CommentFilter::fromRequest($request);
+            $filter = CommentFilter::fromQuery($query);
         } catch (InvalidConfiguration $e) {
             self::notSetUp($e);
         }
@@ -55,10 +58,22 @@ final class CommentController extends Controller
                 fn (Comment $comment): array => Present::comment($comment, null),
                 counted: $filter->comments(),
                 presentAll: $this->presentAll(...),
+                given: $query->values(),
+                more: fn (?string $next): array => ['query' => self::applied($filter, 'id', $next)],
             );
         }
 
-        return $this->search($request, $filter, $workspaceRow->id);
+        return $this->search($query, $filter, $workspaceRow->id);
+    }
+
+    /**
+     * The query as it was applied, so a client can show and link to exactly this list.
+     *
+     * @return array<string, mixed>
+     */
+    private static function applied(CommentFilter $filter, string $sort, ?string $next): array
+    {
+        return $filter->applied() + ['sort' => $sort, 'cursor' => $next];
     }
 
     public function show(string $workspace, string $comment): JsonResponse
@@ -73,9 +88,9 @@ final class CommentController extends Controller
         return response()->json(['data' => $this->presentAll(new Collection([$found]))[0]]);
     }
 
-    private function search(Request $request, CommentFilter $filter, int $workspaceId): JsonResponse
+    private function search(ListQuery $query, CommentFilter $filter, int $workspaceId): JsonResponse
     {
-        [$size, $given] = $this->pageSizeAndCursor($request);
+        [$size, $given] = $this->pageSizeAndCursor($query->values());
 
         if ($given === null) {
             $search = $this->runSearch($filter, $workspaceId);
@@ -105,6 +120,7 @@ final class CommentController extends Controller
                 'total' => $total,
                 'per_page' => $size,
                 'next_cursor' => $next,
+                'query' => self::applied($filter, 'best_match', $next),
                 'search' => [
                     'id' => $search['id'],
                     'outcome' => $search['outcome'],

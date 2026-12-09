@@ -1,26 +1,14 @@
 import Link from 'next/link';
+import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { MaskedText } from '@/components/MaskedText';
 import { Alert, BUTTON, FIELD, LINK } from '@/components/Notice';
-import { NO_FILTER, commentsAddress, filterFromAddress, isFiltered, unreadableField, workspaceFromAddress, type CommentFilter } from '@/lib/comment-shapes';
-import { readComments, type FilterField } from '@/lib/comments';
+import { NO_FILTER, commentsAddress, isFiltered, type CommentFilter } from '@/lib/comment-shapes';
+import { readComments } from '@/lib/comments';
 import { listSources } from '@/lib/imports';
 import { OTHER_WORKSPACE_TEXT } from '@/lib/messages';
-import { first, pageCaller, unavailableText, type Params } from '@/lib/page';
-
-const FIELD_TEXT: Record<FilterField | 'workspace', string> = {
-  workspace: 'The workspace in the address is not one.',
-  q: 'The search words cannot be searched for: keep them under 1,000 characters of plain text.',
-  source: 'The source in the address is not one.',
-  import: 'The import in the address is not one.',
-  from: 'The start of the period is not a date.',
-  to: 'The end of the period is not a date, or it is before the start.',
-  rating: 'The rating is not a whole number.',
-  language: 'The language is not a language code.',
-  label: 'The label filters cannot be read: at most five, each a column and a value.',
-  cursor: 'The page in the address is not one this list gave out. Start again from the first page.',
-  per_page: 'The page size in the address is not one this list takes.',
-};
+import { pageCaller, unavailableText } from '@/lib/page';
+import { REQUEST_QUERY_HEADER, withoutWorkspace, workspaceOf } from '@/lib/request-query';
 
 // The filter with one part changed, for the links that narrow or widen it.
 function changed(filter: CommentFilter, change: Partial<CommentFilter>): CommentFilter {
@@ -31,27 +19,26 @@ function withLabel(filter: CommentFilter, column: string, value: string): Commen
   return changed(filter, { labels: [...filter.labels.filter(([name]) => name !== column), [column, value]] });
 }
 
-export default async function CommentsPage({ searchParams }: { searchParams: Promise<Params> }) {
+// The site reads the workspace of the address and nothing else of it: the API reads the rest and says what it applied.
+export default async function CommentsPage() {
   const page = await pageCaller();
   if (!page) return null;
-  const query = await searchParams;
-  const filter = filterFromAddress(query);
-  const cursor = first(query.cursor) ?? null;
+  const query = (await headers()).get(REQUEST_QUERY_HEADER) ?? '';
   const active = page.caller.workspaceId;
+  const workspace = workspaceOf(query);
+  const rest = withoutWorkspace(query);
 
   // An address without a workspace is the active one's list, written so that a copy of it says so.
-  if (query.workspace === undefined) {
-    const named = new URLSearchParams({ workspace: String(active) });
-    for (const [key, value] of Object.entries(query)) {
-      for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) named.append(key, item);
-    }
-    redirect(`/comments?${named.toString()}`);
+  if (workspace.kind === 'absent') redirect(`/comments?workspace=${active}${rest === '' ? '' : `&${rest}`}`);
+  if (workspace.kind === 'unreadable') {
+    return (
+      <>
+        <h1 className="text-2xl font-semibold">Comments</h1>
+        <Alert testId="filter-problem">The workspace in the address is not one.</Alert>
+      </>
+    );
   }
-
-  // A part of the address that cannot be read is said, never dropped: the list would not be the one the address names.
-  const unreadable = unreadableField(query);
-  const workspace = workspaceFromAddress(query);
-  if (unreadable === null && workspace !== active) {
+  if (workspace.id !== active) {
     // The list of another workspace: never the rows of the one signed in to under its address.
     return (
       <>
@@ -61,20 +48,21 @@ export default async function CommentsPage({ searchParams }: { searchParams: Pro
           <Link href="/workspaces" prefetch={false} className={LINK}>
             Workspaces
           </Link>
-          <Link href={commentsAddress(active, filter)} prefetch={false} className={LINK}>
+          <Link href={`/comments?workspace=${active}${rest === '' ? '' : `&${rest}`}`} prefetch={false} className={LINK}>
             This filter in the current workspace
           </Link>
         </p>
       </>
     );
   }
-  const [list, sources] = await Promise.all([
-    unreadable !== null ? ({ kind: 'invalid', field: unreadable } as const) : readComments(page.caller, filter, cursor),
-    listSources(page.caller),
-  ]);
+  // The address goes to the API as it came; the workspace in it is the API's to ignore.
+  const [list, sources] = await Promise.all([readComments(page.caller, query), listSources(page.caller)]);
+  const applied = list.kind === 'ok' ? list.value.applied : null;
+  const filter = applied?.filter ?? NO_FILTER;
+  // Only what the API says it did: blank words, for one, are no search.
+  const searching = applied?.searched ?? false;
   const sourceNames = new Map(sources.kind === 'ok' ? sources.value.items.map((source) => [source.id, source.name]) : []);
   const sourceName = (id: number) => sourceNames.get(id) ?? `Source ${id}`;
-  const searching = filter.q !== null;
 
   return (
     <>
@@ -131,7 +119,7 @@ export default async function CommentsPage({ searchParams }: { searchParams: Pro
           <button type="submit" className={BUTTON}>
             Show
           </button>
-          {isFiltered(filter) ? (
+          {isFiltered(filter) || list.kind === 'invalid' ? (
             <Link href={commentsAddress(active, NO_FILTER)} prefetch={false} className={LINK}>
               Clear the filter
             </Link>
@@ -163,7 +151,15 @@ export default async function CommentsPage({ searchParams }: { searchParams: Pro
       ) : null}
 
       {list.kind === 'invalid' ? (
-        <Alert testId="filter-problem">{list.field ? FIELD_TEXT[list.field] : 'The filter in the address cannot be read.'}</Alert>
+        <Alert testId="filter-problem">
+          {list.errors.length === 0
+            ? 'The filter in the address cannot be read.'
+            : list.errors.map(({ field, message }) => (
+                <span key={field} data-field={field} className="block">
+                  {message}
+                </span>
+              ))}
+        </Alert>
       ) : list.kind !== 'ok' ? (
         <Alert testId="service-problem">{unavailableText(list, 'There are no comments here.')}</Alert>
       ) : (
@@ -230,9 +226,9 @@ export default async function CommentsPage({ searchParams }: { searchParams: Pro
               ))}
             </ol>
           )}
-          {list.value.next ? (
+          {list.value.applied.cursor ? (
             <p className="mt-4">
-              <Link href={commentsAddress(active, filter, list.value.next)} prefetch={false} rel="next" className={LINK}>
+              <Link href={commentsAddress(active, filter, list.value.applied.cursor)} prefetch={false} rel="next" className={LINK}>
                 Next comments
               </Link>
             </p>

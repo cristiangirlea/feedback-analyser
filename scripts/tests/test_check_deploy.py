@@ -416,14 +416,16 @@ def render(profile, development=False):
 
 @unittest.skipUnless(docker_compose_renders(), "docker compose is not available here")
 class RealDevelopmentRenderTest(unittest.TestCase):
-    """What Compose makes of the development override: its web server's trace goes to /dev/null."""
+    """What Compose makes of the development override: its web server's trace folder is in memory."""
 
-    def test_the_web_trace_file_is_dev_null_on_top_of_the_build_volume(self):
+    def test_the_web_trace_folder_is_a_capped_tmpfs_on_top_of_the_build_volume(self):
         config = render(False, development=True)
         web = config["services"]["web"]
         self.assertIn("dev", web["command"])
+        self.assertEqual(web["tmpfs"], [f"{rules.WEB_DEV_TRACE_DIR}:size=1g"])
         by_target = {m["target"]: m for m in web["volumes"]}
-        self.assertEqual((by_target[rules.WEB_DEV_TRACE]["type"], by_target[rules.WEB_DEV_TRACE]["source"]), ("bind", "/dev/null"))
+        self.assertNotIn(rules.WEB_DEV_TRACE_DIR, by_target)
+        self.assertNotIn(rules.WEB_DEV_TRACE_DIR + "/trace", by_target)
         self.assertEqual(by_target["/app/.next"]["type"], "volume")
         self.assertNotIn("web: the development server's trace", " ".join(rules.findings(config, False)))
 
@@ -729,39 +731,56 @@ class DevServerLogsTest(unittest.TestCase):
         self.assertRegex(read("web", "next.config.ts"), r"\n  logging: false,\n")
         self.assertIn('"npm", "run", "dev"', read("compose.dev.yaml"))
 
-    def test_the_web_development_trace_is_pointed_at_dev_null(self):
-        dev_web = service(command=["npm", "run", "dev", "--", "--hostname", "0.0.0.0"], volumes=[
-            {"type": "volume", "source": "web_next", "target": "/app/.next"},
-            {"type": "bind", "source": "/dev/null", "target": rules.WEB_DEV_TRACE},
-        ])
+    def test_the_web_development_trace_folder_is_one_capped_tmpfs(self):
+        dev_web = service(
+            command=["npm", "run", "dev", "--", "--hostname", "0.0.0.0"],
+            tmpfs=[f"{rules.WEB_DEV_TRACE_DIR}:size=1g"],
+            volumes=[{"type": "volume", "source": "web_next", "target": "/app/.next"}],
+        )
         config = good_config()
         config["services"]["web"] = copy.deepcopy(dev_web)
         self.assertEqual(rules.findings(config, False), [])
-        expected = ["web: the development server's trace (/app/.next/dev/trace) is not pointed at /dev/null, so request addresses would be kept"]
+        expected = ["web: the development server's trace folder (/app/.next/dev) is not one capped tmpfs, so request addresses would be kept"]
         for change in (
-            lambda volumes: volumes.pop(),
-            lambda volumes: volumes[1].update(source="/tmp/trace"),
-            lambda volumes: volumes[1].update(type="volume", source="web_trace"),
+            lambda web: web.pop("tmpfs"),
+            lambda web: web.update(tmpfs=[rules.WEB_DEV_TRACE_DIR]),
+            lambda web: web.update(tmpfs=[f"{rules.WEB_DEV_TRACE_DIR}:mode=1777"]),
+            lambda web: web.update(tmpfs=[f"{rules.WEB_DEV_TRACE_DIR}:size=0"]),
+            lambda web: web.update(tmpfs=["/app/.next/cache:size=1g"]),
+            # The file bound to /dev/null, which the server's rotation cannot unlink.
+            lambda web: web["volumes"].append({"type": "bind", "source": "/dev/null", "target": rules.WEB_DEV_TRACE_DIR + "/trace"}),
+            lambda web: web["volumes"].append({"type": "volume", "source": "web_trace", "target": rules.WEB_DEV_TRACE_DIR}),
         ):
             config["services"]["web"] = copy.deepcopy(dev_web)
-            change(config["services"]["web"]["volumes"])
+            change(config["services"]["web"])
             self.assertEqual(rules.findings(config, False), expected)
-        # The production server writes no request trace, so it needs no such mount.
+        # The production server writes no request trace, so it needs no such folder.
         config["services"]["web"] = service(command=["node", "server.js"])
         self.assertEqual(rules.findings(config, False), [])
 
     def test_the_readme_says_the_development_trace_is_not_kept(self):
-        self.assertIn("Its trace, which\nrecords each request's address, is not kept", read("deploy", "README.md"))
+        readme = read("deploy", "README.md")
+        self.assertIn("Its trace, which\nrecords each request's address, is not kept", readme)
+        self.assertIn("in a tmpfs capped at 1 GiB", readme)
+        self.assertNotIn("/dev/null", readme)
 
     def test_the_probe_checks_the_web_page_searched_its_own_word_with_digests_on_for_that_step_only(self):
         script = read("scripts", "check_deploy.sh")
-        self.assertIn('web_word="numbat$suffix"', script)
+        # Mixed case, so a page that changed the words (lowercased them, say) fails the digest check.
+        self.assertIn('web_word="NumBat$suffix"', script)
         self.assertIn('"$base/comments?workspace=$workspace&q=$web_word"', script)
-        self.assertIn('[ "$(records_with_digest "$web_word")" = "1" ]', script)
+        before = script.index('[ "$(records_with_digest "$web_word")" = "0" ]')
+        after = script.index('[ "$(records_with_digest "$web_word")" = "1" ]')
+        self.assertLess(before, script.index('"$base/comments?workspace=$workspace&q=$web_word"'))
+        self.assertLess(script.index('"$base/comments?workspace=$workspace&q=$web_word"'), after)
         # Turned on through an override of the probe's own, and the app goes back without it.
         self.assertIn('RETRIEVAL_QUERY_DIGEST: "true"', script)
         self.assertNotIn("RETRIEVAL_QUERY_DIGEST", read("compose.yaml"))
-        self.assertLess(script.index('records_with_digest "$web_word"'), script.index("the app did not restart without query digests"))
+        restored = script.index("the app did not restart without query digests")
+        self.assertLess(after, restored)
+        # After the restart, a fresh search leaves a record without a digest.
+        self.assertLess(restored, script.index("records_without_digest"))
+        self.assertIn("the search after the restart kept a digest", script)
 
     def test_the_readme_no_longer_leaves_the_development_servers_out(self):
         readme = read("deploy", "README.md")

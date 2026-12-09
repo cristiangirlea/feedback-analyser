@@ -129,10 +129,12 @@ abstract class Controller
      * @param  Closure(TModel): array<string, mixed>  $present
      * @param  Builder<TModel>|null  $counted  the same filter once more, when the answer is to say how many rows it has in all
      * @param  (Closure(Collection<int, TModel>): list<array<string, mixed>>)|null  $presentAll  instead of $present, for a page whose rows are read together
+     * @param  array<string, mixed>|null  $given  the page size and cursor as a list read them itself, instead of the request's query
+     * @param  (Closure(string|null): array<string, mixed>)|null  $more  more of the answer's meta, given the next cursor
      */
-    protected function page(Request $request, Builder $query, string $key, Closure $present, ?Builder $counted = null, ?Closure $presentAll = null): JsonResponse
+    protected function page(Request $request, Builder $query, string $key, Closure $present, ?Builder $counted = null, ?Closure $presentAll = null, ?array $given = null, ?Closure $more = null): JsonResponse
     {
-        [$size, $after] = $this->pageRequest($request, $key);
+        [$size, $after] = $this->pageRequest($given ?? $request->query(), $key);
 
         // A plain keyset query: nothing but the validated cursor decides where the page starts.
         $query
@@ -156,7 +158,7 @@ abstract class Controller
 
         return response()->json([
             'data' => $presentAll !== null ? $presentAll(new Collection($items->values()->all())) : $items->map($present)->values()->all(),
-            'meta' => $meta + ['per_page' => $size, 'next_cursor' => $next],
+            'meta' => $meta + ['per_page' => $size, 'next_cursor' => $next] + ($more !== null ? $more($next) : []),
         ]);
     }
 
@@ -206,11 +208,12 @@ abstract class Controller
      * The page size and the key to start after, from the query string only. A cursor must decode
      * to exactly the key this list is ordered by; anything else is a client error, not a failure later.
      *
+     * @param  array<string, mixed>  $query
      * @return array{int, int|null}
      */
-    protected function pageRequest(Request $request, string $key): array
+    protected function pageRequest(array $query, string $key): array
     {
-        [$size, $given] = $this->pageSizeAndCursor($request);
+        [$size, $given] = $this->pageSizeAndCursor($query);
 
         if ($given === null) {
             return [$size, null];
@@ -234,13 +237,14 @@ abstract class Controller
     /**
      * The page size and the cursor as given, from the query string only.
      *
+     * @param  array<string, mixed>  $query
      * @return array{int, string|null}
      */
-    protected function pageSizeAndCursor(Request $request): array
+    protected function pageSizeAndCursor(array $query): array
     {
         $max = Config::integer('lists.max_page_size');
 
-        $given = Validator::make($request->query(), [
+        $given = Validator::make($query, [
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:'.$max],
             'cursor' => ['sometimes', 'string', 'max:1024'],
         ])->validate();

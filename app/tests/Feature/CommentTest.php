@@ -463,6 +463,78 @@ it('answers 503 with Retry-After on every search path when a search setting is i
     call($this->owner->token, 'GET', $this->base)->assertOk()->assertJsonPath('meta.total', 5);
 });
 
+it('answers 503 with Retry-After when digests are on without a key, also for labels nobody has and for a real search cursor', function () {
+    $cursor = urlencode(call($this->owner->token, 'GET', "{$this->base}?q=late&per_page=1")->assertOk()->json('meta.next_cursor'));
+    app()->forgetInstance(Retriever::class);
+    app()->forgetInstance(Settings::class);
+    config(['retrieval.query_digest' => true, 'retrieval.query_digest_key' => null]);
+
+    foreach (['q=late', 'q=late&'.labelQuery(['product' => 'Hats']), "q=late&per_page=1&cursor={$cursor}"] as $query) {
+        call($this->owner->token, 'GET', "{$this->base}?{$query}")
+            ->assertStatus(503)
+            ->assertHeader('Retry-After', '5')
+            ->assertExactJson(['message' => 'Search is not set up correctly.']);
+    }
+    // Blank words run no search, so they need no key.
+    call($this->owner->token, 'GET', "{$this->base}?q=%20%20%20")->assertOk()->assertJsonPath('meta.total', 5);
+});
+
+it('reads each key of the query string once, as sent, and refuses a repeated one on its field', function (string $query, string $field) {
+    $answer = call($this->owner->token, 'GET', "{$this->base}?{$query}")->assertUnprocessable();
+
+    expect(array_keys($answer->json('errors')))->toBe([$field])
+        ->and($answer->getContent())->not->toContain('secret-column', 'secret-value');
+})->with([
+    'words twice' => ['q=late&q=parcel', 'q'],
+    'empty words, then words' => ['q=&q=late', 'q'],
+    'a source twice' => ['source=1&source=1', 'source'],
+    'a cursor twice' => ['q=late&cursor=a&cursor=b', 'cursor'],
+    'a page size twice' => ['per_page=1&per_page=2', 'per_page'],
+    'words as a list' => ['q[]=late', 'q'],
+    'a rating as a list' => ['rating[0]=1', 'rating'],
+    'a language that is no UTF-8' => ['language=e%FF', 'language'],
+    'a label value twice' => ['label[0][name]=secret-column&label[0][value]=secret-value&label[0][value]=other', 'label'],
+    'a label name twice' => ['label[0][name]=secret-column&label[0][name]=other&label[0][value]=secret-value', 'label'],
+    // PHP would number an empty index itself and join it to the pair at 0.
+    'an empty label index' => ['label[][name]=secret-column&label[0][value]=secret-value', 'label'],
+    'a label key in another spelling' => ['label[0][name][x]=secret-column&label[0][value]=secret-value', 'label'],
+    'a label column that is no UTF-8' => ['label[0][name]=secret%FFcolumn&label[0][value]=secret-value', 'label'],
+]);
+
+it('answers with the query it applied: the filter, the words or none, the order and the next cursor', function () {
+    $list = call($this->owner->token, 'GET', "{$this->base}?source=%20{$this->web->id}%20&from=2026-11-01&to=2026-11-30&rating=&per_page=1&workspace=9&other=x&"
+        .'label%5B3%5D%5Bvalue%5D=Shoes&label%5B3%5D%5Bname%5D=product&'.labelQuery(['channel' => 'web']))->assertOk();
+    expect($list->json('meta.query'))->toBe([
+        'q' => null,
+        'source' => $this->web->id,
+        'import' => null,
+        'from' => '2026-11-01',
+        'to' => '2026-11-30',
+        'rating' => null,
+        'language' => null,
+        // In the order of their indices.
+        'label' => [['name' => 'channel', 'value' => 'web'], ['name' => 'product', 'value' => 'Shoes']],
+        'sort' => 'id',
+        'cursor' => null,
+    ]);
+
+    $search = call($this->owner->token, 'GET', "{$this->base}?q=+Late+&per_page=1")->assertOk();
+    expect($search->json('meta.query.q'))->toBe('Late')
+        ->and($search->json('meta.query.sort'))->toBe('best_match')
+        ->and($search->json('meta.query.cursor'))->toBe($search->json('meta.next_cursor'))
+        ->and($search->json('meta.query.cursor'))->toBeString();
+
+    // Blank words are no search: the list in id order, and the answer says so.
+    $blank = call($this->owner->token, 'GET', "{$this->base}?q=%20%20%20")->assertOk();
+    expect($blank->json('meta.query.q'))->toBeNull()
+        ->and($blank->json('meta.query.sort'))->toBe('id')
+        ->and($blank->json('meta.search'))->toBeNull()
+        ->and($blank->json('meta.total'))->toBe(5);
+
+    // A replacement character that was sent as one is words like any other.
+    expect(call($this->owner->token, 'GET', "{$this->base}?q=%EF%BF%BD")->assertOk()->json('meta.query.q'))->toBe("\u{FFFD}");
+});
+
 it('gives the application no right to call the trigger function itself', function () {
     expect(DB::scalar("select has_function_privilege('comments_fill_search_vector()', 'execute')"))->toBeFalse();
 });

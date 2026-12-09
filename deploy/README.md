@@ -95,11 +95,15 @@ neither the web server nor the app logs request addresses. The check searches a 
 through the API, a second word through the web page, with the first one's address as `Referer`,
 and once more with the web server stopped so the proxy logs an error for it, then reads the log of
 every container and fails if either word is there. For that step alone it restarts the app with
-query digests on, and it fails unless the page's search record carries the keyed digest of the
-page's own word, so the page searched the words it was given. The development proxy filters its lines the same way. Of the development
+query digests on: the page's word is written in mixed case, no record carries its keyed digest
+before the page is opened and exactly one does after, so the page searched the words it was given,
+unchanged. Once the app is back on the product's settings, one more search must leave a record
+without a digest. The development proxy filters its lines the same way. Of the development
 servers, `next dev` is set in `next.config.ts` to log no request or fetch lines. Its trace, which
-records each request's address, is not kept: `compose.dev.yaml` mounts `/dev/null` over the trace
-file, so nothing reaches the `web_next` volume. A trace written before that change stays in the
+records each request's address, is not kept: `compose.dev.yaml` puts the folder it is written to
+(`/app/.next/dev`, the development build) in a tmpfs capped at 1 GiB, so nothing of it reaches the
+`web_next` volume, and the server can still rotate the file there; the folder is built again when
+the server starts. A trace written before that change stays in the
 volume until it is removed with `docker volume rm feedback-analyser-dev_web_next`. The output of
 `php artisan serve`, which has no such setting, goes through `app/docker/strip-query.php`, which
 cuts the query string from every address. The check reads these settings and runs the filter; it

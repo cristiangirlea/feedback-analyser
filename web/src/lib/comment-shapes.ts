@@ -19,7 +19,8 @@ export type Comment = {
 export type CommentPage = {
   comments: Comment[];
   total: number;
-  next: string | null;
+  // What the API applied: the page's form and links, the next page's included, are written from it.
+  applied: AppliedQuery;
   // Set for a search: whether the package's limit cut the matches short.
   limited: boolean;
   outcome: string | null;
@@ -72,7 +73,7 @@ export function publicComment(value: unknown): Comment | null {
   };
 }
 
-// The filter of the comment list. It is the page's address and the API's query string alike.
+// The filter of the comment list as the API applied it, which the page's form and links are written from.
 export type CommentFilter = {
   source: number | null;
   import: number | null;
@@ -85,105 +86,43 @@ export type CommentFilter = {
 };
 
 export const NO_FILTER: CommentFilter = { source: null, import: null, from: null, to: null, rating: null, language: null, labels: [], q: null };
-export const MAX_LABEL_FILTERS = 5;
 
-const DAY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
-const ID = /^[1-9][0-9]{0,17}$/;
-// One part of a label filter: label[n][name] or label[n][value]. The column is a value, so any name travels.
-// The index is written as PHP keys a list, so no two spellings of one index can name two pairs.
-const LABEL_PART = /^label\[(0|[1-9][0-9]*)\]\[(name|value)\]$/;
-// The largest index PHP keys as a number; past it the API reads the index as text and refuses it.
-const MAX_LABEL_INDEX = '9223372036854775807';
-// A UTF-16 half without its other half: no UTF-8 can carry it, so the words could not be sent as written.
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+// The query the API says it applied to a page: its filter, whether a search ordered it, and the next page's cursor.
+export type AppliedQuery = { filter: CommentFilter; searched: boolean; cursor: string | null };
 
-type Query = Record<string, string | string[] | undefined>;
-
-function one(value: string | string[] | undefined): string | null {
-  const given = Array.isArray(value) ? value[0] : value;
-  return given === undefined || given.trim() === '' ? null : given.trim();
+function idOrNull(value: unknown): number | null | undefined {
+  return value === null ? null : (positiveInteger(value) ?? undefined);
 }
 
-// A field the API validates as sent: neither trimmed nor changed here, and absent only when empty.
-function asSent(value: string | string[] | undefined): string | null {
-  const given = Array.isArray(value) ? value[0] : value;
-  return given === undefined || given === '' ? null : given;
+function textOrNull(value: unknown): string | null | undefined {
+  return value === null ? null : typeof value === 'string' && value !== '' ? value : undefined;
 }
 
-// Indices as text, so no size of number is lost: shorter first, then in the order of their digits.
-function byIndex(a: string, b: string): number {
-  return a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
-}
-
-function indexInRange(index: string): boolean {
-  return index.length < MAX_LABEL_INDEX.length || (index.length === MAX_LABEL_INDEX.length && index <= MAX_LABEL_INDEX);
-}
-
-function idOf(value: string | null): number | null {
-  return value !== null && ID.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
-}
-
-// The label filters of an address in their order, and whether every label part of it was read.
-// A name and a value are kept exactly as sent, as the API validates them; a part given twice is not read.
-function labelsOf(query: Query): { labels: [string, string][]; complete: boolean } {
-  const pairs = new Map<string, { name?: string; value?: string }>();
-  let complete = true;
-  for (const [key, value] of Object.entries(query)) {
-    if (key !== 'label' && !key.startsWith('label[')) continue;
-    const match = LABEL_PART.exec(key);
-    if (!match || !indexInRange(match[1]) || typeof value !== 'string' || value === '') {
-      complete = false;
-      continue;
-    }
-    const pair = pairs.get(match[1]) ?? {};
-    pair[match[2] as 'name' | 'value'] = value;
-    pairs.set(match[1], pair);
-  }
+// Read from the API's `meta.query`; anything not as the API writes it makes the whole of it unreadable.
+export function appliedQuery(value: unknown): AppliedQuery | null {
+  const raw = record(value);
+  if (!raw || !Array.isArray(raw.label) || (raw.sort !== 'id' && raw.sort !== 'best_match')) return null;
   const labels: [string, string][] = [];
-  // More pairs than the API takes are refused there, so they are not read whole here either.
-  if (pairs.size > MAX_LABEL_FILTERS) complete = false;
-  for (const n of [...pairs.keys()].sort(byIndex)) {
-    const { name, value } = pairs.get(n) ?? {};
-    const usable = name !== undefined && value !== undefined && !labels.some(([column]) => column === name);
-    if (usable && labels.length < MAX_LABEL_FILTERS) labels.push([name, value]);
-    else complete = false;
+  for (const item of raw.label) {
+    const pair = record(item);
+    if (!pair || typeof pair.name !== 'string' || typeof pair.value !== 'string') return null;
+    labels.push([pair.name, pair.value]);
   }
-  return { labels, complete };
-}
-
-// Reads the filter from a page address. What cannot be read is left out, and the API has the last word.
-export function filterFromAddress(query: Query): CommentFilter {
-  const from = one(query.from);
-  const to = one(query.to);
-  const rating = one(query.rating);
-  return {
-    source: idOf(one(query.source)),
-    import: idOf(one(query.import)),
-    from: from !== null && DAY.test(from) ? from : null,
-    to: to !== null && DAY.test(to) ? to : null,
-    rating: rating !== null && /^-?[0-9]{1,5}$/.test(rating) ? Number(rating) : null,
-    language: one(query.language),
-    labels: labelsOf(query).labels,
-    q: asSent(query.q),
+  const rating = raw.rating === null ? null : typeof raw.rating === 'number' && Number.isSafeInteger(raw.rating) ? raw.rating : undefined;
+  const filter = {
+    q: textOrNull(raw.q),
+    source: idOrNull(raw.source),
+    import: idOrNull(raw.import),
+    from: textOrNull(raw.from),
+    to: textOrNull(raw.to),
+    rating,
+    language: textOrNull(raw.language),
+    labels,
   };
-}
-
-// The workspace a list address names: its list is shown only in that workspace.
-export function workspaceFromAddress(query: Query): number | null {
-  return idOf(one(query.workspace));
-}
-
-// The first part of the address that names a filter the page cannot read, so the page can say so
-// instead of showing an unfiltered list under it; null when every part was read.
-export function unreadableField(query: Query): 'workspace' | 'q' | 'source' | 'import' | 'from' | 'to' | 'rating' | 'label' | null {
-  if (one(query.workspace) !== null && workspaceFromAddress(query) === null) return 'workspace';
-  const filter = filterFromAddress(query);
-  if (filter.q !== null && LONE_SURROGATE.test(filter.q)) return 'q';
-  for (const field of ['source', 'import', 'from', 'to', 'rating'] as const) {
-    if (one(query[field]) !== null && filter[field] === null) return field;
-  }
-  if (!labelsOf(query).complete) return 'label';
-  return null;
+  if (Object.values(filter).some((part) => part === undefined)) return null;
+  const cursor = textOrNull(raw.cursor);
+  if (cursor === undefined) return null;
+  return { filter: filter as CommentFilter, searched: raw.sort === 'best_match', cursor };
 }
 
 // The same filter written out: for the page's links and for the call to the API.

@@ -46,8 +46,9 @@ UPLOADS_USERS = {"app", "worker", "scheduler"}
 GUARDED = {"app", "worker"}
 GUARD = "docker/settings-guard.sh"
 # The web framework's development server traces each request with its address, which can carry search
-# words, to this file; the development stack points it at /dev/null so nothing is kept.
-WEB_DEV_TRACE = "/app/.next/dev/trace"
+# words, to a file in this folder, and rotates it there; the development stack keeps the folder in a
+# capped tmpfs, so nothing of it reaches a volume.
+WEB_DEV_TRACE_DIR = "/app/.next/dev"
 
 
 def _positive(value):
@@ -184,16 +185,29 @@ def _guarded(services):
 
 
 def _web_dev_trace(services):
-    """A web service that runs the framework's development server writes its trace to /dev/null."""
+    """A web service that runs the framework's development server keeps its trace folder in a capped
+    tmpfs, and mounts nothing else on it or inside it."""
     web = services.get("web") or {}
     command = web.get("command") or []
     words = command.split() if isinstance(command, str) else [str(word) for word in command]
     if "dev" not in words:
         return []
-    mounts = [m for m in web.get("volumes") or [] if isinstance(m, dict) and m.get("target") == WEB_DEV_TRACE]
-    if [(m.get("type"), m.get("source")) for m in mounts] != [("bind", "/dev/null")]:
-        return [f"web: the development server's trace ({WEB_DEV_TRACE}) is not pointed at /dev/null, so request addresses would be kept"]
+    capped = []
+    for entry in web.get("tmpfs") or []:
+        path, _, options = str(entry).partition(":")
+        if path.rstrip("/") == WEB_DEV_TRACE_DIR:
+            capped.append(any(option.startswith("size=") and _size(option[5:]) for option in options.split(",")))
+    # A mount on the folder or in it would put the trace, or part of the folder, back on disk.
+    targets = [str(m.get("target") or "").rstrip("/") for m in web.get("volumes") or [] if isinstance(m, dict)]
+    inside = [t for t in targets if t == WEB_DEV_TRACE_DIR or t.startswith(WEB_DEV_TRACE_DIR + "/")]
+    if capped != [True] or inside:
+        return [f"web: the development server's trace folder ({WEB_DEV_TRACE_DIR}) is not one capped tmpfs, so request addresses would be kept"]
     return []
+
+
+def _size(value):
+    """A tmpfs size Docker reads as a positive number of bytes, with an optional k, m or g."""
+    return re.fullmatch(r"[1-9][0-9]*[kmg]?", value.lower()) is not None
 
 
 def _isolation(config, services):
