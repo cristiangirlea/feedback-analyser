@@ -265,7 +265,8 @@ it('answers the password form of accept like sign-in: one answer for a bad email
 
     // Sign-in's budget for this email and address is shared, and spent by now.
     $accept(['email' => 'person@example.test', 'password' => 'not-the-password'])->assertUnauthorized();
-    $accept(['email' => 'person@example.test', 'password' => UserFactory::PASSWORD])->assertStatus(429)->assertHeader('Retry-After');
+    // Refused by the email's counter, whose time sign-in never shows.
+    $accept(['email' => 'person@example.test', 'password' => UserFactory::PASSWORD])->assertStatus(429)->assertHeaderMissing('Retry-After');
     expect(everywhere('memberships')->where('user_id', $person->user->id)->count())->toBe(1)
         ->and($other->user->id)->toBeInt();
 });

@@ -12,7 +12,7 @@ use Tests\TestCase;
  */
 
 // The tables above a workspace. A new one is added here on purpose, with its reason in the README.
-const ABOVE_A_WORKSPACE = ['cache', 'cache_locks', 'failed_jobs', 'jobs', 'models', 'users'];
+const ABOVE_A_WORKSPACE = ['cache', 'cache_locks', 'failed_jobs', 'jobs', 'models', 'rate_limits', 'users'];
 
 // The retrieval package's search records name their workspace by scope column and value, not by a
 // workspace_id; each is under the same forced policy, keyed on those, and append-only.

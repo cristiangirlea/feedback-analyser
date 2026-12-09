@@ -143,8 +143,8 @@ it('rolls the upload migration back while rows carry its newer reason codes, whi
         return array_column($database->select('select reason from import_rows order by line_number'), 'reason');
     };
 
-    // The two migrations of the comment search come after it and go first.
-    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--step' => 3])->assertSuccessful();
+    // That migration alone, by its file: later ones have nothing to do with it.
+    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--path' => 'database/migrations/2026_12_08_000000_extend_imports_for_uploads.php'])->assertSuccessful();
 
     // The rows are kept: a reason the older list does not have becomes the general one.
     expect($reasons())->toBe(['malformed_row', 'malformed_row', 'missing_text'])

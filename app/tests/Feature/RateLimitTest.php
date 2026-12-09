@@ -1,6 +1,7 @@
 <?php
 
 use Database\Factories\UserFactory;
+use Illuminate\Support\Facades\DB;
 
 it('has a named default for every limit', function () {
     expect(config('limits'))->toBe([
@@ -10,7 +11,7 @@ it('has a named default for every limit', function () {
     ]);
 });
 
-it('limits sign-in per email and address, with Retry-After, without locking out another person', function () {
+it('limits sign-in per email and address, without a time it keeps hidden, and without locking out another person', function () {
     config(['limits.auth.per_email_and_address' => 3]);
     $ada = actor(userAttributes: ['email' => 'ada@example.test']);
     $grace = actor(userAttributes: ['email' => 'grace@example.test']);
@@ -21,12 +22,13 @@ it('limits sign-in per email and address, with Retry-After, without locking out 
 
     // The right password is refused too while the limit holds, however the email is written.
     $limited = call(null, 'POST', 'api/v1/login', ['email' => ' ADA@example.test', 'password' => UserFactory::PASSWORD]);
-    $limited->assertStatus(429);
-    expect((int) $limited->headers->get('Retry-After'))->toBeGreaterThan(0)->toBeLessThanOrEqual(60);
+    // The email's counter refused: the address budget's numbers show, and no time.
+    $limited->assertStatus(429)->assertHeader('X-RateLimit-Limit', 30)->assertHeader('X-RateLimit-Remaining', 26)
+        ->assertHeaderMissing('Retry-After')->assertHeaderMissing('X-RateLimit-Reset');
 
     call(null, 'POST', 'api/v1/login', ['email' => 'grace@example.test', 'password' => UserFactory::PASSWORD])->assertOk();
 
-    $this->travel(61)->seconds();
+    passRateLimitTime(61);
     call(null, 'POST', 'api/v1/login', ['email' => 'ada@example.test', 'password' => UserFactory::PASSWORD])->assertOk();
 });
 
@@ -113,14 +115,16 @@ it('stops a flood of bad tokens from one address without ever counting or blocki
 
     $limited = call($bad, 'GET', 'api/v1/me');
     $limited->assertStatus(429);
-    expect((int) $limited->headers->get('Retry-After'))->toBeGreaterThan(0)->toBeLessThanOrEqual(60);
+    $end = (int) DB::selectOne('select (extract(epoch from resets_at) * 1000000)::bigint as e from rate_limits where key = ?', [hash_hmac('sha256', 'failed-auth:127.0.0.1', config('app.key'))])->e;
+    expect((int) $limited->headers->get('Retry-After'))->toBeGreaterThan(0)->toBeLessThanOrEqual(60)
+        ->and((int) $limited->headers->get('X-RateLimit-Reset'))->toBe(intdiv($end + 999_999, 1_000_000));
     call(null, 'GET', 'api/v1/me')->assertStatus(429);
 
     // The budget is spent, and a client with a valid token behind the same address is still served.
     call($actor->token, 'GET', 'api/v1/me')->assertOk();
     call($actor->token, 'GET', "api/v1/workspaces/{$actor->workspace->id}/members")->assertOk();
 
-    $this->travel(61)->seconds();
+    passRateLimitTime(61);
     call($bad, 'GET', 'api/v1/me')->assertUnauthorized();
 });
 
@@ -135,7 +139,9 @@ it('limits sign-in per email across addresses', function () {
     $attempt('203.0.113.1', 'ada@example.test')->assertUnauthorized();
     $attempt('203.0.113.2', 'ADA@example.test')->assertUnauthorized();
     $attempt('203.0.113.3', 'ada@example.test')->assertUnauthorized();
-    $attempt('203.0.113.4', 'ada@example.test', 'correct-horse-battery')->assertStatus(429)->assertHeader('Retry-After');
+    $attempt('203.0.113.4', 'ada@example.test', 'correct-horse-battery')->assertStatus(429)
+        // Refused by the email's cap, which the answer does not show, so it names no time either.
+        ->assertHeaderMissing('Retry-After')->assertHeaderMissing('X-RateLimit-Reset');
 
     // Another person is not affected, from any of those addresses.
     $attempt('203.0.113.4', 'grace@example.test', 'correct-horse-battery')->assertOk();

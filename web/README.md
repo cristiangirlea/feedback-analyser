@@ -105,6 +105,11 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
 - **Nothing the API writes is handed on.** Messages are written here and chosen by the API's
   status and error key; a person and a workspace are rebuilt from named fields (`id`, `name`,
   `role`; `id`, `name`, `email`).
+- **A limit names a time only when the API gave one.** When the API refuses for too many requests
+  with a `Retry-After` of whole seconds, the page says to wait that long (at most an hour) and the
+  sign-in handler's own answer carries the same `Retry-After`. When the API gives no usable
+  `Retry-After`, as for a limit whose numbers it keeps to itself, the page says to try again later,
+  with no number, and the handler's answer has no `Retry-After` either.
 - **Sign-out always signs the browser out.** If the API could not be told, the sign-in page says
   that the old session stays valid there until it expires or is revoked.
 - **Switching workspace asks for the password again, and is all or nothing.** The API issues a

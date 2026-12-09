@@ -6,6 +6,8 @@ use App\Models\ApiToken;
 use App\Models\Membership;
 use App\Models\User;
 use App\Services\ApiTokens;
+use App\Support\DatabaseRateLimiter;
+use App\Support\RateBudget;
 use App\Support\WorkspaceContext;
 use Closure;
 use Illuminate\Auth\AuthenticationException;
@@ -14,7 +16,6 @@ use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Config;
-use Illuminate\Support\Facades\RateLimiter;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
@@ -28,6 +29,7 @@ final class AuthenticateApiToken
     public function __construct(
         private readonly ApiTokens $tokens,
         private readonly WorkspaceContext $context,
+        private readonly DatabaseRateLimiter $limiter,
     ) {}
 
     /**
@@ -74,16 +76,20 @@ final class AuthenticateApiToken
         }
     }
 
-    // Failures are counted per address; past the budget the answer is 429 until it frees up.
+    // Failures are counted per address before the answer is chosen; past the budget it is 429 until it frees up.
     private function refuse(Request $request): never
     {
-        $failures = 'failed-auth:'.$request->ip();
+        $failures = new RateBudget('failed-auth:'.$request->ip(), Config::integer('limits.api.failed_auth_per_address'), 60);
+        $reservation = $this->limiter->reserve([$failures]);
 
-        if (RateLimiter::tooManyAttempts($failures, Config::integer('limits.api.failed_auth_per_address'))) {
-            throw new ThrottleRequestsException('Too Many Attempts.', null, ['Retry-After' => RateLimiter::availableIn($failures)]);
+        if (! $reservation->admitted) {
+            $count = $reservation->counts[0];
+
+            throw new ThrottleRequestsException('Too Many Attempts.', null, [
+                'Retry-After' => $count->retryAfter($this->limiter->now()),
+                'X-RateLimit-Reset' => $count->resetsAt(),
+            ]);
         }
-
-        RateLimiter::hit($failures, 60);
 
         throw new AuthenticationException;
     }

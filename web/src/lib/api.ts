@@ -4,7 +4,8 @@ import { apiBase } from './config.ts';
 export type ApiResult =
   | { kind: 'ok'; status: number; body: Record<string, unknown> }
   | { kind: 'unauthorised' }
-  | { kind: 'rate_limited'; retryAfter: number }
+  // No delay when the API named none it can keep to: the page then names no time either.
+  | { kind: 'rate_limited'; retryAfter: number | null }
   | { kind: 'rejected'; status: number; body: Record<string, unknown> }
   | { kind: 'unreachable' };
 
@@ -23,8 +24,9 @@ function headersFor(options: { token?: string; address?: string }): Record<strin
 
 async function interpret(response: Response, withToken: boolean): Promise<ApiResult> {
   if (response.status === 429) {
-    const wait = Number.parseInt(response.headers.get('retry-after') ?? '', 10);
-    return { kind: 'rate_limited', retryAfter: Number.isFinite(wait) && wait > 0 ? Math.min(wait, LONGEST_WAIT_SECONDS) : 60 };
+    const header = response.headers.get('retry-after')?.trim() ?? '';
+    const wait = /^[0-9]{1,9}$/.test(header) ? Number(header) : 0;
+    return { kind: 'rate_limited', retryAfter: wait > 0 ? Math.min(wait, LONGEST_WAIT_SECONDS) : null };
   }
   if (response.status >= 500 || (response.status >= 300 && response.status < 400)) {
     return { kind: 'unreachable' };
