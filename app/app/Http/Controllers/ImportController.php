@@ -91,8 +91,8 @@ final class ImportController extends Controller
                 (int) $source,
                 (string) $file->getRealPath(),
                 $request->boolean('has_header', true),
-                function () use ($request): void {
-                    $this->lockForWrite($request);
+                fn () => $this->lockForWrite($request),
+                function (): void {
                     Gate::authorize('manageSources', $this->currentWorkspace());
                 },
                 $this->user($request)->id,
@@ -126,10 +126,16 @@ final class ImportController extends Controller
         $given = isset($data['column_mapping']) ? ColumnMapping::from($data['column_mapping']) : null;
         $described = $this->previewOf($preview, $uploaded);
 
-        $started = $this->intake->start($uploaded, $given, $described, function () use ($request): void {
-            $this->lockForWrite($request);
-            Gate::authorize('manageSources', $this->currentWorkspace());
-        }, $this->user($request)->id);
+        $started = $this->intake->start(
+            $uploaded,
+            $given,
+            $described,
+            fn () => $this->lockForWrite($request),
+            function (): void {
+                Gate::authorize('manageSources', $this->currentWorkspace());
+            },
+            $this->user($request)->id,
+        );
 
         return response()->json(['data' => Present::import($started)], 202);
     }

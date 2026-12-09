@@ -949,14 +949,19 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   queues a job that logs what the worker can read, through the model and with bare SQL. With
   `--without-context` the job carries no workspace and must log zero for both. The check uses it.
 - `php artisan demo:seed --owner=EMAIL --file=PATH [--rows=N] [--wait] [--wait-seconds=S]` loads
-  the demo workspace from the Bitext customer support file (`scripts/demo_seed.sh` fetches it and
-  runs this in the app container; see `scripts/README.md`). It reads the file and refuses one
-  without the columns `instruction`, `category` and `intent`. It takes `N` rows (10,000 unless
-  given, at least 1 and at most the file's rows) with a fixed seed, writes them as a CSV file with
-  a header row to a temporary file, and imports that through `App\Imports\ImportIntake`, the code
-  the upload endpoint uses: the same checks, fingerprint, upload disk, queued job and masking.
-  The temporary file is removed once the upload disk has its copy, and on every exit; the original
-  text is kept nowhere else.
+  the demo workspace from the Bitext customer support file (`scripts/demo_seed.sh` fetches and
+  checks it, and streams it into this in the app container with `--file=-`; see
+  `scripts/README.md`). It reads the file and refuses one without the columns `instruction`,
+  `category` and `intent`. It takes `N` rows (10,000 unless given, at least 1 and at most the
+  file's rows) with a fixed seed, writes them as a CSV file with a header row to a temporary file,
+  and imports that through `App\Imports\ImportIntake`, the code the upload endpoint uses: the same
+  checks, fingerprint, upload disk, queued job and masking.
+  - **Temporary files.** With `--file=-` it reads standard input into a temporary file of its own.
+    Its temporary files are in the system's temporary directory, named `demo-seed-*`, and both are
+    removed as soon as the upload disk has its copy, and on every exit; the original text is kept
+    nowhere else. A file it cannot remove is named by its path, and the command exits 1. At start
+    it removes its own `demo-seed-*` files older than an hour, which a stopped run left, and
+    nothing else.
   - It makes only what a person would make through the API: a workspace with the account of
     `--owner` as its owner, a source named "Bitext customer support sample" with `instruction` as
     the text and `category` and `intent` as labels, and one import. The account must exist; the
@@ -964,16 +969,29 @@ the names in hard social-media text. It is not anonymisation and not a complianc
     is mapped: the dataset has none, and none is invented. The text is synthetic.
   - The demo workspace is found again by `workspaces.demo`, a marker only this command sets, among
     the workspaces the account owns; a workspace a person made, whatever its name, is never chosen,
-    and neither is another account's demo workspace the account was invited to.
-    The source is found by its name in that workspace, and the import by the upload's own rule:
-    the same file to the same source is answered with the earlier import. So a second run with the
-    same `--rows` adds nothing and queues nothing; another `--rows` is a second import.
-  - It prints ids, counts and status codes, never a row's text. With `--wait` it follows the import
-    and prints the rows stored, quarantined, duplicate and pending. It exits 0 when the import
-    finished, 1 when it failed or the seed stopped, 2 for refused options, an unknown account or a
-    file not in the Bitext layout (nothing is made then), 3 when masking is paused for the bridge
-    or held for a person, and 4 when the import has not ended within `--wait-seconds` (1800 unless
-    given). With 3 or 4 the import goes on in the queue, and a second run follows it.
+    and neither is another account's demo workspace the account was invited to. The source is
+    found by `sources.demo`, the same kind of marker, inside that workspace under its lock, so a
+    source a person renamed is still the demo's. No request sets or clears either marker. The
+    import is found by the upload's own rule: the same file to the same source is answered with the
+    earlier import. So a second run with the same `--rows` adds nothing and queues nothing; another
+    `--rows` is a second import. An import that failed is left out of that rule on purpose, as for
+    any upload, so a run after a failed import starts a new one: that is how a failure is retried.
+  - **Who may seed.** Every write (the source, the upload, the start) checks, in its own
+    transaction and under the membership lock, that the account is still an owner of the demo
+    workspace. An account demoted since the workspace was found is refused with exit 2, and nothing
+    is written from that step on.
+  - If another run started the same import and its upload is already gone, the command follows that
+    import instead of failing.
+  - It prints ids, counts, status codes and the paths of its own temporary files, never a row's
+    text. With `--wait` it follows the import and prints the rows stored, quarantined, duplicate
+    and pending. It exits 0 when the import finished, 1 when it failed or the seed stopped, 2 for
+    refused options, an unknown account, an account that is not an owner of the demo workspace or
+    a file not in the Bitext layout, 3 when masking waits, and 4 when the import has not ended
+    within `--wait-seconds` (1800 unless given). For 3 it says which case it is: **paused for the
+    bridge**, which goes on by itself once the bridge answers, or **a row held for review**, which
+    waits for an owner or editor to skip or resume that row (`POST
+    /workspaces/{workspace}/imports/{import}/skip` or `/resume`, naming the hold) before the hold
+    runs out. With 3 or 4 a second run follows the import.
 
 The worker is the production image with another command:
 

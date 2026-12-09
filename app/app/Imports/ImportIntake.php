@@ -19,8 +19,9 @@ use Throwable;
 
 /**
  * How a file becomes an import, and how an import is started: the one path for the upload
- * endpoint and for any other caller. Each caller passes its guard, which takes its own locks
- * and checks who may import, first inside the transaction; everything after it is shared.
+ * endpoint and for any other caller. Each caller passes its locks, taken first inside the
+ * transaction, and its check of who may import, run once the source or import is found under
+ * them: a missing one answers before a refusal, as it always has.
  */
 final class ImportIntake
 {
@@ -38,12 +39,13 @@ final class ImportIntake
      * fingerprinted and kept on the private disk under a random name; the same file sent to the
      * same source again gives the earlier import, and nothing is kept.
      *
-     * @param  Closure(): void  $guard  the caller's locks and its check of who may import, first in the transaction
+     * @param  Closure(): void  $lock  the caller's locks, first in the transaction
+     * @param  Closure(): void  $authorize  the caller's check of who may import, once the source is found
      * @return array{Import, bool} the import, and whether it is new
      *
      * @throws UploadUnavailable when the file is refused, with the reason's code
      */
-    public function receive(int $sourceId, string $path, bool $hasHeaderAsked, Closure $guard, int $userId): array
+    public function receive(int $sourceId, string $path, bool $hasHeaderAsked, Closure $lock, Closure $authorize, int $userId): array
     {
         self::ensureConfigured();
 
@@ -79,13 +81,15 @@ final class ImportIntake
         $size = (int) filesize($path);
 
         try {
-            [$import, $created] = DB::transaction(function () use ($guard, $sourceId, $fingerprint, $otherWay, $storedName, $format, $hasHeader, $size, $userId): array {
-                $guard();
+            [$import, $created] = DB::transaction(function () use ($lock, $authorize, $sourceId, $fingerprint, $otherWay, $storedName, $format, $hasHeader, $size, $userId): array {
+                $lock();
                 $found = Source::query()->lockForUpdate()->find($sourceId);
 
                 if ($found === null) {
                     throw new NotFoundHttpException;
                 }
+
+                $authorize();
 
                 // Asked again under the lock: two uploads of one file at once make one import.
                 $earlier = $this->earlier($found->id, $fingerprint);
@@ -127,19 +131,22 @@ final class ImportIntake
      * saves the mapping on the source for the next file. The job is queued in the same transaction.
      *
      * @param  array{format: string|null, has_header: bool, records_read: int, columns: list<array{name: string, personal: bool, free_text: bool}>, rows: list<array<string, mixed>>}  $described  the preview of the import's file
-     * @param  Closure(): void  $guard  the caller's locks and its check of who may import, first in the transaction
+     * @param  Closure(): void  $lock  the caller's locks, first in the transaction
+     * @param  Closure(): void  $authorize  the caller's check of who may import, once the import is found
      */
-    public function start(Import $uploaded, ?ColumnMapping $given, array $described, Closure $guard, int $userId): Import
+    public function start(Import $uploaded, ?ColumnMapping $given, array $described, Closure $lock, Closure $authorize, int $userId): Import
     {
-        return DB::transaction(function () use ($uploaded, $given, $described, $guard, $userId): Import {
+        return DB::transaction(function () use ($uploaded, $given, $described, $lock, $authorize, $userId): Import {
             // The workspace, then the source, then the import, as everywhere.
-            $guard();
+            $lock();
             $source = Source::query()->lockForUpdate()->find($uploaded->source_id);
             $found = $source === null ? null : Import::query()->lockForUpdate()->find($uploaded->id);
 
             if ($source === null || $found === null) {
                 throw new NotFoundHttpException;
             }
+
+            $authorize();
 
             if ($found->status !== ImportStatus::Uploaded) {
                 throw new ConflictHttpException('This import was started before.');

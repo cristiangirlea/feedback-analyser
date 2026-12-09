@@ -25,10 +25,10 @@ use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Sleep;
 use Illuminate\Validation\ValidationException;
 use RuntimeException;
+use Symfony\Component\Console\Input\StreamableInputInterface;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Symfony\Component\HttpKernel\Exception\ServiceUnavailableHttpException;
@@ -37,7 +37,8 @@ use Throwable;
 /**
  * Loads a demo workspace from the Bitext customer support file, through the same import and
  * masking stages as an upload. It makes only what a person would make through the API: the
- * workspace, its source and one import. It prints ids, counts and codes, never a row's text.
+ * workspace, its source and one import. It prints ids, counts, codes and the paths of its own
+ * temporary files, never a row's text.
  */
 final class DemoSeedCommand extends Command
 {
@@ -49,10 +50,16 @@ final class DemoSeedCommand extends Command
 
     public const int DEFAULT_WAIT_SECONDS = 1800;
 
-    // Masking waits for the bridge, or a row holds it for a person: the import goes on without the command.
+    // Masking waits for the bridge, or a row holds it for a person; the message says which.
     public const int PAUSED = 3;
 
     public const int TIMED_OUT = 4;
+
+    // Every temporary file of the command starts with this, in the system's temporary directory.
+    public const string TEMPORARY_PREFIX = 'demo-seed-';
+
+    // A run removes its files within seconds; one this old was left by a run that was stopped.
+    public const int STALE_SECONDS = 3600;
 
     private const int POLL_SECONDS = 5;
 
@@ -61,12 +68,15 @@ final class DemoSeedCommand extends Command
 
     protected $signature = 'demo:seed
         {--owner= : The email of an existing account, which becomes the owner of the demo workspace}
-        {--file= : The pinned Bitext customer support CSV file}
+        {--file= : The pinned Bitext customer support CSV file, or - to read it from standard input}
         {--rows='.self::DEFAULT_ROWS.' : How many rows to import, sampled with a fixed seed}
         {--wait : Follow the import until it ends, and print its counts}
         {--wait-seconds='.self::DEFAULT_WAIT_SECONDS.' : The longest --wait follows the import}';
 
     protected $description = 'Load a demo workspace from the Bitext customer support file, through the import and masking stages';
+
+    /** @var list<string> the temporary files of this run that are not removed yet */
+    private array $temporaries = [];
 
     public function handle(WorkspaceContext $context, ImportIntake $intake, Preview $preview): int
     {
@@ -80,7 +90,7 @@ final class DemoSeedCommand extends Command
         }
 
         if (! is_string($file) || $file === '') {
-            return $this->refuse('Give the Bitext file with --file=PATH.');
+            return $this->refuse('Give the Bitext file with --file=PATH, or --file=- to read it from standard input.');
         }
 
         if ($rows === null) {
@@ -105,8 +115,44 @@ final class DemoSeedCommand extends Command
             return self::FAILURE;
         }
 
+        if (! $this->removeStale()) {
+            return self::FAILURE;
+        }
+
+        $status = self::FAILURE;
+
         try {
-            $all = BitextSample::read($file);
+            $status = $this->load($context, $intake, $preview, $owner, $file, $rows, $waitSeconds);
+        } catch (AuthorizationException) {
+            $this->error('The account given with --owner is not an owner of the demo workspace; the seed wrote nothing from there on.');
+            $status = self::INVALID;
+        } catch (ValidationException $e) {
+            $this->error('The import refused the column mapping: '.implode(' ', array_merge(...array_values($e->errors()))));
+        } catch (HttpExceptionInterface $e) {
+            $this->error('The import refused the sample: '.($e->getMessage() !== '' ? $e->getMessage() : 'HTTP status '.$e->getStatusCode()).'.');
+        } catch (Throwable $e) {
+            // The class only: a message can carry a statement and its values.
+            $this->error('The seed stopped with '.$e::class.'.');
+        } finally {
+            if (! $this->removeTemporaries()) {
+                $status = self::FAILURE;
+            }
+        }
+
+        return $status;
+    }
+
+    private function load(WorkspaceContext $context, ImportIntake $intake, Preview $preview, User $owner, string $file, int $rows, int $waitSeconds): int
+    {
+        $path = $file;
+
+        if ($file === '-') {
+            $path = $this->temporary('input');
+            $this->copyStandardInput($path);
+        }
+
+        try {
+            $all = BitextSample::read($path);
         } catch (RuntimeException $e) {
             return $this->refuse($e->getMessage());
         }
@@ -115,39 +161,11 @@ final class DemoSeedCommand extends Command
             return $this->refuse(sprintf('--rows is more than the %d rows of the file.', count($all)));
         }
 
-        $temporary = tempnam(sys_get_temp_dir(), 'demo-seed-');
+        $sample = $this->temporary('sample');
+        BitextSample::write(BitextSample::sample($all, $rows), $sample);
+        unset($all);
 
-        if ($temporary === false) {
-            $this->error('A temporary file cannot be made.');
-
-            return self::FAILURE;
-        }
-
-        try {
-            BitextSample::write(BitextSample::sample($all, $rows), $temporary);
-            unset($all);
-
-            return $this->seed($context, $intake, $preview, $owner, $temporary, $rows, $waitSeconds);
-        } catch (AuthorizationException) {
-            $this->error('The account given with --owner may not import into the demo workspace: it needs the role of editor or owner there.');
-
-            return self::FAILURE;
-        } catch (ValidationException $e) {
-            $this->error('The import refused the column mapping: '.implode(' ', array_merge(...array_values($e->errors()))));
-
-            return self::FAILURE;
-        } catch (HttpExceptionInterface $e) {
-            $this->error('The import refused the sample: '.($e->getMessage() !== '' ? $e->getMessage() : 'HTTP status '.$e->getStatusCode()).'.');
-
-            return self::FAILURE;
-        } catch (Throwable $e) {
-            // The class only: a message can carry a statement and its values.
-            $this->error('The seed stopped with '.$e::class.'.');
-
-            return self::FAILURE;
-        } finally {
-            @unlink($temporary);
-        }
+        return $this->seed($context, $intake, $preview, $owner, $sample, $rows, $waitSeconds);
     }
 
     private function seed(WorkspaceContext $context, ImportIntake $intake, Preview $preview, User $owner, string $file, int $rows, int $waitSeconds): int
@@ -155,30 +173,57 @@ final class DemoSeedCommand extends Command
         $workspaceId = $this->demoWorkspace($context, $owner);
 
         return $context->run($workspaceId, function () use ($intake, $preview, $owner, $file, $rows, $waitSeconds, $workspaceId): int {
-            $guard = self::guard($owner);
-            $source = $this->demoSource($guard, $owner);
+            $lock = self::lock($owner);
+            $authorize = self::authorize($owner);
+            $source = $this->demoSource($lock, $authorize, $owner);
+            $refused = null;
 
             try {
-                [$import, $created] = $intake->receive($source->id, $file, true, $guard, $owner->id);
+                [$import, $created] = $intake->receive($source->id, $file, true, $lock, $authorize, $owner->id);
             } catch (UploadUnavailable $e) {
-                $this->error("The import refused the sample ({$e->reason}).");
+                $refused = $e->reason;
+            }
+
+            // The upload disk has its copy now; the file's text is not left here while the import runs.
+            if (! $this->removeTemporaries()) {
+                return self::FAILURE;
+            }
+
+            if ($refused !== null) {
+                $this->error("The import refused the sample ({$refused}).");
 
                 return self::FAILURE;
-            } finally {
-                // The upload disk has its copy now; the sample's text is not left here while the import runs.
-                @unlink($file);
             }
 
             // An earlier run that stopped between the upload and its start is started now.
-            $started = $import->status === ImportStatus::Uploaded;
+            $started = false;
 
-            if ($started) {
+            if ($import->status === ImportStatus::Uploaded) {
+                $described = null;
+
                 try {
-                    $import = $intake->start($import, ColumnMapping::from(['text' => BitextSample::TEXT, 'labels' => ['category', 'intent']]), $preview->of($import), $guard, $owner->id);
-                } catch (ConflictHttpException) {
-                    // Another run started it meanwhile: the same import, followed the same way.
-                    $import = Import::query()->findOrFail($import->id);
-                    $started = false;
+                    $described = $preview->of($import);
+                } catch (UploadUnavailable $e) {
+                    // Another run may have started it since, and its job removed the upload: then it is followed.
+                    $now = $e->reason === UploadUnavailable::NO_UPLOAD ? Import::query()->find($import->id) : null;
+
+                    if ($now === null || $now->status === ImportStatus::Uploaded) {
+                        $this->error("The import refused the sample ({$e->reason}).");
+
+                        return self::FAILURE;
+                    }
+
+                    $import = $now;
+                }
+
+                if ($described !== null) {
+                    try {
+                        $import = $intake->start($import, ColumnMapping::from(['text' => BitextSample::TEXT, 'labels' => ['category', 'intent']]), $described, $lock, $authorize, $owner->id);
+                        $started = true;
+                    } catch (ConflictHttpException) {
+                        // Another run started it meanwhile: the same import, followed the same way.
+                        $import = Import::query()->findOrFail($import->id);
+                    }
                 }
             }
 
@@ -188,7 +233,7 @@ final class DemoSeedCommand extends Command
                 $this->line('This file was imported into the demo workspace before; nothing new was queued.');
             }
 
-            return $this->option('wait') === true ? $this->follow($import->id, $waitSeconds) : self::SUCCESS;
+            return $this->option('wait') === true ? $this->follow($workspaceId, $import->id, $waitSeconds) : self::SUCCESS;
         });
     }
 
@@ -227,22 +272,27 @@ final class DemoSeedCommand extends Command
     }
 
     /**
-     * The source of the demo, by its fixed name in the demo workspace, or a new one.
+     * The source of the demo, by its marker in the demo workspace, or a new one. A person may
+     * rename it; the marker stays, so a rename never makes a second source.
      *
-     * @param  Closure(): void  $guard
+     * @param  Closure(): void  $lock
+     * @param  Closure(): void  $authorize
      */
-    private function demoSource(Closure $guard, User $owner): Source
+    private function demoSource(Closure $lock, Closure $authorize, User $owner): Source
     {
-        return DB::transaction(function () use ($guard, $owner): Source {
-            $guard();
+        return DB::transaction(function () use ($lock, $authorize, $owner): Source {
+            $lock();
+            $authorize();
 
-            $source = Source::query()->where('name', self::SOURCE_NAME)->orderBy('id')->lockForUpdate()->first();
+            $source = Source::query()->where('demo', true)->orderBy('id')->lockForUpdate()->first();
 
             if ($source !== null) {
                 return $source;
             }
 
-            $source = Source::query()->create(['name' => self::SOURCE_NAME, 'column_mapping' => ['text' => BitextSample::TEXT, 'labels' => ['category', 'intent']]]);
+            $source = new Source(['name' => self::SOURCE_NAME, 'column_mapping' => ['text' => BitextSample::TEXT, 'labels' => ['category', 'intent']]]);
+            $source->demo = true;
+            $source->save();
             Audit::record(Audit::SOURCE_CREATED, Audit::SUBJECT_SOURCE, $source->id, $owner->id);
 
             return $source;
@@ -250,24 +300,36 @@ final class DemoSeedCommand extends Command
     }
 
     /**
-     * The locks a write takes, in the one order, and the same check of who may import as a
-     * request has: here the account acts, with no token.
+     * The locks a write takes, in the one order: here the account acts, with no token.
      *
      * @return Closure(): void
      */
-    private static function guard(User $owner): Closure
+    private static function lock(User $owner): Closure
     {
         return function () use ($owner): void {
             $locks = app(WorkspaceLocks::class);
             $locks->workspace();
             $locks->memberships([$owner->id]);
+        };
+    }
 
-            Gate::forUser($owner)->authorize('manageSources', Workspace::query()->findOrFail(app(WorkspaceContext::class)->id()));
+    /**
+     * Only an owner of the demo workspace may seed it, read under the membership lock in the
+     * transaction of the write: an account demoted since the lookup is refused.
+     *
+     * @return Closure(): void
+     */
+    private static function authorize(User $owner): Closure
+    {
+        return function () use ($owner): void {
+            if (! Membership::query()->where('user_id', $owner->id)->where('role', Role::Owner)->exists()) {
+                throw new AuthorizationException;
+            }
         };
     }
 
     // Reads the import until it ends, pauses or the time is up.
-    private function follow(int $importId, int $waitSeconds): int
+    private function follow(int $workspaceId, int $importId, int $waitSeconds): int
     {
         $deadline = now()->addSeconds($waitSeconds);
 
@@ -288,13 +350,14 @@ final class DemoSeedCommand extends Command
             }
 
             if ($import->isHeld()) {
-                $this->error("import {$importId} is held: masking waits for a person to skip or resume line {$import->mask_held_line} ({$import->mask_held_reason}). ".$this->counts($importId));
+                $this->error("import {$importId} is held: masking waits for a person to skip or resume line {$import->mask_held_line} ({$import->mask_held_reason}), and does not go on by itself. "
+                    ."An owner or editor does that with POST /workspaces/{$workspaceId}/imports/{$importId}/skip or /resume, naming the hold the import's report gives, before the hold runs out. ".$this->counts($importId));
 
                 return self::PAUSED;
             }
 
             if (is_string($import->mask_paused_until) && Carbon::parse($import->mask_paused_until, 'UTC')->isFuture()) {
-                $this->error("import {$importId} is paused: masking waits for the bridge, which is not answering or not set up. The import goes on by itself once the bridge answers; run this again to follow it. ".$this->counts($importId));
+                $this->error("import {$importId} is paused: masking waits for the bridge, which is not answering or not set up. It goes on by itself once the bridge answers; run this again to follow it. ".$this->counts($importId));
 
                 return self::PAUSED;
             }
@@ -322,6 +385,85 @@ final class DemoSeedCommand extends Command
         $of = fn (RowStatus $status): int => $counted[$status->value] ?? 0;
 
         return sprintf('stored %d, quarantined %d, duplicate %d, pending %d', $of(RowStatus::Stored), $of(RowStatus::Quarantined), $of(RowStatus::Duplicate), $of(RowStatus::Pending));
+    }
+
+    private function temporary(string $kind): string
+    {
+        $path = tempnam(sys_get_temp_dir(), self::TEMPORARY_PREFIX.$kind.'-');
+
+        if ($path === false) {
+            throw new RuntimeException('A temporary file cannot be made.');
+        }
+
+        $this->temporaries[] = $path;
+
+        return $path;
+    }
+
+    // The file as the script streams it in, into this run's own temporary file and nowhere else.
+    private function copyStandardInput(string $to): void
+    {
+        $given = $this->input instanceof StreamableInputInterface ? $this->input->getStream() : null;
+        $from = is_resource($given) ? $given : fopen('php://stdin', 'rb');
+        $into = fopen($to, 'wb');
+
+        try {
+            if ($from === false || $into === false || stream_copy_to_stream($from, $into) === false) {
+                throw new RuntimeException('The file on standard input cannot be read.');
+            }
+        } finally {
+            if (is_resource($into)) {
+                fclose($into);
+            }
+        }
+    }
+
+    // A file that cannot be removed is named by its path only, and the run fails: it holds rows of the file.
+    private function removeTemporaries(): bool
+    {
+        $removed = true;
+
+        foreach ($this->temporaries as $path) {
+            if (! self::remove($path)) {
+                $this->error("The temporary file {$path} could not be removed; remove it, since it holds rows of the file.");
+                $removed = false;
+            }
+        }
+
+        $this->temporaries = [];
+
+        return $removed;
+    }
+
+    // Files of this command that a stopped run left behind, and nothing else of the directory.
+    private function removeStale(): bool
+    {
+        $removed = true;
+
+        foreach (glob(sys_get_temp_dir().'/'.self::TEMPORARY_PREFIX.'*', GLOB_NOSORT) ?: [] as $path) {
+            $changed = is_file($path) && ! is_link($path) ? filemtime($path) : false;
+
+            if ($changed !== false && $changed < time() - self::STALE_SECONDS && ! self::remove($path)) {
+                $this->error("The temporary file {$path} that an earlier run left could not be removed; remove it, since it holds rows of the file.");
+                $removed = false;
+            }
+        }
+
+        return $removed;
+    }
+
+    private static function remove(string $path): bool
+    {
+        clearstatcache(true, $path);
+
+        if (! file_exists($path) && ! is_link($path)) {
+            return true;
+        }
+
+        @unlink($path);
+        clearstatcache(true, $path);
+
+        return ! file_exists($path) && ! is_link($path);
     }
 
     private function refuse(string $message): int

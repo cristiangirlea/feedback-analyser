@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Loads the demo workspace into the running Compose stack: fetches the pinned Bitext customer
-# support file (fetch_data.py checks its SHA-256), copies it into the app container, runs
-# `php artisan demo:seed --wait` there and removes the copy. It starts nothing and changes no
+# support file, copies it into a private file of its own, checks that copy's size and SHA-256
+# against the pin, and streams that same copy into `php artisan demo:seed --file=- --wait` in the
+# app container. Nothing is written into the container. It starts nothing and changes no
 # setting; the bridge must be running for masking.
 #
 #   bash scripts/demo_seed.sh --owner EMAIL [--rows N] [--timeout SECONDS]
@@ -13,9 +14,6 @@
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-
-# Git Bash would rewrite the container paths below into Windows paths.
-export MSYS_NO_PATHCONV=1
 
 DATASET_ID="bitext-customer-support"
 DATASET_FILE="bitext-customer-support/Bitext_Sample_Customer_Support_Training_Dataset_27K_responses-v11.csv"
@@ -81,30 +79,18 @@ if [ ! -f "$source_file" ]; then
   exit 1
 fi
 
-echo "== find the app container"
-if ! running="$(docker compose ps --status running --quiet app)" || [ -z "$running" ]; then
-  echo "the app service of the stack is not running; start the stack first (docker compose up -d)" >&2
-  exit 1
-fi
-
-# A name of this run's own, in the container's memory-backed /tmp, which is outside the web root.
-suffix="$(od -An -N6 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || true)"
-if [ "${#suffix}" -ne 12 ]; then
-  suffix="$(printf '%04x%04x%04x' "$RANDOM" "$RANDOM" "$RANDOM")"
-fi
-copy="/tmp/demo-seed-source-$suffix.csv"
-copied=0
+# A folder of this run's own, readable by nobody else, for the copy that is checked and streamed.
+umask 077
+private="$(mktemp -d "${TMPDIR:-/tmp}/demo-seed.XXXXXXXX")"
 
 cleanup() {
   status=$?
   trap - EXIT HUP INT TERM
   set +e
-  if [ "$copied" -eq 1 ]; then
-    if ! docker compose exec -T app rm -f "$copy"; then
-      echo "the copy $copy could not be removed from the app container; remove it with: docker compose exec app rm -f $copy" >&2
-      if [ "$status" -eq 0 ]; then
-        status=1
-      fi
+  if ! rm -rf -- "$private" || [ -e "$private" ]; then
+    echo "the local copy in $private could not be removed; remove that folder by hand" >&2
+    if [ "$status" -eq 0 ]; then
+      status=1
     fi
   fi
   exit "$status"
@@ -114,24 +100,43 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-echo "== copy the file into the app container"
-# Marked first, so a copy that stops half-way is removed too.
-copied=1
-# Through the command's input: docker cp cannot write into the container's memory-backed /tmp.
-docker compose exec -T app sh -c 'cat > "$1"' sh "$copy" < "$source_file"
+echo "== check a private copy against the pin"
+mkdir -p "$private/data/$(dirname "$DATASET_FILE")"
+snapshot="$private/data/$DATASET_FILE"
+cp -- "$source_file" "$snapshot"
+chmod 600 "$snapshot"
+# The bytes checked here are the bytes streamed below: the shared cache is not read again.
+if ! "$PY" scripts/fetch_data.py verify --only "$DATASET_ID" --require-all --data-dir "$private/data"; then
+  echo "the private copy's size or SHA-256 did not match the pin; nothing was run in the stack" >&2
+  exit 1
+fi
 
-echo "== run the seed"
-seed=(php artisan demo:seed "--owner=$owner" "--file=$copy" --wait "--wait-seconds=$timeout")
+echo "== find the app container"
+if ! running="$(docker compose ps --status running --quiet app)" || [ -z "$running" ]; then
+  echo "the app service of the stack is not running; start the stack first (docker compose up -d)" >&2
+  exit 1
+fi
+
+echo "== run the seed, with the checked copy on its input"
+seed=(php artisan demo:seed "--owner=$owner" --file=- --wait "--wait-seconds=$timeout")
 if [ -n "$rows" ]; then
   seed+=("--rows=$rows")
 fi
+# The command prints ids, counts and codes only; kept here to tell its two kinds of pause apart.
+said="$private/seed.out"
 status=0
-docker compose exec -T app "${seed[@]}" || status=$?
+docker compose exec -T app "${seed[@]}" < "$snapshot" 2>&1 | tee "$said" || status="${PIPESTATUS[0]}"
 
 case "$status" in
   0) echo "demo seed done" ;;
   "$PAUSED")
-    echo "the import is paused or held: masking waits for the bridge (is the bridge service running, with its models fetched?) or for a person to act on a row. It goes on by itself; run this script again to follow it, which adds nothing twice." >&2
+    if grep -q " is held: " "$said"; then
+      echo "a row is held for review: the import does not go on until a person skips or resumes that row through the import's skip or resume endpoint (see the app's README, \"Endpoints\"). Run this script again afterwards to follow it; it adds nothing twice." >&2
+    elif grep -q " is paused: " "$said"; then
+      echo "masking is paused for the bridge (is the bridge service running, with its models fetched?). The import goes on by itself once the bridge answers; run this script again to follow it, which adds nothing twice." >&2
+    else
+      echo "the import is paused or held; the command's lines above say which" >&2
+    fi
     ;;
   "$TIMED_OUT")
     echo "the import did not end within $timeout seconds; it goes on in the queue. Run this script again, with a larger --timeout, to follow it." >&2

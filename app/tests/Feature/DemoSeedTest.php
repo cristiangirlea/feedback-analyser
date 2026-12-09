@@ -4,14 +4,20 @@ use App\Console\Commands\DemoSeedCommand;
 use App\Demo\BitextSample;
 use App\Enums\Role;
 use App\Models\Import;
+use App\Models\Membership;
 use App\Models\User;
 use App\Models\Workspace;
 use App\Support\WorkspaceContext;
+use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Bus;
-use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\BufferedOutput;
 use Tests\TestCase;
 
 /*
@@ -42,7 +48,41 @@ beforeEach(function () {
         'audit' => everywhere('audit_log')->count(),
     ];
     $this->demoIds = fn (): array => array_values(array_filter(TestCase::workspaceIds(), fn (int $id): bool => app(WorkspaceContext::class)->run($id, fn (): bool => (bool) Workspace::query()->whereKey($id)->value('demo'))));
-    $this->temporaries = fn (): array => glob(sys_get_temp_dir().'/demo-seed-*') ?: [];
+    $this->temporaries = fn (): array => glob(sys_get_temp_dir().'/'.DemoSeedCommand::TEMPORARY_PREFIX.'*') ?: [];
+    // As the script runs it: the file on standard input.
+    $this->seedFrom = function (string $content, array $options = []): array {
+        $stream = fopen('php://memory', 'r+b');
+        fwrite($stream, $content);
+        rewind($stream);
+        $input = new ArrayInput(['command' => 'demo:seed', '--owner' => 'demo-owner@example.test', '--file' => '-'] + $options);
+        $input->setStream($stream);
+        $output = new BufferedOutput;
+
+        try {
+            $status = app(Kernel::class)->handle($input, $output);
+        } finally {
+            fclose($stream);
+        }
+
+        return [$status, $output->fetch()];
+    };
+    // Runs $then once, just after the seed's write transaction number $at takes the workspace lock.
+    $this->atWriteLock = function (int $at, Closure $then): object {
+        $seen = (object) ['locks' => 0, 'ran' => false];
+        DB::listen(function (QueryExecuted $query) use ($seen, $at, $then): void {
+            if ($seen->ran || ! preg_match('/^select \* from "workspaces" where "workspaces"\."id" = \? limit 1 for update$/', $query->sql)) {
+                return;
+            }
+
+            if (++$seen->locks === $at) {
+                $seen->ran = true;
+                $then();
+            }
+        });
+
+        return $seen;
+    };
+    $this->demote = fn () => Membership::query()->where('user_id', $this->owner->id)->update(['role' => Role::Editor]);
 });
 
 it('stores the sample as masked comments with the category and the intent as labels, through the upload, import and masking stages', function () {
@@ -240,13 +280,47 @@ it('leaves a workspace a person made with the same name alone, and makes its own
         ->and(everywhere('imports')->where('workspace_id', $demo)->count())->toBe(1);
 });
 
-it('cannot be pointed at a workspace by a request: the marker is not something the API sets', function () {
+it('cannot be pointed at a workspace or a source by a request: no request sets or clears either marker', function () {
     $actor = actor(Role::Owner);
+    $theirs = sourceIn($actor->workspace);
+    $demoSources = fn (): array => everywhere('sources')->where('demo', true)->orderBy('id')->pluck('id')->all();
 
     call($actor->token, 'POST', 'api/v1/workspaces', ['name' => 'Mine', 'demo' => true])->assertCreated();
     call($actor->token, 'PATCH', "api/v1/workspaces/{$actor->workspace->id}", ['name' => 'Renamed', 'demo' => true])->assertOk();
+    call($actor->token, 'POST', "api/v1/workspaces/{$actor->workspace->id}/sources", ['name' => 'Planted', 'demo' => true])->assertCreated();
+    call($actor->token, 'PATCH', "api/v1/workspaces/{$actor->workspace->id}/sources/{$theirs->id}", ['name' => 'Renamed', 'demo' => true])->assertOk();
 
-    expect(($this->demoIds)())->toBe([]);
+    expect(($this->demoIds)())->toBe([])
+        ->and($demoSources())->toBe([]);
+
+    // And the seed's own markers stay whatever its owner sends.
+    ($this->seed)(['--rows' => '5']);
+    [$demo] = ($this->demoIds)();
+    $source = everywhere('sources')->where('workspace_id', $demo)->value('id');
+    $token = tokenFor(app(WorkspaceContext::class)->run($demo, fn (): Workspace => Workspace::query()->findOrFail($demo)), $this->owner)->plainText;
+
+    call($token, 'PATCH', "api/v1/workspaces/{$demo}", ['name' => 'Renamed', 'demo' => false])->assertOk();
+    call($token, 'PATCH', "api/v1/workspaces/{$demo}/sources/{$source}", ['name' => 'Renamed', 'demo' => false])->assertOk();
+
+    expect(($this->demoIds)())->toBe([$demo])
+        ->and($demoSources())->toBe([$source]);
+});
+
+it('finds its source again by the marker after a person renamed it, and adds nothing', function () {
+    ($this->seed)(['--rows' => '5']);
+    [$demo] = ($this->demoIds)();
+    $source = everywhere('sources')->where('workspace_id', $demo)->value('id');
+    $token = tokenFor(app(WorkspaceContext::class)->run($demo, fn (): Workspace => Workspace::query()->findOrFail($demo)), $this->owner)->plainText;
+    call($token, 'PATCH', "api/v1/workspaces/{$demo}/sources/{$source}", ['name' => 'Our sample'])->assertOk();
+    $before = ($this->made)();
+
+    [$status, $output] = ($this->seed)(['--rows' => '5']);
+
+    expect($status)->toBe(0)
+        ->and(($this->made)())->toBe($before)
+        ->and(everywhere('sources')->pluck('name')->all())->toBe(['Our sample'])
+        ->and($output)->toContain("source {$source}, ")
+        ->and($output)->toContain('nothing new was queued');
 });
 
 it('reports a paused import and ends with its own status instead of waiting', function () {
@@ -258,7 +332,9 @@ it('reports a paused import and ends with its own status instead of waiting', fu
     [$status, $output] = ($this->seed)(['--rows' => '5', '--wait' => true]);
 
     expect($status)->toBe(DemoSeedCommand::PAUSED)
-        ->and($output)->toContain('is paused')
+        ->and($output)->toContain('is paused: masking waits for the bridge')
+        ->and($output)->toContain('It goes on by itself once the bridge answers')
+        ->and($output)->not->toContain('is held')
         ->and($output)->toContain('pending 5');
 
     // Reported at the first look, not after waiting.
@@ -268,14 +344,23 @@ it('reports a paused import and ends with its own status instead of waiting', fu
 it('stops following after the time it was given, and says so, with its temporary file already gone', function () {
     $before = ($this->temporaries)();
     $during = [];
-    Sleep::whenFakingSleep(function () use (&$during): void {
+    $overran = false;
+    Sleep::whenFakingSleep(function () use (&$during, &$overran): void {
         $during[] = ($this->temporaries)();
+
+        // Three polls fit in the time given; a few more mean the deadline is not kept, and the run is stopped.
+        if (count($during) > 5) {
+            $overran = true;
+
+            throw new RuntimeException('polled past the deadline');
+        }
     });
 
     // Masking is held back by the tests' set-up, so the import stays parsed with every row pending.
     [$status, $output] = ($this->seed)(['--rows' => '5', '--wait' => true, '--wait-seconds' => '12']);
 
-    expect($status)->toBe(DemoSeedCommand::TIMED_OUT)
+    expect($overran)->toBeFalse()
+        ->and($status)->toBe(DemoSeedCommand::TIMED_OUT)
         ->and($output)->toContain('has not ended within 12 seconds (status parsed)')
         // While it waits, the sample is on the upload disk only.
         ->and($during)->toBe([$before, $before, $before]);
@@ -291,8 +376,13 @@ it('reports an import that masking holds for a person, and ends with its own sta
 
     [$status, $output] = ($this->seed)(['--rows' => '5', '--wait' => true]);
 
+    [$demo] = ($this->demoIds)();
+    $import = everywhere('imports')->value('id');
+
     expect($status)->toBe(DemoSeedCommand::PAUSED)
-        ->and($output)->toContain('is held: masking waits for a person to skip or resume line 3 (mask_timed_out)');
+        ->and($output)->toContain('is held: masking waits for a person to skip or resume line 3 (mask_timed_out), and does not go on by itself')
+        ->and($output)->toContain("POST /workspaces/{$demo}/imports/{$import}/skip or /resume")
+        ->and($output)->not->toContain('goes on by itself once');
 });
 
 it('reports an import that failed, with its reason and counts, and ends with a failure', function () {
@@ -307,26 +397,18 @@ it('reports an import that failed, with its reason and counts, and ends with a f
 });
 
 it('starts an import an earlier run left uploaded, and leaves alone one another run started meanwhile', function () {
-    // A new file asks the guard for the source, the upload and the start; the start is refused once.
-    $asked = (object) ['times' => 0, 'start' => 3, 'onStart' => fn (): ?bool => false];
-    Gate::before(function () use ($asked): ?bool {
-        return ++$asked->times === $asked->start ? ($asked->onStart)() : null;
-    });
-
+    // A new file takes the workspace lock for the source, the upload and the start; the account loses its role at the start.
+    ($this->atWriteLock)(3, $this->demote);
     [$stopped] = ($this->seed)(['--rows' => '5']);
 
-    expect($stopped)->toBe(1)
-        ->and(everywhere('imports')->pluck('status')->all())->toBe(['uploaded']);
+    // The demotion went with the refused start's transaction, so the account is an owner again.
+    expect($stopped)->toBe(2)
+        ->and(everywhere('imports')->pluck('status')->all())->toBe(['uploaded'])
+        ->and(everywhere('memberships')->where('user_id', $this->owner->id)->value('role'))->toBe(Role::Owner->value);
 
-    // A file met before is answered before the upload's transaction, so the start is the second question.
+    // A file met before is answered before any upload transaction, so the start takes the second lock.
     // Another run starts the import just then: this one follows the same import.
-    $asked->times = 0;
-    $asked->start = 2;
-    $asked->onStart = function (): ?bool {
-        Import::query()->update(['status' => 'queued', 'queued_at' => now()->utc()]);
-
-        return null;
-    };
+    ($this->atWriteLock)(2, fn () => Import::query()->update(['status' => 'queued', 'queued_at' => now()->utc()]));
     [$raced, $output] = ($this->seed)(['--rows' => '5']);
 
     // The other run's write is made inside this run's start, so the refused start rolls it back with its own.
@@ -335,14 +417,144 @@ it('starts an import an earlier run left uploaded, and leaves alone one another 
         ->and(everywhere('imports')->pluck('status')->all())->toBe(['uploaded']);
 
     // And with no other run, the left-over upload is started by the next one.
-    $asked->times = 0;
-    $asked->onStart = fn (): ?bool => null;
     [$resumed, $output] = ($this->seed)(['--rows' => '5']);
 
     expect($resumed)->toBe(0)
         ->and($output)->not->toContain('nothing new was queued')
         ->and(everywhere('imports')->pluck('status')->all())->toBe(['parsed'])
         ->and(everywhere('import_rows')->count())->toBe(5);
+});
+
+it('follows an import another run started and finished, and whose upload is gone, before this run could preview it', function (string $other, int $expected, string $said) {
+    ($this->atWriteLock)(3, $this->demote);
+    ($this->seed)(['--rows' => '5']);
+    $import = everywhere('imports')->first();
+    $level = DB::transactionLevel();
+    $committed = null;
+
+    // Just after this run finds the import, and outside any transaction of this run: the other run's work is done.
+    DB::listen(function (QueryExecuted $query) use ($import, $other, $level, &$committed): void {
+        if ($committed !== null || ! preg_match('/^select \* from "imports" where .*"source_id" = \? and "file_hash" = \? and "status" != \?/', $query->sql)) {
+            return;
+        }
+
+        $committed = DB::transactionLevel() === $level;
+        Storage::disk('uploads')->delete("{$import->workspace_id}/{$import->stored_name}");
+
+        if ($other === 'finished') {
+            Import::query()->whereKey($import->id)->update(['status' => 'finished', 'stored_name' => null]);
+        }
+    });
+
+    [$status, $output] = ($this->seed)(['--rows' => '5']);
+
+    expect($committed)->toBeTrue()
+        ->and($status)->toBe($expected)
+        ->and($output)->toContain($said)
+        ->and(everywhere('imports')->pluck('id')->all())->toBe([$import->id])
+        ->and(everywhere('imports')->value('status'))->toBe($other === 'finished' ? 'finished' : 'uploaded');
+})->with([
+    'started and finished by the other run' => ['finished', 0, 'nothing new was queued'],
+    'still waiting for its upload' => ['uploaded', 1, 'The import refused the sample (upload_missing).'],
+]);
+
+it('refuses an account demoted to editor after the lookup, at every write, and writes nothing from there on', function (int $at, string $step) {
+    ($this->seed)(['--rows' => '5']);
+    $before = ($this->made)();
+    $imports = everywhere('imports')->pluck('id')->all();
+
+    $hook = ($this->atWriteLock)($at, $this->demote);
+    [$status, $output] = ($this->seed)(['--rows' => '6']);
+    $after = ($this->made)();
+
+    expect($hook->ran)->toBeTrue()
+        ->and($status)->toBe(2)
+        ->and($output)->toContain('is not an owner of the demo workspace')
+        // The demotion was written in that write's transaction, so it went with the refusal: that write refused.
+        ->and(everywhere('memberships')->where('user_id', $this->owner->id)->value('role'))->toBe(Role::Owner->value);
+
+    if ($step === 'start') {
+        // The upload before it was the account's while it was an owner; nothing is started.
+        expect(everywhere('imports')->whereNotIn('id', $imports)->pluck('status')->all())->toBe(['uploaded'])
+            ->and($after['import_rows'])->toBe($before['import_rows'])
+            ->and($after['sources'])->toBe($before['sources']);
+    } else {
+        expect($after)->toBe($before);
+    }
+})->with([
+    'the source' => [1, 'source'],
+    'the upload' => [2, 'upload'],
+    'the start' => [3, 'start'],
+]);
+
+it('reads the file from standard input into a file of its own, and removes it with the sample', function () {
+    $before = ($this->temporaries)();
+
+    [$status, $output] = ($this->seedFrom)((string) file_get_contents($this->fixture), ['--rows' => '5']);
+
+    expect($status)->toBe(0)
+        ->and($output)->toContain('5 rows sent')
+        ->and(everywhere('import_rows')->count())->toBe(5)
+        ->and(($this->temporaries)())->toBe($before);
+});
+
+it('reports a temporary file it cannot remove, by its path, and fails', function (string $kind) {
+    $blocked = null;
+
+    // Once the upload disk has its copy, the file becomes a folder, which unlink cannot remove.
+    DB::listen(function (QueryExecuted $query) use ($kind, &$blocked): void {
+        if ($blocked !== null || ! str_starts_with($query->sql, 'insert into "imports"')) {
+            return;
+        }
+
+        [$blocked] = glob(sys_get_temp_dir().'/'.DemoSeedCommand::TEMPORARY_PREFIX.$kind.'-*') ?: [null];
+        unlink($blocked);
+        mkdir($blocked);
+    });
+
+    try {
+        [$status, $output] = ($this->seedFrom)((string) file_get_contents($this->fixture), ['--rows' => '5']);
+    } finally {
+        if (is_string($blocked) && is_dir($blocked)) {
+            rmdir($blocked);
+        }
+    }
+
+    expect($blocked)->toBeString()
+        ->and($status)->toBe(1)
+        ->and($output)->toContain("The temporary file {$blocked} could not be removed")
+        ->and($output)->not->toContain('grace@example.test')
+        // It stops there: the upload is kept for the next run, and nothing is started.
+        ->and(everywhere('imports')->pluck('status')->all())->toBe(['uploaded']);
+})->with(['input', 'sample']);
+
+it('removes its own files that a stopped run left, and nothing else of the directory', function () {
+    $directory = sys_get_temp_dir();
+    $stale = $directory.'/'.DemoSeedCommand::TEMPORARY_PREFIX.'sample-stoppedrun';
+    $young = $directory.'/'.DemoSeedCommand::TEMPORARY_PREFIX.'sample-anotherrun';
+    $unrelated = $directory.'/not-'.DemoSeedCommand::TEMPORARY_PREFIX.'sample-old';
+    $old = time() - DemoSeedCommand::STALE_SECONDS - 60;
+
+    foreach ([$stale, $young, $unrelated] as $path) {
+        file_put_contents($path, "instruction,category,intent\nleft behind,ORDER,cancel_order\n");
+    }
+
+    touch($stale, $old);
+    touch($unrelated, $old);
+
+    try {
+        [$status] = ($this->seed)(['--rows' => '5']);
+
+        clearstatcache();
+        expect($status)->toBe(0)
+            ->and(file_exists($stale))->toBeFalse()
+            ->and(file_exists($young))->toBeTrue()
+            ->and(file_exists($unrelated))->toBeTrue();
+    } finally {
+        foreach ([$stale, $young, $unrelated] as $path) {
+            @unlink($path);
+        }
+    }
 });
 
 it('makes its own demo workspace for an account that is only an editor or a viewer of another account\'s', function (Role $role) {
