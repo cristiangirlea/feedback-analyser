@@ -948,9 +948,10 @@ the names in hard social-media text. It is not anonymisation and not a complianc
 - `php artisan workspace:probe --workspace=<id>` counts the members the command can read and
   queues a job that logs what the worker can read, through the model and with bare SQL. With
   `--without-context` the job carries no workspace and must log zero for both. The check uses it.
-- `php artisan demo:seed --owner=EMAIL --file=PATH [--rows=N] [--wait] [--wait-seconds=S]` loads
-  the demo workspace from the Bitext customer support file (`scripts/demo_seed.sh` fetches and
-  checks it, and streams it into this in the app container with `--file=-`; see
+- `php artisan demo:seed --owner=EMAIL --file=PATH [--rows=N] [--wait] [--wait-seconds=S]
+  [--temporary-directory=PATH]` loads the demo workspace from the Bitext customer support file
+  (`scripts/demo_seed.sh` fetches and checks it, and streams it into this in the app container
+  with `--file=-`; see
   `scripts/README.md`). It reads the file and refuses one without the columns `instruction`,
   `category` and `intent`. It takes `N` rows (10,000 unless given, at least 1 and at most the
   file's rows) with a fixed seed, writes them as a CSV file with a header row to a temporary file,
@@ -958,13 +959,16 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   checks, fingerprint, upload disk, queued job and masking.
   - **Temporary files.** With `--file=-` it reads standard input into a temporary file of its own,
     at most the size of the pinned file: a larger input is refused with exit 2 and what was read is
-    removed. Each run keeps its temporary files in a directory of its own in the system's temporary
-    directory, named `demo-seed-*`, mode 700, and holds a lock on a file in it until the directory
-    is gone. They are removed as soon as the upload disk has its copy, and on every exit; the
-    original text is kept nowhere else. A file it cannot remove is named by its path, and the
-    command exits 1. At start it removes the `demo-seed-*` directories a stopped run left: those
-    older than an hour whose lock it can take at once, so never one a running run still holds. It
-    removes no single file and nothing else.
+    removed. Each run makes a directory of its own for its temporary files, mode 700, and writes
+    its process id into a file `owner` in it: `demo-seed-` and a random part in the system's
+    temporary directory, or the path given with `--temporary-directory`, which must not exist yet
+    (one that exists is refused with exit 2 and left alone). A run only ever uses the directory it
+    made. The files are removed as soon as the upload disk has its copy, and the whole directory on
+    every exit, a refusal or a failure included; the original text is kept nowhere else. A file or
+    directory it cannot remove is named by its path, and the command exits 1. At start it removes
+    the `demo-seed-*` directories of its own account that a stopped run left: those older than
+    three hours with no `owner` file or whose process is no longer running, so never one of a
+    running run. It removes no single file and nothing else.
   - It makes only what a person would make through the API: a workspace with the account of
     `--owner` as its owner, a source named "Bitext customer support sample" with `instruction` as
     the text and `category` and `intent` as labels, and one import. The account must exist; the

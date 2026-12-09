@@ -32,8 +32,11 @@ beforeEach(function () {
 
     $this->owner = User::factory()->create(['email' => 'demo-owner@example.test']);
     $this->fixture = base_path('tests/Fixtures/bitext-layout.csv');
+    // Each test names its runs' directory, so it never looks at or changes another run's.
+    $this->runDirectory = sys_get_temp_dir().'/'.DemoSeedCommand::TEMPORARY_PREFIX.'test-'.bin2hex(random_bytes(8));
+    $this->runFiles = fn (): array => array_values(array_diff(scandir($this->runDirectory) ?: [], ['.', '..']));
     $this->seed = function (array $options = []): array {
-        $status = Artisan::call('demo:seed', $options + ['--owner' => 'demo-owner@example.test', '--file' => $this->fixture]);
+        $status = Artisan::call('demo:seed', $options + ['--owner' => 'demo-owner@example.test', '--file' => $this->fixture, '--temporary-directory' => $this->runDirectory]);
 
         return [$status, Artisan::output()];
     };
@@ -48,7 +51,6 @@ beforeEach(function () {
         'audit' => everywhere('audit_log')->count(),
     ];
     $this->demoIds = fn (): array => array_values(array_filter(TestCase::workspaceIds(), fn (int $id): bool => app(WorkspaceContext::class)->run($id, fn (): bool => (bool) Workspace::query()->whereKey($id)->value('demo'))));
-    $this->temporaries = fn (): array => glob(sys_get_temp_dir().'/'.DemoSeedCommand::TEMPORARY_PREFIX.'*') ?: [];
     // As the script runs it: the file on standard input, given as its text or as an open stream the caller closes.
     $this->seedFrom = function (mixed $content, array $options = []): array {
         $stream = $content;
@@ -59,7 +61,7 @@ beforeEach(function () {
             rewind($stream);
         }
 
-        $input = new ArrayInput(['command' => 'demo:seed', '--owner' => 'demo-owner@example.test', '--file' => '-'] + $options);
+        $input = new ArrayInput(['command' => 'demo:seed', '--owner' => 'demo-owner@example.test', '--file' => '-', '--temporary-directory' => $this->runDirectory] + $options);
         $input->setStream($stream);
         $output = new BufferedOutput;
 
@@ -73,12 +75,16 @@ beforeEach(function () {
 
         return [$status, $output->fetch()];
     };
-    // A directory as a run of the seed makes it, $age seconds old, with a file of rows and its lock file.
-    $this->leftDirectory = function (string $name, int $age): string {
-        $path = sys_get_temp_dir().'/'.DemoSeedCommand::TEMPORARY_PREFIX.$name;
+    // A directory as a run of the seed makes it, $age seconds old, with a file of rows and, unless null, the owner's process id.
+    $this->leftDirectory = function (string $name, int $age, ?int $owner): string {
+        $path = sys_get_temp_dir().'/'.DemoSeedCommand::TEMPORARY_PREFIX.'test-'.bin2hex(random_bytes(4)).'-'.$name;
         mkdir($path, 0700);
         file_put_contents("{$path}/sample", "instruction,category,intent\nleft behind,ORDER,cancel_order\n");
-        touch("{$path}/".DemoSeedCommand::LOCK_FILE);
+
+        if ($owner !== null) {
+            file_put_contents("{$path}/".DemoSeedCommand::OWNER_FILE, (string) $owner);
+        }
+
         touch($path, time() - $age);
 
         return $path;
@@ -100,6 +106,16 @@ beforeEach(function () {
         return $seen;
     };
     $this->demote = fn () => Membership::query()->where('user_id', $this->owner->id)->update(['role' => Role::Editor]);
+});
+
+// A test that failed part-way leaves its own directory; only that one is removed.
+afterEach(function () {
+    foreach (is_dir($this->runDirectory) ? array_diff(scandir($this->runDirectory) ?: [], ['.', '..']) : [] as $name) {
+        $path = "{$this->runDirectory}/{$name}";
+        is_dir($path) ? @rmdir($path) : @unlink($path);
+    }
+
+    @rmdir($this->runDirectory);
 });
 
 it('stores the sample as masked comments with the category and the intent as labels, through the upload, import and masking stages', function () {
@@ -264,21 +280,41 @@ it('refuses a file that is not there', function () {
     expect($status)->toBe(2)->and($output)->toContain('--file');
 });
 
-it('removes its temporary file after a run that succeeds and after one the import refuses', function () {
-    $before = ($this->temporaries)();
-
+it('removes its directory after a run that succeeds, one it refuses and one that fails', function () {
     [$status] = ($this->seed)(['--rows' => '5']);
 
-    expect($status)->toBe(0)->and(($this->temporaries)())->toBe($before);
+    expect($status)->toBe(0)->and(file_exists($this->runDirectory))->toBeFalse();
 
-    // Refused once the temporary file is written: larger than an upload may be.
+    // Refused once the directory is made: more rows than the file has.
+    [$refused, $said] = ($this->seed)(['--rows' => '100000']);
+
+    expect($refused)->toBe(2)
+        ->and($said)->toContain('--rows is more than')
+        ->and(file_exists($this->runDirectory))->toBeFalse();
+
+    // Fails once the temporary file is written: larger than an upload may be.
     config(['imports.max_file_bytes' => 10]);
-    [$refused, $output] = ($this->seed)(['--rows' => '6']);
+    [$failed, $output] = ($this->seed)(['--rows' => '6']);
 
-    expect($refused)->toBe(1)
+    expect($failed)->toBe(1)
         ->and($output)->toContain('too_large')
         ->and(everywhere('imports')->count())->toBe(1)
-        ->and(($this->temporaries)())->toBe($before);
+        ->and(file_exists($this->runDirectory))->toBeFalse();
+});
+
+it('refuses a directory given to it that exists already, and leaves it and its files alone', function () {
+    $made = ($this->made)();
+    mkdir($this->runDirectory, 0700);
+    file_put_contents("{$this->runDirectory}/sample", 'kept');
+
+    [$status, $output] = ($this->seed)(['--rows' => '5']);
+
+    clearstatcache();
+    expect($status)->toBe(2)
+        ->and($output)->toContain('exists already')
+        ->and(($this->runFiles)())->toBe(['sample'])
+        ->and(file_get_contents("{$this->runDirectory}/sample"))->toBe('kept')
+        ->and(($this->made)())->toBe($made);
 });
 
 it('leaves a workspace a person made with the same name alone, and makes its own', function () {
@@ -359,12 +395,11 @@ it('reports a paused import and ends with its own status instead of waiting', fu
 });
 
 it('stops following after the time it was given, and says so, with its temporary file already gone', function () {
-    $before = ($this->temporaries)();
     $during = [];
     $overran = false;
     $stalled = false;
     Sleep::whenFakingSleep(function () use (&$during, &$overran): void {
-        $during[] = ($this->temporaries)();
+        $during[] = ($this->runFiles)();
 
         // Three polls fit in the time given; a fourth means the deadline is not kept, and the run is stopped.
         if (count($during) > 3) {
@@ -397,7 +432,8 @@ it('stops following after the time it was given, and says so, with its temporary
         ->and($status)->toBe(DemoSeedCommand::TIMED_OUT)
         ->and($output)->toContain('has not ended within 12 seconds (status parsed)')
         // While it waits, the sample is on the upload disk only.
-        ->and($during)->toBe([$before, $before, $before]);
+        ->and($during)->toBe([[DemoSeedCommand::OWNER_FILE], [DemoSeedCommand::OWNER_FILE], [DemoSeedCommand::OWNER_FILE]])
+        ->and(file_exists($this->runDirectory))->toBeFalse();
 
     Sleep::assertSequence([Sleep::for(5)->seconds(), Sleep::for(5)->seconds(), Sleep::for(2)->seconds()]);
 });
@@ -529,14 +565,12 @@ it('refuses an account demoted to editor after the lookup, at every write, and w
 ]);
 
 it('reads the file from standard input into a file of its own, and removes it with the sample', function () {
-    $before = ($this->temporaries)();
-
     [$status, $output] = ($this->seedFrom)((string) file_get_contents($this->fixture), ['--rows' => '5']);
 
     expect($status)->toBe(0)
         ->and($output)->toContain('5 rows sent')
         ->and(everywhere('import_rows')->count())->toBe(5)
-        ->and(($this->temporaries)())->toBe($before);
+        ->and(file_exists($this->runDirectory))->toBeFalse();
 });
 
 it('reports a temporary file it cannot remove, by its path, and fails', function (string $kind) {
@@ -548,7 +582,7 @@ it('reports a temporary file it cannot remove, by its path, and fails', function
             return;
         }
 
-        [$blocked] = glob(sys_get_temp_dir().'/'.DemoSeedCommand::TEMPORARY_PREFIX.'*/'.$kind) ?: [null];
+        $blocked = "{$this->runDirectory}/{$kind}";
         unlink($blocked);
         mkdir($blocked);
     });
@@ -558,8 +592,6 @@ it('reports a temporary file it cannot remove, by its path, and fails', function
     } finally {
         if (is_string($blocked) && is_dir($blocked)) {
             rmdir($blocked);
-            @unlink(dirname($blocked).'/'.DemoSeedCommand::LOCK_FILE);
-            @rmdir(dirname($blocked));
         }
     }
 
@@ -572,64 +604,57 @@ it('reports a temporary file it cannot remove, by its path, and fails', function
         ->and(everywhere('imports')->pluck('status')->all())->toBe(['uploaded']);
 })->with(['input', 'sample']);
 
-it('keeps each run\'s files in a directory of its own, readable by nobody else and locked while the run uses it', function () {
+it('keeps each run\'s files in a directory of its own, readable by nobody else and naming its process', function () {
     $seen = null;
 
-    // Once the upload disk has its copy, the run's directory and its lock are looked at from outside.
+    // Once the upload disk has its copy, the run's directory is looked at from outside.
     DB::listen(function (QueryExecuted $query) use (&$seen): void {
         if ($seen !== null || ! str_starts_with($query->sql, 'insert into "imports"')) {
             return;
         }
 
-        [$directory] = glob(sys_get_temp_dir().'/'.DemoSeedCommand::TEMPORARY_PREFIX.'*', GLOB_ONLYDIR) ?: [null];
-        $other = fopen("{$directory}/".DemoSeedCommand::LOCK_FILE, 'rb');
+        clearstatcache();
         $seen = [
-            'mode' => fileperms($directory) & 0777,
-            'files' => array_values(array_diff(scandir($directory), ['.', '..'])),
-            'free' => flock($other, LOCK_EX | LOCK_NB),
+            'mode' => fileperms($this->runDirectory) & 0777,
+            'files' => ($this->runFiles)(),
+            'owner' => file_get_contents("{$this->runDirectory}/".DemoSeedCommand::OWNER_FILE),
         ];
-        fclose($other);
     });
 
-    $before = ($this->temporaries)();
     [$status] = ($this->seedFrom)((string) file_get_contents($this->fixture), ['--rows' => '5']);
 
     expect($status)->toBe(0)
-        ->and($seen)->toBe(['mode' => 0700, 'files' => ['input', DemoSeedCommand::LOCK_FILE, 'sample'], 'free' => false])
-        ->and(($this->temporaries)())->toBe($before);
+        ->and($seen)->toBe(['mode' => 0700, 'files' => ['input', DemoSeedCommand::OWNER_FILE, 'sample'], 'owner' => (string) getmypid()])
+        ->and(file_exists($this->runDirectory))->toBeFalse();
 });
 
-it('removes the directories a stopped run left, and none a run still holds, nor any young one or single file', function () {
+it('removes the old directories of runs that are gone, and none of a running one, nor any young one or single file', function () {
     $old = DemoSeedCommand::STALE_SECONDS + 60;
-    $stale = ($this->leftDirectory)('stoppedrun', $old);
-    $held = ($this->leftDirectory)('heldrun', $old);
-    $young = ($this->leftDirectory)('youngrun', 60);
-    $single = sys_get_temp_dir().'/'.DemoSeedCommand::TEMPORARY_PREFIX.'sample-old';
+    // The kernel hands out process ids below this, so none runs with it.
+    $gone = (int) (@file_get_contents('/proc/sys/kernel/pid_max') ?: 4194304);
+    $stopped = ($this->leftDirectory)('stopped', $old, $gone);
+    $ownerless = ($this->leftDirectory)('ownerless', $old, null);
+    $running = ($this->leftDirectory)('running', $old, getmypid());
+    $young = ($this->leftDirectory)('young', 60, $gone);
+    $single = sys_get_temp_dir().'/'.DemoSeedCommand::TEMPORARY_PREFIX.'test-'.bin2hex(random_bytes(4)).'-single';
     file_put_contents($single, "instruction,category,intent\nleft behind,ORDER,cancel_order\n");
     touch($single, time() - $old);
-
-    // A run still at work holds its lock on a handle of its own, as one waiting an hour for the database would.
-    $holder = fopen("{$held}/".DemoSeedCommand::LOCK_FILE, 'rb');
-    $holds = flock($holder, LOCK_EX | LOCK_NB);
 
     try {
         [$status, $output] = ($this->seed)(['--rows' => '5']);
 
         clearstatcache();
-        expect($holds)->toBeTrue()
+        expect(posix_kill($gone, 0))->toBeFalse()
             ->and($status)->toBe(0, $output)
-            ->and(file_exists($stale))->toBeFalse()
-            ->and(is_dir($held))->toBeTrue()
-            ->and(is_dir($young))->toBeTrue()
-            ->and(scandir($held))->toBe(['.', '..', DemoSeedCommand::LOCK_FILE, 'sample'])
-            ->and(scandir($young))->toBe(['.', '..', DemoSeedCommand::LOCK_FILE, 'sample'])
+            ->and(file_exists($stopped))->toBeFalse()
+            ->and(file_exists($ownerless))->toBeFalse()
+            ->and(scandir($running))->toBe(['.', '..', DemoSeedCommand::OWNER_FILE, 'sample'])
+            ->and(scandir($young))->toBe(['.', '..', DemoSeedCommand::OWNER_FILE, 'sample'])
             ->and(file_exists($single))->toBeTrue();
     } finally {
-        fclose($holder);
-
-        foreach ([$stale, $held, $young] as $path) {
+        foreach ([$stopped, $ownerless, $running, $young] as $path) {
             @unlink("{$path}/sample");
-            @unlink("{$path}/".DemoSeedCommand::LOCK_FILE);
+            @unlink("{$path}/".DemoSeedCommand::OWNER_FILE);
             @rmdir($path);
         }
 
@@ -638,7 +663,6 @@ it('removes the directories a stopped run left, and none a run still holds, nor 
 });
 
 it('refuses input on standard input larger than the pinned file, reads no further, and removes what it read', function () {
-    $before = ($this->temporaries)();
     $made = ($this->made)();
     // On disk, not in memory: the pinned file is about 19 MB.
     $stream = fopen('php://temp/maxmemory:0', 'w+b');
@@ -660,7 +684,7 @@ it('refuses input on standard input larger than the pinned file, reads no furthe
     expect($status)->toBe(2)
         ->and($output)->toContain('The input is larger than the '.BitextSample::MAX_INPUT_BYTES.' bytes of the pinned file')
         ->and($read)->toBe(BitextSample::MAX_INPUT_BYTES + 1)
-        ->and(($this->temporaries)())->toBe($before)
+        ->and(file_exists($this->runDirectory))->toBeFalse()
         ->and(($this->made)())->toBe($made);
 });
 

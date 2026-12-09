@@ -58,11 +58,11 @@ final class DemoSeedCommand extends Command
     // Each run keeps its temporary files in a directory of its own named with this, in the system's temporary directory.
     public const string TEMPORARY_PREFIX = 'demo-seed-';
 
-    // Held by a run until its directory is gone, so a clean-up never removes a live run's files.
-    public const string LOCK_FILE = 'lock';
+    // Holds the process id of the run that made the directory, so a sweep can tell a stopped run's from a live one's.
+    public const string OWNER_FILE = 'owner';
 
-    // Only a directory this old whose lock is free was left by a run that was stopped.
-    public const int STALE_SECONDS = 3600;
+    // Far past the moment between making a directory and writing its owner file, so a run just starting is never swept.
+    public const int STALE_SECONDS = 3 * 3600;
 
     private const int POLL_SECONDS = 5;
 
@@ -74,18 +74,16 @@ final class DemoSeedCommand extends Command
         {--file= : The pinned Bitext customer support CSV file, or - to read it from standard input}
         {--rows='.self::DEFAULT_ROWS.' : How many rows to import, sampled with a fixed seed}
         {--wait : Follow the import until it ends, and print its counts}
-        {--wait-seconds='.self::DEFAULT_WAIT_SECONDS.' : The longest --wait follows the import}';
+        {--wait-seconds='.self::DEFAULT_WAIT_SECONDS.' : The longest --wait follows the import}
+        {--temporary-directory= : A directory for the temporary files of this run, made by the command and removed when it ends; one that exists is refused}';
 
     protected $description = 'Load a demo workspace from the Bitext customer support file, through the import and masking stages';
 
     /** @var list<string> the temporary files of this run that are not removed yet */
     private array $temporaries = [];
 
-    // This run's own temporary directory, and the handle that holds its lock.
+    // This run's own temporary directory, made by this run and removed when it ends.
     private ?string $directory = null;
-
-    /** @var resource|null */
-    private $lock = null;
 
     public function handle(WorkspaceContext $context, ImportIntake $intake, Preview $preview): int
     {
@@ -124,13 +122,24 @@ final class DemoSeedCommand extends Command
             return self::FAILURE;
         }
 
+        $given = $this->option('temporary-directory');
+
+        if ($given === '') {
+            return $this->refuse('--temporary-directory must be a path.');
+        }
+
         if (! $this->removeStale()) {
             return self::FAILURE;
+        }
+
+        if (is_string($given) && (file_exists($given) || is_link($given))) {
+            return $this->refuse('The directory given with --temporary-directory exists already; give one that does not.');
         }
 
         $status = self::FAILURE;
 
         try {
+            $this->makeDirectory(is_string($given) ? $given : sys_get_temp_dir().'/'.self::TEMPORARY_PREFIX.bin2hex(random_bytes(8)));
             $status = $this->load($context, $intake, $preview, $owner, $file, $rows, $waitSeconds);
         } catch (AuthorizationException) {
             $this->error('The account given with --owner is not an owner of the demo workspace; the seed wrote nothing from there on.');
@@ -143,7 +152,7 @@ final class DemoSeedCommand extends Command
             // The class only: a message can carry a statement and its values.
             $this->error('The seed stopped with '.$e::class.'.');
         } finally {
-            if (! $this->removeTemporaries()) {
+            if (! $this->removeTemporaries() || ! $this->removeOwnDirectory()) {
                 $status = self::FAILURE;
             }
         }
@@ -401,35 +410,29 @@ final class DemoSeedCommand extends Command
 
     private function temporary(string $kind): string
     {
-        $path = $this->directory().'/'.$kind;
+        if ($this->directory === null) {
+            throw new RuntimeException('This run has no temporary directory.');
+        }
+
+        $path = $this->directory.'/'.$kind;
         $this->temporaries[] = $path;
 
         return $path;
     }
 
-    // A directory of this run's own, readable by nobody else, locked until it is removed.
-    private function directory(): string
+    // A directory of this run's own, readable by nobody else, with this run's process id in it.
+    private function makeDirectory(string $path): void
     {
-        if ($this->directory !== null) {
-            return $this->directory;
-        }
-
-        $path = sys_get_temp_dir().'/'.self::TEMPORARY_PREFIX.bin2hex(random_bytes(8));
-
+        // Made here and never found by a search, so a run only ever touches its own.
         if (! @mkdir($path, 0700)) {
             throw new RuntimeException('A temporary directory cannot be made.');
         }
 
         $this->directory = $path;
-        $lock = fopen($path.'/'.self::LOCK_FILE, 'xb');
 
-        if ($lock === false || ! flock($lock, LOCK_EX | LOCK_NB)) {
-            throw new RuntimeException('The temporary directory cannot be locked.');
+        if (! chmod($path, 0700) || file_put_contents($path.'/'.self::OWNER_FILE, (string) getmypid()) === false) {
+            throw new RuntimeException('The temporary directory cannot be set up.');
         }
-
-        $this->lock = $lock;
-
-        return $path;
     }
 
     /**
@@ -473,27 +476,31 @@ final class DemoSeedCommand extends Command
 
         $this->temporaries = [];
 
-        if ($this->directory !== null) {
-            // The lock is let go only once the directory is gone.
-            if (! self::remove($this->directory.'/'.self::LOCK_FILE) || ! @rmdir($this->directory)) {
-                $this->error("The temporary directory {$this->directory} could not be removed; remove it, since it may hold rows of the file.");
-                $removed = false;
-            }
-
-            if (is_resource($this->lock)) {
-                fclose($this->lock);
-            }
-
-            $this->directory = null;
-            $this->lock = null;
-        }
-
         return $removed;
     }
 
+    // The whole directory of this run, its owner file last; named by its path when it cannot go.
+    private function removeOwnDirectory(): bool
+    {
+        if ($this->directory === null) {
+            return true;
+        }
+
+        $path = $this->directory;
+        $this->directory = null;
+
+        if (self::removeDirectory($path)) {
+            return true;
+        }
+
+        $this->error("The temporary directory {$path} could not be removed; remove it, since it may hold rows of the file.");
+
+        return false;
+    }
+
     /**
-     * Directories of this command that a stopped run left: old, and with a lock no run holds.
-     * Nothing else of the system's temporary directory is touched.
+     * Directories of this command that a stopped run left: old, and with no owner file or an
+     * owner that is no longer running. Nothing else of the system's temporary directory is touched.
      */
     private function removeStale(): bool
     {
@@ -503,57 +510,76 @@ final class DemoSeedCommand extends Command
             clearstatcache(true, $path);
             $changed = is_link($path) || ! is_dir($path) ? false : filemtime($path);
 
-            if ($changed === false || $changed >= time() - self::STALE_SECONDS) {
+            // Another account's directory is not this command's to judge or remove.
+            if ($changed === false || $changed >= time() - self::STALE_SECONDS || fileowner($path) !== posix_geteuid() || self::ownerRunning($path)) {
                 continue;
             }
 
-            // Opened, never made: a directory without its lock file is not one this command can tell is free.
-            $lock = @fopen($path.'/'.self::LOCK_FILE, 'rb');
-
-            if ($lock === false) {
-                continue;
-            }
-
-            try {
-                if (! flock($lock, LOCK_EX | LOCK_NB)) {
-                    continue;
-                }
-
-                if (! self::removeDirectory($path)) {
-                    $this->error("The temporary directory {$path} that an earlier run left could not be removed; remove it, since it may hold rows of the file.");
-                    $removed = false;
-                }
-            } finally {
-                fclose($lock);
+            if (! self::removeDirectory($path)) {
+                $this->error("The temporary directory {$path} that an earlier run left could not be removed; remove it, since it may hold rows of the file.");
+                $removed = false;
             }
         }
 
         return $removed;
     }
 
-    // The files of a left directory, its lock file last, then the directory.
+    // An owner file that cannot be read is taken as a live owner's: such a directory is left alone.
+    private static function ownerRunning(string $directory): bool
+    {
+        $file = $directory.'/'.self::OWNER_FILE;
+        clearstatcache(true, $file);
+
+        if (! file_exists($file) && ! is_link($file)) {
+            return false;
+        }
+
+        $pid = @file_get_contents($file);
+
+        if ($pid === false) {
+            return true;
+        }
+
+        if (preg_match('/\A[1-9][0-9]{0,9}\z/', trim($pid)) !== 1) {
+            return false;
+        }
+
+        // A process of another user answers with a permission error, and is running all the same.
+        return posix_kill((int) trim($pid), 0) || posix_get_last_error() === 1;
+    }
+
+    // The files of a directory, its owner file last, then the directory.
     private static function removeDirectory(string $path): bool
     {
         clearstatcache(true, $path);
 
-        // Its own run may have removed it between the look and the lock.
-        if (! is_dir($path)) {
-            return true;
+        // Another sweep may have removed it meanwhile.
+        if (! is_dir($path) || is_link($path)) {
+            return ! file_exists($path) && ! is_link($path);
         }
 
-        $names = scandir($path);
+        $names = @scandir($path);
 
         if ($names === false) {
-            return false;
+            clearstatcache(true, $path);
+
+            return ! file_exists($path);
         }
 
         $removed = true;
 
-        foreach (array_diff($names, ['.', '..', self::LOCK_FILE]) as $name) {
+        foreach (array_diff($names, ['.', '..', self::OWNER_FILE]) as $name) {
             $removed = self::remove($path.'/'.$name) && $removed;
         }
 
-        return $removed && self::remove($path.'/'.self::LOCK_FILE) && @rmdir($path);
+        if (! $removed || ! self::remove($path.'/'.self::OWNER_FILE)) {
+            return false;
+        }
+
+        @rmdir($path);
+        clearstatcache(true, $path);
+
+        return ! file_exists($path);
     }
 
     private static function remove(string $path): bool
