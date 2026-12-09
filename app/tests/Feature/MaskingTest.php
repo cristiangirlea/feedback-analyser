@@ -1631,16 +1631,27 @@ it('removes the checkpoints of the old name with the first one saved under the n
     $this->bridge->reportModel('stub-names-renamed');
     $stop = true;
     $saved = false;
+    // What the first write that removes a checkpoint of the old name holds: a worker may stop right after it.
+    $firstRemoval = null;
+    $oldDone = fn (string $column): int => preg_match_all('/:done:[0-9]+:'.preg_quote(StubBridge::MODEL, '/').'[,}]/', $column);
     // The worker dies at the first write to the row after the checkpoint of the new name was saved.
-    ImportRow::updating(function (ImportRow $row) use (&$stop, &$saved): void {
+    ImportRow::updating(function (ImportRow $row) use (&$stop, &$saved, &$firstRemoval, $oldDone): void {
         if ($stop && $saved) {
             throw new RuntimeException('stopped for the test');
         }
 
-        $saved = $row->isDirty('mask_jobs') && preg_match('/:done:[0-9]+:stub-names-renamed[,}]/', (string) $row->mask_jobs) === 1;
+        $renamed = $row->isDirty('mask_jobs') && preg_match('/:done:[0-9]+:stub-names-renamed[,}]/', (string) $row->mask_jobs) === 1;
+
+        if ($firstRemoval === null && $row->isDirty('mask_jobs') && $oldDone((string) $row->mask_jobs) < $oldDone((string) $row->getOriginal('mask_jobs'))) {
+            $firstRemoval = (string) $row->mask_jobs;
+        }
+
+        $saved = $renamed;
     });
 
     expect(fn () => ($this->run)($import))->toThrow(RuntimeException::class)
+        ->and($firstRemoval)->not->toBeNull()
+        ->and(preg_match('/:done:[0-9]+:stub-names-renamed[,}]/', (string) $firstRemoval))->toBe(1)
         ->and($this->bridge->submissions())->toBe(4)
         ->and($named(StubBridge::MODEL))->toBe([])
         ->and($named('stub-names-renamed'))->toHaveCount(1);
@@ -1653,6 +1664,30 @@ it('removes the checkpoints of the old name with the first one saved under the n
         ->and($this->bridge->submissions())->toBe(6)
         ->and(DB::table('models')->pluck('name')->all())->toBe(['stub-names-renamed'])
         ->and(everywhere('mask_spans')->whereNotNull('model_id')->count())->toBe(2);
+    ($this->keysOnce)();
+});
+
+it('stores only the new name\'s answers when the batches of the old name are sent again and answered in the same run', function () {
+    config(['masking.max_text_chars' => 20]);
+    $this->bridge->script(['ok', 'ok', 'slow']);
+    $import = ($this->import)(['Ada Lovelace one. Grace Hopper two.']);
+
+    expect(($this->run)($import, 3.6)[0])->toBe(MaskingProcessor::MORE)
+        ->and(preg_grep('/:done:/', ($this->saved)($import)))->toHaveCount(2);
+
+    // The bridge comes back with another name and none of its jobs; every batch is answered at once.
+    $this->bridge->forget();
+    $this->bridge->reportModel('stub-names-renamed');
+    $this->bridge->script(['ok', 'ok', 'ok']);
+
+    expect(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
+        ->and(rowsOf($import))->toBe([2 => ['stored', null]])
+        // The third batch, then the two checked under the old name, all in this run.
+        ->and($this->bridge->submissions())->toBe(6)
+        ->and(DB::table('models')->pluck('name')->all())->toBe(['stub-names-renamed'])
+        ->and(everywhere('mask_spans')->whereNotNull('model_id')->count())->toBe(2)
+        ->and(everywhere('mask_spans')->whereNotNull('model_id')->distinct()->pluck('model_id')->all())->toBe(DB::table('models')->where('name', 'stub-names-renamed')->pluck('id')->all())
+        ->and(everywhere('comments')->value('masked_text'))->toBe('[PER] one. [PER] two.');
     ($this->keysOnce)();
 });
 
@@ -1740,9 +1775,22 @@ it('empties a row\'s checkpoints in the same transaction as every change that en
         expect(rowsOf($import)[2])->toBe(['stored', null])
             ->and(substr_count((string) everywhere('import_rows')->where('import_id', $import)->where('line_number', 2)->value('mask_jobs'), ':done:'))->toBe(2);
 
-        // The second row's job ends, and with it the import.
+        // The second row's job ends, and with it the import; the first try fails while it clears the checkpoints.
         $this->bridge->byText([]);
         $this->bridge->finishSlow();
+        $fail = true;
+        DB::listen(function (QueryExecuted $query) use (&$fail): void {
+            // The import's end clears its rows by import id; a row's own end names the row.
+            if ($fail && preg_match('/\Aupdate "import_rows" set "mask_jobs" = \? where \("import_id" = \? and "mask_jobs" != \?\)/', $query->sql) === 1) {
+                throw new RuntimeException('clean-up failed for the test');
+            }
+        });
+
+        expect(fn () => ($this->run)($import))->toThrow(RuntimeException::class)
+            ->and(($this->status)($import))->toBe('parsed')
+            ->and(substr_count((string) everywhere('import_rows')->where('import_id', $import)->where('line_number', 2)->value('mask_jobs'), ':done:'))->toBe(2);
+
+        $fail = false;
         ($this->run)($import);
     }, 2, ['stored', null], 'finished'],
     'the import failed' => [function (int $import): void {
