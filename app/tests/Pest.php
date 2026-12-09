@@ -340,8 +340,9 @@ function maskImport(int $workspaceId, int $importId, int $runs = 10): string
 }
 
 /**
- * A stored comment as the masking stage would leave it: synthetic, already-masked text and the
- * spans of its masked parts as [start, end, label], in code points. Written through the models.
+ * A stored comment: synthetic, already-masked text and the spans of its masked parts as
+ * [start, end, label], in code points of the masked text. Written through the models; with no
+ * original text behind it, the original pair repeats the masked one.
  *
  * @param  list<array{int, int, string}>  $spans
  * @param  array<string, mixed>  $attributes
@@ -359,7 +360,7 @@ function commentIn(Workspace $workspace, Source|int $source, string $maskedText,
         ]);
 
         foreach ($spans as [$start, $end, $label]) {
-            MaskSpan::query()->create(['comment_id' => $comment->id, 'start_offset' => $start, 'end_offset' => $end, 'label' => $label, 'rule' => 'test_rule', 'score' => 0.99]);
+            MaskSpan::query()->create(['comment_id' => $comment->id, 'original_start' => $start, 'original_end' => $end, 'masked_start' => $start, 'masked_end' => $end, 'label' => $label, 'rule' => 'test_rule', 'score' => 0.99]);
         }
 
         return $comment;

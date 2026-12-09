@@ -394,7 +394,7 @@ docker run --detach --name "$runner" --label "$label" --network "container:$web"
   "$e2e_image" sleep infinity >/dev/null
 
 e2e_started="$SECONDS"
-# The comment pages need stored comments with known masked parts, which no import through the stub bridge gives.
+# The comment tests seed exact text and spans, so their assertions are fixed.
 # A set-up run makes a workspace with two sources; the app's own models then store synthetic,
 # already-masked comments there, run inside the app's production image as the application's role.
 echo "-- web: a workspace with stored comments"

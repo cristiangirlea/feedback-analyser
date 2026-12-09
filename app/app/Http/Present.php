@@ -171,8 +171,8 @@ final class Present
             'import_id' => $importId,
             'masked_text' => $comment->masked_text,
             'spans' => $comment->spans->map(fn (MaskSpan $span): array => [
-                'start' => $span->start_offset,
-                'end' => $span->end_offset,
+                'start' => $span->masked_start,
+                'end' => $span->masked_end,
                 'label' => $span->label,
             ])->values()->all(),
             'commented_at' => $comment->commented_at?->toIso8601ZuluString(),

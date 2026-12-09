@@ -474,8 +474,10 @@ final readonly class MaskingProcessor
 
                 MaskSpan::query()->create([
                     'comment_id' => $comment->id,
-                    'start_offset' => $span['start'],
-                    'end_offset' => $span['end'],
+                    'original_start' => $span['start'],
+                    'original_end' => $span['end'],
+                    'masked_start' => $span['masked_start'],
+                    'masked_end' => $span['masked_end'],
                     'label' => $span['label'],
                     'rule' => $byModel ? null : substr($span['source'], strlen('rule:')),
                     'model_id' => $byModel ? $models[$span['model']] : null,

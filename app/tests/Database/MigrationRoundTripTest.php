@@ -248,6 +248,9 @@ it('runs the masking migration after the comment search view exists, and rolls i
     $import = $database->table('imports')->insertGetId(['workspace_id' => 7, 'source_id' => $database->scalar('select id from sources'), 'file_hash' => str_repeat('a', 64), 'status' => 'finished']);
     $database->insert("insert into import_rows (workspace_id, import_id, line_number, status, dedup_key) values (7, ?, 1, 'stored', ?)", [$import, str_repeat('b', 64)]);
     $comment = $database->table('comments')->insertGetId(['workspace_id' => 7, 'source_id' => $database->scalar('select id from sources'), 'masked_text' => 'Late again.', 'dedup_key' => str_repeat('b', 64)]);
+    // A span stored before masking, placed in the masked text as the comment API read it then.
+    $database->insert("insert into mask_spans (workspace_id, comment_id, start_offset, end_offset, label, rule) values (7, ?, 5, 10, 'WORD', 'test')", [$comment]);
+    $spanColumns = fn (): array => array_column($database->select("select column_name from information_schema.columns where table_schema = ? and table_name = 'mask_spans' and column_name like any (array['%_offset', 'original_%', 'masked_%']) order by ordinal_position", [ROUND_TRIP_SCHEMA]), 'column_name');
     $definition = $view();
     expect($definition)->not->toBeNull()
         ->and($listed())->toBe([[$comment, $import]]);
@@ -257,12 +260,25 @@ it('runs the masking migration after the comment search view exists, and rolls i
     expect(end($names))->toBe(basename(MASKING_MIGRATION, '.php'))
         ->and($maskingColumn())->toBe(1)
         ->and($view())->toBe($definition)
-        ->and($listed())->toBe([[$comment, $import]]);
+        ->and($listed())->toBe([[$comment, $import]])
+        ->and($spanColumns())->toBe(['original_start', 'original_end', 'masked_start', 'masked_end'])
+        // The span keeps its place in the masked text, which the API now reads from the masked pair.
+        ->and(array_map(fn (object $row): array => (array) $row, $database->select('select original_start, original_end, masked_start, masked_end from mask_spans')))
+        ->toBe([['original_start' => 5, 'original_end' => 10, 'masked_start' => 5, 'masked_end' => 10]]);
+
+    // Each pair by constraint: start not after end, nothing negative.
+    foreach ([[0, 1, 2, 1, 'mask_spans_masked_check'], [0, 1, -1, 1, 'mask_spans_masked_check'], [2, 1, 0, 1, 'mask_spans_original_check'], [-1, 1, 0, 1, 'mask_spans_original_check'], [0, 1, null, null, 'masked_start']] as [$originalStart, $originalEnd, $maskedStart, $maskedEnd, $refusal]) {
+        expect(fn () => $database->transaction(fn () => $database->insert("insert into mask_spans (workspace_id, comment_id, original_start, original_end, masked_start, masked_end, label, rule) values (7, ?, ?, ?, ?, ?, 'WORD', 'test')", [$comment, $originalStart, $originalEnd, $maskedStart, $maskedEnd])))
+            ->toThrow(QueryException::class, $refusal);
+    }
 
     $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--path' => MASKING_MIGRATION])->assertSuccessful();
     expect($ran())->not->toContain(basename(MASKING_MIGRATION, '.php'))
         ->toContain(basename(SEARCH_MIGRATION, '.php'))
         ->and($maskingColumn())->toBe(0)
         ->and($view())->toBe($definition)
-        ->and($listed())->toBe([[$comment, $import]]);
+        ->and($listed())->toBe([[$comment, $import]])
+        ->and($spanColumns())->toBe(['start_offset', 'end_offset'])
+        ->and(array_map(fn (object $row): array => (array) $row, $database->select('select start_offset, end_offset from mask_spans')))
+        ->toBe([['start_offset' => 5, 'end_offset' => 10]]);
 });

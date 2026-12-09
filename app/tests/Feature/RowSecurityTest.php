@@ -64,7 +64,7 @@ function plantRows(int $workspaceId, int $userId, int $modelId): void
     $import = $insert('imports', ['source_id' => $source, 'file_hash' => str_repeat('a', 64), 'status' => 'done']);
     $insert('import_rows', ['import_id' => $import, 'line_number' => 1, 'dedup_key' => str_repeat('b', 64), 'status' => 'stored']);
     $comment = $insert('comments', ['source_id' => $source, 'masked_text' => 'Late again, says [PERSON].', 'dedup_key' => str_repeat('b', 64), 'search_vector' => DB::raw("to_tsvector('english', 'late again')")]);
-    $insert('mask_spans', ['comment_id' => $comment, 'start_offset' => 17, 'end_offset' => 25, 'label' => 'PERSON', 'model_id' => $modelId, 'score' => 0.9]);
+    $insert('mask_spans', ['comment_id' => $comment, 'original_start' => 17, 'original_end' => 25, 'masked_start' => 17, 'masked_end' => 25, 'label' => 'PERSON', 'model_id' => $modelId, 'score' => 0.9]);
     $segment = $insert('segments', ['comment_id' => $comment, 'ordinal' => 0, 'start_offset' => 0, 'end_offset' => 10, 'masked_text' => 'Late again']);
     $insert('embeddings', ['segment_id' => $segment, 'model_id' => $modelId, 'embedding' => DB::raw('array_fill(0.5, array[384])::vector')]);
     $insert('sentiments', ['segment_id' => $segment, 'label' => 'negative', 'score' => 0.8, 'model_id' => $modelId]);

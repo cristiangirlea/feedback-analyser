@@ -6,9 +6,9 @@ use App\Enums\RowReason;
 
 /**
  * What became of one row's texts at the bridge. Masked: the masked comment and its spans, with
- * offsets in characters of the whole original, and each extra text masked with whether anything
- * was found in it. Quarantined: a reason code for the row. Faulted: the bridge's job ended in a
- * way that may say nothing about the text (a crash, a restart, its deadline); the caller counts
+ * offsets in characters of the whole original and of the masked comment, and each extra text
+ * masked with whether anything was found in it. Quarantined: a reason code for the row.
+ * Faulted: the bridge's job ended in a way that may say nothing about the text (a crash, a restart, its deadline); the caller counts
  * it toward the retries, past which a person decides. Interrupted: the job ended for a reason of
  * the bridge as a whole (a restart, a worker that never started), so the row is not charged, its
  * next job has a new key, and the import waits. Paused: the bridge as a whole is out of reach,
@@ -48,7 +48,7 @@ final readonly class MaskOutcome
     public const string PROVENANCE_MISSING = 'model_provenance_missing';
 
     /**
-     * @param  list<array{start: int, end: int, label: string, source: string, score: float, model: string}>  $spans  `model` is what the bridge says masked that text
+     * @param  list<array{start: int, end: int, masked_start: int, masked_end: int, label: string, source: string, score: float, model: string}>  $spans  `start` and `end` in the original, `masked_*` in the masked text; `model` is what the bridge says masked that text
      * @param  array<string, array{text: string, found: bool}>  $extras
      */
     private function __construct(
@@ -62,7 +62,7 @@ final readonly class MaskOutcome
     ) {}
 
     /**
-     * @param  list<array{start: int, end: int, label: string, source: string, score: float, model: string}>  $spans
+     * @param  list<array{start: int, end: int, masked_start: int, masked_end: int, label: string, source: string, score: float, model: string}>  $spans
      * @param  array<string, array{text: string, found: bool}>  $extras
      */
     public static function masked(string $maskedText, array $spans, array $extras = []): self

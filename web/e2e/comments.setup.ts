@@ -6,8 +6,8 @@ import { COMMENTS_FILE, apiSignIn, createPerson, createWorkspace, loadFirstAccou
  * Run by the check script before the comment pages are tested: a person with a workspace of
  * their own and two sources in it, and a second workspace of theirs with one source for more
  * labelled comments than a search looks through. The check script then stores synthetic,
- * already-masked comments in those sources through the app's own models (the masking stage that
- * will store them is not built yet), and the comment tests read the file written here.
+ * already-masked comments in those sources through the app's own models, so the comment tests
+ * see exact text and spans, and they read the file written here.
  */
 test('a workspace with two sources for the comment pages', async () => {
   const admin = await loadFirstAccount();

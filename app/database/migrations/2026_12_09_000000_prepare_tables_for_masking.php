@@ -17,6 +17,19 @@ return new class extends Migration
         DB::statement("alter table mask_spans add constraint mask_spans_label_check check (label ~ '^[A-Z][A-Z0-9_]{0,31}$')");
         DB::statement("alter table mask_spans add constraint mask_spans_rule_check check (rule ~ '^[a-z][a-z0-9_]{0,63}$')");
 
+        // Two pairs of offsets, in code points with the end excluded: of the original text, which only masking reads, and of the masked text.
+        DB::statement('alter table mask_spans drop constraint mask_spans_offsets_check');
+        DB::statement('alter table mask_spans rename column start_offset to original_start');
+        DB::statement('alter table mask_spans rename column end_offset to original_end');
+        DB::statement('alter table mask_spans add column masked_start integer, add column masked_end integer');
+        // Spans stored before this were placed in the masked text, as the comment API read them; the policy is forced on the owning role too.
+        DB::statement('alter table mask_spans no force row level security');
+        DB::statement('update mask_spans set masked_start = original_start, masked_end = original_end');
+        DB::statement('alter table mask_spans force row level security');
+        DB::statement('alter table mask_spans alter column masked_start set not null, alter column masked_end set not null');
+        DB::statement('alter table mask_spans add constraint mask_spans_original_check check (original_start >= 0 and original_start <= original_end)');
+        DB::statement('alter table mask_spans add constraint mask_spans_masked_check check (masked_start >= 0 and masked_start <= masked_end)');
+
         // How often a row's masking job ended without an answer, and when the last did.
         DB::statement('alter table import_rows add column mask_faults smallint not null default 0, add column mask_fault_at timestamp(6)');
         DB::statement('alter table import_rows add constraint import_rows_mask_faults_check check (mask_faults >= 0)');
@@ -74,6 +87,16 @@ return new class extends Migration
         DB::statement('alter table import_rows drop constraint import_rows_mask_faults_check');
         DB::statement('alter table import_rows drop column mask_fault_at, drop column mask_faults');
 
+        DB::statement('alter table mask_spans drop constraint mask_spans_masked_check');
+        DB::statement('alter table mask_spans drop constraint mask_spans_original_check');
+        // The one pair kept is the one the comment API read before: positions in the masked text.
+        DB::statement('alter table mask_spans no force row level security');
+        DB::statement('update mask_spans set original_start = masked_start, original_end = masked_end');
+        DB::statement('alter table mask_spans force row level security');
+        DB::statement('alter table mask_spans drop column masked_end, drop column masked_start');
+        DB::statement('alter table mask_spans rename column original_end to end_offset');
+        DB::statement('alter table mask_spans rename column original_start to start_offset');
+        DB::statement('alter table mask_spans add constraint mask_spans_offsets_check check (start_offset <= end_offset)');
         DB::statement('alter table mask_spans drop constraint mask_spans_rule_check');
         DB::statement('alter table mask_spans drop constraint mask_spans_label_check');
 

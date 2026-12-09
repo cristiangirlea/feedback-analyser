@@ -91,7 +91,7 @@ it('stores each comment masked, with its fields and its spans, and then ends the
         ->and(json_decode($comments[0]->labels, true))->toBe(['channel' => 'email'])
         ->and($comments[0]->commented_at)->toStartWith('2026-03-01 00:00:00')
         ->and($comments[0]->source_id)->toBe($this->source->id)
-        ->and(array_map(fn (object $s): array => [$s->start_offset, $s->end_offset, $s->label, $s->rule, $s->model_id === null ? null : 'model'], $spans->all()))->toBe([
+        ->and(array_map(fn (object $s): array => [$s->original_start, $s->original_end, $s->label, $s->rule, $s->model_id === null ? null : 'model'], $spans->all()))->toBe([
             [0, 12, 'PER', null, 'model'],
             [24, 40, 'EMAIL', 'email', null],
             [5, 21, 'PHONE', 'phone', null],
@@ -203,8 +203,8 @@ it('masks a comment longer than the bridge takes in pieces cut at sentences, wit
 
     ($this->mask)($import);
 
-    $spans = everywhere('mask_spans')->orderBy('start_offset')->get();
-    $found = $spans->map(fn (object $s): string => mb_substr($text, $s->start_offset, $s->end_offset - $s->start_offset, 'UTF-8'))->all();
+    $spans = everywhere('mask_spans')->orderBy('original_start')->get();
+    $found = $spans->map(fn (object $s): string => mb_substr($text, $s->original_start, $s->original_end - $s->original_start, 'UTF-8'))->all();
 
     expect($this->bridge->made())->toBeGreaterThan(1)
         ->and($found)->toBe(['Grace Hopper', 'Alan Turing', 'alan@example.test', 'Ada Lovelace'])
@@ -228,7 +228,7 @@ it('masks a value that straddles a cut with no white space, which neither piece 
         ->and(StubBridge::spansOf($pieces[1][1]))->toBe([])
         ->and(($this->comments)()[0]->masked_text)->toBe(str_repeat('x', 8188).'-[IPV4]')
         ->and($spans)->toHaveCount(1)
-        ->and([$span->start_offset, $span->end_offset, $span->label, $span->rule])->toBe([8189, 8198, 'IPV4', 'ipv4']);
+        ->and([$span->original_start, $span->original_end, $span->label, $span->rule])->toBe([8189, 8198, 'IPV4', 'ipv4']);
 });
 
 it('drops a window\'s span that neither meets the cut nor joins a piece\'s span, since the window\'s edge cut away its context', function () {
@@ -272,7 +272,7 @@ it('keeps a window\'s span that overlaps a piece\'s span, though it ends before 
         // One span over both, the wider's label: nothing of the address is left.
         ->and(($this->comments)()[0]->masked_text)->toBe(str_repeat('x', 7928).'[PHONE]-'.str_repeat('x', 500))
         ->and($spans)->toHaveCount(1)
-        ->and([$spans[0]->start_offset, $spans[0]->end_offset, $spans[0]->label])->toBe([7928, 7945, 'PHONE']);
+        ->and([$spans[0]->original_start, $spans[0]->original_end, $spans[0]->label])->toBe([7928, 7945, 'PHONE']);
 });
 
 it('keeps a chain of window spans that reaches a piece\'s span only through each other, whatever their order', function () {
@@ -299,7 +299,7 @@ it('masks a phone number written with spaces across a cut at white space, whole,
     expect(array_column($pieces, 1))->toBe([str_repeat('a', 50).' call +44 ', '20 7946 0958 today'])
         ->and(StubBridge::masked($pieces[1][1], StubBridge::spansOf($pieces[1][1])))->toBe('[PHONE] today')
         ->and(($this->comments)()[0]->masked_text)->toBe(str_repeat('a', 50).' call [PHONE] today')
-        ->and($spans->map(fn (object $s): array => [$s->start_offset, $s->end_offset, $s->label])->all())->toBe([[56, 72, 'PHONE']]);
+        ->and($spans->map(fn (object $s): array => [$s->original_start, $s->original_end, $s->label])->all())->toBe([[56, 72, 'PHONE']]);
 });
 
 it('merges spans that overlap or touch into one, with the label of a rule over a model, then of the wider, then of the earlier text', function () {
@@ -355,12 +355,12 @@ it('places spans by code point after emoji and combining marks, as PHP and the b
 
     ($this->mask)($import);
 
-    $spans = everywhere('mask_spans')->orderBy('start_offset')->get();
+    $spans = everywhere('mask_spans')->orderBy('original_start')->get();
 
     // "Zoë" is 4 code points, the family 5: "Grace" starts at 18, though at byte 32.
-    expect($spans->pluck('start_offset')->all())->toBe([18, 32])
+    expect($spans->pluck('original_start')->all())->toBe([18, 32])
         ->and(strpos($text, 'Grace'))->toBe(32)
-        ->and($spans->map(fn (object $s): string => mb_substr($text, $s->start_offset, $s->end_offset - $s->start_offset, 'UTF-8'))->all())
+        ->and($spans->map(fn (object $s): string => mb_substr($text, $s->original_start, $s->original_end - $s->original_start, 'UTF-8'))->all())
         ->toBe(['Grace Hopper', 'grace@example.test']);
 });
 
@@ -1471,9 +1471,9 @@ it('rebuilds the batches it checked from their saved spans once the bridge has f
         ->and($this->bridge->submissions())->toBe(4)
         ->and(($this->attempts)($import))->toBe([['mask_faults' => 0, 'mask_attempts' => 4]])
         ->and(everywhere('comments')->value('masked_text'))->toBe('[PER] one. [PER] two.')
-        ->and(everywhere('mask_spans')->orderBy('start_offset')->get(['start_offset', 'end_offset', 'label', 'score'])->map(fn (object $span): array => (array) $span)->all())->toBe([
-            ['start_offset' => 0, 'end_offset' => 12, 'label' => 'PER', 'score' => 0.97],
-            ['start_offset' => 18, 'end_offset' => 30, 'label' => 'PER', 'score' => 0.97],
+        ->and(everywhere('mask_spans')->orderBy('original_start')->get(['original_start', 'original_end', 'label', 'score'])->map(fn (object $span): array => (array) $span)->all())->toBe([
+            ['original_start' => 0, 'original_end' => 12, 'label' => 'PER', 'score' => 0.97],
+            ['original_start' => 18, 'original_end' => 30, 'label' => 'PER', 'score' => 0.97],
         ])
         ->and(($this->saved)($import))->toBe([]);
     ($this->keysOnce)();
@@ -1971,7 +1971,7 @@ it('keeps a piece of Unicode white space as it is instead of sending it, which t
 it('refuses text in a span\'s label or rule, by constraint', function (array $values) {
     $comment = app(WorkspaceContext::class)->run($this->workspace, fn (): Comment => Comment::query()->create(['source_id' => $this->source->id, 'masked_text' => 'x', 'dedup_key' => str_repeat('c', 64), 'labels' => '{}']));
 
-    expect(fn () => app(WorkspaceContext::class)->run($this->workspace, fn () => DB::transaction(fn () => MaskSpan::query()->create(['comment_id' => $comment->id, 'start_offset' => 0, 'end_offset' => 1, 'score' => 1.0] + $values))))
+    expect(fn () => app(WorkspaceContext::class)->run($this->workspace, fn () => DB::transaction(fn () => MaskSpan::query()->create(['comment_id' => $comment->id, 'original_start' => 0, 'original_end' => 1, 'masked_start' => 0, 'masked_end' => 7, 'score' => 1.0] + $values))))
         ->toThrow(QueryException::class);
 })->with([
     'a label' => [['label' => 'Ada Lovelace', 'rule' => 'email']],
@@ -2009,4 +2009,69 @@ it('reads no rows in a job that carries no workspace', function () {
     expect($outcome[0])->toBe(MaskingProcessor::DONE)
         ->and(rowsOf($import))->toBe([2 => ['pending', null]])
         ->and($this->bridge->submissions())->toBe(0);
+});
+
+// Values longer and shorter than their labels, after emoji and combining marks, so the two pairs of offsets differ.
+const TWO_PAIRS_TEXTS = [
+    "Zoe\u{0308} \u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467} wrote: Grace Hopper, grace@example.test, call +44 20 7946 0958",
+    "Ada Lovelace and Alan Turing met at 192.0.2.1 \u{1F61E} today",
+    'Nothing personal here',
+];
+
+it('stores each span where its label sits in the masked text, which the original text and the original pair rebuild', function () {
+    ($this->mask)(($this->import)(TWO_PAIRS_TEXTS));
+
+    $comments = ($this->comments)();
+    expect($comments)->toHaveCount(3);
+
+    foreach ($comments as $index => $comment) {
+        $spans = everywhere('mask_spans')->where('comment_id', $comment->id)->orderBy('masked_start')->get();
+        $text = TWO_PAIRS_TEXTS[$index];
+        $rebuilt = '';
+        $cursor = 0;
+        $placed = [];
+
+        foreach ($spans as $span) {
+            expect(mb_substr($comment->masked_text, $span->masked_start, $span->masked_end - $span->masked_start, 'UTF-8'))->toBe("[{$span->label}]");
+
+            $rebuilt .= mb_substr($text, $cursor, $span->original_start - $cursor, 'UTF-8');
+            $label = "[{$span->label}]";
+            $placed[] = [mb_strlen($rebuilt, 'UTF-8'), mb_strlen($rebuilt.$label, 'UTF-8')];
+            $rebuilt .= $label;
+            $cursor = $span->original_end;
+        }
+
+        expect($rebuilt.mb_substr($text, $cursor, null, 'UTF-8'))->toBe($comment->masked_text)
+            ->and($spans->map(fn (object $s): array => [$s->masked_start, $s->masked_end])->all())->toBe($placed);
+    }
+
+    expect(everywhere('mask_spans')->count())->toBe(6);
+});
+
+it('stores the original pair of each span as long as the value the bridge reported', function () {
+    ($this->mask)(($this->import)(TWO_PAIRS_TEXTS));
+
+    foreach (($this->comments)() as $index => $comment) {
+        $stored = everywhere('mask_spans')->where('comment_id', $comment->id)->orderBy('original_start')->get();
+        $reported = StubBridge::spansOf(TWO_PAIRS_TEXTS[$index]);
+
+        expect($stored->map(fn (object $s): array => [$s->label, $s->original_end - $s->original_start])->all())
+            ->toBe(array_map(fn (array $s): array => [$s['label'], $s['end'] - $s['start']], $reported));
+    }
+
+    // A label shorter than its value, so the masked pair alone would not give these lengths.
+    expect(everywhere('mask_spans')->where('label', 'EMAIL')->value('original_end') - everywhere('mask_spans')->where('label', 'EMAIL')->value('original_start'))->toBe(18);
+});
+
+it('gives through the comment API span offsets that cut each placeholder out of the masked text', function () {
+    ($this->mask)(($this->import)([TWO_PAIRS_TEXTS[0]]));
+
+    $comment = ($this->comments)()[0];
+    $response = call($this->editor->token, 'GET', "api/v1/workspaces/{$this->workspace}/comments/{$comment->id}")->assertOk();
+    $masked = $response->json('data.masked_text');
+    $spans = $response->json('data.spans');
+
+    expect($masked)->toBe("Zoe\u{0308} \u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467} wrote: [PER], [EMAIL], call [PHONE]")
+        ->and(array_map(fn (array $s): string => mb_substr($masked, $s['start'], $s['end'] - $s['start'], 'UTF-8'), $spans))->toBe(['[PER]', '[EMAIL]', '[PHONE]'])
+        ->and(array_column($spans, 'label'))->toBe(['PER', 'EMAIL', 'PHONE']);
 });

@@ -140,7 +140,9 @@ final class Masker
             $extrasOut[$name] = $found[$name] ?? ['text' => $value, 'found' => false];
         }
 
-        return MaskOutcome::masked(self::rebuild($text, $merged), $merged, $extrasOut);
+        [$maskedText, $placed] = self::place($text, $merged);
+
+        return MaskOutcome::masked($maskedText, $placed, $extrasOut);
     }
 
     // Milliseconds one request to the bridge may take.
@@ -608,6 +610,32 @@ final class Masker
     private static function rank(array $span): array
     {
         return [str_starts_with($span['source'], 'rule:') ? 1 : 0, $span['end'] - $span['start'], -$span['order']];
+    }
+
+    /**
+     * The masked text and each span with where its label lands in it, in code points, end excluded.
+     *
+     * @param  list<array{start: int, end: int, label: string, source: string, score: float, model: string}>  $spans
+     * @return array{string, list<array{start: int, end: int, label: string, source: string, score: float, model: string, masked_start: int, masked_end: int}>}
+     */
+    private static function place(string $text, array $spans): array
+    {
+        $masked = '';
+        $length = 0;
+        $cursor = 0;
+        $placed = [];
+
+        foreach ($spans as $span) {
+            $before = mb_substr($text, $cursor, $span['start'] - $cursor, 'UTF-8');
+            $label = '['.$span['label'].']';
+            $start = $length + mb_strlen($before, 'UTF-8');
+            $length = $start + mb_strlen($label, 'UTF-8');
+            $masked .= $before.$label;
+            $placed[] = $span + ['masked_start' => $start, 'masked_end' => $length];
+            $cursor = $span['end'];
+        }
+
+        return [$masked.mb_substr($text, $cursor, null, 'UTF-8'), $placed];
     }
 
     /**

@@ -65,6 +65,6 @@ class Comment extends Model
      */
     public function spans(): HasMany
     {
-        return $this->hasMany(MaskSpan::class)->orderBy('start_offset')->orderBy('end_offset')->orderBy('id');
+        return $this->hasMany(MaskSpan::class)->orderBy('masked_start')->orderBy('masked_end')->orderBy('id');
     }
 }

@@ -78,7 +78,8 @@ are written by the masking stage (see "Masking").
 this comment, or null), `masked_text`, `spans`, `commented_at` (UTC), `rating`, `language`,
 `labels` (an object of label column to value, an object also when a column is named like a
 number) and `created_at`. A span is `start`, `end` and
-`label` only: its offsets count Unicode code points of `masked_text`, the end excluded, so a
+`label` only: its offsets are the span's masked pair (`masked_start`, `masked_end`), which count
+Unicode code points of `masked_text`, the end excluded, so a
 client that counts UTF-16 units (JavaScript strings) must count code points instead. Which rule
 or model found a part, and its score, are not shown, and neither is the search vector.
 
@@ -447,7 +448,7 @@ policy. Timestamps without a time zone hold UTC.
 | `imports` | Source, file hash, rows read, new, duplicate and rejected, status, report (JSON), its random name on the upload disk (null once the upload is deleted), format, size, whether its first row holds column names, the mapping it started with, when it was started, where the next run goes on, when it ended | Removed with its source. The file hash is a keyed fingerprint (see "Imports"). One import per source and fingerprint, unless the earlier one failed. The name a client gave the file has no column |
 | `import_rows` | Import, line number, dedup key, status (pending, stored, duplicate, quarantined), reason | No content, by constraint and not only by length: the dedup key is 64 hex characters, and the reason is one of `malformed_row`, `invalid_encoding`, `missing_text`, `text_too_long`, `invalid_date`, `invalid_rating`, `line_too_long`, `duplicate_column`, and from masking `mask_failed`, `mask_timed_out`, `mask_refused`, `mask_invalid_answer` |
 | `comments` | Source, masked text, external id, dedup key, date at source, rating, language, labels (JSON), search vector | The dedup key is unique in a workspace. The search vector is a `tsvector` with a GIN index |
-| `mask_spans` | Comment, offsets, label, the rule or the model that found it (one of the two), score | Offsets are characters (Unicode code points) of the original text. The label and the rule are codes by constraint (`EMAIL`, `email`), so no text fits them |
+| `mask_spans` | Comment, two pairs of offsets, label, the rule or the model that found it (one of the two), score | Offsets are characters (Unicode code points), the end excluded, each start not after its end and none negative by constraint. `masked_start` and `masked_end` place the label in the comment's masked text; the comment API reads only these. `original_start` and `original_end` place the value in the original text, which is not stored: they reveal the length of each masked value and nothing more, and only the masking stage and the evaluation of masking read them. The label and the rule are codes by constraint (`EMAIL`, `email`), so no text fits them |
 | `segments` | Comment, ordinal, offsets, masked text | |
 | `embeddings` | A segment or a comment (one of the two), window ordinal, model, `vector(384)` | One per segment and model; one per comment, window and model |
 | `sentiments` | A segment or a comment (one of the two), label (positive, neutral, negative), score, model | One per target and model |
@@ -739,7 +740,7 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   label; and the external id.
 - **Stored**: for each row, in one transaction under the import's locks (workspace, source,
   import), the `comments` row (masked text, source, external id, dedup key, date, rating,
-  language, labels masked), one `mask_spans` row per masked part (offsets, label, the rule, or the
+  language, labels masked), one `mask_spans` row per masked part (both pairs of offsets, label, the rule, or the
   model from the `models` registry, and score), and the row set to `stored`. An external id in
   which the bridge found anything is stored empty; the row's dedup key, made from it before, stays
   as it was. A row another run stored meanwhile is left alone; a row whose key a comment already
