@@ -1,4 +1,4 @@
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import http, { type IncomingHttpHeaders } from 'node:http';
 import { request as playwrightRequest, type APIRequestContext, type Page, expect } from '@playwright/test';
@@ -64,7 +64,8 @@ export type Person = {
 let counter = 0;
 export function unique(label: string): string {
   counter += 1;
-  return `${label}-${Date.now().toString(36)}-${counter}`;
+  // The random part keeps two test processes from making the same name in the same millisecond.
+  return `${label}-${Date.now().toString(36)}-${counter}-${randomBytes(3).toString('hex')}`;
 }
 
 export async function apiContext(): Promise<APIRequestContext> {
