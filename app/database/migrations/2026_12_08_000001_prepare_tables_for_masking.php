@@ -25,6 +25,11 @@ return new class extends Migration
         DB::statement('alter table import_rows add column mask_attempts bigint not null default 0');
         DB::statement('alter table import_rows add constraint import_rows_mask_attempts_check check (mask_attempts >= mask_faults)');
 
+        // The bridge jobs that accepted the row's batches, each as batch, fingerprint and job id; text has no shape that fits them.
+        DB::statement("alter table import_rows add column mask_jobs varchar(74)[] not null default '{}'");
+        $job = '[0-9]{1,6}:[0-9a-f]{16}:([a-z0-9][a-z0-9-]{0,15}-)?[a-f0-9]{32}';
+        DB::statement("alter table import_rows add constraint import_rows_mask_jobs_check check (array_to_string(mask_jobs, ',', '*') ~ '^({$job}(,{$job})*)?$')");
+
         // Where the count toward the retries starts: a maintainer's resume begins it again.
         DB::statement('alter table import_rows add column mask_retry_from smallint not null default 0');
         DB::statement('alter table import_rows add constraint import_rows_mask_retry_from_check check (mask_retry_from between 0 and mask_faults)');
@@ -55,6 +60,8 @@ return new class extends Migration
         DB::statement('alter table imports drop column mask_paused_until, drop column mask_lease_until, drop column mask_lease');
         DB::statement('alter table import_rows drop constraint import_rows_mask_skipped_check');
         DB::statement('alter table import_rows drop column mask_skipped');
+        DB::statement('alter table import_rows drop constraint import_rows_mask_jobs_check');
+        DB::statement('alter table import_rows drop column mask_jobs');
         DB::statement('alter table import_rows drop constraint import_rows_mask_attempts_check');
         DB::statement('alter table import_rows drop column mask_attempts');
         DB::statement('alter table import_rows drop constraint import_rows_mask_retry_from_check');

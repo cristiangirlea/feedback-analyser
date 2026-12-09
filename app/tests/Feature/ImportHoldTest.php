@@ -409,7 +409,7 @@ it('refuses a hold whose fields are not all set together, or all empty, by const
     return $cases;
 });
 
-it('masks a later import\'s row of a key that a held row carries at once, and makes the held row a duplicate on resume, never sending it again', function () {
+it('masks a later import\'s row of a key that a held row carries at once, and ends the held row on resume or skip, never sending it again', function (string $action) {
     $mapping = ['text' => 'comment', 'external_id' => 'ticket'];
     Bus::fake([MaskImportJob::class]);
 
@@ -435,17 +435,37 @@ it('masks a later import\'s row of a key that a held row carries at once, and ma
         ->and(rowsOf($first))->toBe([2 => ['pending', null]]);
     $sent = $this->bridge->submissions();
 
-    // Resumed, the held row finds its key stored: a duplicate in its own report, not sent again.
-    call($this->editor->token, 'POST', ($this->uri)($first, 'resume'), holdOf($first))->assertOk();
+    $key = everywhere('import_rows')->where('import_id', $second)->where('line_number', 2)->value('dedup_key');
+    $kept = everywhere('comments')->where('dedup_key', $key)->first(['id', 'masked_text']);
+    $heldRow = everywhere('import_rows')->where('import_id', $first)->value('id');
+
+    // A row that needs no masking never waits for the model manifests, which cannot be read now.
+    config(['masking.model_manifest_dir' => '']);
+    call($this->editor->token, 'POST', ($this->uri)($first, $action), holdOf($first))->assertOk();
     releaseMaskingLock($first);
 
     expect(($this->run)($first)[0])->toBe(MaskingProcessor::DONE)
-        ->and(rowsOf($first))->toBe([2 => ['duplicate', null]])
-        ->and(importOf($this->editor, $first)->rows_duplicate)->toBe(1)
         ->and(importOf($this->editor, $first)->status->value)->toBe('finished')
+        ->and(importOf($this->editor, $first)->stored_name)->toBeNull()
+        ->and(Storage::disk('uploads')->allFiles())->toBe([])
         ->and($this->bridge->submissions())->toBe($sent)
-        ->and(everywhere('comments')->where('dedup_key', everywhere('import_rows')->where('import_id', $second)->where('line_number', 2)->value('dedup_key'))->count())->toBe(1);
-});
+        ->and(everywhere('comments')->where('dedup_key', $key)->get(['id', 'masked_text'])->all())->toEqual([$kept]);
+
+    if ($action === 'resume') {
+        // Resumed, the held row finds its key stored: a duplicate in its own report, not sent again.
+        expect(rowsOf($first))->toBe([2 => ['duplicate', null]])
+            ->and(importOf($this->editor, $first)->rows_duplicate)->toBe(1)
+            ->and(($this->audit)())->toBe([['user_id' => $this->editor->user->id, 'action' => 'import.resumed', 'subject_type' => 'import', 'subject_id' => $first]]);
+
+        return;
+    }
+
+    // Skipped, the held row is quarantined as skipped, and the other import's comment stays as it was.
+    expect(rowsOf($first))->toBe([2 => ['quarantined', 'mask_timed_out']])
+        ->and(everywhere('import_rows')->where('id', $heldRow)->value('mask_skipped'))->toBeTrue()
+        ->and(importOf($this->editor, $first)->rows_duplicate)->toBe(0)
+        ->and(($this->audit)())->toBe([['user_id' => $this->editor->user->id, 'action' => 'import.row_skipped', 'subject_type' => 'import_row', 'subject_id' => $heldRow]]);
+})->with(['resume', 'skip']);
 
 it('stores the rows of two imports with the same key in one workspace masked side by side once: the other is a duplicate in its report', function () {
     $mapping = ['text' => 'comment', 'external_id' => 'ticket'];

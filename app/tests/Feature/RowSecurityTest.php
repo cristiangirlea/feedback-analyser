@@ -300,6 +300,9 @@ it('refuses a sentence in the columns that must hold no content', function (stri
     'audit_log.subject_type' => ['insert into audit_log (workspace_id, action, subject_type) values (?, ?, ?)', [':workspace', 'import.created', 'Ada Example']],
     'import_rows.reason' => ['insert into import_rows (workspace_id, import_id, line_number, status, reason) values (?, ?, 7, ?, ?)', [':workspace', ':import', 'quarantined', 'Late again, says Ada']],
     'import_rows.dedup_key' => ['insert into import_rows (workspace_id, import_id, line_number, dedup_key) values (?, ?, 8, ?)', [':workspace', ':import', 'my parcel was late and nobody answered the phone at all, twice!!']],
+    'import_rows.mask_jobs' => ['insert into import_rows (workspace_id, import_id, line_number, mask_jobs) values (?, ?, 9, ?)', [':workspace', ':import', '{"my parcel was late, says Ada"}']],
+    'import_rows.mask_jobs, after a good entry' => ['insert into import_rows (workspace_id, import_id, line_number, mask_jobs) values (?, ?, 9, ?)', [':workspace', ':import', '{0:0123456789abcdef:'.str_repeat('a', 32).',late again}']],
+    'import_rows.mask_jobs, an empty entry' => ['insert into import_rows (workspace_id, import_id, line_number, mask_jobs) values (?, ?, 9, ?)', [':workspace', ':import', '{NULL}']],
 ]);
 
 it('takes the codes those columns are for', function () {
@@ -309,7 +312,8 @@ it('takes the codes those columns are for', function () {
     expect(attempt('insert into audit_log (workspace_id, action, subject_type, subject_id) values (?, ?, ?, 4411)', [$this->idA, 'agent.tool_call', 'agent_run']))->toBe(1)
         // Four segments at most, and a digit after a segment's first letter.
         ->and(attempt('insert into audit_log (workspace_id, action) values (?, ?)', [$this->idA, 'agent.v2.tool_call']))->toBe(1)
-        ->and(attempt('insert into import_rows (workspace_id, import_id, line_number, status, reason) values (?, ?, 7, ?, ?)', [$this->idA, $import, 'quarantined', 'invalid_date']))->toBe(1);
+        ->and(attempt('insert into import_rows (workspace_id, import_id, line_number, status, reason) values (?, ?, 7, ?, ?)', [$this->idA, $import, 'quarantined', 'invalid_date']))->toBe(1)
+        ->and(attempt('insert into import_rows (workspace_id, import_id, line_number, mask_jobs) values (?, ?, 9, ?)', [$this->idA, $import, '{0:0123456789abcdef:'.str_repeat('a', 32).',2:fedcba9876543210:r-'.str_repeat('b', 32).'}']))->toBe(1);
 });
 
 it('gives the design\'s tables the types it names', function () {
@@ -321,7 +325,7 @@ it('gives the design\'s tables the types it names', function () {
         ->and($type('comments', 'search_vector'))->toBe('tsvector')
         // Neither table has a column that could hold a comment: ids, numbers, short codes and a hash.
         ->and($columns('audit_log'))->toBe(['id', 'workspace_id', 'user_id', 'action', 'subject_type', 'subject_id', 'created_at'])
-        ->and($columns('import_rows'))->toBe(['id', 'workspace_id', 'import_id', 'line_number', 'dedup_key', 'status', 'reason', 'mask_faults', 'mask_fault_at', 'mask_attempts', 'mask_retry_from', 'mask_skipped']);
+        ->and($columns('import_rows'))->toBe(['id', 'workspace_id', 'import_id', 'line_number', 'dedup_key', 'status', 'reason', 'mask_faults', 'mask_fault_at', 'mask_attempts', 'mask_jobs', 'mask_retry_from', 'mask_skipped']);
 
     foreach (['audit_log', 'import_rows'] as $table) {
         $wide = DB::select("select attname from pg_attribute where attrelid = ?::regclass and attnum > 0 and not attisdropped and format_type(atttypid, atttypmod) in ('text', 'character varying', 'json', 'jsonb')", [$table]);

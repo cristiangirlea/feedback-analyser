@@ -22,7 +22,15 @@ final class StubTransport implements Transport
 
     private int $submitted = 0;
 
+    private int $unreachableReads = 0;
+
     public function __construct(private readonly StubBridge $bridge) {}
+
+    // The next reads of a job find nothing answering, as a short break in the network would; the bridge sees none of them.
+    public function unreachableReads(int $count): void
+    {
+        $this->unreachableReads = $count;
+    }
 
     public function afterFirstSubmission(Closure $step): void
     {
@@ -37,6 +45,13 @@ final class StubTransport implements Transport
     public function send(string $method, string $url, #[\SensitiveParameter] array $headers, ?string $body, int $timeoutMs): TransportResponse
     {
         $path = (string) parse_url($url, PHP_URL_PATH);
+
+        if ($method === 'GET' && str_starts_with($path, '/v1/jobs/') && $this->unreachableReads > 0) {
+            $this->unreachableReads--;
+
+            throw new BridgeException('Bridge transport failed; submission outcome may be unknown', 'transport_error');
+        }
+
         $answer = $this->bridge->handle($method, $path, $headers['Authorization'] ?? null, $body);
 
         if ($method === 'POST' && $path === '/v1/jobs' && $this->afterFirstSubmission !== null) {

@@ -630,7 +630,9 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   model from the `models` registry, and score), and the row set to `stored`. An external id in
   which the bridge found anything is stored empty; the row's dedup key, made from it before, stays
   as it was. A row another run stored meanwhile is left alone; a row whose key a comment already
-  has, from this import or another, becomes `duplicate`.
+  has, from this import or another, becomes `duplicate`. That is looked up under the locks before
+  a fault is counted, a hold is written or a failed job quarantines the row, so a row whose key
+  was stored meanwhile never charges, holds or quarantines its import.
 - **What an answer must be.** For each text, the spans must lie in it, in order and apart, with a
   label and a source of the bridge's shape, and the masked text must be exactly the original with
   each span replaced by `[LABEL]`. Anything else is not stored.
@@ -640,7 +642,8 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   once it has checked each against the hash pinned in the bridge's own fetch script, the one place
   the pins are kept. The worker reads them from the models volume, mounted read-only, at
   `MASK_MODEL_MANIFEST_DIR`. Without readable manifests masking pauses
-  (`model_provenance_missing`).
+  (`model_provenance_missing`) once a row needs the bridge; they are read only then, so a row that
+  turns out a duplicate never waits for them.
 - **Offsets are characters**: Unicode code points of the original text, as PHP's multibyte
   functions count UTF-8 and as the bridge counts its spans. An emoji of several code points, or a
   letter with a combining mark, counts each of them.
@@ -660,18 +663,23 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   kept as it is.
 - **Retries.** Every submission of a row has an idempotency key of its own: the row's id, part of
   its dedup key and `a` with the row's next number (`import_rows.mask_attempts`), which is counted
-  up and saved under the lease before the submission is sent. Pauses, faults, vanished jobs,
-  resumes and new runs all take the next number, so the bridge never meets a key twice, not even
-  one whose job it has lost. A busy bridge (429, or 503 while it drains or is full) or one that
+  up and saved under the lease before the submission is sent. Every new submission takes the next
+  number, so the bridge never meets a key twice, not even one whose job it has lost. The job the
+  bridge accepted for each batch of a row is saved as soon as it answers (`import_rows.mask_jobs`,
+  by the batch's place in the row and a fingerprint of the settings and the length of each text,
+  never the text), and a later step or run reads that job instead of sending the batch again; only
+  a batch with no live job (never accepted, gone, or ended without an answer) is sent again. A busy bridge (429, or 503 while it drains or is full) or one that
   cannot be reached is asked again, after a wait that doubles from `MASK_RETRY_BASE_MS` up to
   `MASK_RETRY_MAX_MS`, up to `MASK_RETRIES` times; a submission whose answer was lost is sent
   again under the next number, so its text may be masked twice, and only one answer is stored. A
   wait for a job that fails is retried on the same job. A 429's `Retry-After` is waited for. The
   bridge's client keeps `Retry-After` for a 429 only, so a 503's is not seen and the doubling wait
   applies. A job that is gone when it is read (404) is sent again, and past `MASK_RETRIES` the
-  import pauses. A run that ends before its job answers leaves the row pending, and the next run
-  sends it again. No submission starts that could outlast the run: one needs the request timeout
-  (`BRIDGE_REQUEST_TIMEOUT_MS`) and a second of the run's time left.
+  import pauses; a job saved by an earlier run and gone since does not count toward that. A run
+  that ends before its job answers leaves the row pending, and the next run reads the same job. No
+  submission starts that could outlast the run: one needs the request timeout
+  (`BRIDGE_REQUEST_TIMEOUT_MS`) and a second of the run's time left, both before its number is
+  saved and again after.
 - **A job the bridge as a whole ended** (it restarted under it, its worker never started, or the
   job was cancelled) says nothing about the row: the row is not charged, and the import pauses
   (`bridge_interrupted`), however often that happens.
