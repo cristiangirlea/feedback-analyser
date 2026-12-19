@@ -318,19 +318,28 @@ it('refuses a directory given to it that exists already, and leaves it and its f
         ->and(($this->made)())->toBe($made);
 })->with(['a new one' => [0], 'one old enough for the sweep' => [4 * 3600]]);
 
-it('refuses a directory given to it that the sweep would not find, and makes nothing', function (string $path) {
+it('refuses a directory given to it that the sweep would not find, and makes and removes nothing', function (string $path) {
     $path = sprintf($path, bin2hex(random_bytes(8)));
     $made = ($this->made)();
+    // Old and with no owner file, so a sweep before the refusal would remove it.
+    $old = ($this->leftDirectory)('old', 4 * 3600, null);
 
-    [$status, $output] = ($this->seed)(['--rows' => '5', '--temporary-directory' => $path]);
+    try {
+        [$status, $output] = ($this->seed)(['--rows' => '5', '--temporary-directory' => $path]);
 
-    clearstatcache();
-    expect($status)->toBe(2)
-        ->and($output)->toContain('--temporary-directory must be directly in '.sys_get_temp_dir())
-        ->and(file_exists($path))->toBeFalse()
-        ->and(($this->made)())->toBe($made);
+        clearstatcache();
+        expect($status)->toBe(2)
+            ->and($output)->toContain('--temporary-directory must be directly in '.sys_get_temp_dir())
+            ->and(file_exists($path))->toBeFalse()
+            ->and(file_exists("{$old}/sample"))->toBeTrue()
+            ->and(($this->made)())->toBe($made);
+    } finally {
+        @unlink("{$old}/sample");
+        @rmdir($old);
+    }
 })->with([
-    'outside the temporary directory' => ['/var/tmp/demo-seed-test-%s'],
+    // Whichever of the two the system temporary directory is not, so the path is outside it under any TMPDIR.
+    'outside the temporary directory' => [(realpath(sys_get_temp_dir()) === realpath('/var/tmp') ? '/tmp' : '/var/tmp').'/demo-seed-test-%s'],
     'without the prefix' => [sys_get_temp_dir().'/other-seed-test-%s'],
     'below another directory' => [sys_get_temp_dir().'/demo-seed-test-%s/inner'],
     'out of the temporary directory by dots' => [sys_get_temp_dir().'/../var/tmp/demo-seed-test-%s'],
