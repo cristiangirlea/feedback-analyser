@@ -75,7 +75,7 @@ final class DemoSeedCommand extends Command
         {--rows='.self::DEFAULT_ROWS.' : How many rows to import, sampled with a fixed seed}
         {--wait : Follow the import until it ends, and print its counts}
         {--wait-seconds='.self::DEFAULT_WAIT_SECONDS.' : The longest --wait follows the import}
-        {--temporary-directory= : A directory for the temporary files of this run, made by the command and removed when it ends; one that exists is refused}';
+        {--temporary-directory= : A directory for the temporary files of this run, directly in the system temporary directory and named '.self::TEMPORARY_PREFIX.'*, made by the command and removed when it ends; one that exists is refused}';
 
     protected $description = 'Load a demo workspace from the Bitext customer support file, through the import and masking stages';
 
@@ -124,16 +124,18 @@ final class DemoSeedCommand extends Command
 
         $given = $this->option('temporary-directory');
 
-        if ($given === '') {
-            return $this->refuse('--temporary-directory must be a path.');
+        // Only where the sweep looks, so one a stopped run leaves is removed later too.
+        if (is_string($given) && ! self::isSweptPath($given)) {
+            return $this->refuse('--temporary-directory must be directly in '.sys_get_temp_dir().', with a name that starts with '.self::TEMPORARY_PREFIX.'.');
+        }
+
+        // Before the sweep, which could remove the very directory that must be refused.
+        if (is_string($given) && (file_exists($given) || is_link($given))) {
+            return $this->refuse('The directory given with --temporary-directory exists already; give one that does not.');
         }
 
         if (! $this->removeStale()) {
             return self::FAILURE;
-        }
-
-        if (is_string($given) && (file_exists($given) || is_link($given))) {
-            return $this->refuse('The directory given with --temporary-directory exists already; give one that does not.');
         }
 
         $status = self::FAILURE;
@@ -152,7 +154,11 @@ final class DemoSeedCommand extends Command
             // The class only: a message can carry a statement and its values.
             $this->error('The seed stopped with '.$e::class.'.');
         } finally {
-            if (! $this->removeTemporaries() || ! $this->removeOwnDirectory()) {
+            // Both always run: a file that could not be removed is tried again with its directory.
+            $filesRemoved = $this->removeTemporaries();
+            $directoryRemoved = $this->removeOwnDirectory();
+
+            if (! $filesRemoved || ! $directoryRemoved) {
                 $status = self::FAILURE;
             }
         }
@@ -496,6 +502,14 @@ final class DemoSeedCommand extends Command
         $this->error("The temporary directory {$path} could not be removed; remove it, since it may hold rows of the file.");
 
         return false;
+    }
+
+    // Whether the sweep would find this path: directly in the system's temporary directory, with the prefix.
+    private static function isSweptPath(string $path): bool
+    {
+        $parent = sys_get_temp_dir().'/';
+
+        return str_starts_with($path, $parent.self::TEMPORARY_PREFIX) && ! str_contains(substr($path, strlen($parent)), '/');
     }
 
     /**

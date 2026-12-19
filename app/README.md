@@ -961,9 +961,10 @@ the names in hard social-media text. It is not anonymisation and not a complianc
     at most the size of the pinned file: a larger input is refused with exit 2 and what was read is
     removed. Each run makes a directory of its own for its temporary files, mode 700, and writes
     its process id into a file `owner` in it: `demo-seed-` and a random part in the system's
-    temporary directory, or the path given with `--temporary-directory`, which must not exist yet
-    (one that exists is refused with exit 2 and left alone). A run only ever uses the directory it
-    made. The files are removed as soon as the upload disk has its copy, and the whole directory on
+    temporary directory, or the path given with `--temporary-directory`. That path must be
+    directly in the system's temporary directory, with a name that starts with `demo-seed-`, and
+    must not exist yet; any other is refused with exit 2, and one that exists is left alone. A run
+    only ever uses the directory it made. The files are removed as soon as the upload disk has its copy, and the whole directory on
     every exit, a refusal or a failure included; the original text is kept nowhere else. A file or
     directory it cannot remove is named by its path, and the command exits 1. At start it removes
     the `demo-seed-*` directories of its own account that a stopped run left: those older than

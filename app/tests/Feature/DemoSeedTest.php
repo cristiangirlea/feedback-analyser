@@ -52,7 +52,7 @@ beforeEach(function () {
     ];
     $this->demoIds = fn (): array => array_values(array_filter(TestCase::workspaceIds(), fn (int $id): bool => app(WorkspaceContext::class)->run($id, fn (): bool => (bool) Workspace::query()->whereKey($id)->value('demo'))));
     // As the script runs it: the file on standard input, given as its text or as an open stream the caller closes.
-    $this->seedFrom = function (mixed $content, array $options = []): array {
+    $this->seedFrom = function (mixed $content, array $options = [], BufferedOutput $output = new BufferedOutput): array {
         $stream = $content;
 
         if (is_string($content)) {
@@ -63,7 +63,6 @@ beforeEach(function () {
 
         $input = new ArrayInput(['command' => 'demo:seed', '--owner' => 'demo-owner@example.test', '--file' => '-', '--temporary-directory' => $this->runDirectory] + $options);
         $input->setStream($stream);
-        $output = new BufferedOutput;
 
         try {
             $status = app(Kernel::class)->handle($input, $output);
@@ -302,10 +301,12 @@ it('removes its directory after a run that succeeds, one it refuses and one that
         ->and(file_exists($this->runDirectory))->toBeFalse();
 });
 
-it('refuses a directory given to it that exists already, and leaves it and its files alone', function () {
+it('refuses a directory given to it that exists already, and leaves it and its files alone', function (int $age) {
     $made = ($this->made)();
+    // With no owner file, so an old one is one the sweep would remove.
     mkdir($this->runDirectory, 0700);
     file_put_contents("{$this->runDirectory}/sample", 'kept');
+    touch($this->runDirectory, time() - $age);
 
     [$status, $output] = ($this->seed)(['--rows' => '5']);
 
@@ -315,7 +316,27 @@ it('refuses a directory given to it that exists already, and leaves it and its f
         ->and(($this->runFiles)())->toBe(['sample'])
         ->and(file_get_contents("{$this->runDirectory}/sample"))->toBe('kept')
         ->and(($this->made)())->toBe($made);
-});
+})->with(['a new one' => [0], 'one old enough for the sweep' => [4 * 3600]]);
+
+it('refuses a directory given to it that the sweep would not find, and makes nothing', function (string $path) {
+    $path = sprintf($path, bin2hex(random_bytes(8)));
+    $made = ($this->made)();
+
+    [$status, $output] = ($this->seed)(['--rows' => '5', '--temporary-directory' => $path]);
+
+    clearstatcache();
+    expect($status)->toBe(2)
+        ->and($output)->toContain('--temporary-directory must be directly in '.sys_get_temp_dir())
+        ->and(file_exists($path))->toBeFalse()
+        ->and(($this->made)())->toBe($made);
+})->with([
+    'outside the temporary directory' => ['/var/tmp/demo-seed-test-%s'],
+    'without the prefix' => [sys_get_temp_dir().'/other-seed-test-%s'],
+    'below another directory' => [sys_get_temp_dir().'/demo-seed-test-%s/inner'],
+    'out of the temporary directory by dots' => [sys_get_temp_dir().'/../var/tmp/demo-seed-test-%s'],
+    'a relative path' => ['demo-seed-test-%s'],
+    'empty' => [''],
+]);
 
 it('leaves a workspace a person made with the same name alone, and makes its own', function () {
     $theirs = Workspace::factory()->create(['name' => DemoSeedCommand::WORKSPACE_NAME]);
@@ -394,7 +415,7 @@ it('reports a paused import and ends with its own status instead of waiting', fu
     Sleep::assertNeverSlept();
 });
 
-it('stops following after the time it was given, and says so, with its temporary file already gone', function () {
+it('stops following after the time it was given, and says so, with its temporary files already gone', function () {
     $during = [];
     $overran = false;
     $stalled = false;
@@ -420,7 +441,7 @@ it('stops following after the time it was given, and says so, with its temporary
 
     try {
         // Masking is held back by the tests' set-up, so the import stays parsed with every row pending.
-        [$status, $output] = ($this->seed)(['--rows' => '5', '--wait' => true, '--wait-seconds' => '12']);
+        [$status, $output] = ($this->seedFrom)((string) file_get_contents($this->fixture), ['--rows' => '5', '--wait' => true, '--wait-seconds' => '12']);
     } finally {
         pcntl_alarm(0);
         pcntl_signal(SIGALRM, SIG_DFL);
@@ -431,7 +452,7 @@ it('stops following after the time it was given, and says so, with its temporary
         ->and($overran)->toBeFalse()
         ->and($status)->toBe(DemoSeedCommand::TIMED_OUT)
         ->and($output)->toContain('has not ended within 12 seconds (status parsed)')
-        // While it waits, the sample is on the upload disk only.
+        // While it waits, the sample is on the upload disk only, and the input nowhere.
         ->and($during)->toBe([[DemoSeedCommand::OWNER_FILE], [DemoSeedCommand::OWNER_FILE], [DemoSeedCommand::OWNER_FILE]])
         ->and(file_exists($this->runDirectory))->toBeFalse();
 
@@ -604,6 +625,42 @@ it('reports a temporary file it cannot remove, by its path, and fails', function
         ->and(everywhere('imports')->pluck('status')->all())->toBe(['uploaded']);
 })->with(['input', 'sample']);
 
+it('still removes its directory when the first removal of a file in it fails', function () {
+    // The input becomes a folder, which unlink cannot remove, once it is refused, and a file again once that is reported.
+    $output = new class("{$this->runDirectory}/input") extends BufferedOutput
+    {
+        /** @var list<string> */
+        public array $done = [];
+
+        public function __construct(private readonly string $path)
+        {
+            parent::__construct();
+        }
+
+        protected function doWrite(string $message, bool $newline): void
+        {
+            parent::doWrite($message, $newline);
+
+            if ($this->done === [] && str_contains($message, 'not in the Bitext column layout')) {
+                unlink($this->path);
+                mkdir($this->path);
+                $this->done[] = 'blocked';
+            } elseif ($this->done === ['blocked'] && str_contains($message, "The temporary file {$this->path} could not be removed")) {
+                rmdir($this->path);
+                file_put_contents($this->path, 'a planted comment');
+                $this->done[] = 'freed';
+            }
+        }
+    };
+
+    [$status] = ($this->seedFrom)("comment,channel\na planted comment,email\n", ['--rows' => '1'], $output);
+
+    clearstatcache();
+    expect($output->done)->toBe(['blocked', 'freed'])
+        ->and($status)->toBe(1)
+        ->and(file_exists($this->runDirectory))->toBeFalse();
+});
+
 it('keeps each run\'s files in a directory of its own, readable by nobody else and naming its process', function () {
     $seen = null;
 
@@ -629,13 +686,15 @@ it('keeps each run\'s files in a directory of its own, readable by nobody else a
 });
 
 it('removes the old directories of runs that are gone, and none of a running one, nor any young one or single file', function () {
-    $old = DemoSeedCommand::STALE_SECONDS + 60;
+    // A minute to either side of three hours, written out so a changed limit fails here.
+    $old = 10860;
+    $recent = 10740;
     // The kernel hands out process ids below this, so none runs with it.
     $gone = (int) (@file_get_contents('/proc/sys/kernel/pid_max') ?: 4194304);
     $stopped = ($this->leftDirectory)('stopped', $old, $gone);
     $ownerless = ($this->leftDirectory)('ownerless', $old, null);
     $running = ($this->leftDirectory)('running', $old, getmypid());
-    $young = ($this->leftDirectory)('young', 60, $gone);
+    $young = ($this->leftDirectory)('young', $recent, $gone);
     $single = sys_get_temp_dir().'/'.DemoSeedCommand::TEMPORARY_PREFIX.'test-'.bin2hex(random_bytes(4)).'-single';
     file_put_contents($single, "instruction,category,intent\nleft behind,ORDER,cancel_order\n");
     touch($single, time() - $old);
