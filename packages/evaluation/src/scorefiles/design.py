@@ -6,17 +6,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import classification, grouping, retrieval
-from .checks import as_format, as_int, as_list, as_object, as_seed, as_text, fail
+from . import answers, classification, grouping, retrieval
+from .checks import as_choice, as_format, as_int, as_list, as_object, as_seed, as_text, fail
 from .files import read_json, relative_input
 from .scoring import TaskKind
 
 FORMAT = 1
-# Answer checks and judged measures arrive as further kinds; a design names its kind.
 TASKS: dict[str, TaskKind] = {
     "classification": classification.KIND,
     "grouping": grouping.KIND,
     "retrieval": retrieval.KIND,
+    "answers": answers.KIND,
 }
 _REQUIRED = ("format", "name", "task", "reference", "systems", "measures", "bootstrap")
 _OPTIONAL = ("comparisons",)
@@ -26,6 +26,8 @@ _OPTIONAL = ("comparisons",)
 class System:
     name: str
     predictions: str
+    hand_scores: str | None = None
+    scorer: str = answers.OURS
 
 
 @dataclass(frozen=True)
@@ -57,7 +59,8 @@ class Design:
 def load_design(path: Path) -> Design:
     """Read and check a design file; an unknown field anywhere in it is an error."""
     source = path.name
-    data, digest = read_json(path, source)
+    # Numbers as written: a minimum agreement is compared exactly, never as a rounded float.
+    data, digest = read_json(path, source, exact_fractions=True)
     if not isinstance(data, dict):
         fail(source, "the design must be an object")
     task = data.get("task")
@@ -75,13 +78,25 @@ def load_design(path: Path) -> Design:
 
     systems: list[System] = []
     for entry in as_list(data["systems"], source, "systems"):
-        fields = as_object(entry, source, "a system", ("name", "predictions"))
+        fields = as_object(entry, source, "a system", ("name", "predictions"), kind.system_fields)
         name = as_text(fields["name"], source, "a system's name")
         if any(system.name == name for system in systems):
             fail(source, f"the system {name!r} is listed twice")
         predictions = as_text(fields["predictions"], source, f"predictions of {name!r}")
+        hand_scores = None
+        if "hand_scores" in fields:
+            what = f"hand scores of {name!r}"
+            hand_scores = relative_input(as_text(fields["hand_scores"], source, what), source, what)
+        scorer = as_choice(
+            fields.get("scorer", answers.OURS), source, f"the scorer of {name!r}", answers.SCORERS
+        )
         systems.append(
-            System(name, relative_input(predictions, source, f"predictions of {name!r}"))
+            System(
+                name,
+                relative_input(predictions, source, f"predictions of {name!r}"),
+                hand_scores,
+                scorer,
+            )
         )
 
     measures = [

@@ -13,6 +13,7 @@ license-files = ["LICENSE"]
 dependencies = ["numpy>=2.0", "scikit-learn>=1.5"]
 
 [project.optional-dependencies]
+baseline = ["ragas==0.4.4"]
 dev = ["pytest", "ruff", "mypy"]
 
 [project.scripts]
@@ -43,11 +44,19 @@ files = ["src", "tests"]
 mypy_path = "src:tests"
 
 [[tool.mypy.overrides]]
-module = ["sklearn.*"]
+module = ["sklearn.*", "ragas.*", "langchain_core.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# The baseline adapter subclasses Ragas' model class, which the default check does not install.
+module = ["scorefiles._ragas"]
+disallow_subclassing_any = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers --strict-config"
 xfail_strict = true
 filterwarnings = ["error"]
+markers = [
+    "baseline: needs the baseline extra; skipped when it is not installed",
+]
