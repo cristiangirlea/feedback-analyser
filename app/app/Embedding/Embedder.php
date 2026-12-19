@@ -38,8 +38,9 @@ final readonly class Embedder
      * @param  list<string>  $texts  masked texts, none blank
      * @param  Closure(): string  $nextKey  an idempotency key never sent before
      * @param  float  $deadline  clock time in seconds by which every wait has ended
+     * @param  bool  $queued  a run of the queue, which pauses rather than requeue at once; a rebuild goes on in a fresh run
      */
-    public function embed(Client $client, array $texts, Closure $nextKey, float $deadline): EmbedOutcome
+    public function embed(Client $client, array $texts, Closure $nextKey, float $deadline, bool $queued = false): EmbedOutcome
     {
         $retries = max(0, Config::integer('masking.retries'));
         $timeout = Config::integer('embedding.task_timeout_ms');
@@ -63,7 +64,7 @@ final readonly class Embedder
                     $kind = BridgeCalls::kindOf($e, submitting: true);
 
                     if ($kind === 'transient' || $kind === 'busy') {
-                        $stop = $this->retryOrStop($kind, $e->retryAfterSeconds, $transient, $retries, $deadline, self::batchMs());
+                        $stop = $this->retryOrStop($kind, $e->retryAfterSeconds, $transient, $retries, $deadline, self::batchMs(), $queued);
 
                         if ($stop === null) {
                             continue;
@@ -186,9 +187,9 @@ final readonly class Embedder
         return EmbedOutcome::embedded($model, $checked);
     }
 
-    private function retryOrStop(string $kind, ?int $retryAfter, int &$transient, int $retries, float $deadline, int $thenMs = 0): ?EmbedOutcome
+    private function retryOrStop(string $kind, ?int $retryAfter, int &$transient, int $retries, float $deadline, int $thenMs = 0, bool $unreachableToo = false): ?EmbedOutcome
     {
-        $stop = $this->calls->retryOrStop($kind, $retryAfter, $transient, $retries, $deadline, $thenMs);
+        $stop = $this->calls->retryOrStop($kind, $retryAfter, $transient, $retries, $deadline, $thenMs, $unreachableToo);
 
         if ($stop === null) {
             return null;

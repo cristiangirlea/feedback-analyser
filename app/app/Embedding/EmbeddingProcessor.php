@@ -70,7 +70,7 @@ final readonly class EmbeddingProcessor
     // A run that stored nothing waits at least this before the next, so a run that cannot get a batch through never spins.
     public const int IDLE_MIN_SECONDS = 5;
 
-    // Within the unique lock of a queued run (EmbedWorkspaceJob::uniqueFor()), so the resume never queues a second one.
+    // The longest least delay, so a stage that stores nothing still tries again every five minutes.
     public const int IDLE_MAX_SECONDS = 300;
 
     // Pauses that a run on the queue cannot end by waiting.
@@ -105,10 +105,9 @@ final readonly class EmbeddingProcessor
      *
      * @param  float  $until  clock time after which no new batch is started
      * @param  float  $deadline  clock time by which every wait for the bridge has ended
-     * @param  int  $idleRuns  the runs in a row before this one that stored nothing
      * @return array{string, int, string|null, int} the outcome, the seconds to wait, the pause's code, and the vectors stored
      */
-    public function run(int $workspaceId, float $until, float $deadline, bool $rebuild = false, int $idleRuns = 0): array
+    public function run(int $workspaceId, float $until, float $deadline, bool $rebuild = false): array
     {
         $token = $this->lease->take($workspaceId, pastPause: $rebuild);
 
@@ -123,7 +122,7 @@ final readonly class EmbeddingProcessor
         }
 
         try {
-            return $this->work($workspaceId, $token, $until, $deadline, $rebuild, $idleRuns);
+            return $this->work($workspaceId, $token, $until, $deadline, $rebuild);
         } catch (LeaseLost) {
             // Another run holds the workspace now and goes on; a rebuild must say it did not finish.
             return [$rebuild ? self::BUSY : self::DONE, 0, null, 0];
@@ -135,7 +134,7 @@ final readonly class EmbeddingProcessor
     /**
      * @return array{string, int, string|null, int}
      */
-    private function work(int $workspaceId, string $token, float $until, float $deadline, bool $rebuild, int $idleRuns): array
+    private function work(int $workspaceId, string $token, float $until, float $deadline, bool $rebuild): array
     {
         $workspace = Workspace::query()->find($workspaceId);
 
@@ -229,7 +228,7 @@ final readonly class EmbeddingProcessor
 
             $items = Batch::fill($items, Config::integer('embedding.task_timeout_ms'));
             $counts['texts_sent'] += count($items);
-            $outcome = $this->embedder->embed($client, array_column($items, 'text'), $nextKey, $deadline);
+            $outcome = $this->embedder->embed($client, array_column($items, 'text'), $nextKey, $deadline, queued: ! $rebuild);
 
             if ($outcome->kind === EmbedOutcome::EMBEDDED) {
                 $stored = $this->store($workspaceId, $token, $items, $outcome, $provenance, $rebuild);
@@ -271,39 +270,47 @@ final readonly class EmbeddingProcessor
             }
         }
 
-        if (! $rebuild) {
-            $stop = self::beforeNextRun($stop, $counts['vectors_stored'], $idleRuns);
+        // The count after this run, when it changes: only a queued run that stored nothing and queues the next counts.
+        $idleAfter = null;
+
+        if (! $rebuild && $counts['vectors_stored'] === 0 && in_array($stop[0], [self::MORE, self::PAUSED], true) && ! in_array($stop[1], self::FOR_A_MAINTAINER, true)) {
+            $stop = self::afterNoProgress($stop, $workspace->embed_idle_runs);
+            $idleAfter = $workspace->embed_idle_runs + 1;
+        } elseif (! $rebuild && $stop[0] === self::PAUSED && in_array($stop[1], [BridgeCalls::BUSY, BridgeCalls::UNREACHABLE], true)) {
+            $stop = self::toWholeSeconds($stop);
         }
 
-        return $this->end($workspaceId, $token, $stop, $counts, $rebuild, $target, $started);
+        return $this->end($workspaceId, $token, $stop, $counts, $rebuild, $target, $started, $idleAfter);
     }
 
     /**
-     * How long the queued next run waits. A bridge's wait is kept to the second. A run that
-     * stored nothing and would queue the next run pauses with its own code (`run_too_short` when
-     * it had none) for at least idleDelay(). A run that stored vectors queues the next as it was.
+     * The pause of a queued run that stored nothing: its own code (`run_too_short` when it had
+     * none) for the longest of its wait and idleDelay(), so the next run never starts at once.
      *
      * @param  array{string, string|null, int}  $stop
      * @return array{string, string|null, int}
      */
-    private static function beforeNextRun(array $stop, int $stored, int $idleRuns): array
+    private static function afterNoProgress(array $stop, int $idleRuns): array
     {
         [$outcome, $reason, $seconds] = $stop;
-
-        // The queue and the pause keep whole seconds and drop the fraction of now, which would end a bridge's wait early.
-        if ($outcome === self::PAUSED && in_array($reason, [BridgeCalls::BUSY, BridgeCalls::UNREACHABLE], true) && now()->micro > 0) {
-            $seconds++;
-        }
-
-        if ($stored > 0 || ! in_array($outcome, [self::MORE, self::PAUSED], true) || in_array($reason, self::FOR_A_MAINTAINER, true)) {
-            return [$outcome, $reason, $seconds];
-        }
 
         if ($outcome === self::MORE) {
             [$reason, $seconds] = [self::NO_TIME, Config::integer('masking.pause_seconds')];
         }
 
-        return [self::PAUSED, $reason, max($seconds, self::idleDelay($idleRuns))];
+        return self::toWholeSeconds([self::PAUSED, $reason, max($seconds, self::idleDelay($idleRuns))]);
+    }
+
+    /**
+     * The queue and the pause keep whole seconds and drop the fraction of now, which would end
+     * the wait early, so a wait that starts part-way through a second gets one more.
+     *
+     * @param  array{string, string|null, int}  $stop
+     * @return array{string, string|null, int}
+     */
+    private static function toWholeSeconds(array $stop): array
+    {
+        return now()->micro > 0 ? [$stop[0], $stop[1], $stop[2] + 1] : $stop;
     }
 
     // The least wait after a run that stored nothing: doubling with each such run in a row, up to the cap.
@@ -313,20 +320,26 @@ final readonly class EmbeddingProcessor
     }
 
     /**
-     * The record of the run, and for a pause its end on the workspace and the log line.
+     * The record of the run, and for a pause its end and the runs in a row that stored nothing on
+     * the workspace, and the log line.
      *
      * @param  array{string, string|null, int}  $stop
      * @param  array<string, int>  $counts
+     * @param  int|null  $idleAfter  the runs in a row that stored nothing, counting this one; null to leave the count
      * @return array{string, int, string|null, int}
      */
-    private function end(int $workspaceId, string $token, array $stop, array $counts, bool $rebuild, ?int $target, Carbon $started): array
+    private function end(int $workspaceId, string $token, array $stop, array $counts, bool $rebuild, ?int $target, Carbon $started, ?int $idleAfter = null): array
     {
         [$outcome, $reason, $seconds] = $stop;
 
         if ($outcome === self::PAUSED) {
-            DB::transaction(function () use ($workspaceId, $token, $seconds): void {
+            DB::transaction(function () use ($workspaceId, $token, $seconds, $idleAfter): void {
                 $this->locks->workspace();
                 $this->lease->pause($this->locked($workspaceId, $token), $token, $seconds);
+
+                if ($idleAfter !== null) {
+                    Workspace::withoutTimestamps(fn (): int => Workspace::query()->whereKey($workspaceId)->update(['embed_idle_runs' => $idleAfter]));
+                }
             });
             Log::warning('Embedding paused.', ['workspace' => $workspaceId, 'reason' => $reason, 'seconds' => $seconds]);
         }
@@ -456,6 +469,11 @@ final readonly class EmbeddingProcessor
                 ]);
                 $have[$key] = true;
                 $stored++;
+            }
+
+            // Progress: the next run that stores nothing waits the shortest delay again.
+            if ($stored > 0 && $locked->embed_idle_runs !== 0) {
+                Workspace::withoutTimestamps(fn (): int => Workspace::query()->whereKey($workspaceId)->update(['embed_idle_runs' => 0]));
             }
 
             return [$stored, $modelId];

@@ -11,11 +11,11 @@ use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Support\Facades\Config;
 
 /**
- * Embeds the pending texts of one workspace, a batch at a time. The payload is the workspace id
- * and the count of runs in a row that stored nothing. One run works for a bounded time and queues
- * the next; a run that stored nothing, or a bridge that is out of reach, full or failing, queues
- * the next with a delay. A pause that needs a maintainer (no bridge settings, no
- * model manifest, a re-embed) queues nothing: the scheduled resume tries again once it ends.
+ * Embeds the pending texts of one workspace, a batch at a time. The payload is the workspace id.
+ * One run works for a bounded time and queues the next; a run that stored nothing, or a bridge
+ * that is out of reach, full or failing, queues the next with a delay. A pause that needs a
+ * maintainer (no bridge settings, no model manifest, a re-embed) queues nothing: the scheduled
+ * resume tries again once it ends.
  */
 final class EmbedWorkspaceJob extends WorkspaceJob implements ShouldBeUniqueUntilProcessing
 {
@@ -24,10 +24,7 @@ final class EmbedWorkspaceJob extends WorkspaceJob implements ShouldBeUniqueUnti
     // Seconds after which the worker ends a run that hangs; the retry takes it up again.
     public int $timeout;
 
-    /**
-     * @param  int  $idleRuns  the runs in a row before this one that stored nothing; a count, never text
-     */
-    public function __construct(?int $workspaceId, public readonly int $idleRuns = 0)
+    public function __construct(?int $workspaceId)
     {
         parent::__construct($workspaceId);
 
@@ -39,10 +36,10 @@ final class EmbedWorkspaceJob extends WorkspaceJob implements ShouldBeUniqueUnti
         return (string) $this->workspaceId;
     }
 
-    // A little over a run and the longest pause a queued run waits out; the lease keeps a second run out.
+    // A little over the job's delay, a run and the longest pause a queued run waits out; the lease keeps a second run out.
     public function uniqueFor(): int
     {
-        return Config::integer('embedding.job_timeout') + max(300, Config::integer('masking.pause_seconds')) + EmbeddingLease::MARGIN_SECONDS;
+        return (is_int($this->delay) ? max(0, $this->delay) : 0) + Config::integer('embedding.job_timeout') + max(300, Config::integer('masking.pause_seconds')) + EmbeddingLease::MARGIN_SECONDS;
     }
 
     public function handle(EmbeddingProcessor $processor): void
@@ -52,7 +49,7 @@ final class EmbedWorkspaceJob extends WorkspaceJob implements ShouldBeUniqueUnti
         }
 
         $started = app(MaskingClock::class)->now();
-        [$outcome, $delay, $reason, $stored] = $processor->run($this->workspaceId, $started + Config::integer('embedding.job_seconds'), $started + max(1, $this->timeout - EmbeddingSettings::END_MARGIN_SECONDS), idleRuns: $this->idleRuns);
+        [$outcome, $delay] = $processor->run($this->workspaceId, $started + Config::integer('embedding.job_seconds'), $started + max(1, $this->timeout - EmbeddingSettings::END_MARGIN_SECONDS));
 
         // The synchronous queue would run the next one inside this one; there the scheduled resume goes on.
         if ($this->job instanceof SyncJob) {
@@ -63,8 +60,7 @@ final class EmbedWorkspaceJob extends WorkspaceJob implements ShouldBeUniqueUnti
         if ($outcome === EmbeddingProcessor::MORE) {
             self::dispatch($this->workspaceId);
         } elseif ($outcome === EmbeddingProcessor::PAUSED) {
-            // A pause without a code met another run's lease or pause: no run of its own, so the count stays.
-            self::dispatch($this->workspaceId, $stored > 0 ? 0 : ($reason === null ? $this->idleRuns : $this->idleRuns + 1))->delay(max(1, $delay));
+            self::dispatch($this->workspaceId)->delay(max(1, $delay));
         }
     }
 }

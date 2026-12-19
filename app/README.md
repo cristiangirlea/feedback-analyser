@@ -931,9 +931,9 @@ from an upload.
   break into shorter pieces. 512 characters stay within 254 pieces down to two characters a piece,
   so a window is read whole in nearly all feedback. Where a window is cut short anyway, its last
   sentence opens the next window.
-- **Jobs.** `App\Jobs\EmbedWorkspaceJob` is a workspace job whose payload is the workspace id and
-  the count of runs in a row that stored nothing. It is queued when a comment is stored, once the transaction that stored it commits, and is unique
-  per workspace while it waits. A run takes the workspace's lease (`workspaces.embed_lease`, until
+- **Jobs.** `App\Jobs\EmbedWorkspaceJob` is a workspace job whose payload is the workspace id. It
+  is queued when a comment is stored, once the transaction that stored it commits, and is unique
+  per workspace while it waits; the uniqueness lasts its delay, a run and the longest pause. A run takes the workspace's lease (`workspaces.embed_lease`, until
   `embed_lease_until`: `EMBED_JOB_TIMEOUT` plus 5 seconds), sends up to `EMBED_BATCH_TEXTS` texts
   (at most 32) to one bridge job, and starts no new job after `EMBED_JOB_SECONDS`; then a run
   that stored vectors queues the next run at once. A batch also stays within both byte limits of the bridge's client: 200,000
@@ -946,9 +946,11 @@ from an upload.
   whatever ended it (its setup, its time, a busy or unreachable bridge, wrong answers): it pauses
   with its own code (`run_too_short` when the bridge gave none) for at least 5 seconds, doubling
   with each such run in a row up to 300, and the count starts again after a run that stores
-  vectors. A pause for a bridge's wait lasts at least that wait: the queue and the pause keep
-  whole seconds, so a wait is rounded up and given one more second when it starts part-way
-  through one. A run that finds
+  vectors. The count is the workspace's (`workspaces.embed_idle_runs`), read and written only
+  under the lease, so every queued run reads it, one queued for a new comment included; a
+  rebuild neither waits for it nor adds to it. Such a pause, and a pause for a bridge's wait,
+  lasts at least its seconds: the queue and the pause keep whole seconds, so a wait is rounded
+  up and given one more second when it starts part-way through one. A run that finds
   another run's lease or a pause in force touches nothing and queues itself for when that ends. Each batch's vectors are stored in one transaction under the
   workspace's lock, after a check that the run still holds its lease. A text that already has its
   vector under the workspace's model is skipped. A comment's window 0 is stored last and only
@@ -1006,7 +1008,7 @@ from an upload.
 | Code | When | Next run |
 | --- | --- | --- |
 | `bridge_busy` | The bridge stayed full (429, 503) past the retries, asked to wait longer than `MASK_RETRY_MAX_MS`, or asked for a wait after which the run has no time left to submit | Queued after the pause, at least that wait |
-| `bridge_unreachable` | Nothing answered past the retries, or a submission found nothing answering and the run has no time left to submit again | Queued after the pause |
+| `bridge_unreachable` | Nothing answered past the retries, or a submission of a queued run found nothing answering and the run has no time left to submit again (a rebuild goes on in a fresh run) | Queued after the pause |
 | `bridge_unavailable` | A server error, 401, 404, a page or anything that is not a job, or jobs that vanish past the retries | Queued after the pause |
 | `bridge_failing` | Jobs that timed out, crashed or failed, past the retries | Queued after the pause |
 | `bridge_interrupted` | A job the bridge as a whole ended (a restart, a cancel) | Queued after the pause |

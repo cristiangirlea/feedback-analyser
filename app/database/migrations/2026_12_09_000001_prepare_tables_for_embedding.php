@@ -10,8 +10,8 @@ return new class extends Migration
 
     public function up(): void
     {
-        // The one embedding model whose vectors a workspace reads; the stage's lease and pause, kept beside it.
-        DB::statement('alter table workspaces add column embedding_model_id bigint references models (id), add column embed_lease uuid, add column embed_lease_until timestamp(0), add column embed_paused_until timestamp(0)');
+        // The one embedding model whose vectors a workspace reads; the stage's lease, pause and runs in a row that stored nothing, kept beside it.
+        DB::statement('alter table workspaces add column embedding_model_id bigint references models (id), add column embed_lease uuid, add column embed_lease_until timestamp(0), add column embed_paused_until timestamp(0), add column embed_idle_runs integer not null default 0 check (embed_idle_runs >= 0)');
 
         // The vectors of one model in a workspace: what the read helper, the guard and the rebuild ask for.
         DB::statement('create index embeddings_workspace_model_index on embeddings (workspace_id, model_id)');
@@ -55,6 +55,6 @@ return new class extends Migration
         DB::statement('alter table analysis_runs drop column reason, drop column counts');
         DB::statement('alter table embeddings drop column window_chars');
         DB::statement('drop index if exists embeddings_workspace_model_index');
-        DB::statement('alter table workspaces drop column embed_paused_until, drop column embed_lease_until, drop column embed_lease, drop column embedding_model_id');
+        DB::statement('alter table workspaces drop column embed_idle_runs, drop column embed_paused_until, drop column embed_lease_until, drop column embed_lease, drop column embedding_model_id');
     }
 };

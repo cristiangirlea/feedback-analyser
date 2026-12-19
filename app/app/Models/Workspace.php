@@ -19,6 +19,7 @@ use Illuminate\Support\Carbon;
  * @property string|null $embed_lease
  * @property string|null $embed_lease_until
  * @property string|null $embed_paused_until
+ * @property int $embed_idle_runs the embedding runs in a row that stored nothing
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  */

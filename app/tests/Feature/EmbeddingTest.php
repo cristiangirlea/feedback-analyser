@@ -239,6 +239,8 @@ it('sends only masked text: a planted original never reaches the bridge\'s embed
 });
 
 it('refuses each wrong answer and stores nothing of it, and pauses once wrong answers come past the retries', function (string $step) {
+    // On a whole second, so the pause is the configured one with nothing added for a part of a second.
+    $this->freezeSecond();
     config(['masking.retries' => 0]);
     ($this->comment)('The parcel came late.');
     ($this->comment)('Support was kind.');
@@ -519,6 +521,7 @@ it('queues nothing on the synchronous queue, where the scheduled resume queues t
 
 it('queues the next run at once when its time is up, after a delay for a bridge that waits, and none for a pause a maintainer must end', function (array $script, ?int $delay) {
     Bus::fake([EmbedWorkspaceJob::class]);
+    $this->freezeSecond();
     config(['masking.retries' => 0]);
     ($this->comment)('The parcel came late.');
     $this->bridge->embedScript($script);
@@ -541,6 +544,7 @@ it('never queues the next run at once after a run that stored nothing, on every 
     Bus::fake([EmbedWorkspaceJob::class]);
     // The review's settings: a fresh run has under 900 ms to spare. A pause of a second, so only the least delay is left to hold the next run back.
     config(['ai_bridge.request_timeout_ms' => 2000, 'embedding.task_timeout_ms' => 20000, 'embedding.job_seconds' => 20, 'embedding.job_timeout' => 29, 'masking.retries' => 3, 'masking.pause_seconds' => 1]);
+    $this->freezeSecond();
     $clock = new StillClock;
     app()->instance(MaskingClock::class, $clock);
     ($this->comment)('The parcel came late.');
@@ -580,13 +584,19 @@ it('never queues the next run at once after a run that stored nothing, on every 
     app(WorkspaceContext::class)->run($this->workspace, fn () => $job->handle(app(EmbeddingProcessor::class)));
 
     Bus::assertDispatchedTimes(EmbedWorkspaceJob::class, 1);
-    Bus::assertDispatched(EmbedWorkspaceJob::class, fn (EmbedWorkspaceJob $next): bool => $next->workspaceId === $this->workspace && $next->delay === EmbeddingProcessor::IDLE_MIN_SECONDS && $next->idleRuns === 1);
+    Bus::assertDispatched(EmbedWorkspaceJob::class, fn (EmbedWorkspaceJob $next): bool => $next->workspaceId === $this->workspace && $next->delay === EmbeddingProcessor::IDLE_MIN_SECONDS);
     expect(($this->vectors)())->toBe([])
         ->and(($this->workspaceRow)()->embed_paused_until)->not->toBeNull()
+        ->and(($this->workspaceRow)()->embed_idle_runs)->toBe(1)
         ->and(app(WorkspaceContext::class)->run($this->workspace, fn (): ?string => AnalysisRun::query()->sole()->reason))->toBe($reason);
 
     if (in_array($path, ['setup', 'time up', 'embedder later'], true)) {
         expect($this->transport->bodies)->toBe([]);
+    }
+
+    // The clock moved where the path says, so the run reached that point before it paused.
+    if (in_array($path, ['setup', 'embedder later'], true)) {
+        expect($moved)->toBeTrue();
     }
 })->with([
     'setup out of time' => ['setup', EmbeddingProcessor::NO_TIME],
@@ -600,6 +610,7 @@ it('never queues the next run at once after a run that stored nothing, on every 
 it('doubles the delay across runs in a row that store nothing, stops at the cap, and starts again after a run that stores a batch', function () {
     Bus::fake([EmbedWorkspaceJob::class]);
     config(['ai_bridge.request_timeout_ms' => 2000, 'embedding.task_timeout_ms' => 20000, 'embedding.job_seconds' => 20, 'embedding.job_timeout' => 29, 'masking.retries' => 3, 'masking.pause_seconds' => 1, 'embedding.batch_texts' => 1]);
+    $this->freezeSecond();
     $clock = new StillClock;
     app()->instance(MaskingClock::class, $clock);
     ($this->comment)('The parcel came late.');
@@ -625,7 +636,7 @@ it('doubles the delay across runs in a row that store nothing, stops at the cap,
 
     expect($delays)->toBe([5, 10, 20, 40, 80, 160, 300, 300])
         ->and(EmbeddingProcessor::IDLE_MAX_SECONDS)->toBe(300)
-        ->and($next->idleRuns)->toBe(8);
+        ->and(($this->workspaceRow)()->embed_idle_runs)->toBe(8);
 
     // A run that stores a batch and has no time for the next queues it at once, its count back to none.
     $this->transport->afterEachSubmission(fn () => $clock->advance(1));
@@ -633,20 +644,21 @@ it('doubles the delay across runs in a row that store nothing, stops at the cap,
 
     expect(($this->vectors)())->toHaveCount(1)
         ->and(array_slice($delays, -1))->toBe([null])
-        ->and($next->idleRuns)->toBe(0);
+        ->and(($this->workspaceRow)()->embed_idle_runs)->toBe(0);
 
     $this->transport->afterEachSubmission(fn () => null);
     $this->bridge->embedScript(['busy']);
     $runNext();
 
     expect(array_slice($delays, -1))->toBe([EmbeddingProcessor::IDLE_MIN_SECONDS])
-        ->and($next->idleRuns)->toBe(1);
+        ->and(($this->workspaceRow)()->embed_idle_runs)->toBe(1);
 });
 
 it('never queues a run at once through an outage where every submission times out, run after run', function () {
     Bus::fake([EmbedWorkspaceJob::class]);
     // The review's sequence: a 2 s request, a 20 s task, a 29 s job, and a submission that takes the whole request and fails.
     config(['ai_bridge.request_timeout_ms' => 2000, 'embedding.task_timeout_ms' => 20000, 'embedding.job_seconds' => 20, 'embedding.job_timeout' => 29, 'masking.retries' => 3]);
+    $this->freezeSecond();
     $clock = new StillClock;
     app()->instance(MaskingClock::class, $clock);
     ($this->comment)('The parcel came late.');
@@ -672,10 +684,143 @@ it('never queues a run at once through an outage where every submission times ou
         ->and(app(WorkspaceContext::class)->run($this->workspace, fn (): array => AnalysisRun::query()->pluck('reason')->unique()->values()->all()))->toBe(['bridge_unreachable']);
 });
 
+it('keeps the count of runs that stored nothing on the workspace, so a run queued for a new comment meanwhile waits the next step', function () {
+    Bus::fake([EmbedWorkspaceJob::class]);
+    config(['ai_bridge.request_timeout_ms' => 2000, 'embedding.task_timeout_ms' => 20000, 'embedding.job_seconds' => 20, 'embedding.job_timeout' => 29, 'masking.retries' => 3, 'masking.pause_seconds' => 1]);
+    $this->freezeSecond();
+    app()->instance(MaskingClock::class, new StillClock);
+    ($this->comment)('The parcel came late.');
+    // One run against a busy bridge, then as the end of the pause and the worker that takes up the queued run would.
+    $runOnce = function (EmbedWorkspaceJob $job): EmbedWorkspaceJob {
+        $this->bridge->embedScript(['busy']);
+        app(WorkspaceContext::class)->run($this->workspace, fn () => onTheQueue($job)->handle(app(EmbeddingProcessor::class)));
+        $next = Bus::dispatched(EmbedWorkspaceJob::class)->values()->last();
+        app(WorkspaceContext::class)->run($this->workspace, fn () => Workspace::withoutTimestamps(fn () => Workspace::query()->whereKey($this->workspace)->update(['embed_paused_until' => null])));
+        (new UniqueLock(app(CacheRepository::class)))->release($next);
+
+        return $next;
+    };
+    $waiting = new EmbedWorkspaceJob($this->workspace);
+
+    for ($run = 0; $run < 3; $run++) {
+        $waiting = $runOnce($waiting);
+    }
+
+    expect($waiting->delay)->toBe(20)
+        ->and(($this->workspaceRow)()->embed_idle_runs)->toBe(3);
+
+    // A new comment queues a run of its own while that one waits, as the comment's dispatch makes it: it carries no count.
+    ($this->comment)('Support was kind.');
+    $fresh = $runOnce(new EmbedWorkspaceJob($this->workspace));
+
+    expect($fresh->delay)->toBe(EmbeddingProcessor::idleDelay(3))
+        ->and($fresh->delay)->toBe(40)
+        ->and(($this->workspaceRow)()->embed_idle_runs)->toBe(4)
+        ->and(($this->vectors)())->toBe([]);
+});
+
+it('keeps a run that stored nothing from starting before the least delay has passed, also at a fractional second', function () {
+    Bus::fake([EmbedWorkspaceJob::class]);
+    // A pause of a second: the least delay wins, and the part of the second it starts in is added after.
+    config(['ai_bridge.request_timeout_ms' => 2000, 'embedding.task_timeout_ms' => 20000, 'embedding.job_seconds' => 20, 'embedding.job_timeout' => 29, 'masking.retries' => 3, 'masking.pause_seconds' => 1]);
+    $clock = new StillClock;
+    app()->instance(MaskingClock::class, $clock);
+    ($this->comment)('The parcel came late.');
+    $this->travelTo(Carbon::parse('2026-12-09 12:00:00.900', 'UTC'));
+    $failedAt = Carbon::now()->getPreciseTimestamp(6) / 1e6;
+    $moved = false;
+    // Taking the lease used more than the time to spare.
+    DB::listen(function (QueryExecuted $query) use ($clock, &$moved): void {
+        if (! $moved && str_contains($query->sql, 'embed_lease')) {
+            $moved = true;
+            $clock->advance(1.0);
+        }
+    });
+    $job = onTheQueue(new EmbedWorkspaceJob($this->workspace));
+
+    app(WorkspaceContext::class)->run($this->workspace, fn () => $job->handle(app(EmbeddingProcessor::class)));
+
+    $next = Bus::dispatched(EmbedWorkspaceJob::class)->sole();
+    $pausedUntil = Carbon::parse(($this->workspaceRow)()->embed_paused_until, 'UTC');
+
+    // The queue and the pause end on whole seconds of now; neither before the least delay has passed.
+    expect($moved)->toBeTrue()
+        ->and($next->delay)->toBe(EmbeddingProcessor::IDLE_MIN_SECONDS + 1)
+        ->and(Carbon::now()->getTimestamp() + $next->delay)->toBeGreaterThanOrEqual($failedAt + EmbeddingProcessor::IDLE_MIN_SECONDS)
+        ->and($pausedUntil->getTimestamp())->toBeGreaterThanOrEqual($failedAt + EmbeddingProcessor::IDLE_MIN_SECONDS)
+        ->and(app(WorkspaceContext::class)->run($this->workspace, fn (): ?string => AnalysisRun::query()->sole()->reason))->toBe(EmbeddingProcessor::NO_TIME);
+});
+
+it('holds the unique lock of a queued run past its delay, however long the wait for an unreachable bridge', function () {
+    Bus::fake([EmbedWorkspaceJob::class]);
+    // The review's settings: a 29 s job, and retries that wait 400 seconds.
+    config(['ai_bridge.request_timeout_ms' => 2000, 'embedding.task_timeout_ms' => 20000, 'embedding.job_seconds' => 20, 'embedding.job_timeout' => 29, 'masking.retries' => 3, 'masking.retry_base_ms' => 400000, 'masking.retry_max_ms' => 400000]);
+    $this->freezeSecond();
+    $clock = new StillClock;
+    app()->instance(MaskingClock::class, $clock);
+    ($this->comment)('The parcel came late.');
+    // The submission takes the whole request timeout and finds nothing answering.
+    $this->bridge->embedScript(['unreachable']);
+    $this->transport->afterEachSubmission(fn () => $clock->advance(2));
+    $job = onTheQueue(new EmbedWorkspaceJob($this->workspace));
+
+    app(WorkspaceContext::class)->run($this->workspace, fn () => $job->handle(app(EmbeddingProcessor::class)));
+
+    $next = Bus::dispatched(EmbedWorkspaceJob::class)->sole();
+
+    expect($next->delay)->toBe(400)
+        ->and($next->uniqueFor())->toBeGreaterThan($next->delay)
+        ->and(app(WorkspaceContext::class)->run($this->workspace, fn (): ?string => AnalysisRun::query()->sole()->reason))->toBe('bridge_unreachable');
+
+    // Just after the queued run becomes due, the lock it took when it was queued still keeps a second one out.
+    $this->travel($next->delay + 1)->seconds();
+
+    expect((new UniqueLock(app(CacheRepository::class)))->acquire(new EmbedWorkspaceJob($this->workspace)))->toBeFalse();
+});
+
+it('never delays a rebuild: one that stored a batch and then finds nothing answering with no time to submit again goes on in a fresh run, with no pause', function () {
+    ($this->comment)('The parcel came late.');
+    ($this->comment)('Support was kind.');
+    ($this->embed)();
+    $this->bridge->reportEmbedModel('stub-embed-model-b');
+    config(['ai_bridge.request_timeout_ms' => 2000, 'embedding.task_timeout_ms' => 20000, 'embedding.job_seconds' => 20, 'embedding.job_timeout' => 29, 'masking.retries' => 3, 'embedding.batch_texts' => 1]);
+    $this->freezeSecond();
+    $clock = new StillClock;
+    app()->instance(MaskingClock::class, $clock);
+    // As after an outage of queued runs: a rebuild neither waits for the count nor adds to it.
+    $idle = fn (int $runs) => app(WorkspaceContext::class)->run($this->workspace, fn () => Workspace::withoutTimestamps(fn () => Workspace::query()->whereKey($this->workspace)->update(['embed_idle_runs' => $runs])));
+    $idle(5);
+    // The first batch is stored; the second submission takes the whole request timeout and finds nothing answering.
+    $this->bridge->embedScript(['ok', 'unreachable']);
+    $this->transport->afterEachSubmission(function (int $submission) use ($clock): void {
+        if ($submission === 2) {
+            $clock->advance(2);
+        }
+    });
+    // A rebuild run as the command starts one: its time and its waits from now.
+    $rebuild = fn (float $until): array => app(WorkspaceContext::class)->run($this->workspace, fn (): array => app(EmbeddingProcessor::class)->run($this->workspace, $until, $clock->now() + 26, rebuild: true));
+
+    expect($rebuild($clock->now() + 20))->toBe([EmbeddingProcessor::MORE, 0, null, 1])
+        // The first run's one job of both texts, then the rebuild's one job; the failed submission made none.
+        ->and($this->bridge->embedBatches())->toBe([2, 1])
+        ->and(($this->workspaceRow)()->embed_paused_until)->toBeNull()
+        // The stored batch was progress.
+        ->and(($this->workspaceRow)()->embed_idle_runs)->toBe(0)
+        ->and(app(WorkspaceContext::class)->run($this->workspace, fn (): array => AnalysisRun::query()->where('kind', 'embed_rebuild')->pluck('reason')->all()))->toBe([null]);
+
+    // A rebuild run that stores nothing is not delayed either, and leaves the count as it is.
+    $idle(5);
+
+    expect($rebuild($clock->now()))->toBe([EmbeddingProcessor::MORE, 0, null, 0])
+        ->and(($this->workspaceRow)()->embed_paused_until)->toBeNull()
+        ->and(($this->workspaceRow)()->embed_idle_runs)->toBe(5);
+});
+
 it('keeps a pause for a bridge\'s wait at least that wait, to the second the queue and the pause are kept to', function (string $now, int $seconds) {
     Bus::fake([EmbedWorkspaceJob::class]);
     // A batch stored, then a 429 with Retry-After: 1 after which no submission fits: only the bridge's wait holds the next run back.
-    config(['ai_bridge.request_timeout_ms' => 2000, 'embedding.task_timeout_ms' => 20000, 'embedding.job_seconds' => 20, 'embedding.job_timeout' => 29, 'masking.retries' => 3, 'embedding.batch_texts' => 1]);
+    // A retry may wait four seconds, so the second the bridge asks for reaches the check that the next submission fits.
+    config(['ai_bridge.request_timeout_ms' => 2000, 'embedding.task_timeout_ms' => 20000, 'embedding.job_seconds' => 20, 'embedding.job_timeout' => 29, 'masking.retries' => 3, 'masking.retry_max_ms' => 4000, 'embedding.batch_texts' => 1]);
     app()->instance(MaskingClock::class, new StillClock);
     ($this->comment)('The parcel came late.');
     ($this->comment)('Support was kind.');
@@ -691,7 +836,7 @@ it('keeps a pause for a bridge\'s wait at least that wait, to the second the que
 
     // The queue and the pause end on whole seconds of now; neither ends before the second the bridge asked for.
     expect($next->delay)->toBe($seconds)
-        ->and($next->idleRuns)->toBe(0)
+        ->and(($this->workspaceRow)()->embed_idle_runs)->toBe(0)
         ->and(Carbon::now()->getTimestamp() + $next->delay)->toBeGreaterThanOrEqual($askedAt + 1)
         ->and($pausedUntil->getTimestamp())->toBeGreaterThanOrEqual($askedAt + 1)
         ->and(($this->vectors)())->toHaveCount(1)
@@ -705,6 +850,7 @@ it('keeps room for a run\'s setup: at the shortest settings the boot takes a fre
     Bus::fake([EmbedWorkspaceJob::class]);
     // The boot's boundary: 9 seconds less 4 of margins holds the request, the task, the poll, 100 ms and the setup's reserve.
     config(['ai_bridge.request_timeout_ms' => 400, 'embedding.task_timeout_ms' => 2000, 'embedding.job_seconds' => 4, 'embedding.job_timeout' => 9, 'embedding.batch_texts' => 1]);
+    $this->freezeSecond();
     // No real time: only the setup the test simulates uses the run's time, however slow the runner.
     $clock = new StillClock;
     app()->instance(MaskingClock::class, $clock);
@@ -780,6 +926,7 @@ it('pauses for at least its wait a busy bridge after which no submission fits in
     Bus::fake([EmbedWorkspaceJob::class]);
     // The review's settings: a fresh run has under 900 ms to spare, less than the second the bridge asks for.
     config(['ai_bridge.request_timeout_ms' => 2000, 'embedding.task_timeout_ms' => 20000, 'embedding.job_seconds' => 20, 'embedding.job_timeout' => 29, 'masking.retries' => 3, 'masking.retry_max_ms' => 4000]);
+    $this->freezeSecond();
     $clock = new FakeClock;
     app()->instance(MaskingClock::class, $clock);
     ($this->comment)('The parcel came late.');
