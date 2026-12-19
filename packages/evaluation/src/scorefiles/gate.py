@@ -82,18 +82,31 @@ def load_thresholds(path: Path, name: str) -> list[Threshold]:
     return thresholds
 
 
-def load_figures(path: Path, name: str) -> dict[str, dict[str, int | Decimal]]:
-    """Read the figures of a results file as system, then measure, then value."""
+@dataclass(frozen=True)
+class AbsentFigure:
+    reason: str
+
+
+Figure = int | Decimal | AbsentFigure
+
+
+def load_figures(path: Path, name: str) -> dict[str, dict[str, Figure]]:
+    """Read the figures of a results file as system, then measure, then value or absence."""
     # Read as written: a figure rounded to a float could land on the other side of a bound.
     data, _ = read_json(path, name, exact_numbers=True)
     results = validate_results(data, name)
     return {
-        system["name"]: {measure["name"]: measure["value"] for measure in system["measures"]}
+        system["name"]: {
+            measure["name"]: AbsentFigure(measure["reason"])
+            if measure["value"] is None
+            else measure["value"]
+            for measure in system["measures"]
+        }
         for system in results["systems"]
     }
 
 
-def _judge(threshold: Threshold, figures: dict[str, dict[str, int | Decimal]]) -> Outcome:
+def _judge(threshold: Threshold, figures: dict[str, dict[str, Figure]]) -> Outcome:
     system = threshold.system
     if system is None:
         if len(figures) != 1:
@@ -106,6 +119,9 @@ def _judge(threshold: Threshold, figures: dict[str, dict[str, int | Decimal]]) -
     if threshold.measure not in figures[system]:
         return Outcome(False, f"FAIL {label}: the measure is not in the results")
     figure = figures[system][threshold.measure]
+    # An absent figure fails like a missing measure: no bound is met by no number.
+    if isinstance(figure, AbsentFigure):
+        return Outcome(False, f"FAIL {label}: the figure is absent, {figure.reason!r}")
     holds = _COMPARISONS[threshold.comparison][0]
     bound = threshold.bound
     # Both sides as exact fractions of what was written: neither is rounded.

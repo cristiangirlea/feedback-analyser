@@ -13,6 +13,8 @@ from typing import Any
 GATE_FIXTURES = Path(__file__).parent / "gate_fixtures"
 # The same command line reached as a module and as the installed console command.
 LAUNCHERS = ("module", "command")
+# A command line that blocks fails its test after this many seconds instead of hanging it.
+TIMEOUT = 180
 
 
 def installed_command() -> str:
@@ -31,7 +33,16 @@ def run_as(
         [installed_command()] if launcher == "command" else [sys.executable, "-m", "scorefiles"]
     )
     command = [*prefix, *(str(arg) for arg in args)]
-    return subprocess.run(command, capture_output=True, text=True, cwd=cwd, check=False)
+    return run_bounded(command, cwd=cwd)
+
+
+def run_bounded(
+    command: list[str], cwd: Path | None = None, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run a command in a fresh process; one that outlives TIMEOUT raises TimeoutExpired."""
+    return subprocess.run(
+        command, capture_output=True, text=True, cwd=cwd, env=env, check=False, timeout=TIMEOUT
+    )
 
 
 def run_cli(*args: str | Path, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
