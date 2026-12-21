@@ -905,7 +905,7 @@ them: each has its ordinal (from 0), its start and end in Unicode code points (t
 exclusive) and its text. Segments touch and, joined in order, are the text again, byte for byte;
 white space stays with the segment before it, and every cut is between graphemes. Where ICU ends
 a sentence inside a grapheme (a joiner after punctuation) or inside a masked placeholder (it reads
-an opening bracket after a full stop as closing punctuation), the two sentences stay one segment.
+an opening bracket after a full stop as closing punctuation), the two are taken as one sentence.
 Nothing stores segments yet, and no job makes them.
 
 The sentences are the masking stage's (ICU's rules). The clause rules cut a sentence further and

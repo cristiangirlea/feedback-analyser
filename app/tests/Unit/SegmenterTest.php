@@ -164,6 +164,10 @@ it('keeps two sentences together where ICU ends one inside a placeholder', funct
         ->and(segmentTexts($text, $clauses))->toBe([$text]);
 })->with([true, false]);
 
+it('applies the clause rules across two sentences kept together', function () {
+    expect(segmentTexts('It was done.[PERSON], very slow staff'))->toBe(['It was done.[PERSON], ', 'very slow staff']);
+});
+
 it('keeps two sentences together where ICU ends one inside a grapheme', function (bool $clauses) {
     $text = "Oh\u{203C}\u{200D}\u{1F469} okay";
 
@@ -447,19 +451,27 @@ it('refuses a text that is not UTF-8, and its exception holds nothing of the tex
 })->with([true, false]);
 
 it('throws when a regular expression fails, rather than returning part of a result', function () {
-    $limit = ini_set('pcre.backtrack_limit', '1');
-    $jit = ini_set('pcre.jit', '0');
+    // A process of its own: a pattern compiled earlier with the JIT keeps ignoring the backtrack limit.
+    $script = 'require '.var_export(base_path('vendor/autoload.php'), true).';'
+        .'try { (new App\\Segmentation\\Segmenter(true, "en"))->segment("Planted-value ".str_repeat("foobar, ", 20)); echo "returned"; }'
+        .' catch (RuntimeException $e) { echo $e->getMessage(), "\\n", $e->getTraceAsString(), "\\n";'
+        .' foreach ($e->getTrace() as $frame) { $arguments = $frame["args"] ?? [];'
+        .' array_walk_recursive($arguments, function ($argument) { echo is_string($argument) ? $argument : get_debug_type($argument), "\\n"; }); } }';
+    $process = proc_open(
+        [PHP_BINARY, '-d', 'pcre.jit=0', '-d', 'pcre.backtrack_limit=1', '-d', 'zend.exception_ignore_args=0', '-r', $script],
+        [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+        $pipes,
+        base_path(),
+    );
+    $output = stream_get_contents($pipes[1]).stream_get_contents($pipes[2]);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    proc_close($process);
 
-    try {
-        $e = failureOf(fn () => (new Segmenter(true, 'en'))->segment('Planted-value '.str_repeat('foobar, ', 20)));
-    } finally {
-        ini_set('pcre.backtrack_limit', (string) $limit);
-        ini_set('pcre.jit', (string) $jit);
-    }
-
-    expect($e->getMessage())->toStartWith('A segment rule failed: ')
-        ->and(traceText($e))->toContain('SensitiveParameterValue')
-        ->and(traceText($e))->not->toContain('Planted');
+    expect($output)->toStartWith('A segment rule failed: ')
+        ->and($output)->toContain('SensitiveParameterValue')
+        ->and($output)->not->toContain('Planted')
+        ->and($output)->not->toContain('returned');
 });
 
 it('finishes on a hostile text of 100,000 characters', function (string $unit) {

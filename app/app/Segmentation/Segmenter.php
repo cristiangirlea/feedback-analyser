@@ -78,7 +78,16 @@ final readonly class Segmenter
         $cuts = [];
         $offset = 0;
 
-        foreach (SentenceSplitter::sentences($text) as $sentence) {
+        $sentence = '';
+
+        foreach (SentenceSplitter::sentences($text) as $part) {
+            $sentence .= $part;
+
+            // ICU can end a sentence inside a grapheme or a placeholder: then it runs on into the next.
+            if (! isset($allowed[$offset + strlen($sentence)])) {
+                continue;
+            }
+
             if ($rules !== null) {
                 foreach (self::clauseCuts($sentence, $offset, $rules, $allowed) as $cut) {
                     $cuts[] = $offset + $cut;
@@ -86,10 +95,8 @@ final readonly class Segmenter
             }
 
             $offset += strlen($sentence);
-
-            if (isset($allowed[$offset])) {
-                $cuts[] = $offset;
-            }
+            $cuts[] = $offset;
+            $sentence = '';
         }
 
         $segments = [];
