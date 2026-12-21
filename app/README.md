@@ -1008,7 +1008,7 @@ from an upload.
 | Code | When | Next run |
 | --- | --- | --- |
 | `bridge_busy` | The bridge stayed full (429, 503) past the retries, asked to wait longer than `MASK_RETRY_MAX_MS`, or asked for a wait after which the run has no time left to submit | Queued after the pause, at least that wait |
-| `bridge_unreachable` | Nothing answered past the retries, or a submission of a queued run found nothing answering and the run has no time left to submit again (a rebuild goes on in a fresh run) | Queued after the pause |
+| `bridge_unreachable` | Nothing answered past the retries, or a submission of a queued run found nothing answering and the run has no time left to submit again (a rebuild run that stored vectors goes on in a fresh run; one that stored none ends there, and the command exits non-zero) | Queued after the pause |
 | `bridge_unavailable` | A server error, 401, 404, a page or anything that is not a job, or jobs that vanish past the retries | Queued after the pause |
 | `bridge_failing` | Jobs that timed out, crashed or failed, past the retries | Queued after the pause |
 | `bridge_interrupted` | A job the bridge as a whole ended (a restart, a cancel) | Queued after the pause |

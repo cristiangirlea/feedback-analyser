@@ -686,35 +686,59 @@ it('never queues a run at once through an outage where every submission times ou
 
 it('keeps the count of runs that stored nothing on the workspace, so a run queued for a new comment meanwhile waits the next step', function () {
     Bus::fake([EmbedWorkspaceJob::class]);
-    config(['ai_bridge.request_timeout_ms' => 2000, 'embedding.task_timeout_ms' => 20000, 'embedding.job_seconds' => 20, 'embedding.job_timeout' => 29, 'masking.retries' => 3, 'masking.pause_seconds' => 1]);
+    // Not the synchronous queue, so storing a comment queues its run.
+    config(['queue.default' => 'database', 'ai_bridge.request_timeout_ms' => 2000, 'embedding.task_timeout_ms' => 20000, 'embedding.job_seconds' => 20, 'embedding.job_timeout' => 29, 'masking.retries' => 3, 'masking.pause_seconds' => 1]);
     $this->freezeSecond();
     app()->instance(MaskingClock::class, new StillClock);
-    ($this->comment)('The parcel came late.');
-    // One run against a busy bridge, then as the end of the pause and the worker that takes up the queued run would.
-    $runOnce = function (EmbedWorkspaceJob $job): EmbedWorkspaceJob {
-        $this->bridge->embedScript(['busy']);
+    $queued = fn (): array => Bus::dispatched(EmbedWorkspaceJob::class)->values()->all();
+    // As a worker runs it: the unique lock goes first, so another run can be queued from here on.
+    $work = function (EmbedWorkspaceJob $job): void {
+        (new UniqueLock(app(CacheRepository::class)))->release($job);
         app(WorkspaceContext::class)->run($this->workspace, fn () => onTheQueue($job)->handle(app(EmbeddingProcessor::class)));
-        $next = Bus::dispatched(EmbedWorkspaceJob::class)->values()->last();
-        app(WorkspaceContext::class)->run($this->workspace, fn () => Workspace::withoutTimestamps(fn () => Workspace::query()->whereKey($this->workspace)->update(['embed_paused_until' => null])));
-        (new UniqueLock(app(CacheRepository::class)))->release($next);
-
-        return $next;
     };
-    $waiting = new EmbedWorkspaceJob($this->workspace);
+    // The new comment is stored while the third run waits for the bridge, under its lease.
+    $leased = null;
+    $this->transport->afterEachSubmission(function (int $submission) use (&$leased): void {
+        if ($submission === 3) {
+            $leased = ($this->workspaceRow)()->embed_lease;
+            ($this->comment)('Support was kind.');
+        }
+    });
+    ($this->comment)('The parcel came late.');
 
-    for ($run = 0; $run < 3; $run++) {
-        $waiting = $runOnce($waiting);
+    foreach ([5, 10] as $run => $delay) {
+        $this->bridge->embedScript(['busy']);
+        $work($queued()[$run]);
+        expect($queued())->toHaveCount($run + 2)
+            ->and($queued()[$run + 1]->delay)->toBe($delay);
+        $this->travel($delay)->seconds();
     }
 
-    expect($waiting->delay)->toBe(20)
+    $this->bridge->embedScript(['busy']);
+    $work($queued()[2]);
+
+    // The comment's run took the place of the third run's own next one, and has no delay.
+    expect($leased)->toBeString()
+        ->and($queued())->toHaveCount(4)
+        ->and($queued()[3]->delay)->toBeNull()
         ->and(($this->workspaceRow)()->embed_idle_runs)->toBe(3);
 
-    // A new comment queues a run of its own while that one waits, as the comment's dispatch makes it: it carries no count.
-    ($this->comment)('Support was kind.');
-    $fresh = $runOnce(new EmbedWorkspaceJob($this->workspace));
+    // It meets the third run's pause: it sends nothing, leaves the count and waits for the end of the pause.
+    $work($queued()[3]);
 
-    expect($fresh->delay)->toBe(EmbeddingProcessor::idleDelay(3))
-        ->and($fresh->delay)->toBe(40)
+    expect($this->transport->bodies)->toHaveCount(3)
+        ->and($queued())->toHaveCount(5)
+        ->and($queued()[4]->delay)->toBe(20)
+        ->and(($this->workspaceRow)()->embed_idle_runs)->toBe(3);
+
+    // Once the pause has ended the run it queued works, stores nothing, and waits the fourth step.
+    $this->travel(20)->seconds();
+    $this->bridge->embedScript(['busy']);
+    $work($queued()[4]);
+
+    expect($this->transport->bodies)->toHaveCount(4)
+        ->and($queued())->toHaveCount(6)
+        ->and($queued()[5]->delay)->toBe(40)
         ->and(($this->workspaceRow)()->embed_idle_runs)->toBe(4)
         ->and(($this->vectors)())->toBe([]);
 });
@@ -769,7 +793,8 @@ it('holds the unique lock of a queued run past its delay, however long the wait 
     $next = Bus::dispatched(EmbedWorkspaceJob::class)->sole();
 
     expect($next->delay)->toBe(400)
-        ->and($next->uniqueFor())->toBeGreaterThan($next->delay)
+        // The delay, the 29 s run, the longest pause of 300 s and the lease's 5 s.
+        ->and($next->uniqueFor())->toBe(734)
         ->and(app(WorkspaceContext::class)->run($this->workspace, fn (): ?string => AnalysisRun::query()->sole()->reason))->toBe('bridge_unreachable');
 
     // Just after the queued run becomes due, the lock it took when it was queued still keeps a second one out.
