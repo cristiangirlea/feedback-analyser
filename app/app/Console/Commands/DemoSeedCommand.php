@@ -101,6 +101,10 @@ final class DemoSeedCommand extends Command
             return $this->refuse('Give the Bitext file with --file=PATH, or --file=- to read it from standard input.');
         }
 
+        if (self::namesStreamWrapper($file)) {
+            return $this->refuse('--file takes the path of a file, or -; a URL or another stream is not opened.');
+        }
+
         if ($rows === null) {
             return $this->refuse('--rows must be a whole number of at least 1.');
         }
@@ -464,6 +468,12 @@ final class DemoSeedCommand extends Command
         }
 
         return $from;
+    }
+
+    // The names PHP's fopen hands to a stream wrapper instead of the file system: a scheme and ://, or data: alone.
+    private static function namesStreamWrapper(string $file): bool
+    {
+        return preg_match('~^(?:[A-Za-z0-9+.-]+://|data:)~', $file) === 1;
     }
 
     /**

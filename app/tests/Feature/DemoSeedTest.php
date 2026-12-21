@@ -801,20 +801,91 @@ it('refuses a file given with --file that is not the pinned file, and makes and 
 it('refuses a FIFO given with --file at once, without waiting for a writer, and makes and leaves nothing', function () {
     $fifo = sys_get_temp_dir().'/not-pinned-fifo-'.bin2hex(random_bytes(8));
     expect(posix_mkfifo($fifo, 0600))->toBeTrue();
-    // A writer with the pinned bytes, so a run that waited or read the FIFO would neither hang nor be refused for its content.
-    $writer = proc_open(['timeout', '30', 'sh', '-c', 'cat "$1" > "$2"', 'sh', $this->fixture, $fifo], [], $pipes);
+    // Nothing writes to the FIFO. Past the deadline this only opens and closes its write end, which ends an open that waits, so a blocking run fails on the clock instead of hanging the suite.
+    $deadline = 4;
+    $release = proc_open([PHP_BINARY, '-r', 'usleep((int) $argv[2] * 1000000); for ($i = 0; $i < 300; $i++) { if (($f = @fopen($argv[1], "wbn")) !== false) { fclose($f); } usleep(100000); }', $fifo, (string) $deadline], [], $pipes);
     $made = ($this->made)();
+    $started = hrtime(true);
 
     try {
         [$status, $output] = ($this->seed)(['--file' => $fifo, '--rows' => '5']);
+        $seconds = (hrtime(true) - $started) / 1e9;
     } finally {
-        proc_terminate($writer);
-        proc_close($writer);
+        proc_terminate($release);
+        proc_close($release);
         unlink($fifo);
     }
 
-    expect($status)->toBe(2)
+    expect($seconds)->toBeLessThan($deadline / 2)
+        ->and($status)->toBe(2)
         ->and($output)->toContain('The file given with --file is not a regular file')
+        ->and(file_exists($this->runDirectory))->toBeFalse()
+        ->and(($this->made)())->toBe($made);
+});
+
+it('refuses a --file that names a stream wrapper before opening it, says nothing of the value, and makes and leaves nothing', function (Closure $file) {
+    $value = $file();
+    $made = ($this->made)();
+
+    [$status, $output] = ($this->seed)(['--file' => $value, '--rows' => '5']);
+
+    expect($status)->toBe(2)
+        ->and($output)->toContain('--file takes the path of a file, or -; a URL or another stream is not opened.')
+        ->and($output)->not->toContain($value)
+        ->and(file_exists($this->runDirectory))->toBeFalse()
+        ->and(($this->made)())->toBe($made);
+})->with([
+    // A port just closed, so an attempt to connect would be refused at once rather than wait.
+    'http' => [function (): string {
+        $socket = stream_socket_server('tcp://127.0.0.1:0');
+        $port = (int) substr((string) strrchr((string) stream_socket_get_name($socket, false), ':'), 1);
+        fclose($socket);
+
+        return "http://127.0.0.1:{$port}/bitext.csv";
+    }],
+    'php' => [fn (): string => 'php://stdin'],
+    'data' => [fn (): string => 'data://text/plain;base64,'.base64_encode('instruction,category,intent')],
+    'data without slashes' => [fn (): string => 'data:text/plain;base64,'.base64_encode('instruction,category,intent')],
+    'phar' => [fn (): string => 'phar://'.sys_get_temp_dir().'/not-pinned.phar/bitext.csv'],
+]);
+
+it('takes the pinned file by a relative path', function () {
+    $here = getcwd();
+    chdir(dirname($this->fixture));
+
+    try {
+        [$status, $output] = ($this->seed)(['--file' => basename($this->fixture), '--rows' => '5']);
+    } finally {
+        chdir($here);
+    }
+
+    expect($status)->toBe(0, $output)
+        ->and(file_exists($this->runDirectory))->toBeFalse();
+});
+
+it('refuses the pinned bytes against a pin one byte longer, and makes and leaves nothing', function () {
+    // The same hash, so only the size can refuse it.
+    app()->instance(BitextPin::class, new BitextPin($this->pin->bytes + 1, $this->pin->sha256));
+    $made = ($this->made)();
+
+    [$status, $output] = ($this->seed)(['--rows' => '5']);
+
+    expect($status)->toBe(2)
+        ->and($output)->toContain('The input is not the pinned file of '.($this->pin->bytes + 1).' bytes')
+        ->and(file_exists($this->runDirectory))->toBeFalse()
+        ->and(($this->made)())->toBe($made);
+});
+
+it('refuses a file of the pinned size and hash without the instruction column, at the column check, and makes and leaves nothing', function () {
+    $content = "category,intent\nORDER,cancel_order\n";
+    // Pinned to this very file, so only the column check can refuse it.
+    app()->instance(BitextPin::class, new BitextPin(strlen($content), hash('sha256', $content)));
+    $made = ($this->made)();
+
+    [$status, $output] = ($this->seedFrom)($content, ['--rows' => '1']);
+
+    expect($status)->toBe(2)
+        ->and($output)->toContain('The file is not in the Bitext column layout: its first row must name the columns instruction, category, intent.')
         ->and(file_exists($this->runDirectory))->toBeFalse()
         ->and(($this->made)())->toBe($made);
 });

@@ -953,7 +953,8 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   (`scripts/demo_seed.sh` fetches and checks it, and streams it into this in the app container
   with `--file=-`; see
   `scripts/README.md`). It takes only the pinned file: the input, from standard input or a
-  regular file given with `--file`, is copied first, and one whose size or SHA-256 differs from the
+  regular file given by its path with `--file` (a URL or another stream wrapper is refused
+  unopened), is copied first, and one whose size or SHA-256 differs from the
   pin, a cut-off one included, is refused with exit 2 before anything is written. It reads that
   copy and refuses one without the columns `instruction`, `category` and `intent`. It takes `N` rows (10,000 unless given, at least 1 and at most the
   file's rows) with a fixed seed, writes them as a CSV file with a header row to a temporary file,
