@@ -13,6 +13,7 @@ use App\Masking\MaskingSettings;
 use App\Models\ApiToken;
 use App\Models\FailedJob;
 use App\Queue\SettlingDatabaseConnector;
+use App\Segmentation\Segmenter;
 use App\Support\BootChecks;
 use App\Support\ConnectionName;
 use App\Support\DatabaseRateLimiter;
@@ -81,6 +82,7 @@ class AppServiceProvider extends ServiceProvider
         $this->app->singleton(MigrationConnection::class);
         $this->app->singleton(DispatchGuard::class);
         $this->app->singleton(JobFailures::class);
+        $this->app->bind(Segmenter::class, fn (): Segmenter => new Segmenter(Config::boolean('segments.clauses'), Config::string('segments.default_language')));
 
         // The bus asks the guard before any workspace job leaves it.
         $this->app->extend(Dispatcher::class, fn (Dispatcher $bus, Application $app): Dispatcher => new GuardedDispatcher(

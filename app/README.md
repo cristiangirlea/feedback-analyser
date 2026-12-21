@@ -898,6 +898,43 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   payload as it was written, the failure record, the worker's output and the stub's output for
   values planted in the text, including after a database error whose message carries them.
 
+## Segments
+
+A segment is one sentence or clause of a comment. `App\Segmentation\Segmenter` cuts a text into
+them: each has its ordinal (from 0), its start and end in Unicode code points (the end is
+exclusive) and its text. Segments touch and, joined in order, are the text again, byte for byte;
+white space stays with the segment before it, and every cut is between graphemes. Where ICU ends
+a sentence inside a grapheme (a joiner after punctuation) or inside a masked placeholder (it reads
+an opening bracket after a full stop as closing punctuation), the two sentences stay one segment.
+Nothing stores segments yet, and no job makes them.
+
+The sentences are the masking stage's (ICU's rules). The clause rules cut a sentence further and
+never join two. They run in this order, and between two words the first one that cuts wins, so no
+rule makes a segment without a word:
+
+- **Semicolon**: after it, when white space, a letter or a digit follows; not at the end of an
+  HTML entity, which is recognised by its shape (`&name;`, `&#39;`, `&#x27;`), not from a list.
+  A line break already ends a sentence, so white space after one starts the next segment.
+- **Dash**: after an em or en dash, or hyphens with white space on both sides; not between two
+  digits (0 to 9 in any script).
+- **Contrast word** (but, however, although, though, whereas, yet): before the word, when a word
+  stands before it and one after it in the clause the rules above leave. Of several in a row only
+  the first is cut at.
+- **Comma**: in each clause the rules above leave, after a comma that white space follows, when
+  at least two words stand on each side, up to the last cut and the next comma. A clause with two
+  or more commas and an "and" or "or" after the last is a list and is not cut at commas. Every
+  comma counts here, with or without white space, except one between two digits ("1,000") and
+  one with no word after it in its clause.
+
+No rule cuts inside a masked placeholder such as `[PERSON]`. The rules are one file per language
+in `app/Segmentation/clauses`, matched on the primary subtag of the comment's language ("en-GB"
+and "en_GB" are "en"). A comment that names no language takes `SEGMENT_DEFAULT_LANGUAGE`; a
+language without a file is cut into sentences only. `SEGMENT_CLAUSES=false` switches every clause
+rule off, which leaves the sentences.
+
+Known limits: a contrast word used in another sense ("not yet happy") is cut too. The rules are
+tuned later, on an evaluation's development split only.
+
 ## Queue and console
 
 - The queue is the database driver on the application's own connection, so a job dispatched
@@ -1025,6 +1062,8 @@ Everything comes from the environment. No value below is a real one.
 | `MASK_RETRY_BASE_MS`, `MASK_RETRY_MAX_MS` | `250`, `4000` | The first wait before a retry, doubling up to the second; a bridge that asks for longer pauses the import |
 | `MASK_PAUSE_SECONDS` | `60` | How long a paused import waits before its next run, when the bridge gave no `Retry-After` |
 | `MASK_MODEL_MANIFEST_DIR` | empty | The folder of the bridge's model files (`models` in its cache volume), whose `manifest.json` files give the revision and file hashes the `models` registry records; the stack mounts it read-only into the worker. Empty pauses masking |
+| `SEGMENT_CLAUSES` | `true` | `false` switches the clause rules off: a segment is then a whole sentence |
+| `SEGMENT_DEFAULT_LANGUAGE` | `en` | The language whose clause rules cut a comment that names none |
 | `RETRIEVAL_TIMEOUT_MS` | `5000` | The time budget of one search; a search over it answers 503 and writes no record |
 | `RETRIEVAL_QUERY_DIGEST`, `RETRIEVAL_QUERY_DIGEST_KEY` | `false`, none | With the digest on, each search record keeps an HMAC-SHA-256 of the words, keyed with the secret (at least 32 bytes), so equal searches can be told apart without reading them; with it on and no key, every search is refused |
 | `MIGRATE_ON_START` | `0` | `1` on one container or a one-off run: it runs the migrations at start, as the owning role |
