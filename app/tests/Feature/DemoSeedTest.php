@@ -1,6 +1,7 @@
 <?php
 
 use App\Console\Commands\DemoSeedCommand;
+use App\Demo\BitextPin;
 use App\Demo\BitextSample;
 use App\Enums\Role;
 use App\Models\Import;
@@ -32,6 +33,9 @@ beforeEach(function () {
 
     $this->owner = User::factory()->create(['email' => 'demo-owner@example.test']);
     $this->fixture = base_path('tests/Fixtures/bitext-layout.csv');
+    // The fixture stands in for the pinned file, by its own size and hash.
+    $this->pin = new BitextPin((int) filesize($this->fixture), (string) hash_file('sha256', $this->fixture));
+    app()->instance(BitextPin::class, $this->pin);
     // Each test names its runs' directory, so it never looks at or changes another run's.
     $this->runDirectory = sys_get_temp_dir().'/'.DemoSeedCommand::TEMPORARY_PREFIX.'test-'.bin2hex(random_bytes(8));
     $this->runFiles = fn (): array => array_values(array_diff(scandir($this->runDirectory) ?: [], ['.', '..']));
@@ -650,7 +654,7 @@ it('still removes its directory when the first removal of a file in it fails', f
         {
             parent::doWrite($message, $newline);
 
-            if ($this->done === [] && str_contains($message, 'not in the Bitext column layout')) {
+            if ($this->done === [] && str_contains($message, 'not the pinned file')) {
                 unlink($this->path);
                 mkdir($this->path);
                 $this->done[] = 'blocked';
@@ -732,11 +736,10 @@ it('removes the old directories of runs that are gone, and none of a running one
 
 it('refuses input on standard input larger than the pinned file, reads no further, and removes what it read', function () {
     $made = ($this->made)();
-    // On disk, not in memory: the pinned file is about 19 MB.
     $stream = fopen('php://temp/maxmemory:0', 'w+b');
     $line = str_repeat('x', 1023)."\n";
 
-    for ($written = 0; $written < BitextSample::MAX_INPUT_BYTES + 4096; $written += strlen($line)) {
+    for ($written = 0; $written < $this->pin->bytes + 4096; $written += strlen($line)) {
         fwrite($stream, $line);
     }
 
@@ -750,35 +753,87 @@ it('refuses input on standard input larger than the pinned file, reads no furthe
     }
 
     expect($status)->toBe(2)
-        ->and($output)->toContain('The input is larger than the '.BitextSample::MAX_INPUT_BYTES.' bytes of the pinned file')
-        ->and($read)->toBe(BitextSample::MAX_INPUT_BYTES + 1)
+        ->and($output)->toContain("The input is not the pinned file of {$this->pin->bytes} bytes")
+        ->and($read)->toBe($this->pin->bytes + 1)
         ->and(file_exists($this->runDirectory))->toBeFalse()
         ->and(($this->made)())->toBe($made);
 });
 
-it('reads input on standard input as large as the pinned file', function () {
-    $stream = fopen('php://temp/maxmemory:0', 'w+b');
-    // In short lines, so the CSV reader holds one line at a time, not the whole input.
-    $line = str_repeat('x', 1023)."\n";
+// The pinned file stopped part-way, run on, or changed: each is another sample, so none is read.
+dataset('not the pinned file', [
+    'cut short' => [fn (string $pinned): string => substr($pinned, 0, -1)],
+    'one byte longer' => [fn (string $pinned): string => $pinned."\n"],
+    'one byte changed' => [fn (string $pinned): string => substr_replace($pinned, $pinned[intdiv(strlen($pinned), 2)] === 'a' ? 'b' : 'a', intdiv(strlen($pinned), 2), 1)],
+]);
 
-    for ($left = BitextSample::MAX_INPUT_BYTES; $left > 0; $left -= strlen($line)) {
-        fwrite($stream, substr($line, 0, min($left, strlen($line))));
-    }
+it('refuses input on standard input that is not the pinned file, and makes and leaves nothing', function (Closure $change) {
+    $content = $change((string) file_get_contents($this->fixture));
+    $made = ($this->made)();
 
-    $size = ftell($stream);
-    rewind($stream);
+    [$status, $output] = ($this->seedFrom)($content, ['--rows' => '5']);
+
+    expect(strlen($content) === $this->pin->bytes ? hash('sha256', $content) !== $this->pin->sha256 : true)->toBeTrue()
+        ->and($status)->toBe(2)
+        ->and($output)->toContain("The input is not the pinned file of {$this->pin->bytes} bytes")
+        ->and($output)->not->toContain('grace@example.test')
+        ->and(file_exists($this->runDirectory))->toBeFalse()
+        ->and(($this->made)())->toBe($made);
+})->with('not the pinned file');
+
+it('refuses a file given with --file that is not the pinned file, and makes and leaves nothing', function (Closure $change) {
+    $file = tempnam(sys_get_temp_dir(), 'not-pinned-');
+    file_put_contents($file, $change((string) file_get_contents($this->fixture)));
+    $made = ($this->made)();
 
     try {
-        [$status, $output] = ($this->seedFrom)($stream, ['--rows' => '1']);
+        [$status, $output] = ($this->seed)(['--file' => $file, '--rows' => '5']);
     } finally {
-        fclose($stream);
+        unlink($file);
     }
 
-    // Judged by its layout, not refused for its size.
-    expect($size)->toBe(BitextSample::MAX_INPUT_BYTES)
-        ->and($status)->toBe(2)
-        ->and($output)->toContain('not in the Bitext column layout')
-        ->and($output)->not->toContain('larger than');
+    expect($status)->toBe(2)
+        ->and($output)->toContain("The input is not the pinned file of {$this->pin->bytes} bytes")
+        ->and($output)->not->toContain('grace@example.test')
+        ->and(file_exists($this->runDirectory))->toBeFalse()
+        ->and(($this->made)())->toBe($made);
+})->with('not the pinned file');
+
+it('refuses a FIFO given with --file at once, without waiting for a writer, and makes and leaves nothing', function () {
+    $fifo = sys_get_temp_dir().'/not-pinned-fifo-'.bin2hex(random_bytes(8));
+    expect(posix_mkfifo($fifo, 0600))->toBeTrue();
+    // A writer with the pinned bytes, so a run that waited or read the FIFO would neither hang nor be refused for its content.
+    $writer = proc_open(['timeout', '30', 'sh', '-c', 'cat "$1" > "$2"', 'sh', $this->fixture, $fifo], [], $pipes);
+    $made = ($this->made)();
+
+    try {
+        [$status, $output] = ($this->seed)(['--file' => $fifo, '--rows' => '5']);
+    } finally {
+        proc_terminate($writer);
+        proc_close($writer);
+        unlink($fifo);
+    }
+
+    expect($status)->toBe(2)
+        ->and($output)->toContain('The file given with --file is not a regular file')
+        ->and(file_exists($this->runDirectory))->toBeFalse()
+        ->and(($this->made)())->toBe($made);
+});
+
+it('refuses a directory given with --file, and makes and leaves nothing', function () {
+    $directory = sys_get_temp_dir().'/not-pinned-directory-'.bin2hex(random_bytes(8));
+    mkdir($directory, 0700);
+    $made = ($this->made)();
+
+    try {
+        [$status, $output] = ($this->seed)(['--file' => $directory, '--rows' => '5']);
+    } finally {
+        rmdir($directory);
+    }
+
+    expect($status)->toBe(2)
+        ->and($output)->toContain('The file given with --file is not a regular file')
+        ->and(file_exists($this->runDirectory))->toBeFalse()
+        ->and(($this->made)())->toBe($made);
 });
 
 it('makes its own demo workspace for an account that is only an editor or a viewer of another account\'s', function (Role $role) {

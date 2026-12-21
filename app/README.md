@@ -952,14 +952,15 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   [--temporary-directory=PATH]` loads the demo workspace from the Bitext customer support file
   (`scripts/demo_seed.sh` fetches and checks it, and streams it into this in the app container
   with `--file=-`; see
-  `scripts/README.md`). It reads the file and refuses one without the columns `instruction`,
-  `category` and `intent`. It takes `N` rows (10,000 unless given, at least 1 and at most the
+  `scripts/README.md`). It takes only the pinned file: the input, from standard input or a
+  regular file given with `--file`, is copied first, and one whose size or SHA-256 differs from the
+  pin, a cut-off one included, is refused with exit 2 before anything is written. It reads that
+  copy and refuses one without the columns `instruction`, `category` and `intent`. It takes `N` rows (10,000 unless given, at least 1 and at most the
   file's rows) with a fixed seed, writes them as a CSV file with a header row to a temporary file,
   and imports that through `App\Imports\ImportIntake`, the code the upload endpoint uses: the same
   checks, fingerprint, upload disk, queued job and masking.
-  - **Temporary files.** With `--file=-` it reads standard input into a temporary file of its own,
-    at most the size of the pinned file: a larger input is refused with exit 2 and what was read is
-    removed. Each run makes a directory of its own for its temporary files, mode 700, and writes
+  - **Temporary files.** It copies its input into a temporary file of its own, at most one byte
+    more than the pinned file, and removes that copy as it removes every other. Each run makes a directory of its own for its temporary files, mode 700, and writes
     its process id into a file `owner` in it: `demo-seed-` and a random part in the system's
     temporary directory, or the path given with `--temporary-directory`. That path must be
     directly in the system's temporary directory, with a name that starts with `demo-seed-`, and

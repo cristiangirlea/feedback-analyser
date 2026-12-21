@@ -26,7 +26,9 @@ setting. In order, it:
 3. checks that the `app` service is running;
 4. streams that same copy into `php artisan demo:seed --owner=EMAIL --file=- --wait` in the app
    container, on the command's standard input (see the app's README, "Queue and console").
-   Nothing is written into the container by the script;
+   Nothing is written into the container by the script. The command takes only the pinned file
+   and refuses any other, a cut-off one included (a run stopped while it streams), before it
+   touches the demo workspace;
 5. removes its local copy on every exit. A copy it cannot remove is named, and the script exits
    non-zero.
 

@@ -1,4 +1,5 @@
 """The demo seed script, run against a stand-in docker, Python and rm that record every call, and a stand-in tee."""
+import json
 import os
 import re
 import shutil
@@ -340,6 +341,24 @@ class DemoSeedScriptTest(unittest.TestCase):
                 self.assertEqual(done.returncode, 2, done.stderr)
                 self.assertEqual(calls, [])
                 self.assert_local_copy_removed()
+
+
+class DemoSeedPinTest(unittest.TestCase):
+    """The command's pin and the dataset pin are one pin: neither may change alone."""
+
+    def test_the_command_pins_the_file_that_the_dataset_pin_records(self):
+        with open(os.path.join(ROOT, "eval", "pins", "datasets.json"), encoding="utf-8") as handle:
+            datasets = json.load(handle)["datasets"]
+        (dataset,) = [d for d in datasets if d["id"] == "bitext-customer-support"]
+        (pinned,) = [f for f in dataset["files"] if f["path"] == PINNED]
+
+        with open(os.path.join(ROOT, "app", "app", "Demo", "BitextSample.php"), encoding="utf-8") as handle:
+            source = handle.read()
+        size = re.findall(r"^\s*public const int PINNED_BYTES = (\d+);$", source, re.M)
+        sha256 = re.findall(r"^\s*public const string PINNED_SHA256 = '([0-9a-f]{64})';$", source, re.M)
+
+        self.assertEqual(size, [str(pinned["bytes"])])
+        self.assertEqual(sha256, [pinned["sha256"]])
 
 
 if __name__ == "__main__":

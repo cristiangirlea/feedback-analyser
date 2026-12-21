@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Demo\BitextPin;
 use App\Demo\BitextSample;
 use App\Enums\ImportStatus;
 use App\Enums\Role;
@@ -85,7 +86,7 @@ final class DemoSeedCommand extends Command
     // This run's own temporary directory, made by this run and removed when it ends.
     private ?string $directory = null;
 
-    public function handle(WorkspaceContext $context, ImportIntake $intake, Preview $preview): int
+    public function handle(WorkspaceContext $context, ImportIntake $intake, Preview $preview, BitextPin $pin): int
     {
         $email = EmailAddress::normalise($this->option('owner'));
         $file = $this->option('file');
@@ -142,7 +143,7 @@ final class DemoSeedCommand extends Command
 
         try {
             $this->makeDirectory(is_string($given) ? $given : sys_get_temp_dir().'/'.self::TEMPORARY_PREFIX.bin2hex(random_bytes(8)));
-            $status = $this->load($context, $intake, $preview, $owner, $file, $rows, $waitSeconds);
+            $status = $this->load($context, $intake, $preview, $pin, $owner, $file, $rows, $waitSeconds);
         } catch (AuthorizationException) {
             $this->error('The account given with --owner is not an owner of the demo workspace; the seed wrote nothing from there on.');
             $status = self::INVALID;
@@ -166,16 +167,27 @@ final class DemoSeedCommand extends Command
         return $status;
     }
 
-    private function load(WorkspaceContext $context, ImportIntake $intake, Preview $preview, User $owner, string $file, int $rows, int $waitSeconds): int
+    private function load(WorkspaceContext $context, ImportIntake $intake, Preview $preview, BitextPin $pin, User $owner, string $file, int $rows, int $waitSeconds): int
     {
-        $path = $file;
+        $from = $file === '-' ? $this->standardInput() : self::openRegularFile($file);
 
-        if ($file === '-') {
-            $path = $this->temporary('input');
+        if ($from === null) {
+            return $this->refuse('The file given with --file is not a regular file that can be read.');
+        }
 
-            if (! $this->copyStandardInput($path)) {
-                return $this->refuse(sprintf('The input is larger than the %d bytes of the pinned file; nothing of it was used.', BitextSample::MAX_INPUT_BYTES));
+        // Only this copy is read from here on, so the input cannot change between the check and the read.
+        $path = $this->temporary('input');
+
+        try {
+            $copied = self::copy($from, $path, $pin->bytes + 1);
+        } finally {
+            if ($file !== '-') {
+                fclose($from);
             }
+        }
+
+        if ($copied !== $pin->bytes || ! hash_equals($pin->sha256, (string) hash_file('sha256', $path))) {
+            return $this->refuse(sprintf('The input is not the pinned file of %d bytes; nothing of it was used.', $pin->bytes));
         }
 
         try {
@@ -441,23 +453,59 @@ final class DemoSeedCommand extends Command
         }
     }
 
-    /**
-     * The file as the script streams it in, into this run's own temporary file and nowhere else,
-     * and no more of it than the pinned file can be.
-     *
-     * @return bool false when the input is larger than the pinned file
-     */
-    private function copyStandardInput(string $to): bool
+    /** @return resource */
+    private function standardInput()
     {
         $given = $this->input instanceof StreamableInputInterface ? $this->input->getStream() : null;
         $from = is_resource($given) ? $given : fopen('php://stdin', 'rb');
+
+        if ($from === false) {
+            throw new RuntimeException('Standard input cannot be read.');
+        }
+
+        return $from;
+    }
+
+    /**
+     * The file opened once, and only when that handle is a regular file. Opened without blocking,
+     * so a FIFO is refused at once instead of waiting for a writer.
+     *
+     * @return resource|null
+     */
+    private static function openRegularFile(string $path)
+    {
+        $from = @fopen($path, 'rbn');
+
+        if ($from === false) {
+            return null;
+        }
+
+        $stat = fstat($from);
+
+        if ($stat === false || ($stat['mode'] & 0170000) !== 0100000) {
+            fclose($from);
+
+            return null;
+        }
+
+        return $from;
+    }
+
+    /**
+     * The input into this run's own temporary file and nowhere else, no more than $limit bytes.
+     *
+     * @param  resource  $from
+     * @return int the bytes copied
+     */
+    private static function copy($from, string $to, int $limit): int
+    {
         $into = fopen($to, 'wb');
 
         try {
-            $copied = $from === false || $into === false ? false : stream_copy_to_stream($from, $into, BitextSample::MAX_INPUT_BYTES + 1);
+            $copied = $into === false ? false : stream_copy_to_stream($from, $into, $limit);
 
             if ($copied === false) {
-                throw new RuntimeException('The file on standard input cannot be read.');
+                throw new RuntimeException('The input cannot be read.');
             }
         } finally {
             if (is_resource($into)) {
@@ -465,7 +513,7 @@ final class DemoSeedCommand extends Command
             }
         }
 
-        return $copied <= BitextSample::MAX_INPUT_BYTES;
+        return $copied;
     }
 
     // A file that cannot be removed is named by its path only, and the run fails: it holds rows of the file.
