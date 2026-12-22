@@ -198,7 +198,7 @@ final class SentenceSplitter
      *
      * @return list<array{int, string}> each sentence's byte offset, and the sentence
      */
-    private static function sentences(string $text): array
+    public static function sentences(string $text): array
     {
         $iterator = IntlBreakIterator::createSentenceInstance('');
 
