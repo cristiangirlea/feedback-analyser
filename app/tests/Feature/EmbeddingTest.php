@@ -4,7 +4,9 @@ use App\Embedding\Batch;
 use App\Embedding\Embedder;
 use App\Embedding\EmbeddingLease;
 use App\Embedding\EmbeddingProcessor;
+use App\Embedding\EmbeddingQueue;
 use App\Embedding\EmbeddingSettings;
+use App\Embedding\PendingTexts;
 use App\Embedding\Windows;
 use App\Enums\Role;
 use App\Jobs\EmbedWorkspaceJob;
@@ -21,9 +23,11 @@ use Illuminate\Bus\UniqueLock;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Queue\Job as JobContract;
 use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Database\QueryException;
 use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Queue\Events\JobQueueing;
 use Illuminate\Queue\Jobs\Job;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
@@ -777,8 +781,8 @@ it('keeps a run that stored nothing from starting before the least delay has pas
 
 it('holds the unique lock of a queued run past its delay, however long the wait for an unreachable bridge', function () {
     Bus::fake([EmbedWorkspaceJob::class]);
-    // The review's settings: a 29 s job, and retries that wait 400 seconds.
-    config(['ai_bridge.request_timeout_ms' => 2000, 'embedding.task_timeout_ms' => 20000, 'embedding.job_seconds' => 20, 'embedding.job_timeout' => 29, 'masking.retries' => 3, 'masking.retry_base_ms' => 400000, 'masking.retry_max_ms' => 400000]);
+    // The review's settings: a 29 s job, retries that wait 400 seconds, and the pause that sets the lock's length.
+    config(['ai_bridge.request_timeout_ms' => 2000, 'embedding.task_timeout_ms' => 20000, 'embedding.job_seconds' => 20, 'embedding.job_timeout' => 29, 'masking.retries' => 3, 'masking.retry_base_ms' => 400000, 'masking.retry_max_ms' => 400000, 'masking.pause_seconds' => 300]);
     $this->freezeSecond();
     $clock = new StillClock;
     app()->instance(MaskingClock::class, $clock);
@@ -1208,4 +1212,185 @@ it('gives a grapheme longer than the window a window of its own, and cuts the re
 
     expect(collect(($this->vectors)())->where('comment_id', $comment->id)->sortBy('window_ordinal')->pluck('embedding')->values()->all())
         ->toBe(array_map($this->vectorText, (new Windows(6))->of($text)));
+});
+
+it('keeps one embedding job waiting per workspace through every sweep while no worker runs, and queues a lost one again once the mark runs out', function () {
+    config(['queue.default' => 'database', 'cache.default' => 'database']);
+    Cache::forgetDriver('database');
+    $this->freezeSecond();
+    $jobs = fn (): int => DB::table('jobs')->count();
+    $mark = fn (): ?string => ($this->workspaceRow)()->embed_queued_until;
+    $sweep = function (int $times): void {
+        foreach (range(1, $times) as $ignored) {
+            Artisan::call('embeddings:resume');
+        }
+    };
+
+    ($this->comment)('The parcel came late.');
+    $holds = (new EmbedWorkspaceJob($this->workspace))->uniqueFor();
+
+    expect($jobs())->toBe(1)
+        ->and($mark())->toBe(now()->utc()->addSeconds($holds)->format('Y-m-d H:i:s'));
+
+    $sweep(3);
+    expect($jobs())->toBe(1);
+
+    // The queue and the cache are flushed: the job and its unique lock are lost, and the mark keeps the workspace until it runs out.
+    DB::table('jobs')->delete();
+    (new UniqueLock(app(CacheRepository::class)))->release(new EmbedWorkspaceJob($this->workspace));
+    $this->travel($holds - 1)->seconds();
+    $sweep(1);
+    expect($jobs())->toBe(0);
+
+    $this->travel(2)->seconds();
+    $sweep(1);
+    expect($jobs())->toBe(1);
+
+    // Hours on, past the mark and the unique lock, with the workers still stopped: the one job still waits.
+    $this->travel(6)->hours();
+    $sweep(3);
+    expect($jobs())->toBe(1);
+
+    // A started job clears the mark before it sends anything.
+    $during = [];
+    $this->transport->afterEachSubmission(function () use (&$during, $mark): void {
+        $during[] = $mark();
+    });
+    Artisan::call('queue:work', ['--once' => true, '--sleep' => 0]);
+
+    expect($during)->toBe([null])
+        ->and($jobs())->toBe(0)
+        ->and(($this->vectors)())->toHaveCount(1);
+});
+
+it('clears the mark when a dispatch fails, so the next sweep queues the workspace', function () {
+    ($this->comment)('The parcel came late.');
+    config(['queue.default' => 'database', 'cache.default' => 'database']);
+    Cache::forgetDriver('database');
+    Event::listen(JobQueueing::class, function (): void {
+        throw new RuntimeException('The queue is down.');
+    });
+
+    expect(fn () => app(WorkspaceContext::class)->run($this->workspace, fn (): bool => EmbeddingQueue::dispatch($this->workspace)))
+        ->toThrow(RuntimeException::class, 'The queue is down.')
+        ->and(($this->workspaceRow)()->embed_queued_until)->toBeNull()
+        ->and(DB::table('jobs')->count())->toBe(0);
+
+    Event::forget(JobQueueing::class);
+    Artisan::call('embeddings:resume');
+
+    expect(DB::table('jobs')->count())->toBe(1);
+});
+
+it('runs the switch of a rebuild as one short transaction that looks for no texts and deletes no vectors', function () {
+    ($this->comment)('The parcel came late.');
+    ($this->comment)('Support was kind.');
+    ($this->embed)();
+    $this->bridge->reportEmbedModel('stub-embed-model-b');
+    $current = [];
+    $switch = null;
+    Event::listen(TransactionBeginning::class, function () use (&$current): void {
+        $current = [];
+    });
+    DB::listen(function (QueryExecuted $query) use (&$current, &$switch): void {
+        $current[] = $query->sql;
+
+        if (str_contains($query->sql, '"embedding_model_id" = ') && str_contains($query->sql, '"embed_cleanup_pending" = ')) {
+            $switch = $current;
+        }
+    });
+
+    expect(($this->rebuild)())->toBe(0)
+        ->and($switch)->not->toBeNull()
+        ->and(collect($switch)->filter(fn (string $sql): bool => preg_match('/"(comments|segments)"|delete from "embeddings"/', $sql) === 1)->values()->all())->toBe([]);
+});
+
+it('leaves a comment stored after the rebuild looked for texts to the stage, which embeds it under the new model', function () {
+    Bus::fake([EmbedWorkspaceJob::class]);
+    ($this->comment)('The parcel came late.');
+    ($this->embed)();
+    $this->bridge->reportEmbedModel('stub-embed-model-b');
+    // As the stage leaves it once it meets the new model.
+    app(WorkspaceContext::class)->run($this->workspace, fn () => Workspace::withoutTimestamps(fn () => Workspace::query()->whereKey($this->workspace)->update(['embed_paused_until' => now()->utc()->addHour()])));
+    $locks = 0;
+    $late = null;
+    // Stored once the switch holds the workspace's lock, after the run found nothing left.
+    DB::listen(function (QueryExecuted $query) use (&$locks, &$late): void {
+        if ($late === null && str_contains($query->sql, 'from "workspaces"') && str_contains($query->sql, 'for update') && ++$locks === 2) {
+            $late = false;
+            $late = ($this->comment)('Stored during the switch.');
+        }
+    });
+
+    expect(($this->rebuild)())->toBe(0);
+
+    $modelB = RegisteredModel::query()->where('name', 'stub-embed-model-b')->sole()->id;
+
+    expect($late)->toBeInstanceOf(Comment::class)
+        ->and(($this->workspaceRow)()->embedding_model_id)->toBe($modelB)
+        ->and(collect(($this->vectors)())->pluck('comment_id')->all())->not->toContain($late->id);
+
+    Artisan::call('embeddings:resume');
+    Bus::assertDispatchedTimes(EmbedWorkspaceJob::class, 1);
+
+    expect(($this->embed)()[0])->toBe(EmbeddingProcessor::DONE)
+        ->and(collect(($this->vectors)())->firstWhere('comment_id', $late->id)['model_id'] ?? null)->toBe($modelB);
+});
+
+it('deletes the old model\'s vectors after the switch in batches, and a run stopped part-way leaves the new model current for the next run to finish', function () {
+    Bus::fake([EmbedWorkspaceJob::class]);
+    $comment = ($this->comment)('The parcel came late.');
+    ($this->embed)();
+    $modelA = ($this->workspaceRow)()->embedding_model_id;
+    // Two batches and a half of old vectors: the comment's own and more windows of it.
+    app(WorkspaceContext::class)->run($this->workspace, fn () => DB::insert(
+        'insert into embeddings (workspace_id, comment_id, window_ordinal, window_chars, model_id, embedding) select ?, ?, g, 512, ?, array_fill(0.5, array[384])::vector from generate_series(1, ?) g',
+        [$this->workspace, $comment->id, $modelA, 2 * EmbeddingProcessor::CLEANUP_BATCH + intdiv(EmbeddingProcessor::CLEANUP_BATCH, 2) - 1],
+    ));
+    $old = fn (): int => everywhere('embeddings')->where('model_id', $modelA)->count();
+    expect($old())->toBe(2 * EmbeddingProcessor::CLEANUP_BATCH + intdiv(EmbeddingProcessor::CLEANUP_BATCH, 2));
+
+    $this->bridge->reportEmbedModel('stub-embed-model-b');
+    $deletes = 0;
+    $touches = [];
+    // The worker stops the rebuild right after its second batch of old vectors.
+    DB::listen(function (QueryExecuted $query) use (&$deletes, &$touches): void {
+        if (! str_contains($query->sql, '"embeddings"')) {
+            return;
+        }
+
+        $touches[] = str_starts_with($query->sql, 'delete from "embeddings"') ? 'delete' : 'read';
+
+        if (end($touches) === 'delete' && ++$deletes === 2) {
+            throw new RuntimeException('The worker stopped.');
+        }
+    });
+
+    expect(fn () => ($this->rebuild)())->toThrow(RuntimeException::class, 'The worker stopped.');
+
+    $modelB = RegisteredModel::query()->where('name', 'stub-embed-model-b')->sole()->id;
+    $current = fn (): array => app(WorkspaceContext::class)->run($this->workspace, fn (): array => Embedding::query()->ofCurrentModel()->pluck('model_id')->all());
+
+    // Two batches of the set size went; the new model is current, and nothing reads the old one.
+    expect($old())->toBe(intdiv(EmbeddingProcessor::CLEANUP_BATCH, 2))
+        ->and(($this->workspaceRow)()->embedding_model_id)->toBe($modelB)
+        ->and(($this->workspaceRow)()->embed_cleanup_pending)->toBeTrue()
+        ->and($current())->toBe([$modelB])
+        ->and(app(WorkspaceContext::class)->run($this->workspace, fn (): array => app(PendingTexts::class)->next($modelB, 10)))->toBe([]);
+
+    // No text waits, yet the scheduled resume queues a run for what is left.
+    Artisan::call('embeddings:resume');
+    Bus::assertDispatchedTimes(EmbedWorkspaceJob::class, 1);
+
+    $touches = [];
+    $outcome = ($this->embed)();
+    $during = $touches;
+
+    // The next run deletes the rest in one statement before it reads any vector.
+    expect($outcome[0])->toBe(EmbeddingProcessor::DONE)
+        ->and($during[0])->toBe('delete')
+        ->and(array_count_values($during)['delete'])->toBe(1)
+        ->and($old())->toBe(0)
+        ->and(($this->workspaceRow)()->embed_cleanup_pending)->toBeFalse()
+        ->and(collect(($this->vectors)())->pluck('model_id')->all())->toBe([$modelB]);
 });

@@ -18,6 +18,8 @@ const MASKING_MIGRATION = 'database/migrations/2026_12_09_000000_prepare_tables_
 
 const DEMO_MARKER_MIGRATION = 'database/migrations/2026_12_09_000001_add_demo_marker_to_workspaces.php';
 
+const EMBEDDING_MIGRATION = 'database/migrations/2026_12_10_000000_prepare_tables_for_embedding.php';
+
 /**
  * Everything the migrations made in the schema, as text that can be compared.
  *
@@ -333,4 +335,51 @@ it('rolls the demo marker migration back on its own, keeping every workspace and
 
     expect($markers())->toBe(['sources.demo', 'workspaces.demo'])
         ->and($kept())->toBe(['W', 'S']);
+});
+
+it('rolls the embedding migration back with the vectors and runs it stored, keeping other runs, so a comment is pending again after', function () {
+    $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
+    $database = DB::connection('round_trip');
+    $inside = fn () => $database->select("select set_config('app.workspace_id', '7', false)");
+
+    $inside();
+    $database->insert("insert into workspaces (id, name, created_at, updated_at) values (7, 'W', now(), now())");
+    $database->insert("insert into sources (workspace_id, name) values (7, 'S')");
+    $database->insert('insert into comments (workspace_id, source_id, masked_text, dedup_key) values (7, (select id from sources), ?, ?)', ['First sentence. Second sentence. Third.', str_repeat('a', 64)]);
+    $database->insert("insert into models (task, name, revision, file_hash, created_at, updated_at) values ('embed', 'm', 'r', 'h', now(), now())");
+    $database->update('update workspaces set embedding_model_id = (select id from models) where id = 7');
+
+    // A comment cut into three windows, all stored, and the run that stored them beside a run of another kind.
+    foreach ([2, 1, 0] as $ordinal) {
+        $database->insert('insert into embeddings (workspace_id, comment_id, window_ordinal, window_chars, model_id, embedding) values (7, (select id from comments), ?, 20, (select id from models), array_fill(0.5, array[384])::vector)', [$ordinal]);
+    }
+
+    $database->insert("insert into analysis_runs (workspace_id, kind, status, counts, reason, created_at, updated_at) values (7, 'embed', 'paused', '{\"batches\": 1}', 'bridge_busy', now(), now())");
+    $database->insert("insert into analysis_runs (workspace_id, kind, status, created_at, updated_at) values (7, 'themes', 'done', now(), now())");
+    $database->select("select set_config('app.workspace_id', '', false)");
+
+    $pending = function () use ($database, $inside): array {
+        $inside();
+
+        return array_column($database->select('select c.id from comments c where not exists (select 1 from embeddings e where e.comment_id = c.id and e.window_ordinal = 0) order by c.id'), 'id');
+    };
+    $counts = function () use ($database, $inside): array {
+        $inside();
+
+        return [$database->scalar('select count(*) from embeddings'), array_column($database->select('select kind from analysis_runs order by id'), 'kind'), $database->scalar('select count(*) from comments')];
+    };
+
+    expect($pending())->toBe([])
+        ->and($counts())->toBe([3, ['embed', 'themes'], 1]);
+
+    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--path' => EMBEDDING_MIGRATION])->assertSuccessful();
+
+    // The vectors and the stage's run are gone; the comment and the other run stay, and the policies are forced again.
+    expect($counts())->toBe([0, ['themes'], 1])
+        ->and($database->scalar("select bool_and(relforcerowsecurity) from pg_class where oid in ('embeddings'::regclass, 'analysis_runs'::regclass)"))->toBeTrue();
+
+    $this->artisan('migrate', ['--database' => 'round_trip', '--path' => EMBEDDING_MIGRATION])->assertSuccessful();
+
+    expect($pending())->toHaveCount(1)
+        ->and($counts())->toBe([0, ['themes'], 1]);
 });

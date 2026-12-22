@@ -25,8 +25,8 @@ use PhpAiBridge\Client;
  * checks each answer and stores its vectors in one transaction per batch, under the workspace's
  * lock. It stores nothing under a model other than the workspace's current one: a new model
  * waits for the rebuild, which embeds everything under it beside the old vectors and only then,
- * in one transaction, makes it current and deletes the old ones. A bridge problem pauses the
- * stage; it never marks a text as failed.
+ * in one short transaction, makes it current; the old vectors are deleted after, in batches, by
+ * that run or the next. A bridge problem pauses the stage; it never marks a text as failed.
  *
  * @phpstan-import-type Pending from PendingTexts
  */
@@ -45,6 +45,12 @@ final readonly class EmbeddingProcessor
 
     // Another run holds the workspace's lease.
     public const string BUSY = 'busy';
+
+    // With MORE: the run's time went on deleting the vectors a switch left behind.
+    public const string OLD_VECTORS_LEFT = 'old_vectors_left';
+
+    // Old vectors deleted in one statement.
+    public const int CLEANUP_BATCH = 1000;
 
     // Why the stage paused, for the log and the run's record: codes only.
     public const string BRIDGE_UNAVAILABLE = 'bridge_unavailable';
@@ -85,8 +91,6 @@ final readonly class EmbeddingProcessor
 
     // What the end of a rebuild found, besides a pause's code.
     private const string SWITCHED = 'switched';
-
-    private const string TEXTS_LEFT = 'texts_left';
 
     private const string OTHER_MODEL = 'other_model';
 
@@ -143,6 +147,12 @@ final readonly class EmbeddingProcessor
         }
 
         $started = now()->utc();
+
+        // Before anything reads vectors by model: a rebuild would take the old model's for staged ones.
+        if ($workspace->embed_cleanup_pending && ! $this->removeOld($workspaceId, $token, $until)) {
+            return [self::MORE, 0, self::OLD_VECTORS_LEFT, 0];
+        }
+
         $current = $workspace->embedding_model_id === null ? null : RegisteredModel::query()->find($workspace->embedding_model_id);
         $counts = ['batches' => 0, 'texts_sent' => 0, 'vectors_stored' => 0, 'wrong_answers' => 0, 'faults' => 0];
         $retries = max(0, Config::integer('masking.retries'));
@@ -180,16 +190,18 @@ final readonly class EmbeddingProcessor
                     $switch = $this->switchTo($workspaceId, $token, $target, $served, $provenance);
 
                     if ($switch === self::SWITCHED) {
+                        // What is left when the time is up waits for the next run, which the scheduled resume queues.
+                        $this->removeOld($workspaceId, $token, $until);
                         $stop = [self::DONE, null, 0];
                         break;
                     }
 
-                    if ($switch === self::OTHER_MODEL) {
-                        $served = null;
-                    } elseif ($switch !== self::TEXTS_LEFT) {
+                    if ($switch !== self::OTHER_MODEL) {
                         $stop = [self::PAUSED, $switch, Config::integer('masking.pause_seconds')];
                         break;
                     }
+
+                    $served = null;
 
                     continue;
                 }
@@ -481,14 +493,16 @@ final readonly class EmbeddingProcessor
     }
 
     /**
-     * The end of a rebuild, in one transaction under the workspace's lock: once every text has
-     * its vector under the target, and the target is the model the bridge answered with in this
-     * run with the files the manifest names now, it becomes current and every other model's
-     * vectors go. Anything else changes nothing: a text stored meanwhile, a staged model the
-     * bridge no longer serves, or new files, which pause the rebuild.
+     * The end of a rebuild, once the run found every text with its vector under the target, in
+     * one short transaction under the workspace's lock: when the target is the model the bridge
+     * answered with in this run with the files the manifest names now, it becomes current and the
+     * workspace is marked for the deletion of every other model's vectors, which comes after,
+     * outside the lock. A text stored since the run looked is embedded under the new model by the
+     * stage, as any new text is. Anything else changes nothing: a staged model the bridge no longer
+     * serves, or new files, which pause the rebuild.
      *
      * @param  array{revision: string, file_hash: string}  $provenance
-     * @return string SWITCHED, TEXTS_LEFT, OTHER_MODEL, or the code to pause with
+     * @return string SWITCHED, OTHER_MODEL, or the code to pause with
      */
     private function switchTo(int $workspaceId, string $token, int $target, string $served, array $provenance): string
     {
@@ -511,16 +525,37 @@ final readonly class EmbeddingProcessor
                 return self::OTHER_MODEL;
             }
 
-            if ($this->pending->next($target, 1) !== []) {
-                return self::TEXTS_LEFT;
-            }
-
-            Workspace::withoutTimestamps(fn (): int => Workspace::query()->whereKey($workspaceId)->update(['embedding_model_id' => $target, 'embed_paused_until' => null]));
-            Embedding::query()->where('model_id', '!=', $target)->delete();
+            Workspace::withoutTimestamps(fn (): int => Workspace::query()->whereKey($workspaceId)->update(['embedding_model_id' => $target, 'embed_paused_until' => null, 'embed_cleanup_pending' => true]));
             Log::info('Embeddings rebuilt.', ['workspace' => $workspaceId, 'model' => $target]);
 
             return self::SWITCHED;
         });
+    }
+
+    /**
+     * Deletes the vectors of every model but the current one, CLEANUP_BATCH at a time, each batch
+     * one statement outside the workspace's lock, until none is left or the time is up. Each
+     * statement deletes only while this run holds the lease, so a run that lost it never meets
+     * vectors a later rebuild stages. True once none is left.
+     */
+    private function removeOld(int $workspaceId, string $token, float $until): bool
+    {
+        $holder = 'select w.embedding_model_id from workspaces w where w.id = ? and w.embed_lease = ? and w.embed_lease_until > ? and w.embed_cleanup_pending';
+
+        while (true) {
+            $batch = Embedding::query()->select('id')->whereRaw("model_id <> ({$holder})", [$workspaceId, $token, now()->utc()])->limit(self::CLEANUP_BATCH);
+            $deleted = Embedding::query()->whereIn('id', $batch)->delete();
+
+            if ($deleted < self::CLEANUP_BATCH) {
+                // Cleared only by the holder of the lease, whose last statement found the rest.
+                return Workspace::withoutTimestamps(fn (): int => Workspace::query()->whereKey($workspaceId)->where('embed_lease', $token)->where('embed_lease_until', '>', now()->utc())
+                    ->update(['embed_cleanup_pending' => false])) === 1;
+            }
+
+            if ($this->clock->now() >= $until) {
+                return false;
+            }
+        }
     }
 
     /**

@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Embedding\EmbeddingLease;
 use App\Embedding\EmbeddingProcessor;
+use App\Embedding\EmbeddingQueue;
 use App\Embedding\EmbeddingSettings;
 use App\Masking\MaskingClock;
 use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
@@ -48,6 +49,8 @@ final class EmbedWorkspaceJob extends WorkspaceJob implements ShouldBeUniqueUnti
             return;
         }
 
+        // Started: from now the queue holds no job of this workspace, and the next may be queued.
+        EmbeddingQueue::started($this->workspaceId);
         $started = app(MaskingClock::class)->now();
         [$outcome, $delay] = $processor->run($this->workspaceId, $started + Config::integer('embedding.job_seconds'), $started + max(1, $this->timeout - EmbeddingSettings::END_MARGIN_SECONDS));
 
@@ -58,9 +61,9 @@ final class EmbedWorkspaceJob extends WorkspaceJob implements ShouldBeUniqueUnti
 
         // Only a run that stored vectors ends with more; the processor turns one that stored nothing into a pause.
         if ($outcome === EmbeddingProcessor::MORE) {
-            self::dispatch($this->workspaceId);
+            EmbeddingQueue::dispatch($this->workspaceId);
         } elseif ($outcome === EmbeddingProcessor::PAUSED) {
-            self::dispatch($this->workspaceId)->delay(max(1, $delay));
+            EmbeddingQueue::dispatch($this->workspaceId, max(1, $delay));
         }
     }
 }

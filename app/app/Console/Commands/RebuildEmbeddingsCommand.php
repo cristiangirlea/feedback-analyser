@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\Config;
 /**
  * Embeds every comment and segment of one workspace under the model the bridge has now, beside
  * the old vectors, and only once every one has its new vector makes that model current and
- * deletes the old ones. Run it again after a stop: it goes on from where it was.
+ * deletes the old ones after. Run it again after a stop: it goes on from where it was.
  */
 final class RebuildEmbeddingsCommand extends WorkspaceCommand
 {
@@ -41,8 +41,8 @@ final class RebuildEmbeddingsCommand extends WorkspaceCommand
                 return self::FAILURE;
             }
 
-            // A run that ran out of time and stored nothing waited on a slow bridge; the next would too.
-            if ($outcome === EmbeddingProcessor::MORE && $stored === 0) {
+            // A run that ran out of time and stored nothing waited on a slow bridge; the next would too. One that spent it deleting old vectors goes on.
+            if ($outcome === EmbeddingProcessor::MORE && $stored === 0 && $reason !== EmbeddingProcessor::OLD_VECTORS_LEFT) {
                 $this->error('The rebuild stored nothing in a whole run. The old vectors stay current; run it again to go on.');
 
                 return self::FAILURE;

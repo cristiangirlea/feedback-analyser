@@ -20,6 +20,8 @@ use Illuminate\Support\Carbon;
  * @property string|null $embed_lease_until
  * @property string|null $embed_paused_until
  * @property int $embed_idle_runs the embedding runs in a row that stored nothing
+ * @property string|null $embed_queued_until until when a queued embedding job holds the workspace's place in the queue
+ * @property bool $embed_cleanup_pending a rebuild switched models and the old model's vectors are still to be deleted
  * @property bool $demo set by the demo seed alone; no request can set it
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
@@ -36,7 +38,7 @@ class Workspace extends Model
      */
     protected function casts(): array
     {
-        return ['demo' => 'boolean'];
+        return ['demo' => 'boolean', 'embed_cleanup_pending' => 'boolean'];
     }
 
     /**

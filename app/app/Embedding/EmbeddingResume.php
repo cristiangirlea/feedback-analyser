@@ -2,17 +2,17 @@
 
 namespace App\Embedding;
 
-use App\Jobs\EmbedWorkspaceJob;
 use App\Models\Workspace;
 use App\Support\WorkspaceContext;
 use Illuminate\Support\Facades\DB;
 use Throwable;
 
 /**
- * Queues the embedding of every workspace with a text that has no vector under its model, that
- * no run works on and that is not paused. The job is unique per workspace while it waits, so one
- * already queued is not queued twice. This picks up comments stored before an upgrade, segments,
- * a lost dispatch, the synchronous queue and the end of a pause that needed a maintainer.
+ * Queues the embedding of every workspace with a text that has no vector under its model, or old
+ * vectors left after a rebuild's switch, that no run works on and that is not paused. A workspace
+ * whose job still waits is not queued twice (EmbeddingQueue). This picks up comments stored before
+ * an upgrade, segments, a lost dispatch, the synchronous queue and the end of a pause that needed
+ * a maintainer.
  */
 final class EmbeddingResume
 {
@@ -51,14 +51,12 @@ final class EmbeddingResume
 
     private function consider(int $workspaceId): bool
     {
-        $workspace = EmbeddingLease::free(Workspace::query()->whereKey($workspaceId))->first(['id', 'embedding_model_id']);
+        $workspace = EmbeddingLease::free(Workspace::query()->whereKey($workspaceId))->first(['id', 'embedding_model_id', 'embed_cleanup_pending']);
 
-        if ($workspace === null || $this->pending->next($workspace->embedding_model_id, 1) === []) {
+        if ($workspace === null || (! $workspace->embed_cleanup_pending && $this->pending->next($workspace->embedding_model_id, 1) === [])) {
             return false;
         }
 
-        EmbedWorkspaceJob::dispatch($workspaceId);
-
-        return true;
+        return EmbeddingQueue::dispatch($workspaceId);
     }
 }

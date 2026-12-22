@@ -932,8 +932,13 @@ from an upload.
   so a window is read whole in nearly all feedback. Where a window is cut short anyway, its last
   sentence opens the next window.
 - **Jobs.** `App\Jobs\EmbedWorkspaceJob` is a workspace job whose payload is the workspace id. It
-  is queued when a comment is stored, once the transaction that stored it commits, and is unique
-  per workspace while it waits; the uniqueness lasts its delay, a run and the longest pause. A run takes the workspace's lease (`workspaces.embed_lease`, until
+  is queued when a comment is stored, once the transaction that stored it commits. At most one
+  waits per workspace: a dispatch marks the workspace (`workspaces.embed_queued_until`, for the
+  job's delay, a run and the longest pause) and the job clears the mark when it starts; while the
+  mark holds, nothing queues another. Once it has run out, another is queued only if the queue
+  holds no embedding job for the workspace, so stopped workers leave one job waiting, and a job
+  lost from the queue is queued again by the next resume after the mark. A dispatch that fails
+  clears the mark. The job is also unique per workspace for as long as the mark. A run takes the workspace's lease (`workspaces.embed_lease`, until
   `embed_lease_until`: `EMBED_JOB_TIMEOUT` plus 5 seconds), sends up to `EMBED_BATCH_TEXTS` texts
   (at most 32) to one bridge job, and starts no new job after `EMBED_JOB_SECONDS`; then a run
   that stored vectors queues the next run at once. A batch also stays within both byte limits of the bridge's client: 200,000
@@ -986,8 +991,17 @@ from an upload.
      workspace.
 - **Rebuild.** `php artisan embeddings:rebuild --workspace=<id>` embeds every comment and segment of
   the workspace under the model the bridge has now, beside the old vectors. Only once every text
-  has its new vector does it, in one transaction under the workspace's lock, make the new model
-  current and delete every other model's vectors. It switches only to the model the bridge named
+  has its new vector does it make the new model current. The run looks for texts left before it
+  takes the workspace's lock; the switch is one short transaction under the lock that checks the
+  lease, the manifest and the model, sets the new model current and marks the workspace for clean-up
+  (`workspaces.embed_cleanup_pending`). A text stored after the run looked is embedded under the
+  new model by the stage, as any new text is. Every other model's vectors are then deleted outside
+  the lock, 1,000 at a time, each batch one statement that deletes only while the run holds the
+  lease, until none is left or the run's time is up. A run stopped part-way leaves the new model
+  current and the mark in place: the next run in the workspace, queued or rebuild, finishes the
+  deletion before it reads any vector, and the scheduled resume queues a run for a marked workspace.
+  Until then the old vectors are not read, counted or matched: every read, the search for texts
+  left and the store ask for one model by id. It switches only to the model the bridge named
   in an answer of that run, with the files the manifest names at the switch. When nothing is left
   to embed (an empty workspace, or vectors all staged by an earlier rebuild), it learns that model
   from one request with a fixed synthetic sentence, never a customer's text; staged vectors of a
@@ -1023,8 +1037,9 @@ from an upload.
   `embed_rebuild`, the window and batch settings, the model id, counts (`batches`, `texts_sent`,
   `vectors_stored`, `wrong_answers`, `faults`), status (`done`, `more`, `paused`) and the pause code.
 - **Resume.** `php artisan embeddings:resume`, on the schedule every five minutes, queues the
-  embedding of every workspace with a text that has no vector under its model, that no run holds
-  the lease of and that is not paused. It lists the workspaces through `app_workspace_ids()` and
+  embedding of every workspace with a text that has no vector under its model, or with old vectors
+  left by a switch, that no run holds the lease of and that is not paused, unless its job still
+  waits (see "Jobs"). It lists the workspaces through `app_workspace_ids()` and
   looks at each inside itself. It picks up comments stored before an upgrade, segments, a lost
   dispatch, the end of a pause that queued no run, and the synchronous queue, where storing a
   comment queues nothing because the job would run inside the masking run that stored it.
