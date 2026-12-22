@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Checks analyst/ inside containers: a check image holds that folder and nothing else of the
-# repository and runs lint, types and tests with no network; then the production image is built
-# and started once with its hardening flags to run one job.
+# Checks analyst/ inside containers: a check image holds that folder and packages/themes, which
+# the service imports, and nothing else of the repository, and runs lint, types and tests with no
+# network; then the production image is built and started once with its hardening flags to run
+# a test job and two grouping jobs.
 # The script first tests its own clean-up against a stand-in for docker, so that runs everywhere.
 # CHECK_REQUIRE_DOCKER=1 makes a missing docker a failure instead of a skip.
 set -euo pipefail
@@ -241,9 +242,9 @@ service="${project}-svc"
 # Not a secret: it protects a throwaway container that lives for this run on loopback.
 token="check-${suffix}-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
 
-echo "-- build the check image from analyst/"
+echo "-- build the check image from analyst/ and packages/themes/"
 tried_check_image=1
-docker build --quiet --target check --tag "$check_image" analyst >/dev/null
+docker build --quiet --target check --build-context themes=packages/themes --tag "$check_image" analyst >/dev/null
 
 step() {
   echo "-- $1"
@@ -260,7 +261,7 @@ step "pytest" python -m pytest --maxfail=5
 
 echo "-- build the production image"
 tried_run_image=1
-docker build --quiet --tag "$run_image" analyst >/dev/null
+docker build --quiet --build-context themes=packages/themes --tag "$run_image" analyst >/dev/null
 
 # The README's flags; --ipc none and the mqueue mount leave /tmp as the only writable place.
 hardening=(
@@ -409,6 +410,52 @@ if [ "$finished" -ne 1 ]; then
   docker logs "$service" >&2 || true
   exit 1
 fi
+
+echo "-- run two grouping jobs at once, one per worker, under the limits"
+# The plain engine loads numpy and scikit-learn in each worker: both must fit the memory limit
+# on a read-only file system. Two segments near one axis and one far away, in four dimensions.
+grouping='{"task":"themes.group","timeout_ms":60000,"input":{"mode":"group","engine":"plain","bound":0.2,"min_group_size":2,"groups":2,"dimensions":4,"segments":[{"id":"1","vector":"AACAPwAAAAAAAAAAAAAAAA==","text":"late parcel"},{"id":"2","vector":"9rt+Pydoyz0AAAAAAAAAAA==","text":"parcel late"},{"id":"3","vector":"AAAAAAAAgD8AAAAAAAAAAA==","text":"rude staff"}],"themes":[],"assignments":[],"rules":[]}}'
+grouping_ids=()
+for _ in 1 2; do
+  submitted="$(fetch --max-time 5 --header "$auth" --header 'Content-Type: application/json' \
+    --data "$grouping" "$base/v1/jobs")"
+  grouping_id="$(printf '%s' "$submitted" | sed -n 's/.*"id":"\([0-9a-f]\{32\}\)".*/\1/p')"
+  if [ -z "$grouping_id" ]; then
+    echo "the grouping submit answer held no job id" >&2
+    exit 1
+  fi
+  grouping_ids+=("$grouping_id")
+done
+for grouping_id in "${grouping_ids[@]}"; do
+  finished=0
+  for _ in $(seq 1 240); do
+    snapshot="$(fetch --max-time 2 --header "$auth" "$base/v1/jobs/$grouping_id")"
+    case "$snapshot" in
+      *'"status":"succeeded"'*'"outcome":"grouped"'*)
+        finished=1
+        break
+        ;;
+      *'"status":"failed"'* | *'"status":"timed_out"'* | *'"status":"cancelled"'*)
+        break
+        ;;
+    esac
+    sleep 0.25
+  done
+  if [ "$finished" -ne 1 ]; then
+    echo "a grouping job did not succeed with a grouping" >&2
+    docker logs "$service" >&2 || true
+    exit 1
+  fi
+done
+case "$snapshot" in
+  *'"members":["1","2"]'*) ;;
+  *)
+    echo "the grouping job did not make a theme of the two near segments" >&2
+    exit 1
+    ;;
+esac
+peak="$(docker exec "$service" cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo unknown)"
+echo "   peak memory of the container: ${peak} bytes (limit 536870912)"
 
 echo "-- stop it"
 docker stop --time 15 "$service" >/dev/null

@@ -1,0 +1,80 @@
+<?php
+
+use App\Support\RowSecurity;
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        // A segment's vector was offered to the existing themes once; the scheduled run still groups it while it has no theme.
+        DB::statement('alter table segments add column theme_checked_at timestamp(0)');
+        DB::statement('create index segments_theme_unchecked_index on segments (workspace_id, id) where theme_checked_at is null');
+
+        // One theme per segment, so a retry can never store an assignment twice.
+        DB::statement('create unique index theme_assignments_segment_unique on theme_assignments (workspace_id, segment_id)');
+
+        // The run that found the theme; a theme outlives its run.
+        DB::statement('alter table themes add column analysis_run_id bigint, add constraint themes_analysis_run_foreign foreign key (workspace_id, analysis_run_id) references analysis_runs (workspace_id, id) on delete set null (analysis_run_id)');
+
+        // A person's edit as a rule every later run obeys: segments together, apart, or in a theme. Ids only.
+        Schema::create('theme_rules', function (Blueprint $table): void {
+            $table->id();
+            $table->foreignId('workspace_id')->constrained()->cascadeOnDelete();
+            $table->string('kind', 16);
+            $table->unsignedBigInteger('theme_id')->nullable();
+            // Lists of segment ids: one list, or for cannot_link two or more that stay apart.
+            $table->jsonb('groups');
+            $table->timestamps();
+
+            $table->unique(['workspace_id', 'id']);
+            $table->foreign(['workspace_id', 'theme_id'])->references(['workspace_id', 'id'])->on('themes')->cascadeOnDelete();
+        });
+
+        DB::statement("alter table theme_rules add constraint theme_rules_kind_check check (kind in ('must_link', 'cannot_link', 'items_in_theme'))");
+        DB::statement("alter table theme_rules add constraint theme_rules_theme_check check ((kind = 'items_in_theme') = (theme_id is not null))");
+        // Ids by shape, so no text fits: an array of arrays of whole numbers, one array unless the segments are kept apart. Strict, as lax mode would look inside each array.
+        DB::statement('alter table theme_rules add constraint theme_rules_groups_check check (jsonb_typeof(groups) = \'array\' and jsonb_array_length(groups) >= 1 and (kind = \'cannot_link\') = (jsonb_array_length(groups) >= 2) and not jsonb_path_exists(groups, \'strict $[*] ? (@.type() != "array" || @.size() == 0)\') and not jsonb_path_exists(groups, \'strict $[*][*] ? (@.type() != "number" || @ < 1 || @.floor() != @)\'))');
+
+        // Merges and splits a run suggests, kept for a person; nothing applies them.
+        Schema::create('theme_suggestions', function (Blueprint $table): void {
+            $table->id();
+            $table->foreignId('workspace_id')->constrained()->cascadeOnDelete();
+            $table->unsignedBigInteger('analysis_run_id');
+            $table->string('kind', 8);
+            $table->unsignedBigInteger('theme_id');
+            $table->unsignedBigInteger('other_theme_id')->nullable();
+            $table->float('distance')->nullable();
+            // For a split: the groups of segment ids the run found in the theme.
+            $table->jsonb('parts')->nullable();
+            $table->timestamps();
+
+            $table->index(['workspace_id', 'theme_id']);
+            $table->foreign(['workspace_id', 'analysis_run_id'])->references(['workspace_id', 'id'])->on('analysis_runs')->cascadeOnDelete();
+            $table->foreign(['workspace_id', 'theme_id'])->references(['workspace_id', 'id'])->on('themes')->cascadeOnDelete();
+            $table->foreign(['workspace_id', 'other_theme_id'])->references(['workspace_id', 'id'])->on('themes')->cascadeOnDelete();
+        });
+
+        DB::statement("alter table theme_suggestions add constraint theme_suggestions_kind_check check (kind in ('merge', 'split'))");
+        DB::statement("alter table theme_suggestions add constraint theme_suggestions_shape_check check (case kind when 'merge' then other_theme_id is not null and distance is not null and parts is null else other_theme_id is null and distance is null and parts is not null end)");
+        DB::statement('alter table theme_suggestions add constraint theme_suggestions_parts_check check (parts is null or (jsonb_typeof(parts) = \'array\' and not jsonb_path_exists(parts, \'strict $[*] ? (@.type() != "array")\') and not jsonb_path_exists(parts, \'strict $[*][*] ? (@.type() != "number" || @ < 1 || @.floor() != @)\')))');
+
+        foreach (['theme_rules', 'theme_suggestions'] as $table) {
+            RowSecurity::enable($table);
+            RowSecurity::grant($table);
+        }
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('theme_suggestions');
+        Schema::dropIfExists('theme_rules');
+        DB::statement('alter table themes drop constraint themes_analysis_run_foreign, drop column analysis_run_id');
+        DB::statement('drop index if exists theme_assignments_segment_unique');
+        DB::statement('drop index if exists segments_theme_unchecked_index');
+        DB::statement('alter table segments drop column theme_checked_at');
+    }
+};

@@ -10,12 +10,14 @@ import time
 from pathlib import Path
 from typing import Final
 
+from analyst import grouping
+
 JsonObject = dict[str, object]
 
 MAX_DELAY_MS: Final = 5000
 MAX_HOLD_SECONDS: Final = 60.0
 HOLD_POLL_SECONDS: Final = 0.01
-PUBLIC_TASKS: Final = ("test.delay",)
+PUBLIC_TASKS: Final = ("test.delay", grouping.TASK)
 FAULT_TASKS: Final = ("test.hold", "test.die", "test.env")
 
 _HOLD_NAME = re.compile(r"[a-z0-9]{1,32}")
@@ -62,6 +64,11 @@ def validate(task: str, payload: JsonObject, test_tasks: bool) -> JsonObject:
         raise InvalidInputError
     if task == "test.delay":
         return {"delay_ms": _bounded(payload, "delay_ms", 0, MAX_DELAY_MS)}
+    if task == grouping.TASK:
+        try:
+            return grouping.validate(payload)
+        except grouping.GroupingInputError:
+            raise InvalidInputError from None
     if task in ("test.hold", "test.die"):
         return {"name": _hold_name(payload)}
     if payload:
@@ -86,6 +93,11 @@ def run(task: str, payload: JsonObject, test_tasks: bool) -> JsonObject:
         delay = int(str(checked["delay_ms"]))
         time.sleep(delay / 1000)
         return {"slept_ms": delay}
+    if task == grouping.TASK:
+        # Imported here, in a worker, so the service process never loads numpy or the package.
+        from analyst import grouping_run  # noqa: PLC0415
+
+        return grouping_run.run(checked)
     if task == "test.hold":
         # Held until the test says so, so no test depends on how long a job takes.
         return {"released": _wait_for_release(str(checked["name"]))}

@@ -1,0 +1,6 @@
+# The build backend that turns packages/themes into a wheel, in the image's build stage only,
+# at the version and hashes of packages/themes/requirements/core.txt.
+--only-binary :all:
+
+setuptools==84.2.1 \
+    --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2

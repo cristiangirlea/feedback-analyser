@@ -23,6 +23,14 @@ abstract class TestCase extends BaseTestCase
     // Switched on for one query by workspaceIds(), and read by a policy that exists in a test database only.
     private const string LISTING_SETTING = 'app.test_list_workspaces';
 
+    protected function tearDown(): void
+    {
+        parent::tearDown();
+
+        // Each test leaves its application in reference cycles; collected here, the suite stays within PHP's default memory limit.
+        gc_collect_cycles();
+    }
+
     protected function setUp(): void
     {
         parent::setUp();

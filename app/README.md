@@ -7,8 +7,9 @@ workspace isolation, a queue worker that runs every job in its own workspace, th
 stages of the pipeline: sources, uploads of CSV and JSON files, the import job (see "Imports"),
 and masking through the bridge, which stores the comments (see "Masking"), and the comment
 browser: stored comments listed by a filter, counted by the same filter, and searched through the
-retrieval package (see "Comments"). The other stages, their endpoints, the tool layer and the MCP
-server come later.
+retrieval package (see "Comments"), embedding, and the grouping of segments into themes through
+the analyst (see "Themes"). The other stages, their endpoints, the tool layer and the MCP server
+come later.
 
 Laravel 13 on PHP 8.4, PostgreSQL with the pgvector extension (also in tests; the check runs
 PostgreSQL 16). JSON only; there are no pages.
@@ -450,12 +451,14 @@ policy. Timestamps without a time zone hold UTC.
 | `import_rows` | Import, line number, dedup key, status (pending, stored, duplicate, quarantined), reason | No content, by constraint and not only by length: the dedup key is 64 hex characters, and the reason is one of `malformed_row`, `invalid_encoding`, `missing_text`, `text_too_long`, `invalid_date`, `invalid_rating`, `line_too_long`, `duplicate_column`, and from masking `mask_failed`, `mask_timed_out`, `mask_refused`, `mask_invalid_answer` |
 | `comments` | Source, masked text, external id, dedup key, date at source, rating, language, labels (JSON), search vector | The dedup key is unique in a workspace. The search vector is a `tsvector` with a GIN index |
 | `mask_spans` | Comment, two pairs of offsets, label, the rule or the model that found it (one of the two), score | Offsets are characters (Unicode code points), the end excluded, each start not after its end and none negative by constraint. `masked_start` and `masked_end` place the label in the comment's masked text; the comment API reads only these. `original_start` and `original_end` place the value in the original text, which is not stored: they reveal the length of each masked value and nothing more, and only the masking stage and the evaluation of masking read them. The label and the rule are codes by constraint (`EMAIL`, `email`), so no text fits them |
-| `segments` | Comment, ordinal, offsets, masked text | |
+| `segments` | Comment, ordinal, offsets, masked text, when the grouping stage last offered it to the themes (`theme_checked_at`) | |
 | `embeddings` | A segment or a comment (one of the two), window ordinal, model, `vector(384)` | One per segment and model; one per comment, window and model. Indexed by workspace and model. Read through `Embedding::ofCurrentModel()` (see "Embedding") |
 | `sentiments` | A segment or a comment (one of the two), label (positive, neutral, negative), score, model | One per target and model |
 | `analysis_runs` | Kind, settings and model versions (JSON), counts (JSON), status, the code a run paused with, started and finished | No text, by constraint: the counts are an object of numbers under keys shaped like codes, and the code is one (`bridge_busy`) |
-| `themes` | Name, keywords (JSON), description, status (proposed, active, merged, archived), centre `vector(384)` with its model, named by (model, person) | |
-| `theme_assignments` | Segment, theme, distance, analysis run | |
+| `themes` | Name, keywords (JSON), description, status (proposed, active, merged, archived), centre `vector(384)` with its model, named by (model, person), the grouping run that made it | |
+| `theme_assignments` | Segment, theme, distance, analysis run | One per segment |
+| `theme_rules` | A person's edit as a rule of the themes package: kind (`must_link`, `cannot_link`, `items_in_theme`), the theme for `items_in_theme`, the segment ids in groups (JSON) | Ids only, by constraint: a list of non-empty lists of whole numbers, two or more lists for `cannot_link` and one otherwise. Removed with its theme |
+| `theme_suggestions` | A merge (two themes, their distance) or a split (a theme, its parts as lists of segment ids) a grouping run suggested, and the run | Never applied by the stage. Ids and a number only, by constraint |
 | `alerts` | Theme, week, the figures behind it (JSON) | |
 | `questions` | Masked question, filters, retrieval mode, ranking version, scores, retrieved ids, answer, citations, check results, model, feedback (up, down) | |
 | `agent_runs` | Theme, alert if started from one, who started it, status | |
@@ -473,7 +476,9 @@ created nor dropped by a migration.
 Models, routes and a job exist for `sources`, `imports` and `import_rows`; a model for
 `audit_log`; models for `comments`, `mask_spans` and the `models` registry, which the masking job
 writes, and read routes for `comments` and `mask_spans`; models for `segments`, `embeddings` and
-`analysis_runs`, which the embedding stage reads and writes. The other tables have none yet.
+`analysis_runs`, which the embedding stage reads and writes; models for `themes`,
+`theme_assignments`, `theme_rules` and `theme_suggestions`, which the grouping stage reads and
+writes. The other tables have none yet.
 
 ### Left out, and why
 
@@ -490,9 +495,8 @@ Each of these is decided by the work that first uses it.
   `filters`, `scores`, `citations`, `check_results`). `column_mapping` and `report` are described
   under "Imports".
 - **A vector index** on `embeddings` and `themes`: its kind and parameters wait for measurement.
-- **How a merge, split or move of a theme is stored** (the rules of the themes package), and
-  whether a segment has one assignment or one per analysis run. `theme_assignments` therefore
-  has no uniqueness yet.
+- **How a person's merge, split or move of a theme is written**: the rules have a table
+  (`theme_rules`), and the edits that write them come with the board.
 - **Who asked a question, and when a draft was decided**: the audit log records both; a column
   is added if a screen needs one.
 - **Limits and counters of an agent run**, and the text of a brief beyond the draft.
@@ -1122,6 +1126,66 @@ from an upload.
   model id). The client's exceptions are caught and reduced to the codes above; the payload holds
   the workspace id.
 
+## Themes
+
+The fifth stage groups segments into themes through the analyst's `themes.group` task, which runs
+the themes package's stable layer (see `analyst/README.md`). Only ids, vectors of the workspace's
+current embedding model and, for new groups, the segments' masked text are sent; the analyst
+answers with ids, numbers and keywords.
+
+- **Two modes.** `assign` offers each new segment to the open themes (proposed or active) and
+  assigns it to the nearest one within `THEMES_BOUND` (a cosine distance); a segment beyond it
+  stays unassigned and is marked offered (`segments.theme_checked_at`), so it is not offered again
+  until the next grouping. `group` takes every segment that has no theme, assigns what joins an
+  existing theme, and makes new themes of the rest with the engine `THEMES_ENGINE` names (`plain`,
+  the default, is k-means into at most `THEMES_GROUPS` groups; `standard` needs the analyst's
+  optional BERTopic extra and is reported as `engine_unavailable` without it; `own` is the
+  package's bounded grouping). A new theme needs `THEMES_MIN_GROUP_SIZE` segments; its name is its
+  first three keywords until the naming stage comes, and its centre is the mean of its members'
+  vectors.
+- **First and later groupings.** The themes of a workspace's first grouping are `active`; those
+  of later groupings are `proposed`, for a person to accept. A pass that needs several requests
+  counts as one.
+- **What a run never does.** It never changes an assignment that exists, never moves a segment
+  and never applies a merge or a split: the analyst's suggestions are stored in
+  `theme_suggestions` for a person. Theme ids stay what they are: the analyst's own ids for new
+  themes are replaced by the app's.
+- **Edits as rules.** `theme_rules` hold a person's edits as the package's rules (`rule-<id>` in
+  a request). Every rule that names a segment being sent goes with it, with the assignments and
+  themes it names. A run that cannot obey a rule fails with `rule_conflict` and the rule's id in
+  its counts, and stores nothing; so does `search_budget`, when the package gave up looking for a
+  grouping that obeys them all.
+- **Requests.** The protocol takes at most 262,144 bytes, so a request carries about a hundred
+  segments: each with its 4 nearest open themes and their centres, filled to 240,000 bytes. A run
+  sends requests one after another until nothing waits or `THEMES_JOB_SECONDS` is over, then
+  queues the next run.
+- **Stored** for each request in one transaction under the workspace's lock: the
+  `analysis_runs` row (kind `themes_assign` or `themes_group`, the settings, the model, counts
+  `segments_sent`, `assigned`, `unassigned`, `new_themes`, `suggestions`), the assignments, the new
+  themes and the suggestions. Nothing is stored when the embedding model or the rules changed
+  while the analyst worked (the job is queued again), or when the answer is not a grouping of
+  what was sent (`analyst_invalid_answer`). A segment assigned meanwhile keeps its assignment, and
+  a theme closed meanwhile takes no segment.
+- **Failures** end the run with a code in a failed `analysis_runs` row and nothing else stored:
+  `analyst_busy`, `analyst_unreachable`, `analyst_slow` and `changed_meanwhile` queue the job
+  again after a minute; `analyst_failed`, `analyst_invalid_answer` and `no_embedding_model` wait
+  for the next scheduled run; `analyst_not_configured`, `analyst_refused`, `engine_unavailable`,
+  `rule_conflict` and `search_budget` need a maintainer or a person, so the schedule leaves the
+  workspace alone for an hour after one. Retries of a busy or unreachable analyst use masking's waits (`MASK_RETRIES`,
+  `MASK_RETRY_BASE_MS`, `MASK_RETRY_MAX_MS`).
+- **Jobs.** `App\Jobs\GroupWorkspaceJob` is a workspace job whose payload is the workspace id, the
+  mode and two ids; unique per workspace and mode until it starts, tried three times. `php artisan
+  themes:queue assign` runs every five minutes and `php artisan themes:queue group` on
+  `THEMES_GROUP_CRON`; each lists the workspaces through `app_workspace_ids()` and queues a job
+  where segments wait.
+- **Not built.** Grouping every segment afresh (the package's re-grouping) needs every assigned
+  vector in one request, which the protocol's size limit does not allow; it waits for the analyst
+  to read vectors from the database. Naming by a model, the board and trends come later.
+- **Settings refused at boot.** An unknown engine, a bound outside 0 to 2, a group size or number
+  of groups outside 1 to 1,000, a schedule that is not a cron expression, `THEMES_TASK_TIMEOUT_MS`
+  outside 100 to 298,000, a `THEMES_JOB_TIMEOUT` too short to wait out one request started at the
+  end of `THEMES_JOB_SECONDS`, or a `QUEUE_RETRY_AFTER` not above it.
+
 ## Queue and console
 
 - The queue is the database driver on the application's own connection, so a job dispatched
@@ -1234,7 +1298,8 @@ docker run --env-file <settings> --stop-timeout 90 <image> php artisan queue:wor
 ```
 
 - It needs the same settings as the web process (`APP_KEY`, `DB_*`, `LOG_*`, `QUEUE_*`,
-  `IMPORT_*`), the bridge's (`BRIDGE_*`, `MASK_*`, `EMBED_*`), the same upload volume, and never
+  `IMPORT_*`), the bridge's (`BRIDGE_*`, `MASK_*`, `EMBED_*`), the analyst's (`ANALYST_*`,
+  `THEMES_*`), the same upload volume, and never
   `MIGRATE_ON_START` or `DB_MIGRATION_*`.
 - **Stop grace period.** A worker that is told to stop finishes its job first, and a job may run
   for 60 seconds (the worker's `--timeout`). Docker waits 10 seconds by default before it kills
@@ -1312,6 +1377,15 @@ Everything comes from the environment. No value below is a real one.
 | `EMBED_MODEL_MANIFEST_DIR` | `MASK_MODEL_MANIFEST_DIR` | The folder whose `embed/manifest.json` names the embedding model's files; the bridge's model fetch writes it beside the masking models' manifests, so the default is the same folder. Empty pauses embedding |
 | `RETRIEVAL_TIMEOUT_MS` | `5000` | The time budget of one search; a search over it answers 503 and writes no record |
 | `RETRIEVAL_QUERY_DIGEST`, `RETRIEVAL_QUERY_DIGEST_KEY` | `false`, none | With the digest on, each search record keeps an HMAC-SHA-256 of the words, keyed with the secret (at least 32 bytes), so equal searches can be told apart without reading them; with it on and no key, every search is refused |
+| `ANALYST_URL`, `ANALYST_TOKEN` | none | The analyst's address (an HTTP(S) origin) and its service token. Without them grouping fails with `analyst_not_configured` |
+| `ANALYST_REQUEST_TIMEOUT_MS` | `2000` | The longest one HTTP call to the analyst may take |
+| `THEMES_ENGINE` | `plain` | The themes package's engine for new groups: `plain`, `standard` or `own`; sent with each request |
+| `THEMES_BOUND` | `0.3` | The cosine distance within which a segment joins a theme, and new groups are bounded |
+| `THEMES_MIN_GROUP_SIZE` | `3` | The fewest segments of a new theme |
+| `THEMES_GROUPS` | `8` | How many groups the plain engine makes of one request's unassigned segments |
+| `THEMES_GROUP_CRON` | `30 2 * * *` | When the scheduled grouping runs (UTC) |
+| `THEMES_TASK_TIMEOUT_MS` | `30000` | The analyst's deadline for one request, its queue time included; 100 to 298000 |
+| `THEMES_JOB_SECONDS`, `THEMES_JOB_TIMEOUT` | `40`, `85` | How long one run of the grouping job starts new requests, and when the worker ends it |
 | `MIGRATE_ON_START` | `0` | `1` on one container or a one-off run: it runs the migrations at start, as the owning role |
 
 A request over a limit answers 429, with `Retry-After` except where a hidden sign-in limit refused it
