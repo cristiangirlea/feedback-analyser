@@ -1,7 +1,9 @@
 <?php
 
 use App\Console\Commands\CleanUploadsCommand;
+use App\Console\Commands\ResumeEmbeddingCommand;
 use App\Console\Commands\ResumeMaskingCommand;
+use App\Embedding\EmbeddingResume;
 use App\Http\Controllers\HealthController;
 use App\Http\Middleware\AuthenticateApiToken;
 use App\Http\Middleware\EnsureWorkspaceMatchesToken;
@@ -52,6 +54,8 @@ return Application::configure(basePath: dirname(__DIR__))
         $schedule->command(CleanUploadsCommand::class)->cron('*/'.UploadCleanup::SWEEP_MINUTES.' * * * *')->withoutOverlapping();
         // Masking that no queued run carries on: after an upgrade, a lost dispatch, or the synchronous queue.
         $schedule->command(ResumeMaskingCommand::class)->cron('*/'.MaskingResume::MINUTES.' * * * *')->withoutOverlapping();
+        // Embedding that no queued run carries on: comments stored before an upgrade, segments, the synchronous queue, a pause's end.
+        $schedule->command(ResumeEmbeddingCommand::class)->cron('*/'.EmbeddingResume::MINUTES.' * * * *')->withoutOverlapping();
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         // The application has no pages: every error is JSON.

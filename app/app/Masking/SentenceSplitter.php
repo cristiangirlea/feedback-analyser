@@ -87,6 +87,33 @@ final class SentenceSplitter
     }
 
     /**
+     * Every sentence of the text in order, a sentence longer than the limit cut into parts as
+     * split() cuts one. The parts joined in order are the text again.
+     *
+     * @return list<array{int, string, bool}> each sentence or part, its offset in the text, and whether it is part of a cut sentence
+     *
+     * @throws UnsplittableText when one grapheme is longer than the limit
+     */
+    public function sentencesWithin(string $text): array
+    {
+        $units = [];
+        $offset = 0;
+        $bytes = $this->scan($text)[1];
+        $next = 0;
+
+        foreach (self::sentences($text) as [$start, $sentence]) {
+            $parts = $this->within($sentence, $start, $bytes, $next);
+
+            foreach ($parts as $part) {
+                $units[] = [$offset, $part, count($parts) > 1];
+                $offset += mb_strlen($part, 'UTF-8');
+            }
+        }
+
+        return $units;
+    }
+
+    /**
      * The text around a cut: at most WINDOW code points on each side, shrunk to grapheme boundaries.
      *
      * @return array{int, string} its offset in the text, and the text
@@ -273,6 +300,26 @@ final class SentenceSplitter
         }
 
         return $parts;
+    }
+
+    /**
+     * The text's graphemes in order, as ICU's rules find them.
+     *
+     * @return list<string>
+     */
+    public static function graphemes(string $text): array
+    {
+        $graphemes = [];
+        $start = 0;
+
+        foreach (self::byteBoundaries($text) as $boundary) {
+            if ($boundary > $start) {
+                $graphemes[] = substr($text, $start, $boundary - $start);
+                $start = $boundary;
+            }
+        }
+
+        return $graphemes;
     }
 
     /**
