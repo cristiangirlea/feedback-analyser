@@ -926,9 +926,11 @@ php artisan segments:backfill --workspace=<id>
 It segments the workspace's comments that have no segments, `--batch` (200 by default, at most
 1,000) to a transaction, skips every comment that has segments, and then queues the workspace's
 embedding, so the new segments get vectors. It prints counts only, refuses a workspace that does
-not exist, and is safe to run again and while imports run: a comment another run is working on is
-left to that run, and `comments still without segments` above 0 counts such comments (or ones
-being deleted), which a later run takes.
+not exist, and is safe to run again and while imports, embedding or a deletion run: each batch
+takes the workspace's lock first, as they do, so they take turns, and a comment segmented or
+deleted meanwhile is left alone. `comments still without segments` above 0 counts comments stored
+without segments after the run passed them, which a later run takes. On an error it stops, stores
+nothing of the batch it was in, exits with 1 and names the error in the log only, without text.
 
 The sentences are the masking stage's (ICU's rules). The clause rules cut a sentence further and
 never join two. They run in this order, and between two words the first one that cuts wins, so no

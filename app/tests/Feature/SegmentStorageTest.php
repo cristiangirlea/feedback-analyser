@@ -8,6 +8,7 @@ use App\Models\Comment;
 use App\Models\Segment;
 use App\Segmentation\Segmenter;
 use App\Support\WorkspaceContext;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Bus;
@@ -206,4 +207,104 @@ it('refuses a workspace that does not exist, and a batch out of range, and write
         ->and($tooLarge)->toBe(2)
         ->and(everywhere('segments')->count())->toBe(0);
     Bus::assertNotDispatched(EmbedWorkspaceJob::class);
+});
+
+it('names a failure of the masking stage run from the resume command on the synchronous queue without text, on the terminal and in the log', function () {
+    config(['queue.default' => 'sync']);
+    $import = ($this->import)("comment,lang\n\"Ada Lovelace saw Quillfeather crates, but late.\",en\n");
+    releaseMaskingLock($import);
+    withMasking();
+    $logged = [];
+    Event::listen(MessageLogged::class, function (MessageLogged $event) use (&$logged): void {
+        $logged[] = $event->message.' '.json_encode($event->context);
+    });
+    Segment::creating(function (Segment $segment): void {
+        $segment->start_offset = $segment->end_offset + 1;
+    });
+
+    $code = Artisan::call('imports:resume-masking');
+    $output = Artisan::output();
+    $reported = $output."\n".implode("\n", $logged)."\n".DB::table('failed_jobs')->get()->toJson();
+
+    expect($code)->toBe(1)
+        ->and($output)->toContain('could not be dealt with: 1')
+        ->and(everywhere('comments')->count())->toBe(0)
+        ->and($logged)->not->toBe([])
+        ->and($reported)->not->toContain('Quillfeather')
+        ->and($reported)->not->toContain('crates');
+});
+
+it('reports a failure of the backfill without any text of a comment, on the terminal or in the log, and exits with 1', function () {
+    Bus::fake([EmbedWorkspaceJob::class]);
+    commentIn($this->editor->workspace, $this->source, 'The Quillfeather crates came late, but whole.');
+    $logged = [];
+    Event::listen(MessageLogged::class, function (MessageLogged $event) use (&$logged): void {
+        $logged[] = $event->message.' '.json_encode($event->context);
+    });
+    // A database error whose message carries the failing row, the segment's text with it.
+    Segment::creating(function (Segment $segment): void {
+        $segment->start_offset = $segment->end_offset + 1;
+    });
+
+    [$code, $output] = ($this->backfill)($this->workspace);
+
+    expect($code)->toBe(1)
+        ->and($output)->toContain('The backfill stopped on an error after 0 comments')
+        ->and(everywhere('segments')->count())->toBe(0)
+        ->and(implode("\n", $logged))->toContain('SQLSTATE[23514]', 'insert into \"segments\"');
+
+    foreach (['Quillfeather', 'crates', 'whole'] as $word) {
+        expect($output)->not->toContain($word)
+            ->and(implode("\n", $logged))->not->toContain($word);
+    }
+
+    Bus::assertNotDispatched(EmbedWorkspaceJob::class);
+});
+
+it('takes the comments a batch at a time, in as many transactions as batches', function () {
+    Bus::fake([EmbedWorkspaceJob::class]);
+
+    foreach (['One, but two.', 'Three, but four.', 'Five, but six.', 'Seven, but eight.', 'Nine, but ten.'] as $text) {
+        commentIn($this->editor->workspace, $this->source, $text);
+    }
+
+    // Each batch takes the workspace's row once, in its own transaction.
+    $batches = 0;
+    DB::listen(function (QueryExecuted $query) use (&$batches): void {
+        if (preg_match('/^select \* from "workspaces" where .* for update$/', $query->sql) === 1) {
+            $batches++;
+        }
+    });
+
+    [$code, $output] = ($this->backfill)($this->workspace, ['--batch' => 2]);
+
+    expect($code)->toBe(0)
+        ->and($batches)->toBe(3)
+        ->and($output)->toContain('comments segmented: 5', 'comments still without segments: 0');
+});
+
+it('cuts a comment in its own language: one in a language without clause rules is cut at sentences only', function () {
+    Bus::fake([EmbedWorkspaceJob::class]);
+    $text = 'Prices went up, however the service stayed good. The parcel was late; support was kind.';
+    $comment = commentIn($this->editor->workspace, $this->source, $text, attributes: ['language' => 'xx']);
+
+    [$code] = ($this->backfill)($this->workspace);
+
+    // The default language's rules would cut it at the clauses.
+    expect($code)->toBe(0)
+        ->and(count(($this->expected)($text, 'en')))->toBe(4)
+        ->and(($this->stored)()[$comment->id])->toBe([[0, 0, 49, 'Prices went up, however the service stayed good. '], [1, 49, 87, 'The parcel was late; support was kind.']]);
+});
+
+it('stores the segmenter\'s segments of a comment whose masked text is white space only, cut at its line end, and leaves them once stored', function () {
+    Bus::fake([EmbedWorkspaceJob::class]);
+    $comment = commentIn($this->editor->workspace, $this->source, " \t\n ");
+
+    [$code, $output] = ($this->backfill)($this->workspace);
+    [, $again] = ($this->backfill)($this->workspace);
+
+    expect($code)->toBe(0)
+        ->and(($this->stored)())->toBe([$comment->id => [[0, 0, 3, " \t\n"], [1, 3, 4, ' ']]])
+        ->and($output)->toContain('comments segmented: 1', 'segments stored: 2', 'comments still without segments: 0')
+        ->and($again)->toContain('comments segmented: 0', 'comments still without segments: 0');
 });

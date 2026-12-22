@@ -76,7 +76,8 @@ beforeEach(function () {
     $this->source = sourceIn($this->editor->workspace);
     $this->bridge = stubBridge($transport);
     $this->transport = $transport;
-    config(['embedding.model_manifest_dir' => embeddingManifest()]);
+    // Set here, so a different setting in the environment cannot change what is expected.
+    config(['embedding.model_manifest_dir' => embeddingManifest(), 'embedding.batch_texts' => 32]);
 
     $this->comment = fn (string $text, ?Workspace $workspace = null, ?int $source = null): Comment => commentIn($workspace ?? $this->editor->workspace, $source ?? $this->source->id, $text);
     $this->segment = fn (Comment $comment, int $ordinal, string $text): Segment => app(WorkspaceContext::class)->run($comment->workspace_id, fn (): Segment => Segment::query()->create([

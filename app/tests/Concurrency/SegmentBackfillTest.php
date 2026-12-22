@@ -2,18 +2,24 @@
 
 use App\Enums\Role;
 use App\Jobs\EmbedWorkspaceJob;
+use App\Models\RegisteredModel;
 use App\Segmentation\Segmenter;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 /*
- * `segments:backfill` beside other work on the same comments. A second connection stands for
- * the other side, in flight at the moment the command picks its batch: another run of the
- * command, or the embedding stage writing a comment's vector. A short lock timeout turns a wait
- * into an error the test sees.
+ * `segments:backfill` beside the other writers of a workspace's comments: a source deletion, an
+ * import storing comments, the embedding stage writing a vector, another run of the command. A
+ * second connection stands for the other side, as raw statements in the order the app takes its
+ * locks. It comes in the middle of a batch, where it must wait at the workspace row with nothing
+ * in hand, and between two batches, where it goes through. A lock timeout on every connection
+ * turns a wait into an error the test sees, so nothing can hang.
  */
+
+const BACKFILL_WORKSPACE_LOCK = '/^select \* from "workspaces" where .* for update$/';
 
 beforeEach(function () {
     $this->artisan('migrate', ['--database' => 'migration'])->assertSuccessful();
@@ -22,44 +28,81 @@ beforeEach(function () {
     TestCase::assertTestDatabase(TestCase::connectedDatabase($this->app, 'second'));
     $this->other = DB::connection('second');
     DB::statement("set lock_timeout = '400ms'");
+    $this->other->statement("set lock_timeout = '400ms'");
     config(['segments.clauses' => true, 'segments.default_language' => 'en']);
     Bus::fake([EmbedWorkspaceJob::class]);
 
     $this->owner = actor(Role::Owner);
     $this->workspace = $this->owner->workspace->id;
-    $source = sourceIn($this->owner->workspace);
-    $this->texts = ['Prices went up, however the service stayed good.', 'The parcel was late; support was kind.', 'Short one.', 'The box was crushed – but fixed.'];
-    $this->comments = array_map(fn (string $text) => commentIn($this->owner->workspace, $source, $text), $this->texts);
+    $this->kept = sourceIn($this->owner->workspace);
+    $this->deleted = sourceIn($this->owner->workspace);
+    $this->texts = ['Prices went up, however the service stayed good.', 'The parcel was late; support was kind.', 'Short one, but fine.', 'The box was crushed – but fixed.'];
+    // With a batch of 2: the first batch is comments 0 and 1, the second 2 and 3. The sources given are by index.
+    $this->seed = function (array $deleted = []): void {
+        $this->comments = [];
+
+        foreach ($this->texts as $index => $text) {
+            $this->comments[] = commentIn($this->owner->workspace, in_array($index, $deleted, true) ? $this->deleted : $this->kept, $text);
+        }
+    };
+
     $this->backfill = function (): array {
         $code = Artisan::call('segments:backfill', ['--workspace' => $this->workspace, '--batch' => 2]);
 
         return [$code, Artisan::output()];
     };
-    // Runs the callback on the second connection once, just before the command picks and locks its first batch.
-    $this->beforePick = function (Closure $callback): void {
-        $done = false;
-        DB::connection()->beforeExecuting(function (string $query) use (&$done, $callback): void {
-            // Any row lock on the comments, so a change of the lock the command takes still meets the other side.
-            if (! $done && preg_match('/from "comments" .* for (no key )?update/', $query) === 1) {
-                $done = true;
-                enterWorkspace($this->other, $this->workspace);
-                $this->other->beginTransaction();
+    // Runs the callback just before the nth statement of the command's connection that matches the pattern.
+    $this->before = function (string $pattern, int $nth, Closure $callback): void {
+        $seen = 0;
+        DB::connection()->beforeExecuting(function (string $query) use (&$seen, $pattern, $nth, $callback): void {
+            if (preg_match($pattern, $query) === 1 && ++$seen === $nth) {
                 $callback();
             }
         });
     };
+    // The other side's work in one transaction: the name of the step it failed at and the SQLSTATE, or [null, null] once committed.
+    $this->attempt = function (Closure $steps): array {
+        enterWorkspace($this->other, $this->workspace);
+        $this->other->beginTransaction();
+        $step = null;
+
+        try {
+            $steps(function (string $name) use (&$step): void {
+                $step = $name;
+            });
+            $this->other->commit();
+
+            return [null, null];
+        } catch (QueryException $e) {
+            $this->other->rollBack();
+
+            return [$step, (string) $e->getCode()];
+        }
+    };
+    $this->lockWorkspace = function (Closure $step): void {
+        $step('workspace');
+        $this->other->select('select id from workspaces where id = ? for update', [$this->workspace]);
+    };
     $this->segmentRows = fn (): array => everywhere('segments')->orderBy('comment_id')->orderBy('ordinal')->get()
         ->map(fn (object $row): array => [$row->comment_id, $row->ordinal, $row->start_offset, $row->end_offset, $row->masked_text])->all();
-    $this->expected = function (): array {
+    $this->expected = function (array $indexes): array {
         $rows = [];
 
-        foreach ($this->comments as $index => $comment) {
+        foreach ($indexes as $index) {
             foreach (app(Segmenter::class)->segment($this->texts[$index], null) as $segment) {
-                $rows[] = [$comment->id, $segment->ordinal, $segment->start, $segment->end, $segment->text];
+                $rows[] = [$this->comments[$index]->id, $segment->ordinal, $segment->start, $segment->end, $segment->text];
             }
         }
 
         return $rows;
+    };
+    $this->writeSegments = function (int $commentId, string $text): void {
+        foreach (app(Segmenter::class)->segment($text, null) as $segment) {
+            $this->other->insert(
+                'insert into segments (workspace_id, comment_id, ordinal, start_offset, end_offset, masked_text) values (?, ?, ?, ?, ?, ?)',
+                [$this->workspace, $commentId, $segment->ordinal, $segment->start, $segment->end, $segment->text],
+            );
+        }
     };
 });
 
@@ -68,47 +111,127 @@ afterEach(function () {
         $this->other->rollBack();
     }
 
+    asOwner()->statement("set lock_timeout = '2s'");
     asOwner()->statement('truncate table users, workspaces restart identity cascade');
     DB::disconnect('second');
 });
 
-it('leaves a comment another run is segmenting to that run, without waiting, and writes each segment once', function () {
-    $first = $this->comments[0];
+it('lets a source deletion begun in the middle of a batch wait at the workspace row with nothing in hand, and go through between batches', function () {
+    // Comments 1 and 2, one in each batch, belong to the source that is deleted.
+    ($this->seed)([1, 2]);
 
-    // The other run has picked the first comment and written its segments, not yet committed.
-    ($this->beforePick)(function () use ($first): void {
-        $this->other->select('select id from comments where id = ? for no key update', [$first->id]);
-
-        foreach (app(Segmenter::class)->segment($first->masked_text, null) as $segment) {
-            $this->other->insert(
-                'insert into segments (workspace_id, comment_id, ordinal, start_offset, end_offset, masked_text) values (?, ?, ?, ?, ?, ?)',
-                [$this->workspace, $first->id, $segment->ordinal, $segment->start, $segment->end, $segment->text],
-            );
-        }
+    // As SourceDeletion does it, under the controller's lock of the workspace.
+    $delete = fn () => ($this->attempt)(function (Closure $step): void {
+        ($this->lockWorkspace)($step);
+        $step('source');
+        $this->other->select('select id from sources where id = ? for update', [$this->deleted->id]);
+        $step('imports');
+        $this->other->select('select id from imports where source_id = ? order by id for update', [$this->deleted->id]);
+        $step('comments');
+        $this->other->delete('delete from comments where source_id = ?', [$this->deleted->id]);
+        $step('delete source');
+        $this->other->delete('delete from sources where id = ?', [$this->deleted->id]);
+    });
+    $tries = [];
+    // The first batch has read its comments and is about to write their segments.
+    ($this->before)('/^insert into "segments"/', 1, function () use (&$tries, $delete): void {
+        $tries[] = $delete();
+    });
+    // The first batch has committed; the second has read its comments and not yet locked anything.
+    ($this->before)(BACKFILL_WORKSPACE_LOCK, 2, function () use (&$tries, $delete): void {
+        $tries[] = $delete();
     });
 
     [$code, $output] = ($this->backfill)();
 
-    expect($code)->toBe(0)
-        ->and($output)->toContain('comments segmented: 3', 'comments still without segments: 1');
-
-    $this->other->commit();
-    [$again, $againOutput] = ($this->backfill)();
-
-    expect($again)->toBe(0)
-        ->and($againOutput)->toContain('comments segmented: 0', 'comments still without segments: 0')
-        ->and(($this->segmentRows)())->toBe(($this->expected)());
+    expect($tries)->toBe([['workspace', '55P03'], [null, null]])
+        ->and($code)->toBe(0)
+        ->and($output)->toContain('comments segmented: 3', 'comments still without segments: 0')
+        ->and(everywhere('comments')->orderBy('id')->pluck('id')->all())->toBe([$this->comments[0]->id, $this->comments[3]->id])
+        ->and(($this->segmentRows)())->toBe(($this->expected)([0, 3]));
 });
 
-it('segments a comment whose vector the embedding stage is writing, which only shares its key', function () {
-    // An embedding's insert takes this lock on the comment it references.
-    ($this->beforePick)(fn () => $this->other->select('select id from comments where id = ? for key share', [$this->comments[0]->id]));
+it('lets an import storing a comment wait at the workspace row in the middle of a batch, and store it with its segments between batches', function () {
+    ($this->seed)();
+    $stored = null;
+    $store = function () use (&$stored): array {
+        return ($this->attempt)(function (Closure $step) use (&$stored): void {
+            ($this->lockWorkspace)($step);
+            $step('source');
+            $this->other->select('select id from sources where id = ? for update', [$this->kept->id]);
+            $step('comment');
+            $stored = (int) $this->other->selectOne(
+                'insert into comments (workspace_id, source_id, masked_text, dedup_key) values (?, ?, ?, ?) returning id',
+                [$this->workspace, $this->kept->id, 'Stored by the import, but late.', bin2hex(random_bytes(32))],
+            )->id;
+            $step('segments');
+            ($this->writeSegments)($stored, 'Stored by the import, but late.');
+        });
+    };
+    $tries = [];
+    ($this->before)('/^insert into "segments"/', 1, function () use (&$tries, $store): void {
+        $tries[] = $store();
+    });
+    ($this->before)(BACKFILL_WORKSPACE_LOCK, 2, function () use (&$tries, $store): void {
+        $tries[] = $store();
+    });
 
     [$code, $output] = ($this->backfill)();
 
-    // The other side held its lock while the command ran.
-    expect($this->other->transactionLevel())->toBe(1)
+    $imported = array_map(
+        fn ($segment): array => [$stored, $segment->ordinal, $segment->start, $segment->end, $segment->text],
+        app(Segmenter::class)->segment('Stored by the import, but late.', null),
+    );
+
+    expect($tries)->toBe([['workspace', '55P03'], [null, null]])
         ->and($code)->toBe(0)
         ->and($output)->toContain('comments segmented: 4', 'comments still without segments: 0')
-        ->and(($this->segmentRows)())->toBe(($this->expected)());
+        ->and(($this->segmentRows)())->toBe([...($this->expected)([0, 1, 2, 3]), ...$imported]);
+});
+
+it('lets the embedding stage wait at the workspace row in the middle of a batch, and a vector it writes between batches skips no comment', function () {
+    ($this->seed)();
+    $model = RegisteredModel::query()->create(['task' => 'embed', 'name' => 'test/embedder', 'revision' => str_repeat('1', 40), 'file_hash' => str_repeat('2', 64)]);
+    $vector = '['.implode(',', array_fill(0, 384, '0.1')).']';
+    // A vector of comment 2, which the second batch has read: its insert shares the comment's key.
+    $embed = fn () => ($this->attempt)(function (Closure $step) use ($model, $vector): void {
+        ($this->lockWorkspace)($step);
+        $step('vector');
+        $this->other->insert('insert into embeddings (workspace_id, comment_id, model_id, embedding) values (?, ?, ?, ?)', [$this->workspace, $this->comments[2]->id, $model->id, $vector]);
+    });
+    $tries = [];
+    ($this->before)('/^insert into "segments"/', 1, function () use (&$tries, $embed): void {
+        $tries[] = $embed();
+    });
+    ($this->before)(BACKFILL_WORKSPACE_LOCK, 2, function () use (&$tries, $embed): void {
+        $tries[] = $embed();
+    });
+
+    [$code, $output] = ($this->backfill)();
+
+    expect($tries)->toBe([['workspace', '55P03'], [null, null]])
+        ->and($code)->toBe(0)
+        ->and($output)->toContain('comments segmented: 4', 'comments still without segments: 0')
+        ->and(($this->segmentRows)())->toBe(($this->expected)([0, 1, 2, 3]))
+        ->and(everywhere('embeddings')->pluck('comment_id')->all())->toBe([$this->comments[2]->id]);
+});
+
+it('leaves a comment whose segments another run committed after the batch read it and before the batch locked, and writes each segment once', function () {
+    ($this->seed)();
+    $tries = [];
+    // Another run of the command, which takes the workspace row first too, segments comment 0 and commits.
+    ($this->before)(BACKFILL_WORKSPACE_LOCK, 1, function () use (&$tries): void {
+        $tries[] = ($this->attempt)(function (Closure $step): void {
+            ($this->lockWorkspace)($step);
+            $step('segments');
+            ($this->writeSegments)($this->comments[0]->id, $this->texts[0]);
+        });
+    });
+
+    [$code, $output] = ($this->backfill)();
+
+    expect($tries)->toBe([[null, null]])
+        ->and($code)->toBe(0)
+        ->and($output)->toContain('comments segmented: 3', 'comments still without segments: 0')
+        ->and(($this->segmentRows)())->toBe(($this->expected)([0, 1, 2, 3]));
 });
