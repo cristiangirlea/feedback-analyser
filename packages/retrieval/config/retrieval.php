@@ -18,7 +18,7 @@ return [
     // The time budget of one search in milliseconds; a search over it fails and writes no record.
     'timeout_ms' => filter_var(env('RETRIEVAL_TIMEOUT_MS', 5000), FILTER_VALIDATE_INT),
 
-    // The time budget of the rerank step in milliseconds, passed to the reranker; a later answer fails the search.
+    // The time budget of the rerank step in milliseconds (1 to 300000), passed to the reranker; a later answer fails the search.
     'rerank_timeout_ms' => filter_var(env('RETRIEVAL_RERANK_TIMEOUT_MS', 5000), FILTER_VALIDATE_INT),
 
     // When true, the record keeps the query text itself.

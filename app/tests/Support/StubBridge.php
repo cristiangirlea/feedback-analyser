@@ -42,7 +42,11 @@ use RuntimeException;
  * in reverse of the order they were sent, the last one first, with the score (index + 1) / count.
  * Besides the steps above that fit it, a rerank submission can meet: fewer_rankings, bad_model
  * and address_model (a model named like an email address), each a succeeded job whose answer is
- * wrong in that way.
+ * wrong in that way. A document over 8,192 characters, or a query and documents over 200,000
+ * bytes together, is refused (400), as the bridge does.
+ *
+ * A cancel request (POST /v1/jobs/{id}/cancel) is recorded (cancels()) and ends a job that is
+ * still queued or running as `cancelled`.
  */
 final class StubBridge
 {
@@ -55,6 +59,11 @@ final class StubBridge
     public const string EMBED_MODEL = 'stub-embed-not-a-model';
 
     public const string RERANK_MODEL = 'stub-rerank-not-a-model';
+
+    // The pinned bridge's limits on one text and on a request's texts together.
+    public const int MAX_TEXT_CHARACTERS = 8192;
+
+    public const int MAX_TOTAL_BYTES = 200_000;
 
     // Stands in a vector until the answer is written out, where it becomes a number JSON reads as infinite.
     private const string NON_FINITE = 'stub-non-finite';
@@ -151,6 +160,22 @@ final class StubBridge
 
             return $state;
         });
+    }
+
+    /**
+     * The id of every job a cancel request named, in order, whatever the answer.
+     *
+     * @return list<string>
+     */
+    public function cancels(): array
+    {
+        return $this->read()['cancels'] ?? [];
+    }
+
+    // The status of a job as the bridge holds it, or null when it has none of that id.
+    public function statusOf(string $id): ?string
+    {
+        return $this->read()['jobs'][$id]['status'] ?? null;
     }
 
     // Rerank submissions answered, whatever the outcome.
@@ -365,6 +390,22 @@ final class StubBridge
             return self::reply(200, self::snapshot($job));
         }
 
+        if ($method === 'POST' && preg_match('#^/v1/jobs/([a-f0-9]{32})/cancel$#', $path, $m) === 1) {
+            $state['cancels'][] = $m[1];
+
+            if (! isset($state['jobs'][$m[1]])) {
+                return self::error(404, 'not_found');
+            }
+
+            $job = &$state['jobs'][$m[1]];
+
+            if (in_array($job['status'], ['queued', 'running'], true)) {
+                [$job['status'], $job['ending'], $job['result']] = ['cancelled', 'cancelled', null];
+            }
+
+            return self::reply(200, self::snapshot($job));
+        }
+
         if ($method !== 'POST' || $path !== '/v1/jobs') {
             return self::error(404, 'not_found');
         }
@@ -538,10 +579,18 @@ final class StubBridge
             return self::error(400, 'invalid_request');
         }
 
+        $bytes = strlen($query);
+
         foreach ($documents as $document) {
-            if (! is_string($document) || self::blank($document)) {
+            if (! is_string($document) || self::blank($document) || mb_strlen($document, 'UTF-8') > self::MAX_TEXT_CHARACTERS) {
                 return self::error(400, 'invalid_request');
             }
+
+            $bytes += strlen($document);
+        }
+
+        if ($bytes > self::MAX_TOTAL_BYTES) {
+            return self::error(400, 'invalid_request');
         }
 
         $count = count($documents);

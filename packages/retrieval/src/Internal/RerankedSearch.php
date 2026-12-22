@@ -17,6 +17,7 @@ use Citable\Retrieval\Rerank\Reranker;
 use Citable\Retrieval\Rerank\RerankScore;
 use Illuminate\Database\ConnectionInterface;
 use Throwable;
+use UnexpectedValueException;
 
 /**
  * The fused mode with rerank: the fused list cut to the fusion version's candidates, their text
@@ -34,9 +35,12 @@ final class RerankedSearch
     public const string FUSED_LIST = 'fused';
 
     /**
-     * @return array{list<Hit>, Outcome, string|null, int} the hits, the outcome, the reranker's name when it ran, and the nanoseconds it took
+     * The fused candidates and their text, read by one statement so the text the reranker scores
+     * is the text the result returns. Runs inside the search's transaction; the reranker does not.
+     *
+     * @return array{Outcome, array<string, array{int, Hit}>, list<Candidate>} the outcome, slot to fused rank and hit, and the candidates in fused order
      */
-    public function run(
+    public function candidates(
         ConnectionInterface $connection,
         CorpusShape $corpus,
         ScopeClause $scope,
@@ -45,37 +49,42 @@ final class RerankedSearch
         VectorRankingVersion $vector,
         #[\SensitiveParameter] string $query,
         #[\SensitiveParameter] VectorQuery $queryVector,
+    ): array {
+        [$fused, $outcome, $texts] = (new FusedSearch)->run($connection, $corpus, $scope, $fusion, $keyword, $vector, $query, $queryVector, $fusion->candidates, withText: true);
+
+        $ranked = [];
+        $candidates = [];
+        foreach ($fused as $position => $hit) {
+            $slot = FusedSearch::slot($hit->key);
+            // Read by the statement that listed the row, so a listed row always has its text.
+            $text = $texts[$slot] ?? throw new UnexpectedValueException('A fused row came back without its text.');
+            $ranked[$slot] = [$position + 1, $hit];
+            $candidates[] = new Candidate($hit->key, $text);
+        }
+
+        return [$outcome, $ranked, $candidates];
+    }
+
+    /**
+     * Scores the candidates and keeps the limit by that score, then by fused rank, then by key.
+     *
+     * @param  array<string, array{int, Hit}>  $ranked
+     * @param  list<Candidate>  $candidates
+     * @return array{list<Hit>, string|null} the hits and the reranker's name when it ran
+     */
+    public function rank(
+        #[\SensitiveParameter] string $query,
+        #[\SensitiveParameter] array $ranked,
+        #[\SensitiveParameter] array $candidates,
         int $limit,
         Reranker $reranker,
         int $budgetMilliseconds,
     ): array {
-        [$fused, $outcome] = (new FusedSearch)->run($connection, $corpus, $scope, $fusion, $keyword, $vector, $query, $queryVector, $fusion->candidates);
-        if ($fused === []) {
-            return [[], $outcome, null, 0];
-        }
-
-        $texts = self::texts($connection, $corpus, $scope, $fused);
-        /** @var array<string, array{int, Hit}> $ranked slot to fused rank and hit */
-        $ranked = [];
-        $candidates = [];
-        foreach ($fused as $position => $hit) {
-            $slot = self::slot($hit->key);
-            // A row removed since the fused statement read it is no longer a candidate.
-            if (isset($texts[$slot])) {
-                $ranked[$slot] = [$position + 1, $hit];
-                $candidates[] = new Candidate($hit->key, $texts[$slot]);
-            }
-        }
         if ($candidates === []) {
-            return [[], Outcome::NoMatch, null, 0];
+            return [[], null];
         }
 
-        $started = hrtime(true);
         $answer = self::ask($reranker, $query, $candidates, $budgetMilliseconds);
-        $elapsed = hrtime(true) - $started;
-        if ($elapsed > $budgetMilliseconds * 1_000_000) {
-            throw new RerankFailed(RerankFailed::TIMED_OUT);
-        }
         $scores = self::checked($answer, $ranked);
 
         $entries = [];
@@ -91,23 +100,37 @@ final class RerankedSearch
             array_slice($entries, 0, $limit),
         );
 
-        return [$hits, $outcome, $answer->reranker, $elapsed];
+        return [$hits, $answer->reranker];
     }
 
     /**
+     * The reranker's answer within the budget. A failure is a new RerankFailed built from a
+     * reason alone: the reranker's own exception, also a RerankFailed, has a trace that can hold
+     * the texts. Any failure after the budget has passed is TIMED_OUT.
+     *
      * @param  list<Candidate>  $candidates
      */
     private static function ask(Reranker $reranker, #[\SensitiveParameter] string $query, #[\SensitiveParameter] array $candidates, int $budgetMilliseconds): RerankAnswer
     {
+        $answer = null;
+        $reason = null;
+        $started = hrtime(true);
         try {
-            return $reranker->rerank($query, $candidates, $budgetMilliseconds);
+            $answer = $reranker->rerank($query, $candidates, $budgetMilliseconds);
         } catch (RerankFailed $e) {
-            throw $e;
+            $reason = $e->reason;
         } catch (Throwable) {
-            // Not attached: the reranker's own message and trace can hold the texts.
+            $reason = RerankFailed::FAILED;
         }
 
-        throw new RerankFailed(RerankFailed::FAILED);
+        if (hrtime(true) - $started > $budgetMilliseconds * 1_000_000) {
+            throw new RerankFailed(RerankFailed::TIMED_OUT);
+        }
+        if ($answer === null) {
+            throw new RerankFailed($reason ?? RerankFailed::FAILED);
+        }
+
+        return $answer;
     }
 
     /**
@@ -134,7 +157,7 @@ final class RerankedSearch
             if (! $score instanceof RerankScore) {
                 throw new RerankFailed(RerankFailed::MALFORMED);
             }
-            $slot = self::slot($score->key);
+            $slot = FusedSearch::slot($score->key);
             if (! isset($ranked[$slot])) {
                 throw new RerankFailed(RerankFailed::UNKNOWN_KEY);
             }
@@ -151,38 +174,5 @@ final class RerankedSearch
         }
 
         return $scores;
-    }
-
-    /**
-     * The text column of each candidate, read inside the same scope as the search.
-     *
-     * @param  non-empty-list<Hit>  $fused
-     * @return array<string, string> slot to text
-     */
-    private static function texts(ConnectionInterface $connection, CorpusShape $corpus, ScopeClause $scope, #[\SensitiveParameter] array $fused): array
-    {
-        $keys = array_map(static fn (Hit $hit): int|string => $hit->key, $fused);
-        $placeholders = implode(', ', array_fill(0, count($keys), '?'));
-        $sql = "SELECT d.{$corpus->key} AS key, coalesce(d.{$corpus->text}, '') AS text FROM {$corpus->table} AS d"
-            ." WHERE ({$scope->sql}) AND d.{$corpus->key} IN ({$placeholders})";
-
-        // On the write connection, inside the search's transaction and time limit.
-        $texts = [];
-        foreach ($connection->select($sql, [...$scope->bindings, ...$keys], false) as $row) {
-            $values = Row::values($row);
-            $key = $values['key'] ?? null;
-            $text = $values['text'] ?? null;
-            if ((is_int($key) || is_string($key)) && is_string($text)) {
-                $texts[self::slot($key)] = $text;
-            }
-        }
-
-        return $texts;
-    }
-
-    // Keyed by type and value, so a key 1 and a key '1' are never the same candidate.
-    private static function slot(int|string $key): string
-    {
-        return get_debug_type($key).':'.$key;
     }
 }

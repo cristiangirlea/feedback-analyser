@@ -2,6 +2,7 @@
 
 namespace App\Search;
 
+use Citable\Retrieval\Exceptions\LimitOutOfBounds;
 use Citable\Retrieval\Exceptions\RetrievalException;
 use Citable\Retrieval\Mode;
 use Citable\Retrieval\QueryVector;
@@ -35,6 +36,11 @@ final readonly class AskSearch
      */
     public function request(#[\SensitiveParameter] string $maskedQuestion, Scope $scope, #[\SensitiveParameter] QueryVector $vector, string $fusion, int $limit = self::KEPT): SearchRequest
     {
+        // Refused rather than capped: a caller that asks for more than the writer reads has a bug.
+        if ($limit < 1 || $limit > self::KEPT) {
+            throw new LimitOutOfBounds('Ask keeps between 1 and '.self::KEPT.' comments.');
+        }
+
         return new SearchRequest($maskedQuestion, $scope, $limit, self::mode(), $fusion, $vector);
     }
 

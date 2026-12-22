@@ -9,6 +9,7 @@ use Citable\Retrieval\Exceptions\InvalidConfiguration;
 use Citable\Retrieval\Exceptions\InvalidQuery;
 use Citable\Retrieval\Exceptions\RerankFailed;
 use Citable\Retrieval\Exceptions\ScopeRequired;
+use Citable\Retrieval\Exceptions\SearchFailed;
 use Citable\Retrieval\Hit;
 use Citable\Retrieval\ListRank;
 use Citable\Retrieval\Mode;
@@ -28,6 +29,7 @@ use Citable\Retrieval\SearchResult;
 use Citable\Retrieval\Settings;
 use Citable\Retrieval\Tests\Fixtures\VectorNotesCorpus;
 use Illuminate\Contracts\Config\Repository;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
@@ -118,10 +120,125 @@ final class RerankSearchTest extends VectorTestCase
     public function test_equal_reranker_scores_keep_the_fused_order(): void
     {
         $this->fixture();
-        $this->bind(new ScriptedReranker([2 => 0.5, 1 => 0.7, 3 => 0.5, 4 => 0.5]));
+        $this->bind(new ScriptedReranker([2 => 0.5, 1 => 0.5, 3 => 0.9, 4 => 0.1]));
 
-        // 1 first by its score; 2, 3 and 4 tie, and go by fused rank.
-        self::assertSame([1, 2, 3, 4], $this->rerankSearch()->keys());
+        // 3 first by its score; 2 and 1 tie, and go by fused rank (2 before 1), not by key.
+        self::assertSame([3, 2, 1, 4], $this->rerankSearch()->keys());
+    }
+
+    public function test_only_the_text_reads_scope_keeps_a_row_of_another_tenant_with_the_same_key_out(): void
+    {
+        $this->fixture();
+        // Keys unique only inside a tenant: tenant 2 gets a row 2 of its own, which no list of tenant 1 finds.
+        DB::unprepared('ALTER TABLE notes DROP CONSTRAINT notes_pkey');
+        $this->vnote(2, 2, [0, 0, 1], 'unrelated words of tenant two wombat');
+        $reranker = new ScriptedReranker;
+        $this->bind($reranker);
+
+        $result = $this->rerankSearch();
+
+        $texts = [];
+        foreach ($reranker->calls()[0]['candidates'] as $candidate) {
+            $texts[$candidate->key] = $candidate->text;
+        }
+        self::assertSame('parcel arrived quokka', $texts[2]);
+        self::assertSame([2, 1, 3, 4], $result->keys());
+    }
+
+    public function test_the_text_reranked_is_the_text_of_the_snapshot_the_lists_saw(): void
+    {
+        $this->fixture();
+        self::assertNotNull($this->app);
+        $config = $this->app->make(Repository::class);
+        $connection = $config->get('database.connections.pgsql');
+        self::assertIsArray($connection);
+        $config->set('database.connections.other', $connection);
+        $changed = false;
+        // Right after the statement that lists the candidates, another session changes a candidate's text.
+        DB::listen(function (QueryExecuted $query) use (&$changed): void {
+            if (! $changed && $query->connectionName === 'pgsql' && str_contains($query->sql, 'AS listed')) {
+                $changed = true;
+                DB::connection('other')->update('UPDATE notes SET body = ? WHERE id = ?', ['changed since the lists read it', 2]);
+            }
+        });
+        $reranker = new ScriptedReranker;
+        $this->bind($reranker);
+
+        $this->rerankSearch();
+
+        self::assertTrue($changed);
+        $texts = [];
+        foreach ($reranker->calls()[0]['candidates'] as $candidate) {
+            $texts[$candidate->key] = $candidate->text;
+        }
+        self::assertSame('parcel arrived quokka', $texts[2]);
+        DB::disconnect('other');
+    }
+
+    public function test_the_reranker_runs_with_no_transaction_open_and_the_record_is_written_after(): void
+    {
+        $this->fixture();
+        $seen = [];
+        $this->bind(new ScriptedReranker(answer: function (string $query, array $candidates) use (&$seen): RerankAnswer {
+            $seen = [DB::transactionLevel(), DB::connection()->getPdo()->inTransaction(), $this->recordCount()];
+
+            return new RerankAnswer('r@1', array_map(static fn (Candidate $candidate): RerankScore => new RerankScore($candidate->key, 0.5), $candidates));
+        }));
+
+        $result = $this->rerankSearch();
+
+        self::assertSame([0, false, 0], $seen);
+        self::assertSame(4, $this->record($result->recordId)['result_count']);
+        $this->assertNoOpenTransaction();
+    }
+
+    public function test_inside_a_callers_transaction_the_reranker_runs_inside_it(): void
+    {
+        $this->fixture();
+        $levels = [];
+        $this->bind(new ScriptedReranker(answer: static function (string $query, array $candidates) use (&$levels): RerankAnswer {
+            $levels[] = DB::connection()->getPdo()->inTransaction();
+
+            return new RerankAnswer('r@1', array_map(static fn (Candidate $candidate): RerankScore => new RerankScore($candidate->key, 0.5), $candidates));
+        }));
+
+        DB::beginTransaction();
+        try {
+            DB::statement("SET LOCAL statement_timeout = '4321ms'");
+            $result = $this->rerankSearch();
+            self::assertSame([true], $levels);
+            self::assertSame(1, DB::transactionLevel());
+            // All of it ran under the package's savepoint, which gives the caller its own timeout back.
+            self::assertSame('4321ms', DB::scalar('SHOW statement_timeout'));
+            self::assertSame(4, $this->record($result->recordId)['result_count']);
+        } finally {
+            DB::rollBack();
+        }
+        self::assertSame(0, $this->recordCount());
+    }
+
+    public function test_a_search_whose_statements_used_the_budget_fails_before_the_reranker(): void
+    {
+        $this->fixture();
+        // The statement that lists the candidates seems to take longer than the whole statements' budget.
+        DB::listen(static function (QueryExecuted $query): void {
+            if (str_contains($query->sql, 'AS listed')) {
+                usleep(150_000);
+            }
+        });
+        $reranker = new ScriptedReranker;
+        $this->bind($reranker, new Settings(timeoutMilliseconds: 100));
+
+        try {
+            $this->rerankSearch();
+            self::fail('A search with no budget left called the reranker.');
+        } catch (SearchFailed $e) {
+            self::assertTrue($e->timedOut());
+        }
+
+        self::assertSame([], $reranker->calls());
+        self::assertSame(0, $this->recordCount());
+        $this->assertNoOpenTransaction();
     }
 
     public function test_the_limit_cuts_the_reranked_list_and_the_default_applies(): void
@@ -314,16 +431,42 @@ final class RerankSearchTest extends VectorTestCase
         $this->assertNoOpenTransaction();
     }
 
-    public function test_a_failure_the_reranker_names_passes_through(): void
+    public function test_a_failure_the_reranker_names_keeps_its_reason_in_a_new_exception(): void
     {
         $this->fixture();
-        $this->bind(new ScriptedReranker(failure: new RerankFailed(RerankFailed::BUSY)));
+        $own = null;
+        // Thrown where the texts are arguments, so its trace could hold them.
+        $throw = static function (string $text) use (&$own): never {
+            $own = new RerankFailed(RerankFailed::BUSY);
+
+            throw $own;
+        };
+        $this->bind(new ScriptedReranker(answer: static fn (string $query, array $candidates): RerankAnswer => $throw(implode(' ', array_map(static fn (Candidate $candidate): string => $candidate->text, $candidates)))));
 
         try {
             $this->rerankSearch();
             self::fail('A busy reranker was ignored.');
         } catch (RerankFailed $e) {
             self::assertSame(RerankFailed::BUSY, $e->reason);
+            self::assertInstanceOf(RerankFailed::class, $own);
+            self::assertNotSame($own, $e);
+            self::assertNull($e->getPrevious());
+            self::assertNoTextIn($e->getTraceAsString());
+        }
+
+        self::assertSame(0, $this->recordCount());
+    }
+
+    public function test_a_failure_after_the_budget_is_timed_out_whatever_its_reason(): void
+    {
+        $this->fixture();
+        $this->bind(new ScriptedReranker(delayMilliseconds: 60, failure: new RerankFailed(RerankFailed::BUSY)));
+
+        try {
+            $this->rerankSearch(budget: 20);
+            self::fail('A late failure was ignored.');
+        } catch (RerankFailed $e) {
+            self::assertSame(RerankFailed::TIMED_OUT, $e->reason);
         }
 
         self::assertSame(0, $this->recordCount());
@@ -472,7 +615,8 @@ final class RerankSearchTest extends VectorTestCase
         $this->bind(new ScriptedReranker);
         $before = $this->statementsRun();
 
-        foreach ([0, -1, Settings::MAX_TIMEOUT_MILLISECONDS + 1] as $budget) {
+        self::assertSame(300_000, Settings::MAX_RERANK_TIMEOUT_MILLISECONDS);
+        foreach ([0, -1, Settings::MAX_RERANK_TIMEOUT_MILLISECONDS + 1] as $budget) {
             try {
                 $this->rerankSearch(budget: $budget);
                 self::fail("A rerank budget of {$budget} was taken.");
@@ -490,9 +634,14 @@ final class RerankSearchTest extends VectorTestCase
 
     public function test_the_rerank_budget_setting_is_checked(): void
     {
-        $this->expectException(InvalidConfiguration::class);
-
-        new Settings(rerankTimeoutMilliseconds: 0);
+        self::assertSame(300_000, (new Settings(rerankTimeoutMilliseconds: 300_000))->rerankTimeoutMilliseconds);
+        foreach ([0, 300_001] as $budget) {
+            try {
+                new Settings(rerankTimeoutMilliseconds: $budget);
+                self::fail("A rerank budget setting of {$budget} was taken.");
+            } catch (InvalidConfiguration) {
+            }
+        }
     }
 
     public function test_the_rerank_budget_comes_from_the_config(): void

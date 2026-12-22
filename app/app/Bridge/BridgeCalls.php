@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Config;
 use InvalidArgumentException;
 use PhpAiBridge\BridgeException;
 use PhpAiBridge\Client;
+use PhpAiBridge\Transport;
 use Throwable;
 
 /**
@@ -25,6 +26,9 @@ final readonly class BridgeCalls
 
     public const string UNREACHABLE = 'bridge_unreachable';
 
+    // The longest request timeout the client takes.
+    public const int MAX_REQUEST_TIMEOUT_MS = 300_000;
+
     // White space as the bridge strips it (Unicode spaces, separators and the C0 and C1 ones), which PHP's trim() does not.
     private const string BLANK = '[\s\p{Z}\x{1C}-\x{1F}\x{85}]';
 
@@ -40,6 +44,33 @@ final readonly class BridgeCalls
                 throw $e;
             }
 
+            return null;
+        }
+    }
+
+    /**
+     * A client of the same bridge whose every request may take at most the given milliseconds, for
+     * a step whose requests must end inside a budget; null as client() is. It sends through the
+     * bound Transport when there is one, and otherwise as the shared client does.
+     */
+    public function clientWithin(int $requestTimeoutMs): ?Client
+    {
+        if ($this->client() === null) {
+            return null;
+        }
+
+        $url = Config::get('ai_bridge.url');
+        $token = Config::get('ai_bridge.token');
+
+        if (! is_string($url) || ! is_string($token)) {
+            return null;
+        }
+
+        try {
+            $transport = $this->container->bound(Transport::class) ? $this->container->make(Transport::class) : null;
+
+            return new Client($url, $token, max(1, min(self::MAX_REQUEST_TIMEOUT_MS, $requestTimeoutMs)), $transport instanceof Transport ? $transport : null);
+        } catch (InvalidArgumentException) {
             return null;
         }
     }

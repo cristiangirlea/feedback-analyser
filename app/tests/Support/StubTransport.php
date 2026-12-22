@@ -3,6 +3,7 @@
 namespace Tests\Support;
 
 use Closure;
+use LogicException;
 use PhpAiBridge\BridgeException;
 use PhpAiBridge\Transport;
 use PhpAiBridge\TransportResponse;
@@ -25,8 +26,15 @@ final class StubTransport implements Transport
 
     private int $unreachableReads = 0;
 
+    private int $busyReads = 0;
+
+    private ?float $refuseAt = null;
+
     /** @var list<string> every request body sent, in order, kept in this process only */
     public array $bodies = [];
+
+    /** @var list<int> the timeout of every request, in order */
+    public array $timeouts = [];
 
     public function __construct(private readonly StubBridge $bridge) {}
 
@@ -46,9 +54,32 @@ final class StubTransport implements Transport
         $this->afterEachSubmission = $step;
     }
 
+    // The next reads of a job are answered 503, as a bridge that is draining answers; the bridge sees none of them.
+    public function busyReads(int $count): void
+    {
+        $this->busyReads = $count;
+    }
+
+    // Every request after this many seconds from now fails at once, so a wait that never ends cannot hang a test.
+    public function refuseAfter(float $seconds): void
+    {
+        $this->refuseAt = microtime(true) + $seconds;
+    }
+
     public function send(string $method, string $url, #[\SensitiveParameter] array $headers, ?string $body, int $timeoutMs): TransportResponse
     {
         $path = (string) parse_url($url, PHP_URL_PATH);
+        $this->timeouts[] = $timeoutMs;
+
+        if ($this->refuseAt !== null && microtime(true) > $this->refuseAt) {
+            throw new LogicException('The test\'s bound on its bridge requests has passed.');
+        }
+
+        if ($method === 'GET' && str_starts_with($path, '/v1/jobs/') && $this->busyReads > 0) {
+            $this->busyReads--;
+
+            return new TransportResponse(503, 'application/json', '{"error":{"code":"draining","message":"Draining"}}', null);
+        }
 
         if ($method === 'GET' && str_starts_with($path, '/v1/jobs/') && $this->unreachableReads > 0) {
             $this->unreachableReads--;

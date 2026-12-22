@@ -315,11 +315,11 @@ no words were left, and `NoMatch` otherwise.
 
 `Mode::FusedRerank` runs the fused search of the fusion version the request names, with the same
 scope, filters and refusals, and keeps the fused list's best `candidates` rows (the fusion
-version's value, 100 by default). It reads the text column of those rows, inside the same scope
-and transaction, and hands them with the request's words to the host's reranker. Of the scores it
+version's value, 100 by default). It reads the text column of those rows inside the same scope and
+in the same statement as the two lists, so the text the reranker scores is the text of the rows the
+result returns, and hands them with the request's words to the host's reranker. Of the scores it
 answers, the request's limit is kept: the highest score first, equal scores by fused rank, then by
-key. A row removed between the two statements is no longer a candidate. When the fused search finds
-nothing, the reranker is not called.
+key. When the fused search finds nothing, the reranker is not called.
 
 A reranker implements `Citable\Retrieval\Rerank\Reranker` and answers a `RerankAnswer`: its own
 name and version as one string (as a vector version names its model), and one `RerankScore` per
@@ -370,11 +370,17 @@ bound, and (`InvalidQuery`) when its query has no words to rerank by.
 
 **The budget.** The rerank step has a time budget of its own, the `rerank_timeout_ms` setting
 (5000 by default), which a request can set for itself with `rerankBudgetMilliseconds` (1 to
-600000; `InvalidBudget` otherwise, and in any other mode). The budget is passed to the reranker so
-it can stop; the package cannot interrupt a call, and an answer that arrives after the budget
-counts as a failure. The reranker's time is not taken from `timeout_ms`, which still bounds the
-statements. The reranker runs inside the search's transaction, so that transaction stays open
-for as long as the reranker takes.
+300000; `InvalidBudget` otherwise, and in any other mode). The budget is passed to the reranker,
+and the reranker must honour it: PHP gives the package no way to stop a call that never returns.
+An answer or a failure that arrives after the budget is `TIMED_OUT`, whatever the reranker said.
+The reranker's time is not taken from `timeout_ms`, which still bounds the statements; a search
+whose statements left nothing of it fails with `SearchFailed` before the reranker is called.
+
+**Transactions.** Outside a caller's transaction the candidates are read in one transaction, the
+reranker runs with no transaction of the package's open, and the record is written in a second
+transaction. The guarantee stays: every search that returns has its record, and a search that fails
+writes none. Inside a caller's transaction all three run under the package's savepoint, so the
+reranker then runs inside the caller's transaction, which stays open for as long as it takes.
 
 **Failures.** A reranker that throws, answers late, or gives an answer with anything other than
 exactly one finite score for each candidate (a candidate left out, a key that was not a candidate,
@@ -382,8 +388,8 @@ a key scored twice, a value that is not a `RerankScore`, a name that is empty, l
 characters or holds control characters) ends the search with `RerankFailed`, whose `reason` says
 which. Nothing of the answer is kept and no record is written, as for any search that fails. The
 exception is built from its reason alone: it names no text and does not carry the reranker's own
-exception. A reranker can throw a `RerankFailed` itself (`BUSY`, `UNREACHABLE`, `TIMED_OUT`), which
-passes through as it is. The package never falls back to the fused list by itself: a host that
+exception. A reranker can throw a `RerankFailed` itself (`BUSY`, `UNREACHABLE`, `TIMED_OUT`): its
+reason is kept in a new exception, never the reranker's own, whose trace can hold the texts. The package never falls back to the fused list by itself: a host that
 wants the fused list when reranking fails or is switched off runs the fused mode.
 
 **Testing a host.** `Citable\Retrieval\Rerank\ScriptedReranker` calls no model: it answers
@@ -432,6 +438,9 @@ they reach the package.
   begins and ends itself, so a refusal, a database error, a search over its time budget, a query
   listener that throws after the insert, or a host listener that throws on the begin or just
   before the commit all end without a row, and the connection is left with no open transaction.
+  In the fused mode with rerank the read and the record are two transactions with the reranker
+  between them (see "The fused mode with rerank"); the record's transaction begins only once the
+  reranker has answered well, so a failed search still leaves no row.
 - A host listener that throws after the commit (Laravel's `TransactionCommitted` event) is
   outside the package's control: the call throws and the record exists.
 - When the caller already has a transaction open on that connection, through the framework or

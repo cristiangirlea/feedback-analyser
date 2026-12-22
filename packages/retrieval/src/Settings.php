@@ -14,6 +14,9 @@ final readonly class Settings
 
     public const int MAX_TIMEOUT_MILLISECONDS = 600_000;
 
+    // Within the longest job deadline the reranking services in use accept.
+    public const int MAX_RERANK_TIMEOUT_MILLISECONDS = 300_000;
+
     /**
      * @param  bool  $storeQueryText  keep the query text itself in the record
      * @param  bool  $queryDigest  keep a keyed digest of the query in the record
@@ -42,8 +45,8 @@ final readonly class Settings
         if ($timeoutMilliseconds < 1 || $timeoutMilliseconds > self::MAX_TIMEOUT_MILLISECONDS) {
             throw new InvalidConfiguration('retrieval.timeout_ms must be between 1 and '.self::MAX_TIMEOUT_MILLISECONDS.'.');
         }
-        if ($rerankTimeoutMilliseconds < 1 || $rerankTimeoutMilliseconds > self::MAX_TIMEOUT_MILLISECONDS) {
-            throw new InvalidConfiguration('retrieval.rerank_timeout_ms must be between 1 and '.self::MAX_TIMEOUT_MILLISECONDS.'.');
+        if ($rerankTimeoutMilliseconds < 1 || $rerankTimeoutMilliseconds > self::MAX_RERANK_TIMEOUT_MILLISECONDS) {
+            throw new InvalidConfiguration('retrieval.rerank_timeout_ms must be between 1 and '.self::MAX_RERANK_TIMEOUT_MILLISECONDS.'.');
         }
         if ($maxQueryLength < 1) {
             throw new InvalidConfiguration('retrieval.max_query_length must be at least 1.');

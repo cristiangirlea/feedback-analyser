@@ -2,10 +2,12 @@
 
 use App\Embedding\EmbeddingProcessor;
 use App\Enums\Role;
+use App\Masking\MaskingClock;
 use App\Search\AskSearch;
 use App\Search\BridgeReranker;
 use App\Search\CommentCorpus;
 use App\Support\WorkspaceContext;
+use Citable\Retrieval\Exceptions\LimitOutOfBounds;
 use Citable\Retrieval\Exceptions\RerankFailed;
 use Citable\Retrieval\Mode;
 use Citable\Retrieval\Operator;
@@ -14,9 +16,11 @@ use Citable\Retrieval\Ranking\FusionVersion;
 use Citable\Retrieval\Ranking\RankingRegistry;
 use Citable\Retrieval\Ranking\ShippedRankings;
 use Citable\Retrieval\Ranking\VectorRankingVersion;
+use Citable\Retrieval\Rerank\Candidate;
 use Citable\Retrieval\Rerank\Reranker;
 use Citable\Retrieval\Retriever;
 use Citable\Retrieval\Scope;
+use Citable\Retrieval\SearchRequest;
 use Citable\Retrieval\SearchResult;
 use Citable\Retrieval\Settings;
 use Citable\Retrieval\VectorCorpus;
@@ -24,6 +28,7 @@ use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use PhpAiBridge\Client;
+use Tests\Support\StillClock;
 use Tests\Support\StubBridge;
 
 /*
@@ -109,7 +114,7 @@ function askCorpus(): VectorCorpus
 beforeEach(function () {
     $this->editor = actor(Role::Editor);
     $this->workspace = $this->editor->workspace->id;
-    $source = sourceIn($this->editor->workspace);
+    $source = $this->source = sourceIn($this->editor->workspace);
     $this->bridge = stubBridge($transport);
     $this->transport = $transport;
     config(['embedding.model_manifest_dir' => embeddingManifest()]);
@@ -150,6 +155,15 @@ beforeEach(function () {
             $limit,
         );
     });
+    // The whole fused list, past Ask's ten, straight from the package.
+    $this->fused = fn (): SearchResult => app(WorkspaceContext::class)->run($this->workspace, fn (): SearchResult => app(Retriever::class)->search(askCorpus(), new SearchRequest(
+        ASK_QUESTION,
+        Scope::where(CommentCorpus::SCOPE_COLUMN, $this->workspace),
+        100,
+        Mode::Fused,
+        ASK_FUSED,
+        new QueryVector(StubBridge::vectorOf(ASK_QUESTION), StubBridge::EMBED_MODEL),
+    )));
     $this->record = fn (string $id): array => (array) app(WorkspaceContext::class)->run($this->workspace, fn (): ?object => DB::table('retrieval_searches')->where('id', $id)->first());
     $this->records = fn (): int => app(WorkspaceContext::class)->run($this->workspace, fn (): int => DB::table('retrieval_searches')->count());
     $this->rerankBodies = fn (): array => array_values(array_filter(
@@ -174,7 +188,7 @@ it('registers the bridge reranker with the retrieval package', function () {
 });
 
 it('with reranking off runs the fused mode, records it without a reranker and sends the bridge nothing to rerank', function () {
-    $all = ($this->ask)(false, 100);
+    $all = ($this->fused)();
     $result = ($this->ask)(false, 2);
 
     expect($all->keys())->toHaveCount(5)
@@ -190,7 +204,7 @@ it('with reranking off runs the fused mode, records it without a reranker and se
 });
 
 it('with reranking on runs the fused mode with rerank and keeps the hits in the bridge\'s order, with its scores in the record', function () {
-    $fused = ($this->ask)(false, 100)->keys();
+    $fused = ($this->fused)()->keys();
     $result = ($this->ask)(true, 2);
 
     // The stub ranks the documents it was sent last first, with the score (index + 1) / count.
@@ -234,6 +248,13 @@ it('keeps ten by default and stays inside the workspace and the filters', functi
 });
 
 it('sends the bridge the masked question and the masked text the comments hold, and nothing else', function () {
+    // A clock that does not move, so the job's deadline is the whole budget this test sets.
+    app()->instance(MaskingClock::class, new StillClock);
+    config(['retrieval.rerank_timeout_ms' => 3210]);
+    app()->forgetInstance(Settings::class);
+    app()->forgetInstance(Retriever::class);
+    app()->forgetInstance(AskSearch::class);
+
     $result = ($this->ask)(true);
 
     $bodies = ($this->rerankBodies)();
@@ -243,9 +264,9 @@ it('sends the bridge the masked question and the masked text the comments hold, 
 
     expect(array_keys($sent['input']))->toBe(['query', 'documents'])
         ->and($sent['input']['query'])->toBe(ASK_QUESTION)
-        ->and($sent['timeout_ms'])->toBe(5000);
+        ->and($sent['timeout_ms'])->toBe(3210);
     // The candidates in fused order, each as the comment's masked text.
-    $fused = ($this->ask)(false, 100)->keys();
+    $fused = ($this->fused)()->keys();
     expect($sent['input']['documents'])->toBe(array_map(fn (int $id): string => $stored[$id], $fused))
         ->and($sent['input']['documents'])->toContain('Write to [EMAIL] about the parcel, wombat.')
         ->and(implode(' ', $sent['input']['documents']))->not->toContain('Another workspace')
@@ -253,6 +274,7 @@ it('sends the bridge the masked question and the masked text the comments hold, 
 });
 
 it('passes the rerank budget to the bridge as the job\'s deadline', function () {
+    app()->instance(MaskingClock::class, new StillClock);
     config(['retrieval.rerank_timeout_ms' => 1500]);
     app()->forgetInstance(Settings::class);
     app()->forgetInstance(Retriever::class);
@@ -347,3 +369,110 @@ it('reads the setting from ASK_RERANK, on unless set', function () {
         $read(null);
     }
 });
+
+/**
+ * Candidates for the reranker as the package hands them over.
+ *
+ * @param  list<string>  $texts
+ * @return list<Candidate>
+ */
+function askCandidates(array $texts): array
+{
+    return array_map(fn (int $key, string $text): Candidate => new Candidate($key + 1, $text), array_keys($texts), $texts);
+}
+
+it('keeps ten of more than ten candidates, and the fused mode its best ten', function () {
+    foreach (range(1, 7) as $n) {
+        commentIn($this->editor->workspace, $this->source, "Another word about the parcel, number {$n}.");
+    }
+    $embedded = app(WorkspaceContext::class)->run($this->workspace, fn (): array => app(EmbeddingProcessor::class)->run($this->workspace, microtime(true) + 30, microtime(true) + 50));
+    expect($embedded[0])->toBe(EmbeddingProcessor::DONE);
+    $fused = ($this->fused)()->keys();
+    expect($fused)->toHaveCount(12);
+
+    $reranked = ($this->ask)(true);
+    $plain = ($this->ask)(false);
+
+    // The stub ranks the documents last first: the kept ten are the fused list's last ten, reversed.
+    expect(($this->rerankBodies)()[0]['input']['documents'])->toHaveCount(12)
+        ->and($reranked->keys())->toBe(array_reverse(array_slice($fused, 2)))
+        ->and($plain->keys())->toBe(array_slice($fused, 0, 10));
+});
+
+it('refuses a limit above ten or below one before anything runs', function (int $limit) {
+    expect(fn () => ($this->ask)(true, $limit))->toThrow(LimitOutOfBounds::class);
+    expect(($this->records)())->toBe(0)
+        ->and($this->bridge->rerankSubmissions())->toBe(0);
+})->with([11, 0]);
+
+it('cuts a text over the bridge\'s field limit at a character boundary, and the reranked search passes', function () {
+    $long = str_repeat('é', 9000);
+
+    expect($this->transport->send('POST', 'http://bridge.invalid:8090/v1/jobs', ['Authorization' => 'Bearer '.StubBridge::TOKEN], json_encode(['task' => 'rerank', 'input' => ['query' => 'q', 'documents' => [$long]], 'timeout_ms' => 1000]), 1000)->status)
+        ->toBe(400);
+    $this->transport->bodies = [];
+
+    $answer = app(BridgeReranker::class)->rerank('parcel', askCandidates([$long, 'short and whole']), 5000);
+
+    $sent = ($this->rerankBodies)()[0]['input']['documents'];
+    expect($sent)->toBe([str_repeat('é', 8192), 'short and whole'])
+        ->and(array_map(fn ($score) => $score->key, $answer->scores))->toBe([2, 1]);
+});
+
+it('shares the request\'s bytes among the candidates so the whole request fits, and the reranked search passes', function () {
+    $texts = [...array_map(fn (int $n): string => str_pad("comment {$n} ", 2100, 'x'), range(1, 99)), 'a short one'];
+    $whole = json_encode(['task' => 'rerank', 'input' => ['query' => 'parcel', 'documents' => $texts], 'timeout_ms' => 1000]);
+
+    expect($this->transport->send('POST', 'http://bridge.invalid:8090/v1/jobs', ['Authorization' => 'Bearer '.StubBridge::TOKEN], $whole, 1000)->status)
+        ->toBe(400);
+    $this->transport->bodies = [];
+
+    $answer = app(BridgeReranker::class)->rerank('parcel', askCandidates($texts), 5000);
+
+    $sent = ($this->rerankBodies)()[0]['input']['documents'];
+    expect($sent)->toHaveCount(100)
+        ->and(strlen('parcel') + array_sum(array_map(strlen(...), $sent)))->toBeLessThanOrEqual(StubBridge::MAX_TOTAL_BYTES)
+        ->and($sent[99])->toBe('a short one')
+        ->and($answer->scores)->toHaveCount(100);
+    foreach ($sent as $index => $document) {
+        expect($texts[$index])->toStartWith($document);
+    }
+    // The short text leaves its unused share to the others.
+    expect(strlen($sent[0]))->toBeGreaterThan(intdiv(StubBridge::MAX_TOTAL_BYTES, 100));
+});
+
+it('bounds every request of the rerank step by what is left of the budget, and cancels a job it stops waiting for', function () {
+    $this->bridge->rerankScript(['slow']);
+    $this->transport->timeouts = [];
+    $this->transport->refuseAfter(5.0);
+    $started = microtime(true);
+
+    try {
+        app(BridgeReranker::class)->rerank('parcel', askCandidates(['one text', 'another text']), 400);
+        $this->fail('A slow job was waited for past the budget.');
+    } catch (RerankFailed $e) {
+        expect($e->reason)->toBe(RerankFailed::TIMED_OUT);
+    }
+
+    $cancels = $this->bridge->cancels();
+    expect(microtime(true) - $started)->toBeLessThan(1.0)
+        ->and($cancels)->toHaveCount(1)
+        ->and($this->bridge->statusOf($cancels[0]))->toBe('cancelled')
+        ->and($this->transport->timeouts)->not->toBe([])
+        ->and(max($this->transport->timeouts))->toBeLessThanOrEqual(400);
+});
+
+it('cancels the job when a poll fails after it was accepted', function (string $failure, string $reason) {
+    $failure === 'busy' ? $this->transport->busyReads(1) : $this->transport->unreachableReads(1);
+    $this->transport->refuseAfter(5.0);
+
+    expect(fn () => app(BridgeReranker::class)->rerank('parcel', askCandidates(['one text', 'another text']), 2000))
+        ->toThrow(fn (RerankFailed $e) => expect($e->reason)->toBe($reason));
+
+    $cancels = $this->bridge->cancels();
+    expect($cancels)->toHaveCount(1)
+        ->and($this->bridge->statusOf($cancels[0]))->toBe('cancelled');
+})->with([
+    'a 503, which is not busy once the job exists' => ['busy', RerankFailed::FAILED],
+    'a lost connection' => ['unreachable', RerankFailed::UNREACHABLE],
+]);

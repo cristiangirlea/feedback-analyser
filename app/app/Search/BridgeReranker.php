@@ -20,51 +20,61 @@ use Throwable;
 /**
  * The retrieval package's reranker, through the bridge's `rerank` task. It sends the question as
  * the caller gave it (masked before it reaches the package) and the candidates' text as the corpus
- * holds it (masked), nothing else. One job, no retries: a busy, unreachable, slow or failing bridge
- * is the package's typed failure, and the caller decides what follows. Nothing of the texts reaches
- * a log, an exception or the record; the record names the model the bridge reported.
+ * holds it (masked), each cut to fit the bridge's limits, nothing else. One job, no retries: a busy,
+ * unreachable, slow or failing bridge is the package's typed failure, and the caller decides what
+ * follows. Every request ends inside the budget, and a job that is no longer waited for is
+ * cancelled. Nothing of the texts reaches a log, an exception or the record; the record names the
+ * model the bridge reported.
  */
 final readonly class BridgeReranker implements Reranker
 {
     // The shortest task deadline the bridge takes; the package's budget still decides lateness.
     public const int MIN_TASK_TIMEOUT_MS = 100;
 
+    // The longest task deadline the bridge takes.
+    public const int MAX_TASK_TIMEOUT_MS = 300_000;
+
+    // The wait leaves a tenth of the budget, at most this much, for the cancel request.
+    public const int MAX_CANCEL_RESERVE_MS = 250;
+
+    // Encoded as the client encodes a request body, so a text's size is what it adds to the request.
+    private const int JSON_FLAGS = JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES;
+
     public function __construct(private BridgeCalls $calls, private MaskingClock $clock) {}
 
     public function rerank(#[\SensitiveParameter] string $query, #[\SensitiveParameter] array $candidates, int $budgetMilliseconds): RerankAnswer
     {
         $deadline = $this->clock->now() + $budgetMilliseconds / 1000;
-        $client = $this->calls->client() ?? throw new RerankFailed(RerankFailed::UNREACHABLE);
-        $documents = array_map(fn (Candidate $candidate): string => $candidate->text, $candidates);
+        $reserve = min(self::MAX_CANCEL_RESERVE_MS, intdiv($budgetMilliseconds, 10));
 
-        if ($documents === [] || count($documents) > Client::MAX_DOCUMENTS) {
+        if ($this->calls->client() === null) {
+            throw new RerankFailed(RerankFailed::UNREACHABLE);
+        }
+
+        if ($candidates === [] || count($candidates) > Client::MAX_DOCUMENTS) {
             throw new RerankFailed(RerankFailed::FAILED);
         }
 
-        $job = null;
+        try {
+            $documents = self::documents($query, $candidates);
+        } catch (JsonException) {
+            throw new RerankFailed(RerankFailed::FAILED);
+        }
+
+        $remaining = $this->remaining($deadline);
+
+        if ($remaining < 1) {
+            throw new RerankFailed(RerankFailed::TIMED_OUT);
+        }
 
         try {
-            $job = $client->submitRerank($query, $documents, max(self::MIN_TASK_TIMEOUT_MS, $budgetMilliseconds));
-            $remaining = (int) floor(($deadline - $this->clock->now()) * 1000);
-
-            if ($remaining < 1) {
-                $this->cancel($client, $job);
-
-                throw new RerankFailed(RerankFailed::TIMED_OUT);
-            }
-
-            $job = $client->wait($job->id, $remaining);
+            $client = $this->calls->clientWithin($remaining) ?? throw new RerankFailed(RerankFailed::UNREACHABLE);
+            $job = $client->submitRerank($query, $documents, max(self::MIN_TASK_TIMEOUT_MS, min(self::MAX_TASK_TIMEOUT_MS, $remaining)));
         } catch (BridgeException $e) {
-            $kind = BridgeCalls::kindOf($e, submitting: $job === null);
-
-            if ($kind === 'slow' && $job !== null) {
-                $this->cancel($client, $job);
-            }
-
-            throw new RerankFailed(match ($kind) {
+            // No job id, so nothing to cancel.
+            throw new RerankFailed(match (BridgeCalls::kindOf($e, submitting: true)) {
                 'busy' => RerankFailed::BUSY,
                 'transient' => RerankFailed::UNREACHABLE,
-                'slow' => RerankFailed::TIMED_OUT,
                 default => RerankFailed::FAILED,
             });
         } catch (InvalidArgumentException|JsonException) {
@@ -72,11 +82,99 @@ final readonly class BridgeReranker implements Reranker
             throw new RerankFailed(RerankFailed::FAILED);
         }
 
+        $id = $job->id;
+
+        try {
+            $wait = $this->remaining($deadline) - $reserve;
+
+            if ($wait < 1) {
+                throw new RerankFailed(RerankFailed::TIMED_OUT);
+            }
+
+            $client = $this->calls->clientWithin($wait) ?? throw new RerankFailed(RerankFailed::UNREACHABLE);
+            $job = $client->wait($id, $wait);
+        } catch (Throwable $e) {
+            $this->cancel($id, $deadline);
+
+            // The job exists, so a busy answer on a poll says nothing about capacity.
+            throw new RerankFailed(match (true) {
+                $this->remaining($deadline) <= $reserve => RerankFailed::TIMED_OUT,
+                $e instanceof RerankFailed => $e->reason,
+                $e instanceof BridgeException && $e->errorCode === 'wait_timeout' => RerankFailed::TIMED_OUT,
+                $e instanceof BridgeException && $e->errorCode === 'transport_error' => RerankFailed::UNREACHABLE,
+                default => RerankFailed::FAILED,
+            });
+        }
+
         if ($job->status !== 'succeeded') {
             throw new RerankFailed($job->status === 'timed_out' ? RerankFailed::TIMED_OUT : RerankFailed::FAILED);
         }
 
         return self::answer($job, $candidates);
+    }
+
+    /**
+     * Each candidate's text cut to the bridge's limits: at most its characters per document, and
+     * the request's bytes shared among the candidates, the shortest first, so the whole request
+     * fits. A cut keeps the start of the text up to a character boundary.
+     *
+     * @param  list<Candidate>  $candidates
+     * @return list<string>
+     *
+     * @throws JsonException
+     */
+    public static function documents(#[\SensitiveParameter] string $query, #[\SensitiveParameter] array $candidates): array
+    {
+        $texts = array_map(fn (Candidate $candidate): string => mb_substr($candidate->text, 0, Client::MAX_TEXT_CHARACTERS, 'UTF-8'), $candidates);
+        $sizes = array_map(self::size(...), $texts);
+        $left = Client::MAX_TOTAL_BYTES - self::size($query);
+        $order = array_keys($sizes);
+        usort($order, fn (int $a, int $b): int => [$sizes[$a], $a] <=> [$sizes[$b], $b]);
+        $count = count($order);
+
+        foreach ($order as $position => $index) {
+            $share = intdiv(max(0, $left), $count - $position);
+
+            if ($sizes[$index] > $share) {
+                $texts[$index] = self::fit($texts[$index], $share);
+                $sizes[$index] = self::size($texts[$index]);
+            }
+
+            $left -= $sizes[$index];
+        }
+
+        return $texts;
+    }
+
+    // The bytes a text adds to the request: encoded, without its quotes.
+    private static function size(string $text): int
+    {
+        return strlen(json_encode($text, self::JSON_FLAGS)) - 2;
+    }
+
+    // The longest start of the text, in whole characters, whose size is within the bytes.
+    private static function fit(string $text, int $bytes): string
+    {
+        $low = 0;
+        $high = mb_strlen($text, 'UTF-8');
+
+        while ($low < $high) {
+            $middle = intdiv($low + $high + 1, 2);
+
+            if (self::size(mb_substr($text, 0, $middle, 'UTF-8')) <= $bytes) {
+                $low = $middle;
+            } else {
+                $high = $middle - 1;
+            }
+        }
+
+        return mb_substr($text, 0, $low, 'UTF-8');
+    }
+
+    // Whole milliseconds left before the deadline.
+    private function remaining(float $deadline): int
+    {
+        return (int) floor(($deadline - $this->clock->now()) * 1000);
     }
 
     /**
@@ -105,11 +203,11 @@ final readonly class BridgeReranker implements Reranker
         return new RerankAnswer($result->model, $scores);
     }
 
-    // A job nobody waits for any more only takes the bridge's time; a failed cancel changes nothing here.
-    private function cancel(Client $client, Job $job): void
+    // Best effort, with what is left of the budget: a job nobody waits for any more only takes the bridge's time.
+    private function cancel(string $id, float $deadline): void
     {
         try {
-            $client->cancel($job->id);
+            $this->calls->clientWithin(max(1, $this->remaining($deadline)))?->cancel($id);
         } catch (Throwable) {
         }
     }

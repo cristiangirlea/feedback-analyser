@@ -28,6 +28,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Testing\Fakes\BusFake;
 use Illuminate\Testing\TestResponse;
 use PhpAiBridge\Client;
+use PhpAiBridge\Transport;
 use Tests\AcrossWorkspaces;
 use Tests\RefreshDatabaseAsOwner;
 use Tests\Support\StubBridge;
@@ -293,6 +294,9 @@ function stubBridge(?StubTransport &$transport = null): StubBridge
     config(['masking.retry_base_ms' => 1, 'masking.retry_max_ms' => 20, 'masking.pause_seconds' => 30, 'masking.model_manifest_dir' => modelManifests()]);
     $transport = new StubTransport($bridge);
     app()->instance(Client::class, new Client('http://bridge.invalid:8090', StubBridge::TOKEN, 2000, $transport));
+    // A client made for a budget of its own reaches the same stub.
+    app()->instance(Transport::class, $transport);
+    config(['ai_bridge.url' => 'http://bridge.invalid:8090', 'ai_bridge.token' => StubBridge::TOKEN]);
 
     return $bridge;
 }
