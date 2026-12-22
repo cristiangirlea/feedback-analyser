@@ -376,3 +376,19 @@ it('rolls the migration for jobs of several rows back on its own, emptying only 
     expect($saved())->toBe(['{}', "{{$done}}", '{}', '{}', "{{$flight}}", "{alone,{$done}}"])
         ->and(fn () => $database->transaction(fn () => $insert(7, '{0:'.str_repeat('a', 16).':Ada Lovelace}')))->toThrow(QueryException::class, 'import_rows_mask_jobs_check');
 });
+
+it('adds the check for jobs of several rows validated, and gives the same definition after down and up again', function () {
+    $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
+    $check = fn (): array => (array) DB::connection('round_trip')->selectOne("select convalidated as validated, pg_get_constraintdef(oid) as definition from pg_constraint where conrelid = 'import_rows'::regclass and conname = 'import_rows_mask_jobs_check'");
+    $first = $check();
+
+    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--path' => SHARED_JOBS_MIGRATION])->assertSuccessful();
+    $earlier = $check();
+    $this->artisan('migrate', ['--database' => 'round_trip', '--path' => SHARED_JOBS_MIGRATION])->assertSuccessful();
+
+    expect($first['validated'])->toBeTrue()
+        ->and($first['definition'])->toBe('CHECK (import_rows_mask_jobs_valid(mask_jobs))')
+        ->and($earlier['validated'])->toBeTrue()
+        ->and($earlier['definition'])->not->toBe($first['definition'])
+        ->and($check())->toBe($first);
+});

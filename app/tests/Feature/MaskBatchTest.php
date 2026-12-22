@@ -8,6 +8,7 @@ use App\Masking\MaskingLease;
 use App\Masking\MaskingProcessor;
 use App\Masking\MaskOutcome;
 use App\Masking\RowSubmissions;
+use App\Masking\SentenceSplitter;
 use App\Models\Comment;
 use App\Models\ImportRow;
 use App\Support\WorkspaceContext;
@@ -852,3 +853,63 @@ it('leaves out whole a saved segment with a record it cannot read, and every seg
     'a span of the segment that does not read' => ['0:'.str_repeat('a', 16).':0:5:9:per:model:PER:0.97', ['b']],
     'a record that names no segment' => ['Ada Lovelace', []],
 ]);
+
+it('reads the graphemes of a comment of one sentence near the importer\'s limit once, though a small piece limit cuts it into many windows', function () {
+    config(['masking.max_text_chars' => 256]);
+    $splitters = [];
+    app()->bind(SentenceSplitter::class, function ($app, array $parameters) use (&$splitters): SentenceSplitter {
+        return $splitters[] = new SentenceSplitter($parameters['limit']);
+    });
+    // One sentence of words, 19,992 characters with the name at its end.
+    $long = fn (int $i): string => substr(str_repeat("word{$i} ", 4000), 0, 19980).'Ada Lovelace';
+    $import = ($this->import)([$long(1), $long(2)]);
+
+    expect(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
+        ->and(mb_strlen($long(1), 'UTF-8'))->toBe(19992)
+        ->and(rowsOf($import))->toBe([2 => ['stored', null], 3 => ['stored', null]])
+        ->and(array_map(fn (string $masked): string => substr($masked, -6), array_values(($this->masked)($import))))->toBe([' [PER]', ' [PER]'])
+        // About eighty pieces and a window round each cut, beside the two extras, for each row.
+        ->and(count(array_merge(...$this->sent->getArrayCopy())))->toBeGreaterThan(300)
+        // One splitter to a row, and each read its comment's graphemes once.
+        ->and(array_map(fn (SentenceSplitter $splitter): int => $splitter->scans(), $splitters))->toBe([1, 1]);
+});
+
+it('ends a run whose time to send passes while it prepares its rows, sends nothing, and the next run stores what one text to a job does', function () {
+    config(['masking.max_text_chars' => 256]);
+    $clock = new FakeClock;
+    app()->instance(MaskingClock::class, $clock);
+    $rows = [str_repeat('Ada Lovelace wrote again and ', 40), str_repeat('Grace Hopper wrote again and ', 40), 'Alan Turing three'];
+    $result = function (int $perJob, bool $late) use ($rows, $clock): array {
+        config(['masking.texts_per_job' => $perJob]);
+        $space = ($this->space)();
+        $import = ($this->import)($rows, $space);
+        $this->sent->exchangeArray([]);
+        $prepared = 0;
+        // The time to send a job passes while the second row is prepared.
+        app()->bind(SentenceSplitter::class, function ($app, array $parameters) use ($clock, $late, &$prepared): SentenceSplitter {
+            if (++$prepared === 2 && $late) {
+                $clock->advance(40);
+            }
+
+            return new SentenceSplitter($parameters['limit']);
+        });
+        $outcomes = [($this->run)($import, 50, $space)[0]];
+        $first = [$prepared, count($this->sent), rowsOf($import), array_map(fn (int $line): string => ($this->column)($import, $line), [2, 3, 4])];
+
+        if ($outcomes[0] === MaskingProcessor::MORE) {
+            $outcomes[] = ($this->run)($import, 50, $space)[0];
+        }
+
+        return [($this->result)($import), $outcomes, $first];
+    };
+
+    [$alone, $aloneOutcomes] = $result(1, false);
+    [$batched, $outcomes, $first] = $result(32, true);
+
+    expect($batched)->toBe($alone)
+        ->and($aloneOutcomes)->toBe([MaskingProcessor::DONE])
+        ->and(array_column($alone['rows'], 0))->toBe(['stored', 'stored', 'stored'])
+        ->and($outcomes)->toBe([MaskingProcessor::MORE, MaskingProcessor::DONE])
+        // The third row was never prepared, no job was sent, and nothing was saved.
+        ->and($first)->toBe([2, 0, [2 => ['pending', null], 3 => ['pending', null], 4 => ['pending', null]], ['{}', '{}', '{}']]);
+});

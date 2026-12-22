@@ -144,6 +144,29 @@ it('keeps a family emoji whole when a run without white space must be cut', func
     expect(array_column($pieces, 1))->toBe([$family, $family, $family]);
 });
 
+it('reads a text\'s graphemes once for its pieces and every window, and gives each window as the boundaries around its cut do', function () {
+    // One sentence with marks and emoji, cut into many pieces inside it.
+    $family = "\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+    $text = str_repeat("Zoe\u{0308} wrote {$family} again and ", 120).'stopped';
+    $splitter = new SentenceSplitter(40);
+    $pieces = $splitter->split($text);
+    $cuts = array_map(fn (array $piece): int => $piece[0] + mb_strlen($piece[1], 'UTF-8'), array_filter($pieces, fn (array $piece): bool => ! $piece[2]));
+    $windows = $splitter->windows($text, array_values($cuts));
+    $boundaries = graphemeBoundariesOf($text);
+    // The window by its definition: the farthest boundaries within 256 code points of the cut.
+    $expected = array_map(function (int $cut) use ($boundaries, $text): array {
+        $start = min([$cut, ...array_filter($boundaries, fn (int $b): bool => $b >= $cut - SentenceSplitter::WINDOW)]);
+        $end = max([$cut, ...array_filter($boundaries, fn (int $b): bool => $b <= $cut + SentenceSplitter::WINDOW)]);
+
+        return [$start, mb_substr($text, $start, $end - $start, 'UTF-8')];
+    }, array_values($cuts));
+
+    assertPiecesOf($text, $pieces, 40);
+    expect(count($cuts))->toBeGreaterThan(80)
+        ->and($windows)->toBe($expected)
+        ->and($splitter->scans())->toBe(1);
+});
+
 it('refuses a limit below one character', function () {
     expect(fn () => new SentenceSplitter(0))->toThrow(InvalidArgumentException::class);
 });

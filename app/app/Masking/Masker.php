@@ -127,11 +127,18 @@ final class Masker
      */
     private function work(float $until, Closure $settle): ?MaskOutcome
     {
-        $splitter = new SentenceSplitter($this->settings['limit']);
         // The jobs saved by an earlier run, each with the segments it carries.
         $flights = [];
 
         foreach ($this->rows as $index => $row) {
+            // No job is sent past this time, so a run that reaches it while preparing ends, and the next run goes on.
+            if ($index > 0 && $this->clock->now() >= $until) {
+                return MaskOutcome::later();
+            }
+
+            // One to a row: a splitter keeps the boundaries of the text it last read.
+            $splitter = $this->container->make(SentenceSplitter::class, ['limit' => $this->settings['limit']]);
+
             try {
                 $pieces = $splitter->split($row->text);
             } catch (UnsplittableText) {
@@ -584,15 +591,18 @@ final class Masker
     private static function texts(string $text, array $pieces, SentenceSplitter $splitter, array $extras): array
     {
         $parts = [];
+        $cuts = [];
 
         foreach ($pieces as [$offset, $piece, $boundary]) {
             $parts[] = [$offset, 0, $piece, null];
 
             if (! $boundary) {
-                $cut = $offset + mb_strlen($piece, 'UTF-8');
-                [$start, $window] = $splitter->window($text, $cut);
-                $parts[] = [$start, 1, $window, $cut];
+                $cuts[] = $offset + mb_strlen($piece, 'UTF-8');
             }
+        }
+
+        foreach ($splitter->windows($text, $cuts) as $index => [$start, $window]) {
+            $parts[] = [$start, 1, $window, $cuts[$index]];
         }
 
         // In the order of the text, a piece before a window that starts where it does: a tie of widths goes to the earlier.
