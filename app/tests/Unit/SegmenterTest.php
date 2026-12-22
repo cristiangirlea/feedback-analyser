@@ -61,7 +61,7 @@ function hasWord(string $text): bool
 // What every result must hold, whatever the rules: offsets, graphemes, the sentences kept apart, a word in each clause.
 function assertSegmented(string $text): void
 {
-    $sentences = $text === '' ? [] : SentenceSplitter::sentences($text);
+    $sentences = $text === '' ? [] : array_column(SentenceSplitter::sentences($text), 1);
     $boundaries = graphemeBytesOf($text);
 
     foreach ([true, false] as $clauses) {
@@ -160,7 +160,7 @@ dataset('awkward texts', [
 it('keeps two sentences together where ICU ends one inside a placeholder', function (bool $clauses) {
     $text = 'It was done.[PERSON] came later';
 
-    expect(SentenceSplitter::sentences($text)[0])->toBe('It was done.[')
+    expect(SentenceSplitter::sentences($text)[0])->toBe([0, 'It was done.['])
         ->and(segmentTexts($text, $clauses))->toBe([$text]);
 })->with([true, false]);
 
@@ -367,7 +367,7 @@ it('gives exactly the sentences with the rules off', function () {
     $text = 'Good food, bad seats; slow but kind - really. Would I return? No, not yet I think';
 
     expect(segmentTexts($text, false))->toBe(['Good food, bad seats; slow but kind - really. ', 'Would I return? ', 'No, not yet I think'])
-        ->and(segmentTexts($text, false))->toBe(SentenceSplitter::sentences($text))
+        ->and(segmentTexts($text, false))->toBe(array_column(SentenceSplitter::sentences($text), 1))
         ->and(segmentTexts($text))->toBe(['Good food, ', 'bad seats; ', 'slow ', 'but kind - ', 'really. ', 'Would I return? ', 'No, not ', 'yet I think']);
 });
 

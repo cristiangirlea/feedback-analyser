@@ -64,7 +64,11 @@ it('stores with each comment of an import the segmenter\'s segments of its maske
     $comments = everywhere('comments')->orderBy('id')->get();
     $stored = ($this->stored)();
 
-    expect($comments)->toHaveCount(3)
+    // The three comments went to the bridge in one job, so each row's segments come from the shared job's answer.
+    expect($this->bridge->submissions())->toBe(1)
+        ->and($this->bridge->made())->toBe(1)
+        ->and(array_sum($this->bridge->jobsPerText()))->toBe(3)
+        ->and($comments)->toHaveCount(3)
         ->and($comments->pluck('language')->all())->toBe(['en', 'xx', null])
         ->and(count($stored[$comments[0]->id]))->toBeGreaterThan(count($stored[$comments[1]->id]));
 
@@ -78,8 +82,9 @@ it('stores with each comment of an import the segmenter\'s segments of its maske
 
 it('stores no segments for quarantined, held and duplicate rows', function () {
     config(['masking.retries' => 0]);
-    // A quarantined row, a stored one, and a row whose key a comment has already.
-    $this->bridge->script(['failed', 'ok']);
+    // A quarantined row, a stored one, and a row whose key a comment has already. The three go in one job, which
+    // fails for the first row's text; each row's text then goes alone, and only the first row's fails again.
+    $this->bridge->byText(['one, but' => 'failed']);
     $import = ($this->import)("comment,lang\n\"Ada Lovelace one, but late.\",en\n\"Grace Hopper two, but late.\",en\n\"Alan Turing three, but late.\",en\n");
     $key = everywhere('import_rows')->where('import_id', $import)->where('line_number', 4)->value('dedup_key');
     $earlier = app(WorkspaceContext::class)->run($this->workspace, fn (): Comment => Comment::query()->create(['source_id' => $this->source->id, 'masked_text' => '[PER] three, but late.', 'dedup_key' => $key, 'labels' => '{}']));
@@ -110,6 +115,45 @@ it('stores no comment whose segments cannot be written: the transaction rolls ba
         ->and(everywhere('segments')->count())->toBe(0)
         ->and(DB::table('models')->count())->toBe(0)
         ->and(rowsOf($import))->toBe([2 => ['pending', null]]);
+});
+
+it('keeps the earlier rows of a shared job when a later row\'s segments cannot be written, and stores that row once from the saved answer', function () {
+    $import = ($this->import)("comment,lang\n\"Ada Lovelace one, but late.\",en\n\"Grace Hopper two, but late.\",en\n\"Alan Turing three, but late.\",en\n");
+    $keys = everywhere('import_rows')->where('import_id', $import)->orderBy('line_number')->pluck('dedup_key', 'line_number')->all();
+    $first = null;
+    $refused = false;
+    // The second row's first segment insert fails once, after the first row has committed with its segments.
+    Segment::creating(function (Segment $segment) use (&$first, &$refused): void {
+        $first ??= $segment->comment_id;
+
+        if (! $refused && $segment->comment_id !== $first) {
+            $refused = true;
+
+            throw new RuntimeException('refused for the test');
+        }
+    });
+    $commentsOf = fn (int $line): array => everywhere('comments')->where('dedup_key', $keys[$line])->pluck('id')->all();
+
+    expect(fn () => ($this->run)($import))->toThrow(RuntimeException::class, 'refused for the test')
+        ->and($this->bridge->submissions())->toBe(1)
+        ->and(rowsOf($import))->toBe([2 => ['stored', null], 3 => ['pending', null], 4 => ['pending', null]])
+        ->and($commentsOf(2))->toHaveCount(1)
+        ->and($commentsOf(3))->toBe([])
+        ->and(array_keys(($this->stored)()))->toBe($commentsOf(2))
+        ->and(($this->stored)()[$commentsOf(2)[0]])->toBe(($this->expected)('[PER] one, but late.', 'en'));
+
+    expect(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
+        ->and($this->bridge->submissions())->toBe(1)
+        ->and(rowsOf($import))->toBe([2 => ['stored', null], 3 => ['stored', null], 4 => ['stored', null]])
+        ->and(array_map(fn (int $line): int => count($commentsOf($line)), [2, 3, 4]))->toBe([1, 1, 1]);
+
+    $stored = ($this->stored)();
+
+    expect(array_keys($stored))->toBe([$commentsOf(2)[0], $commentsOf(3)[0], $commentsOf(4)[0]]);
+
+    foreach ([2 => '[PER] one, but late.', 3 => '[PER] two, but late.', 4 => '[PER] three, but late.'] as $line => $text) {
+        expect($stored[$commentsOf($line)[0]])->toBe(($this->expected)($text, 'en'));
+    }
 });
 
 it('fails the import as job_failed when a segment write fails on the last attempt, and names no text in the log or the failure record', function () {

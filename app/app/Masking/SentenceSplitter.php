@@ -2,6 +2,7 @@
 
 namespace App\Masking;
 
+use Generator;
 use IntlBreakIterator;
 use InvalidArgumentException;
 
@@ -200,28 +201,43 @@ final class SentenceSplitter
      */
     public static function sentences(string $text): array
     {
+        $sentences = [];
+
+        foreach (self::eachSentence($text) as $start => $sentence) {
+            $sentences[] = [$start, $sentence];
+        }
+
+        return $sentences;
+    }
+
+    /**
+     * The sentences of sentences() one at a time, so a caller that reads them in turn never holds them all.
+     *
+     * @return Generator<int, string> each sentence's byte offset as the key, and the sentence
+     */
+    public static function eachSentence(string $text): Generator
+    {
         $iterator = IntlBreakIterator::createSentenceInstance('');
 
         if ($iterator === null) {
-            return [[0, $text]];
+            yield 0 => $text;
+
+            return;
         }
 
         $iterator->setText($text);
-        $sentences = [];
         $start = 0;
 
         foreach ($iterator as $boundary) {
             if ($boundary > $start) {
-                $sentences[] = [$start, substr($text, $start, $boundary - $start)];
+                yield $start => substr($text, $start, $boundary - $start);
                 $start = $boundary;
             }
         }
 
         if ($start < strlen($text)) {
-            $sentences[] = [$start, substr($text, $start)];
+            yield $start => substr($text, $start);
         }
-
-        return $sentences;
     }
 
     /**
