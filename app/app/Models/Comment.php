@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Embedding\EmbeddingQueue;
 use App\Models\Concerns\BelongsToWorkspace;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
@@ -10,8 +11,8 @@ use Illuminate\Support\Carbon;
 
 /**
  * A stored comment: masked text only. An import reads its dedup key, deleting a source removes
- * it, and the masking stage writes it. The search vector is filled by the database from the
- * masked text, so it is never written here.
+ * it, the masking stage writes it, and storing one queues its embedding. The search vector is
+ * filled by the database from the masked text, so it is never written here.
  *
  * @property int $id
  * @property int $workspace_id
@@ -33,6 +34,12 @@ class Comment extends Model
 
     // The vector is the database's to fill, and no answer needs it.
     protected $hidden = ['search_vector'];
+
+    // A stored comment is embedded next.
+    protected static function booted(): void
+    {
+        static::created(fn (Comment $comment) => EmbeddingQueue::afterStore($comment->workspace_id));
+    }
 
     /**
      * @return array<string, string>
@@ -58,6 +65,14 @@ class Comment extends Model
                 JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE,
             ),
         );
+    }
+
+    /**
+     * @return HasMany<Embedding, $this>
+     */
+    public function embeddings(): HasMany
+    {
+        return $this->hasMany(Embedding::class);
     }
 
     /**

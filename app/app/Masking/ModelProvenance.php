@@ -5,11 +5,11 @@ namespace App\Masking;
 use Illuminate\Support\Facades\Config;
 
 /**
- * Which model files made a span: the revision and the SHA-256 of each file, as the bridge's model
+ * Which model files made a span or a vector: the revision and the SHA-256 of each file, as the bridge's model
  * fetch recorded them in a `manifest.json` beside the files once it had checked each one against
- * its pinned hash. The app reads those manifests from the models volume (MASK_MODEL_MANIFEST_DIR);
+ * its pinned hash. The app reads those manifests from the models volume (MASK_MODEL_MANIFEST_DIR, EMBED_MODEL_MANIFEST_DIR);
  * it keeps no copy of the pins. A manifest must name exactly the files the worker loads, each with
- * a SHA-256, and nothing it does not know; anything else is no provenance, and masking pauses.
+ * a SHA-256, and nothing it does not know; anything else is no provenance, and the stage pauses.
  */
 final class ModelProvenance
 {
@@ -17,6 +17,11 @@ final class ModelProvenance
     public const array REDACT_FILES = [
         'redact' => ['model.onnx', 'tokenizer.json'],
         'redact-uncased' => ['model.onnx', 'tokenizer.json'],
+    ];
+
+    // The files it loads for its embed task.
+    public const array EMBED_FILES = [
+        'embed' => ['model.onnx', 'tokenizer.json'],
     ];
 
     // The keys the fetch writes, at the top of a manifest and for each file.
@@ -37,7 +42,24 @@ final class ModelProvenance
      */
     public static function redact(): ?array
     {
-        $folder = rtrim(Config::string('masking.model_manifest_dir'), '/');
+        return self::of(Config::string('masking.model_manifest_dir'), self::REDACT_FILES);
+    }
+
+    /**
+     * @return array{revision: string, file_hash: string}|null null when the manifest is missing or malformed
+     */
+    public static function embed(): ?array
+    {
+        return self::of(Config::string('embedding.model_manifest_dir'), self::EMBED_FILES);
+    }
+
+    /**
+     * @param  array<string, list<string>>  $models  the files the worker loads, by folder
+     * @return array{revision: string, file_hash: string}|null
+     */
+    private static function of(string $folder, array $models): ?array
+    {
+        $folder = rtrim($folder, '/');
 
         if ($folder === '') {
             return null;
@@ -46,7 +68,7 @@ final class ModelProvenance
         $revisions = [];
         $hashes = [];
 
-        foreach (self::REDACT_FILES as $name => $required) {
+        foreach ($models as $name => $required) {
             $manifest = self::read("{$folder}/{$name}/manifest.json");
 
             if ($manifest === null) {

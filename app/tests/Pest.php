@@ -366,3 +366,46 @@ function commentIn(Workspace $workspace, Source|int $source, string $maskedText,
         return $comment;
     });
 }
+/**
+ * A folder with the embedding model's manifest as the bridge's model fetch writes it, with an
+ * invented revision and hashes that change with the digit given. It goes when the run ends.
+ */
+function embeddingManifest(string $digit = '1'): string
+{
+    $folder = sys_get_temp_dir().'/embed-manifests-'.bin2hex(random_bytes(6));
+    mkdir("{$folder}/embed", 0700, true);
+    file_put_contents("{$folder}/embed/manifest.json", json_encode([
+        'repository' => 'Example/stub-embedder',
+        'revision' => str_repeat($digit, 40),
+        'license' => 'none',
+        'files' => ['tokenizer.json' => ['sha256' => str_repeat('c', 63).$digit, 'bytes' => 1], 'model.onnx' => ['sha256' => str_repeat('d', 63).$digit, 'bytes' => 1]],
+    ], JSON_THROW_ON_ERROR));
+
+    register_shutdown_function(function () use ($folder): void {
+        @unlink("{$folder}/embed/manifest.json");
+        @rmdir("{$folder}/embed");
+        @rmdir($folder);
+    });
+
+    return $folder;
+}
+
+/**
+ * The texts of every embed job the transport carried, in order, one list per job.
+ *
+ * @return list<list<string>>
+ */
+function embedTextsSent(object $transport): array
+{
+    $sent = [];
+
+    foreach ($transport->bodies as $body) {
+        $request = json_decode($body, true);
+
+        if (($request['task'] ?? null) === 'embed') {
+            $sent[] = $request['input']['texts'];
+        }
+    }
+
+    return $sent;
+}
