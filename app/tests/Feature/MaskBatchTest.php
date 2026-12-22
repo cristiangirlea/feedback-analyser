@@ -88,7 +88,8 @@ beforeEach(function () {
     ))."\n";
     $this->mapping = ['text' => 'comment', 'external_id' => 'ticket', 'date' => 'when', 'rating' => 'stars', 'language' => 'lang', 'labels' => ['channel']];
     $this->import = fn (array $rows, ?object $space = null): int => importFile(($space ?? $this->main)->editor, ($space ?? $this->main)->source, ($this->csv)($rows), $this->mapping);
-    $this->run = fn (int $import, float $deadline = 50, ?object $space = null): array => app(WorkspaceContext::class)->run(($space ?? $this->main)->id, fn (): array => app(MaskingProcessor::class)->run($import, microtime(true) + 30, microtime(true) + $deadline));
+    // The limits by the masking clock, so a test that puts in its own clock moves them with it.
+    $this->run = fn (int $import, float $deadline = 50, ?object $space = null): array => app(WorkspaceContext::class)->run(($space ?? $this->main)->id, fn (): array => app(MaskingProcessor::class)->run($import, app(MaskingClock::class)->now() + 30, app(MaskingClock::class)->now() + $deadline));
     $this->column = fn (int $import, int $line): string => (string) everywhere('import_rows')->where('import_id', $import)->where('line_number', $line)->value('mask_jobs');
     $this->faults = fn (int $import): array => everywhere('import_rows')->where('import_id', $import)->orderBy('line_number')->pluck('mask_faults')->all();
     $this->masked = fn (int $import): array => array_map(
@@ -241,10 +242,14 @@ it('gives no row an outcome when a job of several rows fails for a reason that s
 
 it('reads the job of several rows an earlier run saved, though one of its rows was stored elsewhere since, and sends none of its texts again', function () {
     $this->bridge->script(['slow']);
+    $clock = new FakeClock;
+    app()->instance(MaskingClock::class, $clock);
+    // Forty seconds to the deadline, so a slow start still submits; once the bridge has the job, a second is left past the run's margin.
+    $this->transport->afterFirstSubmission(fn () => $clock->advance(38));
     $import = ($this->import)(['Ada Lovelace one', 'Grace Hopper two', 'Alan Turing three']);
 
     // The run's time ends while the one job of all three rows is running.
-    expect(($this->run)($import, 3.6)[0])->toBe(MaskingProcessor::MORE)
+    expect(($this->run)($import, 40)[0])->toBe(MaskingProcessor::MORE)
         ->and(rowsOf($import))->toBe([2 => ['pending', null], 3 => ['pending', null], 4 => ['pending', null]]);
 
     // Each row keeps the job, its three texts, where they sit among the job's nine.
@@ -615,6 +620,70 @@ it('keeps a repair pair that was answered when a later repair job fails, sends o
         ->and(array_unique($keys))->toBe($keys);
 });
 
+it('keeps an answered repair pair when the run ends right after the next repair job times out, sends only the texts still out alone in the next run, and stores what one text to a job does', function () {
+    // The comment, five labels and the id: seven texts.
+    $csv = "ticket,comment,a,b,c,d,e\nT-1,Ada Lovelace one,Grace Hopper,two,Alan Turing,three,four\n";
+    $mapping = ['text' => 'comment', 'external_id' => 'ticket', 'labels' => ['a', 'b', 'c', 'd', 'e']];
+    $clock = new FakeClock;
+    app()->instance(MaskingClock::class, $clock);
+    $result = function (int $perJob, int $renamed, array $script, ?int $stopAt) use ($csv, $mapping, $clock): array {
+        config(['masking.texts_per_job' => $perJob]);
+        $this->bridge->reportModel(StubBridge::MODEL);
+        $this->bridge->script($script);
+        $space = ($this->space)();
+        $import = importFile($space->editor, $space->source, $csv, $mapping);
+        $this->sent->exchangeArray([]);
+        $deadline = 0.0;
+        $this->transport->afterEachSubmission(function () use ($renamed, $stopAt, $clock, &$deadline): void {
+            // The job that carries the seventh text, and every one after it, answers under another model name.
+            if (count($this->sent) === $renamed - 1) {
+                $this->bridge->reportModel('stub-names-renamed');
+            }
+
+            // A second and a half past the run's margin: this job's answer is read, and no request after it fits.
+            if (count($this->sent) === $stopAt) {
+                $clock->advance($deadline - 2.5 - $clock->now());
+            }
+        });
+        $run = function () use ($space, $import, $clock, &$deadline): string {
+            $deadline = $clock->now() + 50;
+
+            return app(WorkspaceContext::class)->run($space->id, fn (): array => app(MaskingProcessor::class)->run($import, $deadline, $deadline))[0];
+        };
+
+        $outcomes = [$run()];
+        $first = array_map(count(...), $this->sent->getArrayCopy());
+        $column = ($this->column)($import, 2);
+
+        if ($outcomes[0] === MaskingProcessor::MORE) {
+            $outcomes[] = $run();
+        }
+
+        return [($this->result)($import), $outcomes, $first, $column, array_map(count(...), $this->sent->getArrayCopy()), $this->sent->getArrayCopy()];
+    };
+
+    [$alone, $aloneOutcomes, , , $aloneSizes] = $result(1, 7, [], null);
+    // The second of the jobs that send the six texts of the old name again times out, and the run's time ends with it.
+    [$batched, $outcomes, $first, $column, $sizes, $sent] = $result(2, 4, ['ok', 'ok', 'ok', 'ok', 'ok', 'timed_out'], 6);
+    $keys = $this->bridge->sentKeys();
+
+    expect($batched)->toBe($alone)
+        ->and($aloneOutcomes)->toBe([MaskingProcessor::DONE])
+        ->and($aloneSizes)->toBe(array_fill(0, 13, 1))
+        ->and(array_column($alone['rows'], 0))->toBe(['stored'])
+        ->and($outcomes)->toBe([MaskingProcessor::MORE, MaskingProcessor::DONE])
+        // The first run ends with the timed-out pair: the row goes alone, and keeps the answered pair and the seventh text.
+        ->and($first)->toBe([2, 2, 2, 1, 2, 2])
+        ->and($column)->toStartWith('{alone,')
+        ->and(substr_count($column, ':done:2:stub-names-renamed'))->toBe(1)
+        ->and(substr_count($column, ':done:1:stub-names-renamed'))->toBe(1)
+        // The next run sends the four texts still out one to a job, and not the answered pair.
+        ->and($sizes)->toBe([2, 2, 2, 1, 2, 2, 1, 1, 1, 1])
+        ->and(array_merge(...array_slice($sent, 6)))->toBe(array_merge($sent[5], $sent[2]))
+        ->and(array_intersect(array_merge(...array_slice($sent, 6)), $sent[4]))->toBe([])
+        ->and(array_unique($keys))->toBe($keys);
+});
+
 it('writes a row that needs no bridge once its earlier rows have their outcomes, before the next job, so a pause leaves it as one text to a job does', function (string $status, string $counter) {
     // The first row fills a job, and the last row's job gets a server error that pauses the run.
     config(['masking.retries' => 3]);
@@ -727,9 +796,13 @@ it('refuses in the column a checkpoint element that is not one record, or a slic
 
 it('sends again the texts of saved entries of one job that disagree, and stores what one text to a job does', function (string $from, string $to) {
     $this->bridge->script(['slow']);
+    $clock = new FakeClock;
+    app()->instance(MaskingClock::class, $clock);
+    // Forty seconds to the deadline, so a slow start still submits; once the bridge has the job, a second is left past the run's margin.
+    $this->transport->afterFirstSubmission(fn () => $clock->advance(38));
     $import = ($this->import)(['Ada Lovelace one', 'Grace Hopper two', 'Alan Turing three']);
 
-    expect(($this->run)($import, 3.6)[0])->toBe(MaskingProcessor::MORE);
+    expect(($this->run)($import, 40)[0])->toBe(MaskingProcessor::MORE);
 
     $saved = str_replace($from, $to, ($this->column)($import, 3));
     app(WorkspaceContext::class)->run($this->main->id, fn () => ImportRow::query()->where('import_id', $import)->where('line_number', 3)->update(['mask_jobs' => $saved]));
