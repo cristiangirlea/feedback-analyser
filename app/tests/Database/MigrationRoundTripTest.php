@@ -337,7 +337,7 @@ it('rolls the demo marker migration back on its own, keeping every workspace and
         ->and($kept())->toBe(['W', 'S']);
 });
 
-it('rolls the migration for jobs of several rows back on its own, emptying only the rows that hold a job of the newer shape', function () {
+it('rolls the migration for jobs of several rows back on its own, emptying only the rows that hold a job or a mark of the newer shape', function () {
     $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
     $database = DB::connection('round_trip');
     $flight = '0:'.str_repeat('a', 16).':'.str_repeat('b', 32).':3:6:9';
@@ -355,19 +355,24 @@ it('rolls the migration for jobs of several rows back on its own, emptying only 
     $database->insert('insert into imports (workspace_id, source_id, file_hash, status) values (7, (select id from sources), ?, ?)', [str_repeat('a', 64), 'parsed']);
     $insert(1, "{{$flight}}");
     $insert(2, "{{$done}}");
+    // A row marked to send its texts alone, with and without an answer beside the mark.
+    $insert(3, '{alone}');
+    $insert(4, "{alone,{$done}}");
     // No workspace on the session, so the rollback must reach every row on its own.
     $database->select("select set_config('app.workspace_id', '', false)");
 
     $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--path' => SHARED_JOBS_MIGRATION])->assertSuccessful();
 
-    expect($saved())->toBe(['{}', "{{$done}}"])
-        ->and(fn () => $database->transaction(fn () => $insert(3, "{{$flight}}")))->toThrow(QueryException::class, 'import_rows_mask_jobs_check')
+    expect($saved())->toBe(['{}', "{{$done}}", '{}', '{}'])
+        ->and(fn () => $database->transaction(fn () => $insert(5, "{{$flight}}")))->toThrow(QueryException::class, 'import_rows_mask_jobs_check')
+        ->and(fn () => $database->transaction(fn () => $insert(5, '{alone}')))->toThrow(QueryException::class, 'import_rows_mask_jobs_check')
         ->and($database->scalar("select relforcerowsecurity from pg_class where oid = 'import_rows'::regclass"))->toBeTrue();
 
     $this->artisan('migrate', ['--database' => 'round_trip', '--path' => SHARED_JOBS_MIGRATION])->assertSuccessful();
     $database->select("select set_config('app.workspace_id', '7', false)");
-    $insert(3, "{{$flight}}");
+    $insert(5, "{{$flight}}");
+    $insert(6, "{alone,{$done}}");
 
-    expect($saved())->toBe(['{}', "{{$done}}", "{{$flight}}"])
-        ->and(fn () => $database->transaction(fn () => $insert(4, '{0:'.str_repeat('a', 16).':Ada Lovelace}')))->toThrow(QueryException::class, 'import_rows_mask_jobs_check');
+    expect($saved())->toBe(['{}', "{{$done}}", '{}', '{}', "{{$flight}}", "{alone,{$done}}"])
+        ->and(fn () => $database->transaction(fn () => $insert(7, '{0:'.str_repeat('a', 16).':Ada Lovelace}')))->toThrow(QueryException::class, 'import_rows_mask_jobs_check');
 });

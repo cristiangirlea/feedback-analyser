@@ -741,16 +741,17 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   order, so one job may carry several short rows, or the last pieces of a long comment and the
   next rows' texts; at 1 every text has a job of its own. Each row is still written alone, in row
   order, with the outcome it would have alone.
-- **A failed job of several rows** charges, holds or quarantines none of them: a refusal, a failed
+- **A failed job of several texts**, of one row or more, charges, holds or quarantines none of them: a refusal, a failed
   or timed-out job, a crash, or an answer that does not fit the texts or fails the checks below
   sends each of its rows' texts still to answer again one to a job, as `MASK_TEXTS_PER_JOB=1`
   would, and the row's outcome comes from those, so a bad row cannot take the others down. The
   write that forgets the failed job marks each of its rows `alone` in `import_rows.mask_jobs`, so
   a later run sends them the same way, until every text of the row is answered or the row ends.
   An answer whose slice for one row fails the checks sends that row alone, and the other rows keep
-  theirs. Once a job of one row gives that row its outcome, none of its other texts is sent, and
+  theirs. Once a job of one text gives a row its outcome, none of its other texts is sent, and
   the outcome is written before the next job. A row that needs no bridge (a copy, or a line the
-  upload no longer reads) is written only after every earlier row, as with one text to a job. What stops the run (a
+  upload no longer reads) is written as soon as every earlier row has its outcome, before the next
+  job, as with one text to a job. What stops the run (a
   bridge that is busy, out of reach or restarted, the lease lost, the run's time) stops it as for
   one row, and no row gets an outcome.
 - **Stored**: for each row, in one transaction under the import's locks (workspace, source,

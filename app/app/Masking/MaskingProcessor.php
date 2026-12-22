@@ -205,9 +205,8 @@ final readonly class MaskingProcessor
 
         if ($stop === null && $masked !== [] && $provenance !== null) {
             // Each row's outcome, in row order, written in its own transaction as it comes; false ends the work.
-            $settle = function (int $index, MaskOutcome $outcome) use ($import, $token, $ready, $retries, $provenance, $writePlain, &$moved, &$stored, &$faulted, &$held): bool {
+            $writeRow = function (int $index, MaskOutcome $outcome) use ($import, $token, $ready, $retries, $provenance, &$moved, &$stored, &$faulted, &$held): bool {
                 [$row, $mapped] = $ready[$index];
-                $writePlain($index);
 
                 if ($outcome->kind === MaskOutcome::MASKED) {
                     if ($this->store($import, $token, $row->id, $mapped, $outcome, $provenance)) {
@@ -241,17 +240,22 @@ final readonly class MaskingProcessor
 
                 return true;
             };
+            // The rows that need no bridge and come next are written with it, before the next job is sent.
+            $settle = function (int $index, MaskOutcome $outcome) use ($writeRow, $writePlain): bool {
+                if (! $writeRow($index, $outcome)) {
+                    return false;
+                }
+
+                $writePlain($index + 1);
+
+                return true;
+            };
 
             // Writes to several rows' submissions at once, as for a job that carries them all, go in one transaction.
             $stop = $this->masker->maskRows($masked, $until, $deadline, $settle, fn (Closure $write) => DB::transaction($write));
 
             if ($held) {
                 return [self::DONE, 0];
-            }
-
-            // Every row that needed the bridge has its outcome: the rows after the last come next.
-            if ($stop === null) {
-                $writePlain(count($masked));
             }
 
             // A job ended for a reason of the bridge as a whole: no row is charged, and the import waits.

@@ -18,7 +18,7 @@ use Throwable;
  * Masks rows through the bridge's `redact` task: each row's comment, cut into pieces when it is
  * longer than the bridge takes, a window around every cut inside a sentence, and its extra texts
  * (label values, the external id). The texts of several rows go in row order into jobs of up to
- * `MASK_TEXTS_PER_JOB` texts. A job that carried several rows and failed gives no row an outcome:
+ * `MASK_TEXTS_PER_JOB` texts. A job that carried several texts and failed gives no row an outcome:
  * each of its rows sends its texts still to answer again one to a job, as `MASK_TEXTS_PER_JOB=1`
  * would, and gets its outcome from them; the row's submissions keep that until it is answered.
  * Every exception of the bridge's client is caught here and becomes an outcome with a code:
@@ -55,7 +55,7 @@ final class Masker
     /** @var array<int, string> the model the bridge named in a row's newest answer of this run */
     private array $reported = [];
 
-    /** @var array<int, true> the rows a failed job of several rows carried: their texts go one to a job */
+    /** @var array<int, true> the rows a failed job of several texts carried: their texts go one to a job */
     private array $alone = [];
 
     /** @var Settings */
@@ -328,7 +328,7 @@ final class Masker
 
     /**
      * Gives the row its outcome, once each of its texts is answered by the model the bridge named
-     * last: the texts of a row that a failed job of several rows carried go to the bridge one to a
+     * last: the texts of a row that a failed job of several texts carried go to the bridge one to a
      * job, and texts answered by another name in jobs of this row alone, first. False when the work goes on, true when
      * `$settle` ended it, or what stopped it.
      *
@@ -446,7 +446,7 @@ final class Masker
 
     /**
      * Takes in what became of a job: each segment's checked answer is saved, all in one write. A
-     * job of one row that failed gives that row its outcome; one of several rows gives none, and
+     * job of one text that failed gives its row its outcome; one of several texts gives none, and
      * its segments are forgotten, in the write that has their rows send their texts one to a job
      * from then on. A slice that fails the checks counts as that alone. Null when the work goes
      * on, or what stopped it.
@@ -459,9 +459,8 @@ final class Masker
             return $answer;
         }
 
-        $rows = array_unique(array_column($parts, 'row'));
-        // A job of several rows, or one whose other rows this run does not hold.
-        $shared = count($rows) > 1 || array_sum(array_column($parts, 'count')) < $total;
+        // A job of several texts, of one row or more: a text that fails only beside others must not decide the row.
+        $shared = $total > 1;
         $done = [];
         $failed = [];
 
