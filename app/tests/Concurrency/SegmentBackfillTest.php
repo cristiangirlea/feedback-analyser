@@ -4,7 +4,6 @@ use App\Enums\Role;
 use App\Jobs\EmbedWorkspaceJob;
 use App\Models\RegisteredModel;
 use App\Segmentation\Segmenter;
-use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Bus;
@@ -113,7 +112,8 @@ afterEach(function () {
     }
 
     asOwner()->statement("set lock_timeout = '2s'");
-    asOwner()->statement('truncate table users, workspaces restart identity cascade');
+    // The model registry sits above the workspaces, so its rows go by name.
+    asOwner()->statement('truncate table users, workspaces, models restart identity cascade');
     DB::disconnect('second');
 });
 
@@ -239,52 +239,67 @@ it('leaves a comment whose segments another run committed after the batch read i
 
 it('waits for the workspace row another writer holds when the batch asks for it, then segments every comment once', function () {
     ($this->seed)();
-    // Longer than the hold below, so the backfill waits it out; a hold that never ends still turns into an error.
+    // Longer than the holder watches for the wait, so the backfill waits it out; a hold that never ends still turns into an error.
     DB::statement("set lock_timeout = '5s'");
-    $database = config('database.connections.pgsql');
-    // A process of its own holds the row, as the other writers take it, and commits while this one waits.
-    $holder = <<<'PHP'
-        $pdo = new PDO(getenv('HOLD_DSN'), getenv('HOLD_USER'), getenv('HOLD_PASSWORD'), [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
-        $pdo->exec("set lock_timeout = '400ms'");
-        $pdo->prepare("select set_config('app.workspace_id', ?, false)")->execute([getenv('HOLD_WORKSPACE')]);
-        $pdo->beginTransaction();
-        $pdo->prepare('select id from workspaces where id = ? for update')->execute([getenv('HOLD_WORKSPACE')]);
-        echo "held\n";
-        usleep(600000);
-        $pdo->commit();
-        echo "committed\n";
-        PHP;
+    $backfill = (int) DB::scalar('select pg_backend_pid()');
+    // The whole child, from its start to its end, within this; past it the child is killed by its handle.
+    $deadline = microtime(true) + 20;
     $process = null;
     $pipes = [];
-    $held = null;
-    // Any spelling of the row lock: the backfill must ask for it, whatever it adds.
-    ($this->before)('/^select \* from "workspaces" where .* for update/', 1, function () use (&$process, &$pipes, &$held, $holder, $database): void {
-        $process = proc_open([PHP_BINARY, '-r', $holder], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, [
-            'HOLD_DSN' => sprintf('pgsql:host=%s;port=%s;dbname=%s', $database['host'], $database['port'], $database['database']),
-            'HOLD_USER' => $database['username'],
-            'HOLD_PASSWORD' => $database['password'],
-            'HOLD_WORKSPACE' => (string) $this->workspace,
-        ]);
-        stream_set_timeout($pipes[1], 10);
-        $held = fgets($pipes[1]);
-    });
-    $waited = null;
-    DB::listen(function (QueryExecuted $query) use (&$waited): void {
-        if ($waited === null && preg_match('/^select \* from "workspaces" where .* for update/', $query->sql) === 1) {
-            $waited = $query->time;
+    $out = '';
+    $errors = '';
+    // Reads what the child writes until its output holds the line given, it ends, or the deadline passes.
+    $read = function (?string $line) use (&$pipes, &$out, &$errors, $deadline): void {
+        foreach ([1, 2] as $index) {
+            stream_set_blocking($pipes[$index], false);
         }
-    });
 
-    [$code, $output] = ($this->backfill)();
+        while (($line === null || ! str_contains($out, $line."\n")) && ! feof($pipes[1]) && ($left = $deadline - microtime(true)) > 0) {
+            $ready = [$pipes[1], $pipes[2]];
+            $none = null;
 
-    $rest = stream_get_contents($pipes[1]);
-    $errors = stream_get_contents($pipes[2]);
-    $exit = proc_close($process);
+            if (stream_select($ready, $none, $none, (int) $left, (int) (fmod($left, 1) * 1e6)) > 0) {
+                $out .= (string) stream_get_contents($pipes[1]);
+                $errors .= (string) stream_get_contents($pipes[2]);
+            }
+        }
+    };
+    $exit = null;
 
-    expect($held)->toBe("held\n")
-        ->and([$rest, $errors, $exit])->toBe(["committed\n", '', 0])
+    try {
+        // Any spelling of the row lock: the backfill must ask for it, whatever it adds.
+        ($this->before)('/^select \* from "workspaces" where .* for update/', 1, function () use (&$process, &$pipes, $read): void {
+            // A process of its own holds the row, as the other writers take it, and commits once it has seen this one wait.
+            $process = proc_open([PHP_BINARY, base_path('tests/Concurrency/workspace_holder.php'), (string) $this->workspace], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, base_path(), getenv());
+            $read('held');
+        });
+
+        [$code, $output] = ($this->backfill)();
+        $read(null);
+    } finally {
+        // Whatever happened above, the child is gone before the teardown empties the tables.
+        if (is_resource($process)) {
+            while (($status = proc_get_status($process))['running'] && microtime(true) < $deadline) {
+                usleep(20000);
+            }
+
+            if ($status['running']) {
+                proc_terminate($process, 9);
+            } else {
+                $exit = $status['exitcode'];
+            }
+
+            foreach ($pipes as $pipe) {
+                fclose($pipe);
+            }
+
+            proc_close($process);
+        }
+    }
+
+    // The child saw this test's session, the one the backfill runs on, wait on its lock.
+    expect([$out, $errors, $exit])->toBe(["held\nblocked {$backfill}\ncommitted\n", '', 0])
         ->and($code)->toBe(0)
-        ->and($waited)->toBeGreaterThan(200.0)
         ->and($output)->toContain('comments segmented: 4', 'comments still without segments: 0')
         ->and(($this->segmentRows)())->toBe(($this->expected)([0, 1, 2, 3]));
 });

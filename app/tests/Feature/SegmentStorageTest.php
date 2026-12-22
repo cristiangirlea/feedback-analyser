@@ -156,6 +156,10 @@ it('segments only the comments of the named workspace that have none, in batches
     $kept = app(WorkspaceContext::class)->run($this->workspace, fn (): Segment => Segment::query()->create(['comment_id' => $comments[1]->id, 'ordinal' => 0, 'start_offset' => 0, 'end_offset' => 38, 'masked_text' => $texts[1]]));
     $other = actor(Role::Editor);
     $theirs = commentIn($other->workspace, sourceIn($other->workspace), 'Theirs went up, however it stayed good.');
+    // Bare SQL in the command's workspace, past the scope: only without row security does it see their comment.
+    $seen = app(WorkspaceContext::class)->run($this->workspace, fn (): array => array_column(DB::select('select id from comments where id = ?', [$theirs->id]), 'id'));
+
+    expect($seen)->toBe($scopeAlone ? [$theirs->id] : []);
 
     [$code, $output] = ($this->backfill)($this->workspace, ['--batch' => 2]);
     $stored = ($this->stored)();
@@ -308,6 +312,41 @@ it('keeps the segments when queueing the embedding fails after the last batch, s
         expect($output)->not->toContain($word)
             ->and(implode("\n", $logged))->not->toContain($word);
     }
+});
+
+it('keeps the segments when the count after the last batch fails, says so without any text, queues no embedding, and exits with 1', function () {
+    Bus::fake([EmbedWorkspaceJob::class]);
+    commentIn($this->editor->workspace, $this->source, 'The Quillfeather crates came late, but whole.');
+    $logged = [];
+    Event::listen(MessageLogged::class, function (MessageLogged $event) use (&$logged): void {
+        $logged[] = $event->message.' '.json_encode($event->context);
+    });
+    // The first count of the comments still without segments fails, with the text in its statement's values.
+    $failed = false;
+    DB::connection()->beforeExecuting(function (string $query) use (&$failed): void {
+        if (! $failed && preg_match('/^select count\(\*\) as "aggregate" from "comments"/', $query) === 1) {
+            $failed = true;
+
+            throw new QueryException('pgsql', $query, ['The Quillfeather crates came late, but whole.'], new PDOException('refused for the test'));
+        }
+    });
+
+    [$code, $output] = ($this->backfill)($this->workspace);
+
+    expect($failed)->toBeTrue()
+        ->and($code)->toBe(1)
+        ->and(everywhere('segments')->count())->toBe(count(($this->expected)('The Quillfeather crates came late, but whole.', null)))
+        ->and($output)->toContain('comments segmented: 1', 'The segments above are stored, but an error followed and the embedding may not be queued.', 'php artisan embeddings:resume')
+        ->and($output)->not->toContain('comments still without segments', 'embedding: queued')
+        ->and(everywhere('workspaces')->where('id', $this->workspace)->value('embed_queued_until'))->toBeNull()
+        ->and(implode("\n", $logged))->toContain('select count(*) as \"aggregate\" from \"comments\"');
+
+    foreach (['Quillfeather', 'crates', 'whole'] as $word) {
+        expect($output)->not->toContain($word)
+            ->and(implode("\n", $logged))->not->toContain($word);
+    }
+
+    Bus::assertNotDispatched(EmbedWorkspaceJob::class);
 });
 
 it('takes the comments a batch at a time, in as many transactions as batches', function () {
