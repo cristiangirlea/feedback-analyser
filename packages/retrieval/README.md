@@ -4,7 +4,7 @@ A Composer package for Laravel 13 on PostgreSQL. It searches a table the host de
 inside a scope the host names, ranks the rows with a named and versioned ranking, and writes one
 record per search.
 
-Version 0.1.0 has three modes: keyword, vector and fused. See "Not built yet" below.
+Version 0.1.0 has four modes: keyword, vector, fused, and fused with rerank. See "Not built yet" below.
 
 ## What it does
 
@@ -24,6 +24,8 @@ Version 0.1.0 has three modes: keyword, vector and fused. See "Not built yet" be
   the caller made. The package embeds nothing and calls no model.
 - **Fused search**: the keyword and the vector list merged by reciprocal rank fusion, under a
   versioned fusion definition.
+- **Fused search with rerank**: the fused list's candidates scored by a reranker the host
+  supplies, and the best kept by that score. The package calls no model itself.
 - **A record of every search that returns.** One row in `retrieval_searches`, written in the same
   call, with the ranking version, also when the result is empty. The id comes back with the
   results. "The search record" below states where this ends.
@@ -205,7 +207,8 @@ cut by PostgreSQL from the stored text, without highlight markers.
 Every exception the package raises extends `Citable\Retrieval\Exceptions\RetrievalException`.
 Refusals before any query: `ScopeRequired`, `UndeclaredColumn`, `InvalidScope`,
 `InvalidIdentifier`, `InvalidCorpus`, `InvalidQuery`, `InvalidVector`, `LimitOutOfBounds`,
-`UnknownRanking`, `InvalidConfiguration`. A ranking name in a request must look like a ranking version name (lower
+`UnknownRanking`, `InvalidConfiguration`, `InvalidBudget`. A failed rerank step is `RerankFailed`
+(see "The fused mode with rerank"). A ranking name in a request must look like a ranking version name (lower
 case letters, digits, dots, dashes, underscores, at most 64); any other value is refused without
 being repeated in the message. A database error during the search or while writing its record,
 also running out of the time budget, is rethrown as `SearchFailed`. It is built from the
@@ -308,6 +311,92 @@ search still returns the vector list's ranks, and its outcome is `EmptyQueryVect
 hits at all, the outcome is `BelowFloor` when a floor refused rows of either list, `EmptyQuery` when
 no words were left, and `NoMatch` otherwise.
 
+## The fused mode with rerank
+
+`Mode::FusedRerank` runs the fused search of the fusion version the request names, with the same
+scope, filters and refusals, and keeps the fused list's best `candidates` rows (the fusion
+version's value, 100 by default). It reads the text column of those rows, inside the same scope
+and transaction, and hands them with the request's words to the host's reranker. Of the scores it
+answers, the request's limit is kept: the highest score first, equal scores by fused rank, then by
+key. A row removed between the two statements is no longer a candidate. When the fused search finds
+nothing, the reranker is not called.
+
+A reranker implements `Citable\Retrieval\Rerank\Reranker` and answers a `RerankAnswer`: its own
+name and version as one string (as a vector version names its model), and one `RerankScore` per
+candidate, named by its key. Register it by binding it in the container; the service provider
+gives it to the retriever:
+
+```php
+use Citable\Retrieval\Rerank\Candidate;
+use Citable\Retrieval\Rerank\RerankAnswer;
+use Citable\Retrieval\Rerank\Reranker;
+use Citable\Retrieval\Rerank\RerankScore;
+
+final class ModelReranker implements Reranker
+{
+    public function __construct(private SomeModelClient $model) {}
+
+    public function rerank(string $query, array $candidates, int $budgetMilliseconds): RerankAnswer
+    {
+        $scores = $this->model->score($query, array_map(fn (Candidate $c): string => $c->text, $candidates), $budgetMilliseconds);
+
+        return new RerankAnswer('some-reranker@sha256:...', array_map(
+            fn (Candidate $c, float $score): RerankScore => new RerankScore($c->key, $score),
+            $candidates,
+            $scores,
+        ));
+    }
+}
+
+// In a service provider's register():
+$this->app->bind(Reranker::class, ModelReranker::class);
+```
+
+```php
+$reranked = app(Retriever::class)->search(new ArticleCorpus, new SearchRequest(
+    'late parcel delivery', $scope, limit: 10, mode: Mode::FusedRerank, ranking: 'articles-fused-v1', vector: $vector,
+));
+
+$reranked->reranker;                   // the name and version the reranker answered with
+foreach ($reranked->hits as $hit) {
+    $hit->score;                       // the reranker's score
+    $hit->lists['fused'];              // ListRank: the fused rank and score
+    $hit->lists['keyword'] ?? null;    // and the two lists' ranks, as in the fused mode
+}
+```
+
+A search in this mode is refused before any query (`InvalidConfiguration`) when no reranker is
+bound, and (`InvalidQuery`) when its query has no words to rerank by.
+
+**The budget.** The rerank step has a time budget of its own, the `rerank_timeout_ms` setting
+(5000 by default), which a request can set for itself with `rerankBudgetMilliseconds` (1 to
+600000; `InvalidBudget` otherwise, and in any other mode). The budget is passed to the reranker so
+it can stop; the package cannot interrupt a call, and an answer that arrives after the budget
+counts as a failure. The reranker's time is not taken from `timeout_ms`, which still bounds the
+statements. The reranker runs inside the search's transaction, so that transaction stays open
+for as long as the reranker takes.
+
+**Failures.** A reranker that throws, answers late, or gives an answer with anything other than
+exactly one finite score for each candidate (a candidate left out, a key that was not a candidate,
+a key scored twice, a value that is not a `RerankScore`, a name that is empty, longer than 255
+characters or holds control characters) ends the search with `RerankFailed`, whose `reason` says
+which. Nothing of the answer is kept and no record is written, as for any search that fails. The
+exception is built from its reason alone: it names no text and does not carry the reranker's own
+exception. A reranker can throw a `RerankFailed` itself (`BUSY`, `UNREACHABLE`, `TIMED_OUT`), which
+passes through as it is. The package never falls back to the fused list by itself: a host that
+wants the fused list when reranking fails or is switched off runs the fused mode.
+
+**Testing a host.** `Citable\Retrieval\Rerank\ScriptedReranker` calls no model: it answers
+scores given in advance by key (and a default, or none, for the rest), and can be scripted to wait,
+to throw, or to give a whole answer of the test's own. It keeps every call with its query,
+candidates and budget, so a test can read what reached the reranker. It is for tests only.
+
+```php
+$this->app->instance(Reranker::class, new ScriptedReranker([12 => 0.9, 7 => 0.4], otherwise: 0.0));
+$this->app->instance(Reranker::class, new ScriptedReranker(delayMilliseconds: 200));
+$this->app->instance(Reranker::class, new ScriptedReranker(failure: new RerankFailed(RerankFailed::BUSY)));
+```
+
 ## The search record
 
 `retrieval_searches` holds one row per search: a random UUID as its id, the time, the corpus
@@ -316,7 +405,12 @@ scores, their count, whether the floor refused everything, and the duration in m
 
 The ranking version is the keyword, vector or fusion version's name; a vector version's definition
 names its model, and a fusion version's names its parts. For a fused search each result also holds
-its rank and score in each list it came from. The query vector is never stored. A vector search
+its rank and score in each list it came from. For a search in the fused mode with rerank, the mode
+is `fused_rerank`, the `reranker` column holds the name and version the reranker answered with,
+each result's score is the reranker's score, and its lists add `fused` with its fused rank and
+score. In every other mode, and when there was nothing to rerank, `reranker` is null; records
+written before the column existed read back with null there. The package writes the column only
+when a reranker ran, so the other modes keep working on a table whose migration has not run yet. The query vector is never stored. A vector search
 has no words, so its record keeps no query text and no digest whatever the settings say.
 
 Two settings decide what is kept of the query itself, and they are independent:
@@ -396,16 +490,19 @@ To store records elsewhere, bind your own `Citable\Retrieval\Record\SearchRecord
 
 `config/retrieval.php`: `connection`, `ranking`, `default_limit`, `max_query_length` (1000
 characters; a longer query is refused), `timeout_ms` (the time budget of one search, 5000),
-`store_query_text`, `query_digest` and `query_digest_key`.
+`rerank_timeout_ms` (the time budget of the rerank step, 5000), `store_query_text`, `query_digest`
+and `query_digest_key`.
+
+A host upgrading from a version without reranking publishes the migrations again and runs them:
+`2026_12_22_000000_add_reranker_to_retrieval_searches_table` adds the nullable `reranker` column.
 
 ## Not built yet
 
-- Reranking.
 - The decision whether to answer for the vector and fused modes, and answers with checked
   citations.
 - A query syntax that passes operators through (phrases, exclusion). `QuerySyntax` has one case,
   `Words`.
-- A test kit for hosts.
+- A test kit for hosts beyond the scripted reranker.
 
 ## Tests
 

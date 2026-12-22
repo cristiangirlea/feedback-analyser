@@ -16,6 +16,9 @@ return [
     // The time budget of one search in milliseconds; a search over it fails and writes no record.
     'timeout_ms' => filter_var(env('RETRIEVAL_TIMEOUT_MS', 5000), FILTER_VALIDATE_INT),
 
+    // The time budget of the bridge's rerank step in milliseconds; a later answer fails the search, and writes no record.
+    'rerank_timeout_ms' => filter_var(env('RETRIEVAL_RERANK_TIMEOUT_MS', 5000), FILTER_VALIDATE_INT),
+
     // Off and not a setting: what a person types is stored only once masked, and queries are not masked yet.
     'store_query_text' => false,
 

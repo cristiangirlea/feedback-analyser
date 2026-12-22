@@ -141,7 +141,7 @@ final class FusedSearch
     }
 
     // Integers by value, text byte by byte, so the order never depends on a locale.
-    private static function compareKeys(int|string $a, int|string $b): int
+    public static function compareKeys(int|string $a, int|string $b): int
     {
         if (is_int($a) && is_int($b)) {
             return $a <=> $b;
