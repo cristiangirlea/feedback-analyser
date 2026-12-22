@@ -5,6 +5,7 @@ namespace App\Masking;
 use App\Models\ImportRow;
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
+use LogicException;
 
 /**
  * A row's submissions as its own columns keep them: `mask_attempts` for the numbers, `mask_jobs`
@@ -37,6 +38,9 @@ final class RowSubmissions implements Submissions
     private array $batches;
 
     private bool $alone;
+
+    // Whether the row's outcome is written, and its segments no longer held here.
+    private bool $settled = false;
 
     /**
      * @param  Closure(Closure(ImportRow): mixed): mixed  $onRow  runs a change on the pending row under the import's locks; null when the row may no longer be written
@@ -80,6 +84,10 @@ final class RowSubmissions implements Submissions
 
     public function saved(): array
     {
+        if ($this->settled) {
+            throw new LogicException('A settled row keeps no segments here: a later run reads them from its column.');
+        }
+
         return $this->batches;
     }
 
@@ -141,6 +149,12 @@ final class RowSubmissions implements Submissions
 
         $this->batches = array_intersect_key($this->batches, $kept);
         $this->write(fn (array $saved): array => array_intersect_key($saved, $kept));
+    }
+
+    public function settled(): void
+    {
+        // The column keeps what a later run restores; a batch of long rows must not hold every settled row's spans.
+        [$this->batches, $this->settled] = [[], true];
     }
 
     /**

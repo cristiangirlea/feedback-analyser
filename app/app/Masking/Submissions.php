@@ -62,4 +62,7 @@ interface Submissions
      * @param  list<string>  $segments
      */
     public function keep(array $segments): void;
+
+    // The row's outcome is written: nothing of its segments is read through this again, so what is held of them in memory may go.
+    public function settled(): void;
 }

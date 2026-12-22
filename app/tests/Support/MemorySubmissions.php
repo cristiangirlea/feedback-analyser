@@ -80,4 +80,7 @@ final class MemorySubmissions implements Submissions
         $this->jobs = array_intersect_key($this->jobs, array_flip($batches));
         $this->answers = array_intersect_key($this->answers, array_flip($batches));
     }
+
+    // Kept: these stand for the row's column, which a later run reads again.
+    public function settled(): void {}
 }

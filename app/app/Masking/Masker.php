@@ -56,6 +56,9 @@ final class Masker
     // The texts the planning of jobs has read in the latest run: the next job's and one past it, for each job.
     public private(set) int $planned = 0;
 
+    // The texts the rows still unsent have handed to the planning in the latest run.
+    public private(set) int $handed = 0;
+
     /** @var Settings */
     private array $settings;
 
@@ -112,7 +115,7 @@ final class Masker
         [$this->settings, $this->client, $this->deadline, $this->rows] = [$settings, $client, $deadline, $rows];
         $this->together = $together ?? fn (Closure $write) => $write();
         [$this->items, $this->segments, $this->outcomes, $this->reported, $this->alone] = [[], [], [], [], []];
-        $this->planned = 0;
+        [$this->planned, $this->handed] = [0, 0];
 
         try {
             return $this->work($until, $settle);
@@ -301,6 +304,8 @@ final class Masker
         foreach ($this->items as $row => $items) {
             if (! isset($this->outcomes[$row]) && ! isset($this->alone[$row])) {
                 foreach ($this->missing($row) as $text) {
+                    $this->handed++;
+
                     yield [$row, $text];
                 }
             }
@@ -367,6 +372,7 @@ final class Masker
 
         // Written: nothing of the row is read again, so its texts and answers go now, not at the end of the batch.
         unset($this->items[$row], $this->segments[$row], $this->outcomes[$row], $this->reported[$row], $this->alone[$row]);
+        $this->rows[$row]->submissions->settled();
 
         return false;
     }
