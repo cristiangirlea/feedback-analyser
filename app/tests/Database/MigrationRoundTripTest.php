@@ -16,6 +16,10 @@ const SEARCH_MIGRATION = 'database/migrations/2026_12_08_000002_search_comments_
 
 const MASKING_MIGRATION = 'database/migrations/2026_12_09_000000_prepare_tables_for_masking.php';
 
+const DEMO_MARKER_MIGRATION = 'database/migrations/2026_12_09_000001_add_demo_marker_to_workspaces.php';
+
+const EMBEDDING_MIGRATION = 'database/migrations/2026_12_10_000000_prepare_tables_for_embedding.php';
+
 /**
  * Everything the migrations made in the schema, as text that can be compared.
  *
@@ -97,8 +101,8 @@ it('migrates up, down to empty and up again to the same schema', function () {
     // The run really happened here, and not in the schema the other tests use.
     expect(count($first['row security']))->toBeGreaterThanOrEqual(20)
         ->and($first['policies'])->not->toBe([])
-        // The three lookups, the trigger that fills the comments' search vector, and the package's guard on its records.
-        ->and($first['functions'])->toHaveCount(5)
+        // The four lookups, the trigger that fills the comments' search vector, and the package's guard on its records.
+        ->and($first['functions'])->toHaveCount(6)
         ->and(implode("\n", $first['functions']))->toContain('"'.ROUND_TRIP_SCHEMA.'".api_tokens')->not->toContain('public');
 
     $this->artisan('migrate:reset', ['--database' => 'round_trip'])->assertSuccessful();
@@ -222,9 +226,10 @@ it('fills the search vector of comments stored while the trigger was away, in ev
 it('runs the masking migration after the comment search view exists, and rolls it back with the view in place', function () {
     $files = array_map(fn (string $file): string => 'database/migrations/'.basename($file), glob(database_path('migrations/*.php')));
     sort($files, SORT_STRING);
-    // The masking migration sorts after every other one, so a database migrated without it runs it last.
-    expect(end($files))->toBe(MASKING_MIGRATION);
-    $earlier = array_values(array_filter($files, fn (string $file): bool => $file !== MASKING_MIGRATION));
+    // The masking migration comes straight after the search migration, so a database migrated up to there runs it next.
+    $at = array_search(MASKING_MIGRATION, $files, true);
+    expect($at)->toBeInt();
+    $earlier = array_slice($files, 0, (int) $at);
     expect(end($earlier))->toBe(SEARCH_MIGRATION);
 
     $database = DB::connection('round_trip');
@@ -255,7 +260,7 @@ it('runs the masking migration after the comment search view exists, and rolls i
     expect($definition)->not->toBeNull()
         ->and($listed())->toBe([[$comment, $import]]);
 
-    $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
+    $this->artisan('migrate', ['--database' => 'round_trip', '--path' => MASKING_MIGRATION])->assertSuccessful();
     $names = $ran();
     expect(end($names))->toBe(basename(MASKING_MIGRATION, '.php'))
         ->and($maskingColumn())->toBe(1)
@@ -301,4 +306,80 @@ it('runs the masking migration after the comment search view exists, and rolls i
         ->and($spanColumns())->toBe(['start_offset', 'end_offset'])
         ->and(array_map(fn (object $row): array => (array) $row, $database->select('select start_offset, end_offset from mask_spans')))
         ->toBe([['start_offset' => 5, 'end_offset' => 10]]);
+});
+
+it('rolls the demo marker migration back on its own, keeping every workspace and source, and runs it again', function () {
+    $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
+    $database = DB::connection('round_trip');
+    $markers = fn (): array => array_column($database->select("select table_name || '.' || column_name as line from information_schema.columns where table_schema = ? and column_name = 'demo' order by table_name", [ROUND_TRIP_SCHEMA]), 'line');
+    $kept = function () use ($database): array {
+        $database->select("select set_config('app.workspace_id', '7', false)");
+
+        return [$database->scalar('select name from workspaces where id = 7'), $database->scalar('select name from sources where workspace_id = 7')];
+    };
+
+    $database->select("select set_config('app.workspace_id', '7', false)");
+    $database->insert("insert into workspaces (id, name, demo, created_at, updated_at) values (7, 'W', true, now(), now())");
+    $database->insert("insert into sources (workspace_id, name, demo) values (7, 'S', true)");
+    $database->select("select set_config('app.workspace_id', '', false)");
+
+    expect($markers())->toBe(['sources.demo', 'workspaces.demo']);
+
+    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--path' => DEMO_MARKER_MIGRATION])->assertSuccessful();
+
+    expect($markers())->toBe([])
+        ->and($kept())->toBe(['W', 'S'])
+        ->and(array_column($database->select('select migration from migrations'), 'migration'))->not->toContain(basename(DEMO_MARKER_MIGRATION, '.php'));
+
+    $this->artisan('migrate', ['--database' => 'round_trip', '--path' => DEMO_MARKER_MIGRATION])->assertSuccessful();
+
+    expect($markers())->toBe(['sources.demo', 'workspaces.demo'])
+        ->and($kept())->toBe(['W', 'S']);
+});
+
+it('rolls the embedding migration back with the vectors and runs it stored, keeping other runs, so a comment is pending again after', function () {
+    $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
+    $database = DB::connection('round_trip');
+    $inside = fn () => $database->select("select set_config('app.workspace_id', '7', false)");
+
+    $inside();
+    $database->insert("insert into workspaces (id, name, created_at, updated_at) values (7, 'W', now(), now())");
+    $database->insert("insert into sources (workspace_id, name) values (7, 'S')");
+    $database->insert('insert into comments (workspace_id, source_id, masked_text, dedup_key) values (7, (select id from sources), ?, ?)', ['First sentence. Second sentence. Third.', str_repeat('a', 64)]);
+    $database->insert("insert into models (task, name, revision, file_hash, created_at, updated_at) values ('embed', 'm', 'r', 'h', now(), now())");
+    $database->update('update workspaces set embedding_model_id = (select id from models) where id = 7');
+
+    // A comment cut into three windows, all stored, and the run that stored them beside a run of another kind.
+    foreach ([2, 1, 0] as $ordinal) {
+        $database->insert('insert into embeddings (workspace_id, comment_id, window_ordinal, window_chars, model_id, embedding) values (7, (select id from comments), ?, 20, (select id from models), array_fill(0.5, array[384])::vector)', [$ordinal]);
+    }
+
+    $database->insert("insert into analysis_runs (workspace_id, kind, status, counts, reason, created_at, updated_at) values (7, 'embed', 'paused', '{\"batches\": 1}', 'bridge_busy', now(), now())");
+    $database->insert("insert into analysis_runs (workspace_id, kind, status, created_at, updated_at) values (7, 'themes', 'done', now(), now())");
+    $database->select("select set_config('app.workspace_id', '', false)");
+
+    $pending = function () use ($database, $inside): array {
+        $inside();
+
+        return array_column($database->select('select c.id from comments c where not exists (select 1 from embeddings e where e.comment_id = c.id and e.window_ordinal = 0) order by c.id'), 'id');
+    };
+    $counts = function () use ($database, $inside): array {
+        $inside();
+
+        return [$database->scalar('select count(*) from embeddings'), array_column($database->select('select kind from analysis_runs order by id'), 'kind'), $database->scalar('select count(*) from comments')];
+    };
+
+    expect($pending())->toBe([])
+        ->and($counts())->toBe([3, ['embed', 'themes'], 1]);
+
+    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--path' => EMBEDDING_MIGRATION])->assertSuccessful();
+
+    // The vectors and the stage's run are gone; the comment and the other run stay, and the policies are forced again.
+    expect($counts())->toBe([0, ['themes'], 1])
+        ->and($database->scalar("select bool_and(relforcerowsecurity) from pg_class where oid in ('embeddings'::regclass, 'analysis_runs'::regclass)"))->toBeTrue();
+
+    $this->artisan('migrate', ['--database' => 'round_trip', '--path' => EMBEDDING_MIGRATION])->assertSuccessful();
+
+    expect($pending())->toHaveCount(1)
+        ->and($counts())->toBe([0, ['themes'], 1]);
 });

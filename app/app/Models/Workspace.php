@@ -15,6 +15,14 @@ use Illuminate\Support\Carbon;
  *
  * @property int $id
  * @property string $name
+ * @property int|null $embedding_model_id the one embedding model whose vectors the workspace reads
+ * @property string|null $embed_lease
+ * @property string|null $embed_lease_until
+ * @property string|null $embed_paused_until
+ * @property int $embed_idle_runs the embedding runs in a row that stored nothing
+ * @property string|null $embed_queued_until until when a queued embedding job holds the workspace's place in the queue
+ * @property bool $embed_cleanup_pending a rebuild switched models and the old model's vectors are still to be deleted
+ * @property bool $demo set by the demo seed alone; no request can set it
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  */
@@ -24,6 +32,14 @@ class Workspace extends Model
     use HasFactory;
 
     protected $fillable = ['name'];
+
+    /**
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return ['demo' => 'boolean', 'embed_cleanup_pending' => 'boolean'];
+    }
 
     /**
      * A new workspace is written inside itself: the database lets a workspace row through only

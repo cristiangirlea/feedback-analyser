@@ -2,8 +2,8 @@
 
 namespace App\Masking;
 
+use App\Bridge\BridgeCalls;
 use App\Enums\RowReason;
-use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Facades\Config;
 use InvalidArgumentException;
 use JsonException;
@@ -11,7 +11,6 @@ use PhpAiBridge\BridgeException;
 use PhpAiBridge\Client;
 use PhpAiBridge\Job;
 use PhpAiBridge\RedactBatchResult;
-use Throwable;
 
 /**
  * Masks one row through the bridge's `redact` task: its comment, cut into pieces when it is
@@ -22,13 +21,7 @@ use Throwable;
  */
 final class Masker
 {
-    // Leaves the worker this much of a run, in seconds, after the last wait.
-    private const float MARGIN = 1.0;
-
-    // White space as the bridge strips it (Unicode spaces, separators and the C0 and C1 ones), which PHP's trim() does not.
-    private const string BLANK = '[\s\p{Z}\x{1C}-\x{1F}\x{85}]';
-
-    public function __construct(private readonly Container $container, private readonly MaskingClock $clock) {}
+    public function __construct(private readonly BridgeCalls $calls, private readonly MaskingClock $clock) {}
 
     /**
      * @param  array<string, string>  $extras  short texts stored beside the comment, by name
@@ -45,7 +38,7 @@ final class Masker
             return MaskOutcome::paused(MaskOutcome::BRIDGE_NOT_CONFIGURED, Config::integer('masking.pause_seconds'));
         }
 
-        $client = $this->client();
+        $client = $this->calls->client();
 
         if ($client === null) {
             return MaskOutcome::paused(MaskOutcome::BRIDGE_NOT_CONFIGURED, Config::integer('masking.pause_seconds'));
@@ -145,28 +138,6 @@ final class Masker
         return MaskOutcome::masked($maskedText, $placed, $extrasOut);
     }
 
-    // Milliseconds one request to the bridge may take.
-    private static function requestTimeout(): int
-    {
-        $timeout = Config::get('ai_bridge.request_timeout_ms');
-
-        return is_numeric($timeout) ? (int) $timeout : 2000;
-    }
-
-    // The bridge's client, or null when the provider refuses a missing or malformed BRIDGE_* setting; its message names the setting, and the code says enough.
-    private function client(): ?Client
-    {
-        try {
-            return $this->container->make(Client::class);
-        } catch (Throwable $e) {
-            if (! $e instanceof InvalidArgumentException) {
-                throw $e;
-            }
-
-            return null;
-        }
-    }
-
     /**
      * What the masking asks of the bridge, checked once against the client's own limits: a
      * wrong setting pauses every import rather than quarantining its rows.
@@ -224,24 +195,18 @@ final class Masker
         $texts = [];
 
         foreach ($parts as $order => [$offset, , $part, $cut]) {
-            if (! self::blank($part)) {
+            if (! BridgeCalls::blank($part)) {
                 $texts[] = ['text' => $part, 'offset' => $offset, 'order' => $order, 'cut' => $cut, 'extra' => null];
             }
         }
 
         foreach ($extras as $name => $value) {
-            if (! self::blank($value)) {
+            if (! BridgeCalls::blank($value)) {
                 $texts[] = ['text' => $value, 'offset' => 0, 'order' => PHP_INT_MAX, 'cut' => null, 'extra' => $name];
             }
         }
 
         return $texts;
-    }
-
-    // White space alone holds nothing to mask, and neither the client nor the bridge takes it.
-    private static function blank(string $text): bool
-    {
-        return trim($text) === '' || preg_match('/^'.self::BLANK.'*$/u', $text) === 1;
     }
 
     /**
@@ -327,16 +292,6 @@ final class Masker
     }
 
     /**
-     * Whether one submission, which may take the whole request timeout, still ends inside the run.
-     *
-     * @phpstan-impure
-     */
-    private function fits(float $deadline, int $requestTimeout): bool
-    {
-        return (int) floor(($deadline - self::MARGIN - $this->clock->now()) * 1000) >= $requestTimeout + 100;
-    }
-
-    /**
      * One job of the bridge for the given texts, retried as README.md says. A job the bridge
      * accepted for the batch before, in this run or an earlier one, is read again; only a batch
      * with no live job is submitted, under a number of the row's never used before, so the bridge
@@ -350,7 +305,7 @@ final class Masker
     private function job(Client $client, array $texts, string $key, Submissions $submissions, string $batch, float $deadline, array $settings): array|MaskOutcome
     {
         $retries = max(0, Config::integer('masking.retries'));
-        $requestTimeout = self::requestTimeout();
+        $requestTimeout = BridgeCalls::requestTimeout();
         $transient = 0;
         $lost = 0;
         $id = $submissions->job($batch);
@@ -360,21 +315,21 @@ final class Masker
 
         while (true) {
             if ($id === null) {
-                if (! $this->fits($deadline, $requestTimeout)) {
+                if (! $this->calls->fits($deadline, $requestTimeout)) {
                     return MaskOutcome::later();
                 }
 
                 $number = $submissions->next();
 
                 // Saving the number may have waited on a lock: the request must still fit.
-                if ($number === null || ! $this->fits($deadline, $requestTimeout)) {
+                if ($number === null || ! $this->calls->fits($deadline, $requestTimeout)) {
                     return MaskOutcome::later();
                 }
 
                 try {
                     $job = $client->submitRedactBatch($texts, $settings['entities'], $settings['min_score'], $settings['timeout'], "{$key}-a{$number}");
                 } catch (BridgeException $e) {
-                    $kind = self::kindOf($e, submitting: true);
+                    $kind = BridgeCalls::kindOf($e, submitting: true);
 
                     if ($kind === 'transient' || $kind === 'busy') {
                         $stop = $this->retryOrStop($kind, $e->retryAfterSeconds, $transient, $retries, $deadline);
@@ -399,7 +354,7 @@ final class Masker
             }
 
             while ($job === null || ! $job->isTerminal()) {
-                $budget = (int) floor(($deadline - self::MARGIN - $this->clock->now()) * 1000);
+                $budget = (int) floor(($deadline - BridgeCalls::MARGIN - $this->clock->now()) * 1000);
                 $cappedByRun = $budget < $settings['timeout'] + 2000;
 
                 if ($budget < 1) {
@@ -409,7 +364,7 @@ final class Masker
                 try {
                     $job = $client->wait($id, min($budget, $settings['timeout'] + 2000));
                 } catch (BridgeException $e) {
-                    $kind = self::kindOf($e, submitting: false);
+                    $kind = BridgeCalls::kindOf($e, submitting: false);
 
                     // The job is gone, as after a restart that kept nothing: a new submission, and a pause once that keeps happening.
                     if ($kind === 'lost') {
@@ -655,61 +610,18 @@ final class Masker
     }
 
     /**
-     * What a failure of the client means: `busy` (no job was made), `transient` (the bridge
-     * could not be reached or answered in time), `slow` (the local wait ran out), `lost` (the
-     * job is gone), `refused` (the bridge refused the texts), or `down`: anything else, which
-     * says nothing about the texts (its own fault, a refused token or header, a setting, or
-     * something else answering at its address).
-     */
-    private static function kindOf(BridgeException $e, bool $submitting): string
-    {
-        return match (true) {
-            $e->errorCode === 'transport_error' => 'transient',
-            $e->errorCode === 'wait_timeout' => 'slow',
-            $e->errorCode !== 'http_error' => 'down',
-            in_array($e->httpStatus, [429, 503], true) => 'busy',
-            $e->httpStatus === 408 => 'transient',
-            $e->httpStatus === 404 => $submitting ? 'down' : 'lost',
-            in_array($e->httpStatus, [400, 413], true) && $submitting => 'refused',
-            default => 'down',
-        };
-    }
-
-    /**
-     * After a busy, unreachable or slow bridge: null to try again after the wait,
-     * a pause once the retries are spent or the bridge asks for longer than a retry may wait,
-     * or later when the wait would pass the run's deadline.
+     * After a busy, unreachable or slow bridge: null to try again after the wait, a pause once
+     * the retries are spent or the bridge asks for longer than a retry may wait, or later when
+     * the wait would pass the run's deadline.
      */
     private function retryOrStop(string $kind, ?int $retryAfter, int &$transient, int $retries, float $deadline): ?MaskOutcome
     {
-        $retryAfter = $kind === 'busy' ? $retryAfter : null;
+        $stop = $this->calls->retryOrStop($kind, $retryAfter, $transient, $retries, $deadline);
 
-        if (++$transient > $retries || ($retryAfter !== null && $retryAfter * 1000 > Config::integer('masking.retry_max_ms'))) {
-            return MaskOutcome::paused(
-                $kind === 'busy' ? MaskOutcome::BRIDGE_BUSY : MaskOutcome::BRIDGE_UNREACHABLE,
-                max(1, min(300, $retryAfter ?? Config::integer('masking.pause_seconds'))),
-            );
+        if ($stop === null) {
+            return null;
         }
 
-        return $this->backOff($transient, $retryAfter, $deadline) ? null : MaskOutcome::later();
-    }
-
-    // Waits before a retry: doubling from the base, or what the bridge asked for. False when that would pass the deadline.
-    private function backOff(int $try, ?int $retryAfter, float $deadline): bool
-    {
-        $base = max(1, Config::integer('masking.retry_base_ms'));
-        $ms = min(Config::integer('masking.retry_max_ms'), $base * (2 ** max(0, $try - 1)));
-
-        if ($retryAfter !== null) {
-            $ms = max($ms, $retryAfter * 1000);
-        }
-
-        if ($this->clock->now() + $ms / 1000 + self::MARGIN >= $deadline) {
-            return false;
-        }
-
-        $this->clock->sleep($ms);
-
-        return true;
+        return $stop[0] === null ? MaskOutcome::later() : MaskOutcome::paused($stop[0], $stop[1]);
     }
 }

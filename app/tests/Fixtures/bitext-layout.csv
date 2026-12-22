@@ -1,0 +1,38 @@
+instruction,category,intent,flags,response
+I want to cancel order {{Order Number}},ORDER,cancel_order,BQZ,"I understand you want to cancel order {{Order Number}}.
+Here is how to do it."
+"cancel my last order, please",ORDER,cancel_order,BLQZ,Sure. Open your orders and choose cancel.
+how do I cancel the order I placed yesterday,ORDER,cancel_order,BL,Open your orders and choose cancel.
+can you help me cancel a purchase,ORDER,cancel_order,BL,I can help with that.
+i need to cancel an order made by Ada Lovelace,ORDER,cancel_order,BLN,I can help with that.
+cancelling order {{Order Number}} now,ORDER,cancel_order,BQ,Order cancelled.
+I would like to change my order,ORDER,change_order,BL,Tell me what to change.
+"change the size on my order, it is too small",ORDER,change_order,BLZ,I can change the size.
+help me edit an order I just placed,ORDER,change_order,BL,Here is how to edit it.
+can I swap an item in order {{Order Number}},ORDER,change_order,BQ,Yes you can.
+modify the address on my purchase,ORDER,change_order,BL,Open the order and edit the address.
+I need to add something to my order,ORDER,change_order,BL,You can add items before it ships.
+where can I see my invoice,INVOICE,check_invoice,BL,Your invoices are under billing.
+show me invoice {{Invoice Number}},INVOICE,check_invoice,BQ,Here it is.
+"I can't find my invoice, can you send it",INVOICE,check_invoice,BLZ,I will send it.
+check the bill from last month,INVOICE,check_invoice,BL,Your bills are under billing.
+send the invoice to grace@example.test,INVOICE,check_invoice,BLE,I will send it there.
+how do I download an invoice,INVOICE,check_invoice,BL,Choose download on the invoice.
+I want my money back,REFUND,get_refund,BL,I can start a refund.
+can I get a refund for order {{Order Number}},REFUND,get_refund,BQ,Yes.
+"the item was broken, I need a refund",REFUND,get_refund,BLZ,Sorry to hear it. I will start a refund.
+how to ask for a refund,REFUND,get_refund,BL,Here is how.
+refund my purchase please,REFUND,get_refund,BL,I will start a refund.
+I would like a refund for a late delivery,REFUND,get_refund,BL,I will start a refund.
+where is my refund,REFUND,track_refund,BL,Here is its status.
+"track my refund, it has been two weeks",REFUND,track_refund,BLZ,Here is its status.
+has my refund been sent,REFUND,track_refund,BL,It was sent yesterday.
+status of refund for order {{Order Number}},REFUND,track_refund,BQ,Here is its status.
+when will I see my refund,REFUND,track_refund,BL,In five working days.
+check on my money back,REFUND,track_refund,BL,Here is its status.
+how long does delivery take,DELIVERY,delivery_period,BL,Usually three days.
+when will my parcel arrive,DELIVERY,delivery_period,BL,Usually three days.
+"delivery time to {{Delivery City}}, please",DELIVERY,delivery_period,BQZ,Two days.
+is next day delivery possible,DELIVERY,delivery_period,BL,Yes in most places.
+how many days for shipping,DELIVERY,delivery_period,BL,Three days.
+when does my order get delivered,DELIVERY,delivery_period,BL,Usually three days.

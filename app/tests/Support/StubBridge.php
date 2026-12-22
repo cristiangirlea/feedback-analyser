@@ -31,6 +31,12 @@ use RuntimeException;
  * one the script has no step for meets the step given to otherwise() (`ok` unless set). A marker's
  * step ending in `_once` is met by its first submission only, and `ok` by every later one.
  * A text of white space alone, as Python's strip() sees it, is refused, as the bridge does.
+ *
+ * The `embed` task has a script of its own (embedScript()), so it never takes a step meant for
+ * `redact`, and counters of its own. Its answer is one deterministic unit vector of 384 values per
+ * text. Besides the steps above that fit it, an embed submission can meet: fewer_vectors,
+ * more_vectors, wrong_dimensions, non_finite, zero_vector, not_unit and bad_model, each a
+ * succeeded job whose answer is wrong in that way.
  */
 final class StubBridge
 {
@@ -39,6 +45,11 @@ final class StubBridge
     public const array NAMES = ['Ada Lovelace', 'Grace Hopper', 'Alan Turing'];
 
     public const string MODEL = 'stub-names-not-a-model';
+
+    public const string EMBED_MODEL = 'stub-embed-not-a-model';
+
+    // Stands in a vector until the answer is written out, where it becomes a number JSON reads as infinite.
+    private const string NON_FINITE = 'stub-non-finite';
 
     public function __construct(public readonly string $path) {}
 
@@ -94,6 +105,67 @@ final class StubBridge
 
             return $state;
         });
+    }
+
+    /**
+     * What the next embed submissions meet, one step each (`ok` when it runs out).
+     *
+     * @param  list<string>  $steps
+     */
+    public function embedScript(array $steps): void
+    {
+        $this->change(function (array $state) use ($steps): array {
+            $state['embed_script'] = $steps;
+
+            return $state;
+        });
+    }
+
+    // The embedding model's name in every embed answer from now on, as after an upgrade of the bridge.
+    public function reportEmbedModel(string $name): void
+    {
+        $this->change(function (array $state) use ($name): array {
+            $state['embed_model'] = $name;
+
+            return $state;
+        });
+    }
+
+    // Embed submissions answered, whatever the outcome.
+    public function embedSubmissions(): int
+    {
+        return $this->read()['embed_submissions'] ?? 0;
+    }
+
+    /**
+     * The number of texts of every embed job made, in order.
+     *
+     * @return list<int>
+     */
+    public function embedBatches(): array
+    {
+        return $this->read()['embed_batches'] ?? [];
+    }
+
+    /**
+     * The vector the stub gives a text: the same for the same text, of unit length.
+     *
+     * @return list<float>
+     */
+    public static function vectorOf(string $text, int $dimensions = 384): array
+    {
+        $values = [];
+
+        for ($block = 0; count($values) < $dimensions; $block++) {
+            foreach (unpack('C*', hash('sha256', $block.'|'.$text, true)) ?: [] as $byte) {
+                $values[] = ($byte - 127.5) / 127.5;
+            }
+        }
+
+        $values = array_slice($values, 0, $dimensions);
+        $length = sqrt(array_sum(array_map(fn (float $value): float => $value * $value, $values)));
+
+        return array_map(fn (float $value): float => round($value / $length, 6), $values);
     }
 
     // Lets every slow job succeed when it is next read.
@@ -203,7 +275,18 @@ final class StubBridge
      */
     private function answer(array &$state, string $method, string $path, ?string $authorization, ?string $body): array
     {
-        if ($method === 'POST' && $path === '/v1/jobs') {
+        $embed = $method === 'POST' && $path === '/v1/jobs' && (json_decode((string) $body, true)['task'] ?? null) === 'embed';
+
+        if ($embed) {
+            $state['embed_script'] ??= [];
+            $step = array_shift($state['embed_script']) ?? 'ok';
+
+            if ($step === 'unreachable') {
+                return self::reply(0, [], 'unreachable');
+            }
+
+            $state['embed_submissions'] = ($state['embed_submissions'] ?? 0) + 1;
+        } elseif ($method === 'POST' && $path === '/v1/jobs') {
             $step = self::stepByText($state, (string) $body) ?? array_shift($state['script']) ?? ($state['default'] ?? 'ok');
 
             if ($step === 'unreachable') {
@@ -255,7 +338,7 @@ final class StubBridge
             'header' => self::error(431, 'headers_too_large'),
             'not_found' => self::error(404, 'not_found'),
             'html' => ['status' => 200, 'headers' => ['Content-Type' => 'text/html'], 'body' => '<html><body>Welcome</body></html>', 'fault' => null],
-            default => $this->submit($state, $step, $body),
+            default => $embed ? $this->submitEmbed($state, $step, $body) : $this->submit($state, $step, $body),
         };
     }
 
@@ -320,6 +403,74 @@ final class StubBridge
         foreach ($texts as $text) {
             $state['texts'][hash('sha256', $text)] = ($state['texts'][hash('sha256', $text)] ?? 0) + 1;
         }
+
+        if (is_string($key)) {
+            $state['keys'][$key] = $job['id'];
+        }
+
+        return self::reply(202, self::snapshot($job), $step === 'lost_answer' ? 'timeout' : null);
+    }
+
+    /**
+     * An embed job: one vector per text, or an answer wrong in the step's way.
+     *
+     * @param  array<string, mixed>  $state
+     * @return array{status: int, headers: array<string, string>, body: string, fault: string|null}
+     */
+    private function submitEmbed(array &$state, string $step, ?string $body): array
+    {
+        $request = json_decode((string) $body, true, 16, JSON_THROW_ON_ERROR);
+        $texts = $request['input']['texts'] ?? null;
+        $key = $request['idempotency_key'] ?? null;
+
+        if (! is_array($texts) || $texts === [] || count($texts) > 32) {
+            return self::error(400, 'invalid_request');
+        }
+
+        foreach ($texts as $text) {
+            if (! is_string($text) || self::blank($text) || mb_strlen($text, 'UTF-8') > 8192) {
+                return self::error(400, 'invalid_request');
+            }
+        }
+
+        if (is_string($key) && isset($state['keys'][$key], $state['jobs'][$state['keys'][$key]])) {
+            return self::reply(202, self::snapshot($state['jobs'][$state['keys'][$key]]), $step === 'lost_answer' ? 'timeout' : null);
+        }
+
+        $vectors = array_map(self::vectorOf(...), $texts);
+        $dimensions = 384;
+        $model = $state['embed_model'] ?? self::EMBED_MODEL;
+
+        match ($step) {
+            'fewer_vectors' => array_pop($vectors),
+            'more_vectors' => $vectors[] = $vectors[0],
+            // Of unit length and as wide as the answer says, so only the width is wrong.
+            'wrong_dimensions' => [$vectors, $dimensions] = [array_map(fn (string $text): array => self::vectorOf($text, 383), $texts), 383],
+            'non_finite' => $vectors[0][0] = self::NON_FINITE,
+            'zero_vector' => $vectors[0] = array_fill(0, 384, 0.0),
+            'not_unit' => $vectors[0] = array_map(fn (float $value): float => $value * 2, $vectors[0]),
+            'bad_model' => $model = "stub\nmodel",
+            default => null,
+        };
+
+        $job = ['id' => bin2hex(random_bytes(16)), 'task' => 'embed', 'status' => 'queued', 'timeout_ms' => $request['timeout_ms'], 'result' => ['model' => $model, 'dimensions' => $dimensions, 'vectors' => $vectors], 'error' => null, 'ending' => 'succeeded'];
+
+        match ($step) {
+            'timed_out' => [$job['ending'], $job['error']] = ['timed_out', ['code' => 'deadline_exceeded', 'message' => 'Deadline exceeded']],
+            'crashed' => [$job['ending'], $job['error']] = ['failed', ['code' => 'worker_crashed', 'message' => 'Worker crashed']],
+            'failed' => [$job['ending'], $job['error']] = ['failed', ['code' => 'task_failed', 'message' => 'Task failed']],
+            'start_failed' => [$job['ending'], $job['error']] = ['failed', ['code' => 'worker_start_failed', 'message' => 'Worker start failed']],
+            'cancelled' => $job['ending'] = 'cancelled',
+            'vanish', 'slow' => $job['ending'] = $step,
+            default => null,
+        };
+
+        if (! in_array($job['ending'], ['succeeded', 'vanish', 'slow'], true)) {
+            $job['result'] = null;
+        }
+
+        $state['jobs'][$job['id']] = $job;
+        $state['embed_batches'][] = count($texts);
 
         if (is_string($key)) {
             $state['keys'][$key] = $job['id'];
@@ -440,7 +591,7 @@ final class StubBridge
 
         return [
             'id' => $job['id'],
-            'task' => 'redact',
+            'task' => $job['task'] ?? 'redact',
             'status' => $job['status'],
             'timeout_ms' => $job['timeout_ms'],
             'result' => $job['status'] === 'succeeded' ? $job['result'] : null,
@@ -467,7 +618,7 @@ final class StubBridge
         return [
             'status' => $status,
             'headers' => ['Content-Type' => 'application/json'] + $headers,
-            'body' => json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
+            'body' => str_replace('"'.self::NON_FINITE.'"', '1e999', json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)),
             'fault' => $fault,
         ];
     }
