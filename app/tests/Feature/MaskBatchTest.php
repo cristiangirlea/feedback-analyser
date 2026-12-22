@@ -874,18 +874,18 @@ it('reads the graphemes of a comment of one sentence near the importer\'s limit 
         ->and(array_map(fn (SentenceSplitter $splitter): int => $splitter->scans(), $splitters))->toBe([1, 1]);
 });
 
-it('ends a run whose time to send passes while it prepares its rows, sends nothing, and the next run stores what one text to a job does', function () {
+it('settles and sends what a run prepared when its time to send passes while it prepares, so every run moves a row on, and stores what one text to a job does', function () {
     config(['masking.max_text_chars' => 256]);
     $clock = new FakeClock;
     app()->instance(MaskingClock::class, $clock);
-    $rows = [str_repeat('Ada Lovelace wrote again and ', 40), str_repeat('Grace Hopper wrote again and ', 40), 'Alan Turing three'];
+    // A first row quarantined at once, for a grapheme longer than a piece, and rows of several jobs each.
+    $rows = ['e'.str_repeat("\u{0301}", 300), str_repeat('Ada Lovelace wrote again and ', 40), 'Alan Turing three', str_repeat('Grace Hopper wrote again and ', 40)];
     $result = function (int $perJob, bool $late) use ($rows, $clock): array {
         config(['masking.texts_per_job' => $perJob]);
         $space = ($this->space)();
         $import = ($this->import)($rows, $space);
-        $this->sent->exchangeArray([]);
         $prepared = 0;
-        // The time to send a job passes while the second row is prepared.
+        // On every run, the time to send a job passes while the second row is prepared.
         app()->bind(SentenceSplitter::class, function ($app, array $parameters) use ($clock, $late, &$prepared): SentenceSplitter {
             if (++$prepared === 2 && $late) {
                 $clock->advance(40);
@@ -893,23 +893,27 @@ it('ends a run whose time to send passes while it prepares its rows, sends nothi
 
             return new SentenceSplitter($parameters['limit']);
         });
-        $outcomes = [($this->run)($import, 50, $space)[0]];
-        $first = [$prepared, count($this->sent), rowsOf($import), array_map(fn (int $line): string => ($this->column)($import, $line), [2, 3, 4])];
+        $runs = [];
 
-        if ($outcomes[0] === MaskingProcessor::MORE) {
-            $outcomes[] = ($this->run)($import, 50, $space)[0];
-        }
+        do {
+            $prepared = 0;
+            $outcome = ($this->run)($import, 50, $space)[0];
+            $runs[] = [$outcome, rowsOf($import)];
+        } while ($outcome === MaskingProcessor::MORE && count($runs) < 10);
 
-        return [($this->result)($import), $outcomes, $first];
+        return [($this->result)($import), $runs];
     };
 
-    [$alone, $aloneOutcomes] = $result(1, false);
-    [$batched, $outcomes, $first] = $result(32, true);
+    [$alone, $aloneRuns] = $result(1, false);
+    [$batched, $runs] = $result(32, true);
 
     expect($batched)->toBe($alone)
-        ->and($aloneOutcomes)->toBe([MaskingProcessor::DONE])
-        ->and(array_column($alone['rows'], 0))->toBe(['stored', 'stored', 'stored'])
-        ->and($outcomes)->toBe([MaskingProcessor::MORE, MaskingProcessor::DONE])
-        // The third row was never prepared, no job was sent, and nothing was saved.
-        ->and($first)->toBe([2, 0, [2 => ['pending', null], 3 => ['pending', null], 4 => ['pending', null]], ['{}', '{}', '{}']]);
+        ->and(array_column($aloneRuns, 0))->toBe([MaskingProcessor::DONE])
+        ->and(array_column($alone['rows'], 1))->toBe(['mask_grapheme_too_long', null, null, null])
+        ->and(array_column($alone['rows'], 0))->toBe(['quarantined', 'stored', 'stored', 'stored'])
+        // The first run settles the quarantine and sends the second row; the next sends the two it prepares.
+        ->and($runs)->toBe([
+            [MaskingProcessor::MORE, [2 => ['quarantined', 'mask_grapheme_too_long'], 3 => ['stored', null], 4 => ['pending', null], 5 => ['pending', null]]],
+            [MaskingProcessor::DONE, [2 => ['quarantined', 'mask_grapheme_too_long'], 3 => ['stored', null], 4 => ['stored', null], 5 => ['stored', null]]],
+        ]);
 });

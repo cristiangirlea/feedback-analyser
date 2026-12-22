@@ -1,8 +1,10 @@
 <?php
 
 use App\Search\CommentCorpus;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 
 /*
  * Every migration up, every migration down, and up again, in a schema of its own so the tables
@@ -377,16 +379,31 @@ it('rolls the migration for jobs of several rows back on its own, emptying only 
         ->and(fn () => $database->transaction(fn () => $insert(7, '{0:'.str_repeat('a', 16).':Ada Lovelace}')))->toThrow(QueryException::class, 'import_rows_mask_jobs_check');
 });
 
-it('adds the check for jobs of several rows validated, and gives the same definition after down and up again', function () {
+it('adds the check for jobs of several rows not valid, validates it outside any transaction, and gives the same definition after down and up again', function () {
+    $connection = DB::connection('round_trip');
+    // Another session's lock on the table fails the test rather than holding it for ever.
+    $connection->statement("set lock_timeout = '10s'");
     $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
-    $check = fn (): array => (array) DB::connection('round_trip')->selectOne("select convalidated as validated, pg_get_constraintdef(oid) as definition from pg_constraint where conrelid = 'import_rows'::regclass and conname = 'import_rows_mask_jobs_check'");
+    $check = fn (): array => (array) $connection->selectOne("select convalidated as validated, pg_get_constraintdef(oid) as definition, current_setting('lock_timeout') as lock_timeout from pg_constraint where conrelid = 'import_rows'::regclass and conname = 'import_rows_mask_jobs_check'");
     $first = $check();
 
     $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--path' => SHARED_JOBS_MIGRATION])->assertSuccessful();
     $earlier = $check();
+    // Each statement on the check as it runs again, with the transaction depth then, and the check as the first step left it.
+    $steps = [];
+    $afterAdd = null;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use ($check, &$steps, &$afterAdd): void {
+        if ($query->connectionName === 'round_trip' && str_starts_with($query->sql, 'alter table import_rows') && str_contains($query->sql, 'import_rows_mask_jobs_check')) {
+            $steps[] = [$query->connection->transactionLevel(), str_ends_with($query->sql, ' not valid') ? 'add not valid' : $query->sql];
+            $afterAdd ??= $check();
+        }
+    });
     $this->artisan('migrate', ['--database' => 'round_trip', '--path' => SHARED_JOBS_MIGRATION])->assertSuccessful();
 
-    expect($first['validated'])->toBeTrue()
+    expect((require base_path(SHARED_JOBS_MIGRATION))->withinTransaction)->toBeFalse()
+        ->and($steps)->toBe([[1, 'add not valid'], [0, 'alter table import_rows validate constraint import_rows_mask_jobs_check']])
+        ->and($afterAdd)->toBe(['validated' => false, 'definition' => $first['definition'].' NOT VALID', 'lock_timeout' => '10s'])
+        ->and($first['validated'])->toBeTrue()
         ->and($first['definition'])->toBe('CHECK (import_rows_mask_jobs_valid(mask_jobs))')
         ->and($earlier['validated'])->toBeTrue()
         ->and($earlier['definition'])->not->toBe($first['definition'])

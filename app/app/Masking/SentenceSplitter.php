@@ -115,7 +115,8 @@ final class SentenceSplitter
             // The first boundary at most WINDOW before the cut, and the last at most WINDOW after it.
             $first = self::firstAtLeast($points, $cut - self::WINDOW);
             $last = self::firstAtLeast($points, $cut + self::WINDOW + 1) - 1;
-            $start = $points[$first] < $cut ? $points[$first] : $cut;
+            // A cut past the end has no boundary after it: its window is empty, at the cut.
+            $start = $first < count($points) && $points[$first] < $cut ? $points[$first] : $cut;
             $end = $last >= 0 && $points[$last] > $cut ? $points[$last] : $cut;
             $from = self::byteOf($text, $points, $bytes, $start);
             $windows[] = [$start, substr($text, $from, self::byteOf($text, $points, $bytes, $end) - $from)];

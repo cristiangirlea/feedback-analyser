@@ -106,6 +106,39 @@ it('gives the window around a cut: at most 256 code points on each side, between
     expect($splitter->window('abcdef', 3))->toBe([0, 'abcdef']);
 });
 
+it('gives an empty window at a cut past the end of the text, and the whole text at or just past its end', function () {
+    $splitter = new SentenceSplitter(8192);
+
+    expect($splitter->window('abc', 260))->toBe([260, ''])
+        ->and($splitter->window('abc', 3))->toBe([0, 'abc'])
+        ->and($splitter->window('abc', 4))->toBe([0, 'abc'])
+        ->and($splitter->windows('abc', [1, 260]))->toBe([[0, 'abc'], [260, '']]);
+});
+
+it('gives each of two texts of one length but other graphemes its own pieces and windows from one splitter', function () {
+    // The same length in bytes and code points: a letter with a combining mark, or two letters, in a run cut between graphemes.
+    $joined = 'She wrote. '.str_repeat("Zoe\u{0308}", 100).'. Done again.';
+    $apart = 'She wrote. '.str_repeat("Zoe\u{00E9}", 100).'. Done again.';
+    $read = function (SentenceSplitter $splitter, string $text): array {
+        $pieces = $splitter->split($text);
+        $cuts = array_values(array_map(fn (array $piece): int => $piece[0] + mb_strlen($piece[1], 'UTF-8'), array_filter($pieces, fn (array $piece): bool => ! $piece[2])));
+
+        return [$pieces, $cuts, $splitter->windows($text, $cuts)];
+    };
+    $reused = new SentenceSplitter(39);
+    $first = $read($reused, $joined);
+    $second = $read($reused, $apart);
+
+    expect([strlen($joined), mb_strlen($joined, 'UTF-8')])->toBe([strlen($apart), mb_strlen($apart, 'UTF-8')])
+        ->and(graphemeBoundariesOf($joined))->not->toBe(graphemeBoundariesOf($apart))
+        ->and($first)->toBe($read(new SentenceSplitter(39), $joined))
+        ->and($second)->toBe($read(new SentenceSplitter(39), $apart))
+        ->and($first[1])->not->toBe($second[1])
+        // Each window of the first text again, after the second was read.
+        ->and($reused->windows($joined, $first[1]))->toBe($first[2])
+        ->and($reused->scans())->toBe(3);
+});
+
 it('cuts a run with no white space at the last whole grapheme, never between a letter and its mark', function () {
     // "e" with a combining acute accent: two code points, one grapheme.
     $accented = str_repeat("e\u{0301}", 6);
