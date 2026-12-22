@@ -7,7 +7,6 @@ use App\Masking\MaskingProcessor;
 use App\Models\Comment;
 use App\Models\Segment;
 use App\Segmentation\Segmenter;
-use App\Segmentation\SegmentWriter;
 use App\Support\WorkspaceContext;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
@@ -424,7 +423,7 @@ it('stores a comment of thousands of short clauses with all its segments in a fe
     expect($comment->masked_text)->toBe($text)
         ->and($stored)->toHaveCount(5000)
         ->and($stored)->toBe(($this->expected)($text, 'en'))
-        ->and($inserts)->toBe((int) ceil(5000 / SegmentWriter::ROWS_PER_INSERT))
+        ->and($inserts)->toBe(10)
         ->and(everywhere('segments')->distinct()->pluck('workspace_id')->all())->toBe([$this->workspace]);
 });
 
@@ -478,4 +477,52 @@ it('takes a comment with more segments than the limit alone in its batch', funct
         ->and(($this->stored)()[$ids[1]])->toBe(($this->expected)('a; b; c; d; e.', null))
         ->and(count(($this->stored)()[$ids[1]]))->toBe(5)
         ->and($output)->toContain('comments segmented: 3', 'segments stored: 9', 'comments still without segments: 0');
+});
+
+it('fills a backfill batch up to exactly its segment limit', function () {
+    Bus::fake([EmbedWorkspaceJob::class]);
+    $ids = array_map(fn (string $text): int => commentIn($this->editor->workspace, $this->source, $text)->id, ['One, but two.', 'Three, but four.', 'Five, but six.']);
+
+    $batches = backfillBatches(function () use (&$code): void {
+        [$code] = ($this->backfill)($this->workspace, ['--segments' => 4]);
+    });
+
+    expect($code)->toBe(0)
+        ->and($batches)->toBe([[$ids[0], $ids[1]], [$ids[2]]]);
+});
+
+it('rolls back a comment of 501 segments whose second insert fails, with the rest of its batch', function () {
+    Bus::fake([EmbedWorkspaceJob::class]);
+    $before = commentIn($this->editor->workspace, $this->source, 'The parcel was late, but intact.')->id;
+    $long = commentIn($this->editor->workspace, $this->source, str_repeat('ok; ', 500).'ok.')->id;
+    // The 501st segment breaks the offsets check, so the statement that carries it fails.
+    Segment::creating(function (Segment $segment): void {
+        if ($segment->ordinal === 500) {
+            $segment->start_offset = $segment->end_offset + 1;
+        }
+    });
+    $inserts = [];
+    DB::listen(function (QueryExecuted $query) use (&$inserts): void {
+        if (str_starts_with($query->sql, 'insert into "segments"')) {
+            $inserts[] = intdiv(count($query->bindings), 6);
+        }
+    });
+
+    [$code, $output] = ($this->backfill)($this->workspace);
+
+    // The statement that failed raised no query event; the ones before it went in and were rolled back.
+    expect($code)->toBe(1)
+        ->and(count(($this->expected)(str_repeat('ok; ', 500).'ok.', null)))->toBe(501)
+        ->and($inserts)->toBe([2, 500])
+        ->and($output)->toContain('The backfill stopped on an error after 0 comments')
+        ->and(everywhere('segments')->count())->toBe(0);
+    Bus::assertNotDispatched(EmbedWorkspaceJob::class);
+
+    // Both comments are still without segments, so the next run, with nothing in the way, takes them whole.
+    Segment::flushEventListeners();
+    [$again, $againOutput] = ($this->backfill)($this->workspace);
+
+    expect($again)->toBe(0)
+        ->and($againOutput)->toContain('comments segmented: 2', 'segments stored: 503', 'comments still without segments: 0')
+        ->and(array_map('count', ($this->stored)()))->toBe([$before => 2, $long => 501]);
 });

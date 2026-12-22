@@ -62,53 +62,6 @@ trait BelongsToWorkspace
     }
 
     /**
-     * New models of this class in one statement, each guarded as its own save guards it: its
-     * saving and creating events fire, its workspace is the current one, and exactly its own
-     * attributes are written. Ids are not read back. The caller bounds how many go at once.
-     *
-     * @param  list<static>  $models
-     * @return int the rows inserted; a model whose event halts it is left out, as its save would leave it
-     */
-    public static function insertNew(array $models): int
-    {
-        $rows = [];
-
-        foreach ($models as $model) {
-            if ($model::class !== static::class || $model->exists) {
-                throw WorkspaceContextException::bulkInsert(class_basename(static::class));
-            }
-
-            if ($model->fireModelEvent('saving') === false || $model->fireModelEvent('creating') === false) {
-                continue;
-            }
-
-            if ($model->usesTimestamps()) {
-                $model->updateTimestamps();
-            }
-
-            self::guardNewRow($model);
-            $row = $model->getAttributes();
-            ksort($row);
-
-            // One statement names one list of columns for every row.
-            if ($rows !== [] && array_keys($row) !== array_keys($rows[0])) {
-                throw WorkspaceContextException::bulkInsert(class_basename(static::class));
-            }
-
-            $rows[] = $row;
-        }
-
-        if ($rows === []) {
-            return 0;
-        }
-
-        // Past the builder's refusal of bulk inserts: each row went through the guard above, and row security still applies.
-        static::query()->toBase()->insert($rows);
-
-        return count($rows);
-    }
-
-    /**
      * A save or delete addresses the row by key and by workspace, so it cannot reach another one's row.
      *
      * @param  Builder<static>  $query

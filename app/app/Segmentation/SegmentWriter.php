@@ -15,9 +15,6 @@ use RuntimeException;
  */
 final readonly class SegmentWriter
 {
-    // Six bound values a row: far below PostgreSQL's limit on one statement's parameters.
-    public const int ROWS_PER_INSERT = 500;
-
     public function __construct(private Segmenter $segmenter) {}
 
     /**
@@ -48,18 +45,12 @@ final readonly class SegmentWriter
      */
     public function store(Comment $comment, array $segments): int
     {
-        $written = 0;
-
-        foreach (array_chunk($segments, self::ROWS_PER_INSERT) as $chunk) {
-            $written += StoredSegment::insertNew(array_map(fn (Segment $segment): StoredSegment => new StoredSegment([
-                'comment_id' => $comment->id,
-                'ordinal' => $segment->ordinal,
-                'start_offset' => $segment->start,
-                'end_offset' => $segment->end,
-                'masked_text' => $segment->text,
-            ]), $chunk));
-        }
-
-        return $written;
+        return StoredSegment::insertNew(array_map(fn (Segment $segment): StoredSegment => new StoredSegment([
+            'comment_id' => $comment->id,
+            'ordinal' => $segment->ordinal,
+            'start_offset' => $segment->start,
+            'end_offset' => $segment->end,
+            'masked_text' => $segment->text,
+        ]), $segments));
     }
 }
