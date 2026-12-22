@@ -140,6 +140,12 @@ beforeEach(function () {
     DB::statement('create temporary view '.ASK_VIEW.' as select c.id, c.workspace_id, c.masked_text, c.search_vector, c.rating, e.embedding'
         .' from comments c join embeddings e on e.workspace_id = c.workspace_id and e.comment_id = c.id and e.window_ordinal = 0');
 
+    // A rerank budget of the tests' own, so a RETRIEVAL_RERANK_TIMEOUT_MS in the environment changes no outcome.
+    config(['retrieval.rerank_timeout_ms' => 5000]);
+    app()->forgetInstance(Settings::class);
+    app()->forgetInstance(Retriever::class);
+    app()->forgetInstance(AskSearch::class);
+
     $rankings = app(RankingRegistry::class);
     $rankings->register(new VectorRankingVersion('ask-test-vector', StubBridge::EMBED_MODEL, 384, -1.0));
     $rankings->register(new FusionVersion(ASK_FUSED, ShippedRankings::KEYWORD_ENGLISH_V1, 'ask-test-vector'));
@@ -400,11 +406,6 @@ it('keeps ten of more than ten candidates, and the fused mode its best ten', fun
     expect($embedded[0])->toBe(EmbeddingProcessor::DONE);
     $fused = ($this->fused)()->keys();
     expect($fused)->toHaveCount(12);
-    // Its own budget, so a RETRIEVAL_RERANK_TIMEOUT_MS in the environment cannot change the outcome.
-    config(['retrieval.rerank_timeout_ms' => 5000]);
-    app()->forgetInstance(Settings::class);
-    app()->forgetInstance(Retriever::class);
-    app()->forgetInstance(AskSearch::class);
 
     $reranked = ($this->ask)(true);
     $plain = ($this->ask)(false);
@@ -501,6 +502,16 @@ it('drops the white space around a candidate before its cut, sends a blank one a
 
     expect(($this->rerankBodies)()[0]['input']['documents'])->toBe([...array_fill(0, 100, 'parcel'), BridgeReranker::NEUTRAL])
         ->and($answer->scores)->toHaveCount(101);
+});
+
+it('drops a candidate\'s trailing white space before the texts are sized, so it takes no bytes from the others', function () {
+    // Sized with its white space, the last text would sort after the others and cut each to 1,999 bytes.
+    $texts = [...array_map(fn (int $n): string => str_pad("comment {$n} ", 2020, 'x'), range(1, 99)), 'a'.str_repeat("\u{00A0}", 8191)];
+
+    $answer = app(BridgeReranker::class)->rerank('parcel', askCandidates($texts), 5000);
+
+    expect(($this->rerankBodies)()[0]['input']['documents'])->toBe([...array_slice($texts, 0, 99), 'a'])
+        ->and($answer->scores)->toHaveCount(100);
 });
 
 it('sizes a candidate by what it adds to the encoded request, so escaped text still fits, and the reranked search passes', function () {

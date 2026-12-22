@@ -117,9 +117,9 @@ final readonly class BridgeReranker implements Reranker
     /**
      * Each candidate's text cut to the bridge's limits: at most its characters per document, and
      * the request's bytes shared among the candidates, the shortest first, so the whole request
-     * fits. White space at the start carries nothing for scoring, so it goes before the cut, and
-     * white space at the end after it. A cut keeps the start of the text up to a character
-     * boundary, and a text left blank is sent as one neutral character.
+     * fits. White space at either end carries nothing for scoring, so it goes before the texts are
+     * sized, and again after a cut. A cut keeps the start of the text up to a character boundary,
+     * and a text left blank is sent as one neutral character.
      *
      * @param  list<Candidate>  $candidates
      * @return list<string>
@@ -128,7 +128,7 @@ final readonly class BridgeReranker implements Reranker
      */
     public static function documents(#[\SensitiveParameter] string $query, #[\SensitiveParameter] array $candidates): array
     {
-        $texts = array_map(fn (Candidate $candidate): string => mb_substr(BridgeCalls::trimStart($candidate->text), 0, Client::MAX_TEXT_CHARACTERS, 'UTF-8'), $candidates);
+        $texts = array_map(fn (Candidate $candidate): string => BridgeCalls::trimEnd(mb_substr(BridgeCalls::trimStart($candidate->text), 0, Client::MAX_TEXT_CHARACTERS, 'UTF-8')), $candidates);
         $sizes = array_map(self::size(...), $texts);
         $left = Client::MAX_TOTAL_BYTES - self::size($query);
         $order = array_keys($sizes);

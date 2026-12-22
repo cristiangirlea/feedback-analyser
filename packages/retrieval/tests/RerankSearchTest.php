@@ -212,7 +212,10 @@ final class RerankSearchTest extends VectorTestCase
         $this->fixture();
         $reranker = new ScriptedReranker;
         $this->bind($reranker);
-        DB::unprepared("CREATE FUNCTION refuse_record() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN RAISE EXCEPTION 'refused'; END \$\$");
+        // Refused only under the package's local timeout, which a record written outside its own transaction does not get.
+        $session = DB::scalar("SELECT current_setting('statement_timeout')");
+        self::assertIsString($session);
+        DB::unprepared("CREATE FUNCTION refuse_record() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN IF current_setting('statement_timeout') <> ".DB::getPdo()->quote($session)." THEN RAISE EXCEPTION 'refused'; END IF; RETURN NEW; END \$\$");
         $constraint = str_contains($when, 'DEFERRED') ? 'CONSTRAINT ' : '';
         DB::unprepared("CREATE {$constraint}TRIGGER refuse_record {$when} EXECUTE FUNCTION refuse_record()");
 
