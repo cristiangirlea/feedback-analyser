@@ -380,7 +380,8 @@ whose statements left nothing of it fails with `SearchFailed` before the reranke
 reranker runs with no transaction of the package's open, and the record is written in a second
 transaction. The guarantee stays: every search that returns has its record, and a search that fails
 writes none. Inside a caller's transaction all three run under the package's savepoint, so the
-reranker then runs inside the caller's transaction, which stays open for as long as it takes.
+reranker then runs inside the caller's transaction, which stays open for as long as it takes. A
+caller who rolls back its own transaction after a search also rolls back that search's record.
 
 **Failures.** A reranker that throws, answers late, or gives an answer with anything other than
 exactly one finite score for each candidate (a candidate left out, a key that was not a candidate,

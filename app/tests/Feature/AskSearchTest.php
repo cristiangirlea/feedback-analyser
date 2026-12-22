@@ -1,5 +1,6 @@
 <?php
 
+use App\Bridge\BridgeCalls;
 use App\Embedding\EmbeddingProcessor;
 use App\Enums\Role;
 use App\Masking\MaskingClock;
@@ -248,9 +249,9 @@ it('keeps ten by default and stays inside the workspace and the filters', functi
 });
 
 it('sends the bridge the masked question and the masked text the comments hold, and nothing else', function () {
-    // A clock that does not move, so the job's deadline is the whole budget this test sets.
+    // A clock that does not move, so the job's deadline is the budget this test sets less the submit's timeout.
     app()->instance(MaskingClock::class, new StillClock);
-    config(['retrieval.rerank_timeout_ms' => 3210]);
+    config(['retrieval.rerank_timeout_ms' => 3210, 'ai_bridge.request_timeout_ms' => 1000]);
     app()->forgetInstance(Settings::class);
     app()->forgetInstance(Retriever::class);
     app()->forgetInstance(AskSearch::class);
@@ -264,7 +265,7 @@ it('sends the bridge the masked question and the masked text the comments hold, 
 
     expect(array_keys($sent['input']))->toBe(['query', 'documents'])
         ->and($sent['input']['query'])->toBe(ASK_QUESTION)
-        ->and($sent['timeout_ms'])->toBe(3210);
+        ->and($sent['timeout_ms'])->toBe(2210);
     // The candidates in fused order, each as the comment's masked text.
     $fused = ($this->fused)()->keys();
     expect($sent['input']['documents'])->toBe(array_map(fn (int $id): string => $stored[$id], $fused))
@@ -273,16 +274,22 @@ it('sends the bridge the masked question and the masked text the comments hold, 
         ->and($result->keys())->toHaveCount(5);
 });
 
-it('passes the rerank budget to the bridge as the job\'s deadline', function () {
+it('passes the rerank budget less the submit\'s own timeout to the bridge as the job\'s deadline, never under the bridge\'s minimum', function () {
     app()->instance(MaskingClock::class, new StillClock);
-    config(['retrieval.rerank_timeout_ms' => 1500]);
+    config(['retrieval.rerank_timeout_ms' => 1500, 'ai_bridge.request_timeout_ms' => 400]);
     app()->forgetInstance(Settings::class);
     app()->forgetInstance(Retriever::class);
     app()->forgetInstance(AskSearch::class);
 
     ($this->ask)(true);
 
-    expect(($this->rerankBodies)()[0]['timeout_ms'])->toBe(1500);
+    expect(($this->rerankBodies)()[0]['timeout_ms'])->toBe(1100);
+
+    // A submit that may take the whole budget still gives the job the bridge's shortest deadline.
+    config(['ai_bridge.request_timeout_ms' => 2000]);
+    ($this->ask)(true);
+
+    expect(($this->rerankBodies)()[1]['timeout_ms'])->toBe(BridgeReranker::MIN_TASK_TIMEOUT_MS);
 });
 
 it('turns a bridge that fails while reranking into the package\'s typed failure, with no text anywhere and no record', function (string $step, string $reason) {
@@ -307,6 +314,10 @@ it('turns a bridge that fails while reranking into the package\'s typed failure,
     expect(microtime(true) - $started)->toBeLessThan(2.0)
         ->and(($this->records)())->toBe(0);
     expectNoCommentText(implode("\n", $this->logged));
+    // A job that ended, failed or with a wrong answer, is finished: nothing to cancel.
+    if (in_array($step, ['failed', 'timed_out', 'fewer_rankings', 'bad_model', 'address_model'], true)) {
+        expect($this->bridge->cancels())->toBe([]);
+    }
 })->with([
     'busy' => ['busy', RerankFailed::BUSY],
     'draining' => ['draining', RerankFailed::BUSY],
@@ -389,6 +400,11 @@ it('keeps ten of more than ten candidates, and the fused mode its best ten', fun
     expect($embedded[0])->toBe(EmbeddingProcessor::DONE);
     $fused = ($this->fused)()->keys();
     expect($fused)->toHaveCount(12);
+    // Its own budget, so a RETRIEVAL_RERANK_TIMEOUT_MS in the environment cannot change the outcome.
+    config(['retrieval.rerank_timeout_ms' => 5000]);
+    app()->forgetInstance(Settings::class);
+    app()->forgetInstance(Retriever::class);
+    app()->forgetInstance(AskSearch::class);
 
     $reranked = ($this->ask)(true);
     $plain = ($this->ask)(false);
@@ -476,3 +492,108 @@ it('cancels the job when a poll fails after it was accepted', function (string $
     'a 503, which is not busy once the job exists' => ['busy', RerankFailed::FAILED],
     'a lost connection' => ['unreachable', RerankFailed::UNREACHABLE],
 ]);
+
+it('drops the white space around a candidate before its cut, sends a blank one as one neutral character, and the reranked search passes', function () {
+    // Each share of the request's bytes would hold white space alone if the cut kept it.
+    $texts = [...array_fill(0, 100, str_repeat("\u{00A0}", 1100)."parcel \u{3000}"), " \u{00A0}\t"];
+
+    $answer = app(BridgeReranker::class)->rerank('parcel', askCandidates($texts), 5000);
+
+    expect(($this->rerankBodies)()[0]['input']['documents'])->toBe([...array_fill(0, 100, 'parcel'), BridgeReranker::NEUTRAL])
+        ->and($answer->scores)->toHaveCount(101);
+});
+
+it('sizes a candidate by what it adds to the encoded request, so escaped text still fits, and the reranked search passes', function () {
+    // Each quote, backslash and control character takes two to six bytes once encoded.
+    $texts = array_map(fn (int $n): string => "parcel {$n} ".str_repeat("\"\\\x01", 700), range(1, 100));
+
+    $answer = app(BridgeReranker::class)->rerank('parcel', askCandidates($texts), 5000);
+
+    $sent = ($this->rerankBodies)()[0]['input']['documents'];
+    $encoded = fn (string $text): int => strlen(json_encode($text, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)) - 2;
+    expect($answer->scores)->toHaveCount(100)
+        ->and($encoded('parcel') + array_sum(array_map($encoded, $sent)))->toBeLessThanOrEqual(StubBridge::MAX_TOTAL_BYTES);
+    foreach ($sent as $index => $document) {
+        expect($texts[$index])->toStartWith($document);
+    }
+});
+
+it('gives the submit, the wait and the cancel each the time left just before it', function () {
+    $clock = new StillClock;
+    app()->instance(MaskingClock::class, $clock);
+    config(['ai_bridge.request_timeout_ms' => 5000]);
+    // The submit takes 300 ms of the budget, and the poll, answered 503, another 550.
+    $this->transport->beforeSend(function (string $method, string $path) use ($clock): void {
+        $clock->advance(match (true) {
+            $method === 'POST' && $path === '/v1/jobs' => 0.3,
+            $method === 'GET' => 0.55,
+            default => 0.0,
+        });
+    });
+    $this->transport->busyReads(1);
+    $this->transport->requests = [];
+
+    expect(fn () => app(BridgeReranker::class)->rerank('parcel', askCandidates(['one text', 'another text']), 1000))
+        ->toThrow(fn (RerankFailed $e) => expect($e->reason)->toBe(RerankFailed::FAILED));
+
+    [$submit, $poll, $cancel] = $this->transport->requests;
+    // The wait leaves a tenth of the budget for the cancel.
+    expect($this->transport->requests)->toHaveCount(3)
+        ->and($submit)->toBe(['POST', '/v1/jobs', 1000])
+        ->and($poll[0])->toBe('GET')
+        ->and($poll[2])->toBeGreaterThan(500)->toBeLessThanOrEqual(600)
+        ->and($cancel[0])->toBe('POST')
+        ->and($cancel[1])->toEndWith('/cancel')
+        ->and($cancel[2])->toBeGreaterThanOrEqual(149)->toBeLessThanOrEqual(150)
+        ->and($this->bridge->cancels())->toHaveCount(1);
+});
+
+it('makes no call at all when the budget is under the bridge\'s shortest deadline and its margin', function () {
+    app()->instance(MaskingClock::class, new StillClock);
+    $this->transport->requests = [];
+
+    expect(fn () => app(BridgeReranker::class)->rerank('parcel', askCandidates(['one text']), BridgeReranker::MIN_TASK_TIMEOUT_MS + BridgeReranker::SUBMIT_MARGIN_MS - 1))
+        ->toThrow(fn (RerankFailed $e) => expect($e->reason)->toBe(RerankFailed::TIMED_OUT));
+
+    expect($this->transport->requests)->toBe([])
+        ->and($this->bridge->rerankSubmissions())->toBe(0);
+});
+
+it('sends no cancel when no time is left for it', function () {
+    $clock = new StillClock;
+    app()->instance(MaskingClock::class, $clock);
+    // The poll, answered 503, takes the rest of the budget and more.
+    $this->transport->beforeSend(function (string $method) use ($clock): void {
+        if ($method === 'GET') {
+            $clock->advance(2.0);
+        }
+    });
+    $this->transport->busyReads(1);
+    $this->transport->requests = [];
+
+    expect(fn () => app(BridgeReranker::class)->rerank('parcel', askCandidates(['one text', 'another text']), 1000))
+        ->toThrow(fn (RerankFailed $e) => expect($e->reason)->toBe(RerankFailed::TIMED_OUT));
+
+    expect(array_column($this->transport->requests, 0))->toBe(['POST', 'GET'])
+        ->and($this->bridge->cancels())->toBe([]);
+});
+
+it('gives each request of a client for a budget the configured request timeout or what is left, whichever is less, through the bound transport', function () {
+    config(['ai_bridge.request_timeout_ms' => 200]);
+    $this->transport->requests = [];
+
+    $built = app(BridgeCalls::class)->clientWithin(fn (): int => 5000);
+    expect($built)->not->toBeNull();
+    [$client, $left, $timeout] = $built;
+    $job = $client->submitRerank('parcel', ['one text'], 1000);
+
+    expect([$left, $timeout])->toBe([5000, 200])
+        ->and($this->transport->requests)->toBe([['POST', '/v1/jobs', 200]]);
+
+    $built = app(BridgeCalls::class)->clientWithin(fn (): int => 50);
+    expect($built)->not->toBeNull();
+    $built[0]->get($job->id);
+
+    expect($this->transport->requests[1])->toBe(['GET', "/v1/jobs/{$job->id}", 50])
+        ->and(app(BridgeCalls::class)->clientWithin(fn (): int => 0))->toBeNull();
+});

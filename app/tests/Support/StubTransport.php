@@ -14,13 +14,17 @@ use PhpAiBridge\TransportTimeout;
  * cURL transport fails: a timeout after the bridge acted, or no answer at all. A test can hang
  * one step on the first submission (`afterFirstSubmission`), run once after the bridge made it,
  * and one on every submission (`afterEachSubmission`), given the submission's number from one.
- * It keeps every request body it carried, for a test to read what reached the bridge.
+ * It keeps every request body it carried, for a test to read what reached the bridge, and each
+ * request's method, path and timeout. A test can run a step before every request (`beforeSend`).
  */
 final class StubTransport implements Transport
 {
     private ?Closure $afterFirstSubmission = null;
 
     private ?Closure $afterEachSubmission = null;
+
+    /** @var (Closure(string, string): void)|null */
+    private ?Closure $beforeSend = null;
 
     private int $submitted = 0;
 
@@ -35,6 +39,9 @@ final class StubTransport implements Transport
 
     /** @var list<int> the timeout of every request, in order */
     public array $timeouts = [];
+
+    /** @var list<array{string, string, int}> every request's method, path and timeout, in order */
+    public array $requests = [];
 
     public function __construct(private readonly StubBridge $bridge) {}
 
@@ -54,6 +61,12 @@ final class StubTransport implements Transport
         $this->afterEachSubmission = $step;
     }
 
+    // Runs before every request with its method and path, as the time a slow network takes before it answers.
+    public function beforeSend(Closure $step): void
+    {
+        $this->beforeSend = $step;
+    }
+
     // The next reads of a job are answered 503, as a bridge that is draining answers; the bridge sees none of them.
     public function busyReads(int $count): void
     {
@@ -70,6 +83,11 @@ final class StubTransport implements Transport
     {
         $path = (string) parse_url($url, PHP_URL_PATH);
         $this->timeouts[] = $timeoutMs;
+        $this->requests[] = [$method, $path, $timeoutMs];
+
+        if ($this->beforeSend !== null) {
+            ($this->beforeSend)($method, $path);
+        }
 
         if ($this->refuseAt !== null && microtime(true) > $this->refuseAt) {
             throw new LogicException('The test\'s bound on its bridge requests has passed.');

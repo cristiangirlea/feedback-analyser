@@ -153,6 +153,9 @@ final class RerankSearchTest extends VectorTestCase
         $connection = $config->get('database.connections.pgsql');
         self::assertIsArray($connection);
         $config->set('database.connections.other', $connection);
+        // A row lock held by the read makes the update fail fast instead of hanging the run.
+        DB::connection('other')->statement("SET lock_timeout = '2s'");
+        DB::connection('other')->statement("SET statement_timeout = '5s'");
         $changed = false;
         // Right after the statement that lists the candidates, another session changes a candidate's text.
         DB::listen(function (QueryExecuted $query) use (&$changed): void {
@@ -190,6 +193,43 @@ final class RerankSearchTest extends VectorTestCase
         self::assertSame([0, false, 0], $seen);
         self::assertSame(4, $this->record($result->recordId)['result_count']);
         $this->assertNoOpenTransaction();
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function recordFailures(): array
+    {
+        return [
+            'the insert' => ['BEFORE INSERT ON retrieval_searches FOR EACH ROW'],
+            'the commit' => ['AFTER INSERT ON retrieval_searches DEFERRABLE INITIALLY DEFERRED FOR EACH ROW'],
+        ];
+    }
+
+    #[DataProvider('recordFailures')]
+    public function test_a_record_whose_insert_or_commit_fails_after_the_rerank_fails_the_search_and_keeps_nothing(string $when): void
+    {
+        $this->fixture();
+        $reranker = new ScriptedReranker;
+        $this->bind($reranker);
+        DB::unprepared("CREATE FUNCTION refuse_record() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN RAISE EXCEPTION 'refused'; END \$\$");
+        $constraint = str_contains($when, 'DEFERRED') ? 'CONSTRAINT ' : '';
+        DB::unprepared("CREATE {$constraint}TRIGGER refuse_record {$when} EXECUTE FUNCTION refuse_record()");
+
+        try {
+            try {
+                $this->rerankSearch();
+                self::fail('A search whose record failed returned.');
+            } catch (SearchFailed) {
+            }
+
+            self::assertCount(1, $reranker->calls());
+            $this->assertNoOpenTransaction();
+        } finally {
+            DB::unprepared('DROP TRIGGER IF EXISTS refuse_record ON retrieval_searches');
+            DB::unprepared('DROP FUNCTION IF EXISTS refuse_record()');
+        }
+        self::assertSame(0, $this->recordCount());
     }
 
     public function test_inside_a_callers_transaction_the_reranker_runs_inside_it(): void
@@ -308,6 +348,41 @@ final class RerankSearchTest extends VectorTestCase
         self::assertSame($fused->keys(), $result->keys());
         self::assertSame([1, 3, 4], array_map(static fn (Candidate $candidate): int|string => $candidate->key, $reranker->calls()[0]['candidates']));
         self::assertSame($this->record($fused->recordId)['scope'], $this->record($result->recordId)['scope']);
+    }
+
+    /**
+     * @return array<string, array{Scope, array<string, int|string>}>
+     */
+    public static function narrowingScopes(): array
+    {
+        return [
+            'an optional scope column' => [Scope::where('tenant_id', 1)->andWhere('team', 'blue'), ['team' => 'red']],
+            'a filter' => [Scope::where('tenant_id', 1)->filter('rating', Operator::AtLeast, 3), ['rating' => 1]],
+        ];
+    }
+
+    /**
+     * @param  array<string, int|string>  $outside
+     */
+    #[DataProvider('narrowingScopes')]
+    public function test_the_text_read_keeps_the_whole_scope_not_only_its_required_columns(Scope $scope, array $outside): void
+    {
+        $this->fixture();
+        DB::table('notes')->whereIn('id', [1, 2, 3, 4])->update(['team' => 'blue']);
+        // A second row 1 of the same tenant that only the optional part of the scope leaves out.
+        DB::unprepared('ALTER TABLE notes DROP CONSTRAINT notes_pkey');
+        $this->vnote(1, 1, null, 'a row outside the scope wombat', columns: $outside);
+        $reranker = new ScriptedReranker;
+        $this->bind($reranker);
+
+        $result = $this->rerankSearch(scope: $scope);
+
+        $texts = [];
+        foreach ($reranker->calls()[0]['candidates'] as $candidate) {
+            $texts[$candidate->key] = $candidate->text;
+        }
+        self::assertSame('about a delivery wombat', $texts[1]);
+        self::assertContains(1, $result->keys());
     }
 
     public function test_a_search_without_a_scope_is_refused_before_the_reranker_or_any_query(): void

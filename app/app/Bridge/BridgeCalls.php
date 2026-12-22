@@ -3,6 +3,8 @@
 namespace App\Bridge;
 
 use App\Masking\MaskingClock;
+use Closure;
+use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Facades\Config;
 use InvalidArgumentException;
@@ -49,27 +51,41 @@ final readonly class BridgeCalls
     }
 
     /**
-     * A client of the same bridge whose every request may take at most the given milliseconds, for
-     * a step whose requests must end inside a budget; null as client() is. It sends through the
-     * bound Transport when there is one, and otherwise as the shared client does.
+     * A client of the same bridge for a step whose requests must end inside a budget: each request
+     * may take the configured request timeout, or what `$left` gives when that is less. `$left` is
+     * read once the settings and the transport are resolved, just before the client is made. It
+     * sends through the bound Transport when there is one, and otherwise as the shared client does.
+     * Null as client() is, and when nothing is left.
+     *
+     * @param  Closure(): int  $left  milliseconds left of the budget
+     * @return array{Client, int, int}|null the client, the milliseconds left and each request's timeout
      */
-    public function clientWithin(int $requestTimeoutMs): ?Client
+    public function clientWithin(Closure $left): ?array
     {
         if ($this->client() === null) {
             return null;
         }
 
-        $url = Config::get('ai_bridge.url');
-        $token = Config::get('ai_bridge.token');
+        $config = $this->container->make(Repository::class);
+        $url = $config->get('ai_bridge.url');
+        $token = $config->get('ai_bridge.token');
 
         if (! is_string($url) || ! is_string($token)) {
             return null;
         }
 
-        try {
-            $transport = $this->container->bound(Transport::class) ? $this->container->make(Transport::class) : null;
+        $transport = $this->container->bound(Transport::class) ? $this->container->make(Transport::class) : null;
+        $configured = self::requestTimeout();
+        $remaining = $left();
 
-            return new Client($url, $token, max(1, min(self::MAX_REQUEST_TIMEOUT_MS, $requestTimeoutMs)), $transport instanceof Transport ? $transport : null);
+        if ($remaining < 1) {
+            return null;
+        }
+
+        $timeout = max(1, min(self::MAX_REQUEST_TIMEOUT_MS, $configured, $remaining));
+
+        try {
+            return [new Client($url, $token, $timeout, $transport instanceof Transport ? $transport : null), $remaining, $timeout];
         } catch (InvalidArgumentException) {
             return null;
         }
@@ -81,6 +97,17 @@ final readonly class BridgeCalls
         $timeout = Config::get('ai_bridge.request_timeout_ms');
 
         return is_numeric($timeout) ? (int) $timeout : 2000;
+    }
+
+    // The text without the white space the bridge strips at its start, or at its end.
+    public static function trimStart(string $text): string
+    {
+        return (string) preg_replace('/^'.self::BLANK.'+/u', '', $text);
+    }
+
+    public static function trimEnd(string $text): string
+    {
+        return (string) preg_replace('/'.self::BLANK.'+$/u', '', $text);
     }
 
     // White space alone holds nothing for a model, and neither the client nor the bridge takes it.
