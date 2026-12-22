@@ -514,8 +514,8 @@ it('finishes on a hostile text of 100,000 characters', function (string $unit) {
     assertSegmentsRebuild($text, $segments);
 })->with('hostile texts');
 
-// Far below a worker's memory limit: room for the result (50,000 segments for line ends) and a little working memory.
-const SEGMENTER_PEAK_BYTES = 16 * 1024 * 1024;
+// Room for the largest result (50,000 segments for line ends, about 9.5 MiB) and little else, so an array per offset fails it.
+const SEGMENTER_PEAK_BYTES = 12 * 1024 * 1024;
 
 it('keeps its memory small on a hostile text of 100,000 characters', function (string $unit) {
     $text = hostileText($unit);
