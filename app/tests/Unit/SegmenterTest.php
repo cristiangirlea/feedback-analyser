@@ -474,13 +474,8 @@ it('throws when a regular expression fails, rather than returning part of a resu
         ->and($output)->not->toContain('returned');
 });
 
-it('finishes on a hostile text of 100,000 characters', function (string $unit) {
-    $text = mb_substr(str_repeat($unit, intdiv(100000, mb_strlen($unit, 'UTF-8')) + 1), 0, 100000, 'UTF-8');
-    // A linear pass takes about a second; one that grows with the square of the length takes many minutes.
-    $segments = withinSeconds(30, fn (): array => (new Segmenter(true, 'en'))->segment($text));
-
-    assertSegmentsRebuild($text, $segments);
-})->with([
+// Each repeated to 100,000 characters.
+dataset('hostile texts', [
     'commas' => [','],
     'commas and spaces' => [', '],
     'one-word items' => ['a, '],
@@ -505,3 +500,31 @@ it('finishes on a hostile text of 100,000 characters', function (string $unit) {
     'line ends' => ["\r\n"],
     'joined emoji' => ["\u{1F469}\u{200D}"],
 ]);
+
+function hostileText(string $unit): string
+{
+    return mb_substr(str_repeat($unit, intdiv(100000, mb_strlen($unit, 'UTF-8')) + 1), 0, 100000, 'UTF-8');
+}
+
+it('finishes on a hostile text of 100,000 characters', function (string $unit) {
+    $text = hostileText($unit);
+    // A linear pass takes about a second; one that grows with the square of the length takes many minutes.
+    $segments = withinSeconds(30, fn (): array => (new Segmenter(true, 'en'))->segment($text));
+
+    assertSegmentsRebuild($text, $segments);
+})->with('hostile texts');
+
+// Far below a worker's memory limit: room for the result (50,000 segments for line ends) and a little working memory.
+const SEGMENTER_PEAK_BYTES = 16 * 1024 * 1024;
+
+it('keeps its memory small on a hostile text of 100,000 characters', function (string $unit) {
+    $text = hostileText($unit);
+    $segmenter = new Segmenter(true, 'en');
+    memory_reset_peak_usage();
+    $before = memory_get_usage();
+    $segments = withinSeconds(30, fn (): array => $segmenter->segment($text));
+    $added = memory_get_peak_usage() - $before;
+
+    expect($added)->toBeLessThan(SEGMENTER_PEAK_BYTES)
+        ->and($segments)->not->toBe([]);
+})->with('hostile texts');

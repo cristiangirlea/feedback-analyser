@@ -3,6 +3,7 @@
 namespace App\Segmentation;
 
 use App\Masking\SentenceSplitter;
+use Generator;
 use IntlBreakIterator;
 use RuntimeException;
 use SensitiveParameter;
@@ -40,6 +41,14 @@ final readonly class Segmenter
 
     // A comma between two digits is stepped over: a number. Any other counts, and is cut after only with white space.
     private const string COMMA = '/(?<=\p{Nd}),(?=\p{Nd})(*SKIP)(*FAIL)|,'.self::SPACE.'*+/u';
+
+    // A byte per offset of the text, this one where a cut may be: memory stays one byte per byte of text.
+    private const string ALLOWED = '1';
+
+    // A byte per word, these bits set when it is one of the rules' contrast or list words.
+    private const int CONTRAST = 1;
+
+    private const int LIST = 2;
 
     /** @var array<string, array{contrast: list<string>, list: list<string>, semicolon: bool, dash: bool, comma: bool}> the rule files there are, by language */
     private array $languages;
@@ -84,7 +93,7 @@ final readonly class Segmenter
             $sentence .= $part;
 
             // ICU can end a sentence inside a grapheme or a placeholder: then it runs on into the next.
-            if (! isset($allowed[$offset + strlen($sentence)])) {
+            if ($allowed[$offset + strlen($sentence)] !== self::ALLOWED) {
                 continue;
             }
 
@@ -99,6 +108,7 @@ final readonly class Segmenter
             $sentence = '';
         }
 
+        unset($allowed);
         $segments = [];
         $from = 0;
         $start = 0;
@@ -119,19 +129,22 @@ final readonly class Segmenter
      *
      * @param  int  $base  the sentence's offset in the text, which the allowed cuts count from
      * @param  array{contrast: list<string>, list: list<string>, semicolon: bool, dash: bool, comma: bool}  $rules
-     * @param  array<int, true>  $allowed
      * @return list<int>
      */
-    private static function clauseCuts(#[SensitiveParameter] string $sentence, int $base, array $rules, array $allowed): array
+    private static function clauseCuts(#[SensitiveParameter] string $sentence, int $base, array $rules, string $allowed): array
     {
-        $words = self::words($sentence);
-        $count = count($words);
+        [$starts, $kinds] = self::words($sentence, $rules);
+        $count = count($starts);
         // The cuts by gap: gap n is the one before word n, so it has words on both sides from 1 to the last word.
         $cuts = [];
 
         foreach ([[$rules['semicolon'], self::SEMICOLON], [$rules['dash'], self::DASH]] as [$applies, $pattern]) {
-            foreach ($applies ? self::marks($pattern, $sentence, $words) : [] as [$gap, $cut]) {
-                if (! isset($cuts[$gap]) && isset($allowed[$base + $cut])) {
+            if (! $applies) {
+                continue;
+            }
+
+            foreach (self::marks($pattern, $sentence, $starts) as $gap => $cut) {
+                if (! isset($cuts[$gap]) && $allowed[$base + $cut] === self::ALLOWED) {
                     $cuts[$gap] = $cut;
                 }
             }
@@ -139,11 +152,11 @@ final readonly class Segmenter
 
         $afterContrast = false;
 
-        foreach ($words as $gap => [$word, $start]) {
-            $contrast = in_array($word, $rules['contrast'], true);
+        foreach ($starts as $gap => $start) {
+            $contrast = (ord($kinds[$gap]) & self::CONTRAST) !== 0;
 
             // Not where the word starts or ends a clause of the rules above; of several in a row only the first cuts.
-            if ($contrast && ! $afterContrast && $gap < $count - 1 && ! isset($cuts[$gap]) && ! isset($cuts[$gap + 1]) && isset($allowed[$base + $start])) {
+            if ($contrast && ! $afterContrast && $gap < $count - 1 && ! isset($cuts[$gap]) && ! isset($cuts[$gap + 1]) && $allowed[$base + $start] === self::ALLOWED) {
                 $cuts[$gap] = $start;
             }
 
@@ -153,8 +166,16 @@ final readonly class Segmenter
         $cuts = self::inOrder($cuts, $count);
 
         if ($rules['comma']) {
-            $commas = array_map(fn (array $mark): array => [$mark[0], $mark[1], $sentence[$mark[1] - 1] !== ','], self::marks(self::COMMA, $sentence, $words));
-            $cuts = self::withCommaCuts($cuts, $commas, $words, $rules['list'], $base, $allowed);
+            $gaps = [];
+            $commaCuts = [];
+
+            foreach (self::marks(self::COMMA, $sentence, $starts) as $gap => $cut) {
+                $gaps[] = $gap;
+                $commaCuts[] = $cut;
+            }
+
+            unset($starts);
+            $cuts = self::withCommaCuts($cuts, $gaps, $commaCuts, $sentence, $kinds, $base, $allowed);
         }
 
         return array_values($cuts);
@@ -164,34 +185,44 @@ final readonly class Segmenter
      * The cuts of the other rules, in order, with the comma rule's added in each clause they leave.
      *
      * @param  array<int, int>  $cuts
-     * @param  list<array{int, int, bool}>  $commas  each comma's gap, the cut after it, and whether white space follows it
-     * @param  list<array{string, int}>  $words
-     * @param  list<string>  $listWords
-     * @param  array<int, true>  $allowed
+     * @param  list<int>  $gaps  each comma's gap
+     * @param  list<int>  $commaCuts  the cut after each comma
+     * @param  string  $kinds  a byte per word
      * @return array<int, int>
      */
-    private static function withCommaCuts(array $cuts, array $commas, #[SensitiveParameter] array $words, array $listWords, int $base, array $allowed): array
+    private static function withCommaCuts(array $cuts, array $gaps, array $commaCuts, #[SensitiveParameter] string $sentence, string $kinds, int $base, string $allowed): array
     {
         $all = $cuts;
+        $words = strlen($kinds);
+        $commas = count($gaps);
         $next = 0;
         $from = 0;
 
         // The last clause ends after the last word.
-        foreach ([...array_keys($cuts), count($words)] as $to) {
-            $inside = [];
+        foreach ([...array_keys($cuts), $words] as $to) {
+            // The commas inside the clause are those from $first up to $after.
+            $first = $next;
+
+            while ($next < $commas && $gaps[$next] < $to) {
+                $next++;
+            }
+
+            $after = $next;
 
             // A comma with no word after it in its clause ends the clause and does not count; one in the gap of the
             // clause's cut but after it starts the next clause.
-            for (; $next < count($commas) && ($commas[$next][0] < $to || ($commas[$next][0] === $to && $commas[$next][1] <= ($cuts[$to] ?? PHP_INT_MAX))); $next++) {
-                if ($commas[$next][0] < $to) {
-                    $inside[] = $commas[$next];
-                }
+            while ($next < $commas && $gaps[$next] === $to && $commaCuts[$next] <= ($cuts[$to] ?? PHP_INT_MAX)) {
+                $next++;
             }
 
-            if (! self::isList($inside, $to, $words, $listWords)) {
+            if (! self::isList($gaps, $first, $after, $to, $kinds)) {
                 // Two words after each cut means two before the next one too, so the clause's start is enough to count from.
-                foreach ($inside as $index => [$gap, $cut, $spaced]) {
-                    if ($spaced && $gap - $from >= 2 && ($inside[$index + 1][0] ?? $to) - $gap >= 2 && isset($allowed[$base + $cut])) {
+                for ($index = $first; $index < $after; $index++) {
+                    $gap = $gaps[$index];
+                    $cut = $commaCuts[$index];
+                    $spaced = $sentence[$cut - 1] !== ',';
+
+                    if ($spaced && $gap - $from >= 2 && ($index + 1 < $after ? $gaps[$index + 1] : $to) - $gap >= 2 && $allowed[$base + $cut] === self::ALLOWED) {
                         $all[$gap] = $cut;
                     }
                 }
@@ -200,7 +231,7 @@ final readonly class Segmenter
             $from = $to;
         }
 
-        return self::inOrder($all, count($words));
+        return self::inOrder($all, $words);
     }
 
     /**
@@ -226,18 +257,16 @@ final readonly class Segmenter
     /**
      * Whether a clause is a list: two or more commas, and a list word after the last of them.
      *
-     * @param  list<array{int, int, bool}>  $commas
-     * @param  list<array{string, int}>  $words
-     * @param  list<string>  $listWords
+     * @param  list<int>  $gaps  each comma's gap; the clause's are those from $first up to $after
      */
-    private static function isList(array $commas, int $to, #[SensitiveParameter] array $words, array $listWords): bool
+    private static function isList(array $gaps, int $first, int $after, int $to, string $kinds): bool
     {
-        if (count($commas) < 2) {
+        if ($after - $first < 2) {
             return false;
         }
 
-        for ($index = $commas[count($commas) - 1][0]; $index < $to; $index++) {
-            if (in_array($words[$index][0], $listWords, true)) {
+        for ($index = $gaps[$after - 1]; $index < $to; $index++) {
+            if ((ord($kinds[$index]) & self::LIST) !== 0) {
                 return true;
             }
         }
@@ -246,71 +275,77 @@ final readonly class Segmenter
     }
 
     /**
-     * The words of a sentence in lower case, each with its offset: runs of letters or digits, with
-     * the marks on them, joined by single inner apostrophes and hyphens.
+     * The words of a sentence: runs of letters or digits, with the marks on them, joined by single inner
+     * apostrophes and hyphens. Each word is kept as its offset and a byte of CONTRAST and LIST bits, from
+     * its lower case, so no word's text stays in memory.
      *
-     * @return list<array{string, int}>
+     * @param  array{contrast: list<string>, list: list<string>, semicolon: bool, dash: bool, comma: bool}  $rules
+     * @return array{list<int>, string} each word's offset, and a byte per word
      */
-    private static function words(#[SensitiveParameter] string $sentence): array
+    private static function words(#[SensitiveParameter] string $sentence, array $rules): array
     {
-        $words = [];
-        $word = '';
+        $starts = [];
+        $kinds = '';
         $start = 0;
         $end = null;
 
-        foreach (self::matches(self::WORD, $sentence) as [$run, $at]) {
+        foreach (self::matches(self::WORD, $sentence) as $at => $runEnd) {
             // Joined here and not by the pattern, which would need a repeated group.
-            if ($end !== null && $at - $end <= 3 && in_array(substr($sentence, $end, $at - $end), self::JOINERS, true)) {
-                $word .= substr($sentence, $end, $at - $end).$run;
-            } else {
+            if ($end === null || $at - $end > 3 || ! in_array(substr($sentence, $end, $at - $end), self::JOINERS, true)) {
                 if ($end !== null) {
-                    $words[] = [mb_strtolower($word, 'UTF-8'), $start];
+                    $starts[] = $start;
+                    $kinds .= self::kind(substr($sentence, $start, $end - $start), $rules);
                 }
 
-                $word = $run;
                 $start = $at;
             }
 
-            $end = $at + strlen($run);
+            $end = $runEnd;
         }
 
         if ($end !== null) {
-            $words[] = [mb_strtolower($word, 'UTF-8'), $start];
+            $starts[] = $start;
+            $kinds .= self::kind(substr($sentence, $start, $end - $start), $rules);
         }
 
-        return $words;
+        return [$starts, $kinds];
     }
 
     /**
-     * Each match of a punctuation rule: the gap it is in, and the cut after it.
-     *
-     * @param  list<array{string, int}>  $words
-     * @return list<array{int, int}>
+     * @param  array{contrast: list<string>, list: list<string>, semicolon: bool, dash: bool, comma: bool}  $rules
      */
-    private static function marks(string $pattern, #[SensitiveParameter] string $sentence, #[SensitiveParameter] array $words): array
+    private static function kind(#[SensitiveParameter] string $word, array $rules): string
     {
-        $marks = [];
+        $word = mb_strtolower($word, 'UTF-8');
+
+        return chr((in_array($word, $rules['contrast'], true) ? self::CONTRAST : 0) | (in_array($word, $rules['list'], true) ? self::LIST : 0));
+    }
+
+    /**
+     * Each match of a punctuation rule: the gap it is in as the key, and the cut after it.
+     *
+     * @param  list<int>  $starts  each word's offset
+     * @return Generator<int, int>
+     */
+    private static function marks(string $pattern, #[SensitiveParameter] string $sentence, array $starts): Generator
+    {
         $gap = 0;
+        $count = count($starts);
 
-        foreach (self::matches($pattern, $sentence) as [$match, $start]) {
-            $cut = $start + strlen($match);
-
-            while ($gap < count($words) && $words[$gap][1] < $cut) {
+        foreach (self::matches($pattern, $sentence) as $cut) {
+            while ($gap < $count && $starts[$gap] < $cut) {
                 $gap++;
             }
 
-            $marks[] = [$gap, $cut];
+            yield $gap => $cut;
         }
-
-        return $marks;
     }
 
     /**
-     * Every offset of the text a cut may be at: its grapheme boundaries, except inside a placeholder.
-     *
-     * @return array<int, true>
+     * Every offset of the text a cut may be at: its grapheme boundaries, except inside a placeholder. A byte
+     * per offset from 0 to the text's length, ALLOWED where a cut may be.
      */
-    private static function allowedCuts(#[SensitiveParameter] string $text): array
+    private static function allowedCuts(#[SensitiveParameter] string $text): string
     {
         $iterator = IntlBreakIterator::createCharacterInstance('');
 
@@ -319,16 +354,17 @@ final readonly class Segmenter
         }
 
         $iterator->setText($text);
+        $allowed = str_repeat('0', strlen($text) + 1);
         // The text's end is always one.
-        $allowed = [strlen($text) => true];
+        $allowed[strlen($text)] = self::ALLOWED;
 
         foreach ($iterator as $boundary) {
-            $allowed[$boundary] = true;
+            $allowed[$boundary] = self::ALLOWED;
         }
 
-        foreach (self::matches(self::PLACEHOLDER, $text) as [$placeholder, $start]) {
-            for ($inside = $start + 1; $inside < $start + strlen($placeholder); $inside++) {
-                unset($allowed[$inside]);
+        foreach (self::matches(self::PLACEHOLDER, $text) as $start => $end) {
+            for ($inside = $start + 1; $inside < $end; $inside++) {
+                $allowed[$inside] = '0';
             }
         }
 
@@ -336,16 +372,30 @@ final readonly class Segmenter
     }
 
     /**
-     * @return list<array{string, int}> each match and its offset
+     * Each match in turn, found from the end of the one before, so no list of them is ever built.
+     *
+     * @return Generator<int, int> each match's offset as the key, and the offset after it
      *
      * @throws RuntimeException when the regular expression fails
      */
-    private static function matches(string $pattern, #[SensitiveParameter] string $text): array
+    private static function matches(string $pattern, #[SensitiveParameter] string $text): Generator
     {
-        if (preg_match_all($pattern, $text, $matches, PREG_OFFSET_CAPTURE) === false) {
-            throw new RuntimeException('A segment rule failed: '.preg_last_error_msg().'.');
-        }
+        $offset = 0;
 
-        return $matches[0];
+        while (true) {
+            $found = preg_match($pattern, $text, $match, PREG_OFFSET_CAPTURE, $offset);
+
+            if ($found === false) {
+                throw new RuntimeException('A segment rule failed: '.preg_last_error_msg().'.');
+            }
+
+            if ($found === 0) {
+                return;
+            }
+
+            $offset = $match[0][1] + strlen($match[0][0]);
+
+            yield $match[0][1] => $offset;
+        }
     }
 }
