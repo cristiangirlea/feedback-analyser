@@ -1346,8 +1346,10 @@ numbers only, never those of an email's counters. A refusal by the email limits 
 with the address limit's `X-RateLimit-Limit` and `X-RateLimit-Remaining`, but without
 `Retry-After` and `X-RateLimit-Reset`: the only true time is the email counter's, which stays
 hidden, and the address's would invite a retry that is refused again. So such a 429 tells a
-client that the email has had many attempts lately, from anywhere, and not when that ends;
-changing that would change the public answer. Keys are stored as an HMAC
+client that the email has had many attempts lately, from anywhere, and not when that ends.
+This 429 is kept on purpose rather than answered as a wrong password: every email is counted
+alike, whether or not an account has it, so it reveals attempts but no account, and a client still
+learns that waiting helps. Keys are stored as an HMAC
 under `APP_KEY`, not in clear (a new key starts every count again); the app does not serve, and
 `/readyz` answers 503, while `APP_KEY` is empty or not a valid key. The table holds nothing of a
 workspace and has no policy. The scheduler deletes the rows of windows that have ended every ten
