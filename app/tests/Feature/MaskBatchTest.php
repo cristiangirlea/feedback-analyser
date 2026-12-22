@@ -505,7 +505,8 @@ it('sends a row\'s texts still out alone from the moment one of the jobs that se
             }
         });
 
-        expect(maskImport($space->id, $import))->toBe(MaskingProcessor::DONE);
+        // One run: the fallback ends within it rather than in a later run after MORE.
+        expect(($this->run)($import, 50, $space)[0])->toBe(MaskingProcessor::DONE);
 
         return [($this->result)($import), array_map(count(...), $this->sent->getArrayCopy())];
     };
@@ -522,6 +523,42 @@ it('sends a row\'s texts still out alone from the moment one of the jobs that se
         ->and($aloneSizes)->toBe(array_fill(0, 13, 1))
         // Four jobs, the first again of two texts, then each text still out alone.
         ->and($sizes)->toBe([2, 2, 2, 1, 2, 1, 1, 1, 1, 1, 1])
+        ->and(array_unique($keys))->toBe($keys);
+});
+
+it('sends again in jobs of several texts a row\'s texts answered under an old model name, and stores what one text to a job does', function () {
+    // The comment, five labels and the id: seven texts.
+    $csv = "ticket,comment,a,b,c,d,e\nT-1,Ada Lovelace one,Grace Hopper,two,Alan Turing,three,four\n";
+    $mapping = ['text' => 'comment', 'external_id' => 'ticket', 'labels' => ['a', 'b', 'c', 'd', 'e']];
+    $result = function (int $perJob, int $renamed) use ($csv, $mapping): array {
+        config(['masking.texts_per_job' => $perJob]);
+        $this->bridge->reportModel(StubBridge::MODEL);
+        $space = ($this->space)();
+        $import = importFile($space->editor, $space->source, $csv, $mapping);
+        $this->sent->exchangeArray([]);
+        // The job that carries the seventh text, and every one after it, answers under another model name.
+        $this->transport->afterEachSubmission(function () use ($renamed): void {
+            if (count($this->sent) === $renamed - 1) {
+                $this->bridge->reportModel('stub-names-renamed');
+            }
+        });
+
+        expect(($this->run)($import, 50, $space)[0])->toBe(MaskingProcessor::DONE);
+
+        return [($this->result)($import), array_map(count(...), $this->sent->getArrayCopy())];
+    };
+
+    [$alone, $aloneSizes] = $result(1, 7);
+    [$batched, $sizes] = $result(2, 4);
+    $keys = $this->bridge->sentKeys();
+
+    expect($batched)->toBe($alone)
+        ->and(array_column($alone['rows'], 0))->toBe(['stored'])
+        ->and(array_unique(array_column(end($alone['rows'])[4], 6)))->toBe(['stub-names-renamed'])
+        ->and($aloneSizes)->toBe(array_fill(0, 13, 1))
+        // Three pairs and the seventh text under the first name; the fourth job answers under the new one, so the six
+        // texts of the old name go again, and with every repair job answered they stay in pairs.
+        ->and($sizes)->toBe([2, 2, 2, 1, 2, 2, 2])
         ->and(array_unique($keys))->toBe($keys);
 });
 
