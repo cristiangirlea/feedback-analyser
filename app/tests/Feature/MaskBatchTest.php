@@ -854,66 +854,28 @@ it('leaves out whole a saved segment with a record it cannot read, and every seg
     'a record that names no segment' => ['Ada Lovelace', []],
 ]);
 
-it('reads the graphemes of a comment of one sentence near the importer\'s limit once, though a small piece limit cuts it into many windows', function () {
+it('reads the graphemes of a comment of one sentence near the importer\'s limit once, though a small piece limit cuts it into many windows, so a text twice as long costs twice the reading', function () {
     config(['masking.max_text_chars' => 256]);
     $splitters = [];
     app()->bind(SentenceSplitter::class, function ($app, array $parameters) use (&$splitters): SentenceSplitter {
         return $splitters[] = new SentenceSplitter($parameters['limit']);
     });
-    // One sentence of words, 19,992 characters with the name at its end.
-    $long = fn (int $i): string => substr(str_repeat("word{$i} ", 4000), 0, 19980).'Ada Lovelace';
-    $import = ($this->import)([$long(1), $long(2)]);
+    // One sentence of words with the name at its end: half the importer's limit, and 19,992 characters.
+    $long = fn (int $i, int $chars): string => substr(str_repeat("word{$i} ", 4000), 0, $chars - 12).'Ada Lovelace';
+    $texts = [$long(1, 9996), $long(2, 19992)];
+    $import = ($this->import)($texts);
+    $outcome = ($this->run)($import)[0];
+    // The boundaries each splitter read: one per grapheme and one at the end, for each reading of its text.
+    $read = array_map(fn (SentenceSplitter $splitter, string $text): int => $splitter->scans() * (mb_strlen($text, 'UTF-8') + 1), $splitters, $texts);
 
-    expect(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
-        ->and(mb_strlen($long(1), 'UTF-8'))->toBe(19992)
+    expect($outcome)->toBe(MaskingProcessor::DONE)
+        ->and(array_map(fn (string $text): int => mb_strlen($text, 'UTF-8'), $texts))->toBe([9996, 19992])
         ->and(rowsOf($import))->toBe([2 => ['stored', null], 3 => ['stored', null]])
         ->and(array_map(fn (string $masked): string => substr($masked, -6), array_values(($this->masked)($import))))->toBe([' [PER]', ' [PER]'])
-        // About eighty pieces and a window round each cut, beside the two extras, for each row.
-        ->and(count(array_merge(...$this->sent->getArrayCopy())))->toBeGreaterThan(300)
+        // About forty and eighty pieces and a window round each cut, beside the two extras, for each row.
+        ->and(count(array_merge(...$this->sent->getArrayCopy())))->toBeGreaterThan(220)
         // One splitter to a row, and each read its comment's graphemes once.
-        ->and(array_map(fn (SentenceSplitter $splitter): int => $splitter->scans(), $splitters))->toBe([1, 1]);
-});
-
-it('settles and sends what a run prepared when its time to send passes while it prepares, so every run moves a row on, and stores what one text to a job does', function () {
-    config(['masking.max_text_chars' => 256]);
-    $clock = new FakeClock;
-    app()->instance(MaskingClock::class, $clock);
-    // A first row quarantined at once, for a grapheme longer than a piece, and rows of several jobs each.
-    $rows = ['e'.str_repeat("\u{0301}", 300), str_repeat('Ada Lovelace wrote again and ', 40), 'Alan Turing three', str_repeat('Grace Hopper wrote again and ', 40)];
-    $result = function (int $perJob, bool $late) use ($rows, $clock): array {
-        config(['masking.texts_per_job' => $perJob]);
-        $space = ($this->space)();
-        $import = ($this->import)($rows, $space);
-        $prepared = 0;
-        // On every run, the time to send a job passes while the second row is prepared.
-        app()->bind(SentenceSplitter::class, function ($app, array $parameters) use ($clock, $late, &$prepared): SentenceSplitter {
-            if (++$prepared === 2 && $late) {
-                $clock->advance(40);
-            }
-
-            return new SentenceSplitter($parameters['limit']);
-        });
-        $runs = [];
-
-        do {
-            $prepared = 0;
-            $outcome = ($this->run)($import, 50, $space)[0];
-            $runs[] = [$outcome, rowsOf($import)];
-        } while ($outcome === MaskingProcessor::MORE && count($runs) < 10);
-
-        return [($this->result)($import), $runs];
-    };
-
-    [$alone, $aloneRuns] = $result(1, false);
-    [$batched, $runs] = $result(32, true);
-
-    expect($batched)->toBe($alone)
-        ->and(array_column($aloneRuns, 0))->toBe([MaskingProcessor::DONE])
-        ->and(array_column($alone['rows'], 1))->toBe(['mask_grapheme_too_long', null, null, null])
-        ->and(array_column($alone['rows'], 0))->toBe(['quarantined', 'stored', 'stored', 'stored'])
-        // The first run settles the quarantine and sends the second row; the next sends the two it prepares.
-        ->and($runs)->toBe([
-            [MaskingProcessor::MORE, [2 => ['quarantined', 'mask_grapheme_too_long'], 3 => ['stored', null], 4 => ['pending', null], 5 => ['pending', null]]],
-            [MaskingProcessor::DONE, [2 => ['quarantined', 'mask_grapheme_too_long'], 3 => ['stored', null], 4 => ['stored', null], 5 => ['stored', null]]],
-        ]);
+        ->and(array_map(fn (SentenceSplitter $splitter): int => $splitter->scans(), $splitters))->toBe([1, 1])
+        // Twice the text, about twice the reading, though it has twice the windows.
+        ->and($read[1] / $read[0])->toBeGreaterThan(1.9)->toBeLessThan(2.1);
 });

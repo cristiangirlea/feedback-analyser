@@ -89,7 +89,14 @@ beforeEach(function () {
 
 afterEach(function () {
     DB::disconnect('round_trip');
-    asOwner()->statement('drop schema if exists '.ROUND_TRIP_SCHEMA.' cascade');
+    // Another session's lock on the schema fails the teardown rather than holding it for ever.
+    asOwner()->statement("set lock_timeout = '10s'");
+
+    try {
+        asOwner()->statement('drop schema if exists '.ROUND_TRIP_SCHEMA.' cascade');
+    } finally {
+        asOwner()->statement('reset lock_timeout');
+    }
 });
 
 it('migrates up, down to empty and up again to the same schema', function () {

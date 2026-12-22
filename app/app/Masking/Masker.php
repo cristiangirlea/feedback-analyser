@@ -97,7 +97,7 @@ final class Masker
      * work before every row had an outcome (paused, later, interrupted), or null.
      *
      * @param  list<MaskRow>  $rows
-     * @param  float  $until  clock time after which no row is prepared and no new job is sent; a run that reaches it while it prepares still sends the jobs of the rows it prepared
+     * @param  float  $until  clock time after which no job of rows not yet answered is sent
      * @param  float  $deadline  clock time in seconds by which every wait has ended
      * @param  Closure(int, MaskOutcome): bool  $settle  false ends the work at once
      * @param  (Closure(Closure(): void): void)|null  $together  runs writes to several rows' submissions as one
@@ -130,17 +130,7 @@ final class Masker
         // The jobs saved by an earlier run, each with the segments it carries.
         $flights = [];
 
-        // Whether the rows were cut short at the time to send: the rest wait for the next run.
-        $cut = false;
-
         foreach ($this->rows as $index => $row) {
-            if ($index > 0 && $this->clock->now() >= $until) {
-                $this->rows = array_slice($this->rows, 0, $index);
-                $cut = true;
-
-                break;
-            }
-
             // One to a row: a splitter keeps the boundaries of the text it last read.
             $splitter = $this->container->make(SentenceSplitter::class, ['limit' => $this->settings['limit']]);
 
@@ -194,8 +184,6 @@ final class Masker
         }
 
         $head = 0;
-        // A run whose time to send passed while it prepared still sends what it prepared, within its waits, so every run moves a row on.
-        $late = $cut || $this->clock->now() >= $until;
 
         // Each job comes from what is still unsent: a row with an outcome sends no more, and is written before the next job, which starts at a later row.
         while (true) {
@@ -211,10 +199,10 @@ final class Masker
             }
 
             if ($job === null) {
-                return $cut ? MaskOutcome::later() : null;
+                return null;
             }
 
-            if (! $late && $this->clock->now() >= $until) {
+            if ($this->clock->now() >= $until) {
                 return MaskOutcome::later();
             }
 
