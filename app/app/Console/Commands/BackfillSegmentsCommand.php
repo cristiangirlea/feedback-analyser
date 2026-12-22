@@ -80,11 +80,20 @@ final class BackfillSegmentsCommand extends WorkspaceCommand
 
         $this->line(sprintf('comments segmented: %d', $comments));
         $this->line(sprintf('segments stored: %d', $segments));
-        // Comments stored without segments after this run passed their place: a later run takes them.
-        $this->line(sprintf('comments still without segments: %d', self::unsegmented()->count()));
 
-        if ($segments > 0) {
-            $this->line(EmbeddingQueue::dispatch($workspaceId) ? 'embedding: queued' : 'embedding: already queued');
+        try {
+            // Comments stored without segments after this run passed their place: a later run takes them.
+            $this->line(sprintf('comments still without segments: %d', self::unsegmented()->count()));
+
+            if ($segments > 0) {
+                $this->line(EmbeddingQueue::dispatch($workspaceId) ? 'embedding: queued' : 'embedding: already queued');
+            }
+        } catch (Throwable $e) {
+            // The segments have committed; only the count or the queueing failed. Same redaction as above.
+            report($e);
+            $this->error('The segments above are stored, but an error followed and the embedding may not be queued. The log has the error; `php artisan embeddings:resume` queues it.');
+
+            return self::FAILURE;
         }
 
         return self::SUCCESS;

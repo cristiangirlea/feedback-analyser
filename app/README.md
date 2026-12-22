@@ -930,7 +930,10 @@ not exist, and is safe to run again and while imports, embedding or a deletion r
 takes the workspace's lock first, as they do, so they take turns, and a comment segmented or
 deleted meanwhile is left alone. `comments still without segments` above 0 counts comments stored
 without segments after the run passed them, which a later run takes. On an error it stops, stores
-nothing of the batch it was in, exits with 1 and names the error in the log only, without text.
+nothing of the batch it was in, exits with 1 and names the error in the log only, without text. An
+error after the last batch (the final count or queueing the embedding) leaves every segment
+stored: the command says so, says the embedding may not be queued, and exits with 1; the scheduled
+`php artisan embeddings:resume` queues it, or a maintainer runs it by hand.
 
 The sentences are the masking stage's (ICU's rules). The clause rules cut a sentence further and
 never join two. They run in this order, and between two words the first one that cuts wins, so no

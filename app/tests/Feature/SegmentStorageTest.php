@@ -9,12 +9,14 @@ use App\Models\Segment;
 use App\Segmentation\Segmenter;
 use App\Support\WorkspaceContext;
 use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\QueryException;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Testing\Fakes\BusFake;
 
 /*
  * Where segments are stored: by the masking stage with each comment, in its transaction, and by
@@ -23,6 +25,11 @@ use Illuminate\Support\Facades\Queue;
  */
 
 beforeEach(function () {
+    // The isolation test's second run: before any write, since the policies cannot change under this test's open transaction.
+    if ($this->providedData() === [true]) {
+        withoutDatabasePolicies(['workspaces', 'comments', 'segments']);
+    }
+
     // Set here, so a different setting in the environment cannot change what is expected.
     config(['segments.clauses' => true, 'segments.default_language' => 'en']);
     $this->editor = actor(Role::Editor);
@@ -141,7 +148,7 @@ it('fails the import as job_failed when a segment write fails on the last attemp
         ->and($reported)->not->toContain('crates');
 });
 
-it('segments only the comments of the named workspace that have none, in batches, and queues its embedding', function () {
+it('segments only the comments of the named workspace that have none, in batches, and queues its embedding', function (bool $scopeAlone) {
     Bus::fake([EmbedWorkspaceJob::class]);
     $texts = ['Prices went up, however the service stayed good.', 'The parcel was late; support was kind.', 'Short one.', 'Grace Hopper wrote – the box was crushed, but fixed.', 'Nothing to cut here'];
     $comments = array_map(fn (string $text): Comment => commentIn($this->editor->workspace, $this->source, $text, attributes: ['language' => 'en']), $texts);
@@ -169,7 +176,11 @@ it('segments only the comments of the named workspace that have none, in batches
     expect($output)->toContain("segments stored: {$segmentCount}");
     Bus::assertDispatched(EmbedWorkspaceJob::class, fn (EmbedWorkspaceJob $job): bool => $job->workspaceId === $this->workspace);
     Bus::assertNotDispatched(EmbedWorkspaceJob::class, fn (EmbedWorkspaceJob $job): bool => $job->workspaceId === $other->workspace->id);
-});
+})->with([
+    'with row security' => [false],
+    // Only the global workspace scope keeps the other workspace's comments out.
+    'with the scope alone' => [true],
+]);
 
 it('changes nothing when run again, and prints counts but no comment text', function () {
     Bus::fake([EmbedWorkspaceJob::class]);
@@ -236,19 +247,27 @@ it('names a failure of the masking stage run from the resume command on the sync
 
 it('reports a failure of the backfill without any text of a comment, on the terminal or in the log, and exits with 1', function () {
     Bus::fake([EmbedWorkspaceJob::class]);
+    // One batch of two comments: the first's two segments go in, then the second's first fails.
+    commentIn($this->editor->workspace, $this->source, 'The parcel was late, but intact.');
     commentIn($this->editor->workspace, $this->source, 'The Quillfeather crates came late, but whole.');
     $logged = [];
     Event::listen(MessageLogged::class, function (MessageLogged $event) use (&$logged): void {
         $logged[] = $event->message.' '.json_encode($event->context);
     });
+    $inserts = 0;
     // A database error whose message carries the failing row, the segment's text with it.
-    Segment::creating(function (Segment $segment): void {
-        $segment->start_offset = $segment->end_offset + 1;
+    Segment::creating(function (Segment $segment) use (&$inserts): void {
+        if (++$inserts === 3) {
+            $segment->start_offset = $segment->end_offset + 1;
+        }
     });
 
     [$code, $output] = ($this->backfill)($this->workspace);
 
+    // The two earlier inserts of the batch went through and were rolled back with the failing one.
     expect($code)->toBe(1)
+        ->and(count(($this->expected)('The parcel was late, but intact.', null)))->toBe(2)
+        ->and($inserts)->toBe(3)
         ->and($output)->toContain('The backfill stopped on an error after 0 comments')
         ->and(everywhere('segments')->count())->toBe(0)
         ->and(implode("\n", $logged))->toContain('SQLSTATE[23514]', 'insert into \"segments\"');
@@ -259,6 +278,36 @@ it('reports a failure of the backfill without any text of a comment, on the term
     }
 
     Bus::assertNotDispatched(EmbedWorkspaceJob::class);
+});
+
+it('keeps the segments when queueing the embedding fails after the last batch, says so without any text, and exits with 1', function () {
+    commentIn($this->editor->workspace, $this->source, 'The Quillfeather crates came late, but whole.');
+    $logged = [];
+    Event::listen(MessageLogged::class, function (MessageLogged $event) use (&$logged): void {
+        $logged[] = $event->message.' '.json_encode($event->context);
+    });
+    // A queue write that fails with the text in its statement's values, as a database queue's could.
+    Bus::swap(new class(Bus::getFacadeRoot()) extends BusFake
+    {
+        public function dispatch($command)
+        {
+            throw new QueryException('pgsql', 'insert into "jobs" ("payload") values (?)', ['The Quillfeather crates came late, but whole.'], new PDOException('refused for the test'));
+        }
+    });
+
+    [$code, $output] = ($this->backfill)($this->workspace);
+
+    expect($code)->toBe(1)
+        ->and(everywhere('segments')->count())->toBe(count(($this->expected)('The Quillfeather crates came late, but whole.', null)))
+        ->and($output)->toContain('comments segmented: 1', 'The segments above are stored, but an error followed and the embedding may not be queued.', 'php artisan embeddings:resume')
+        ->and($output)->not->toContain('embedding: queued')
+        ->and(everywhere('workspaces')->where('id', $this->workspace)->value('embed_queued_until'))->toBeNull()
+        ->and(implode("\n", $logged))->toContain('insert into \"jobs\"');
+
+    foreach (['Quillfeather', 'crates', 'whole'] as $word) {
+        expect($output)->not->toContain($word)
+            ->and(implode("\n", $logged))->not->toContain($word);
+    }
 });
 
 it('takes the comments a batch at a time, in as many transactions as batches', function () {
