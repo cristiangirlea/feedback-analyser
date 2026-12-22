@@ -41,6 +41,17 @@ beforeEach(function () {
         'masking.task_timeout_ms' => 20000,
         'ai_bridge.request_timeout_ms' => 2000,
     ]);
+    // The importer's limits at their defaults, so every fixture row reaches the masking stage whatever the environment says.
+    config([
+        'imports.max_file_bytes' => 20 * 1024 * 1024,
+        'imports.max_rows' => 100000,
+        'imports.max_line_bytes' => 1024 * 1024,
+        'imports.max_text_chars' => 20000,
+        'imports.max_keys' => 200,
+        'imports.batch_rows' => 500,
+        'imports.failure_share' => 0.5,
+        'imports.job_seconds' => 40,
+    ]);
     $this->bridge = stubBridge($transport);
     $this->transport = $transport;
     // The texts of every submission, as the bridge was given them.
@@ -559,6 +570,48 @@ it('sends again in jobs of several texts a row\'s texts answered under an old mo
         // Three pairs and the seventh text under the first name; the fourth job answers under the new one, so the six
         // texts of the old name go again, and with every repair job answered they stay in pairs.
         ->and($sizes)->toBe([2, 2, 2, 1, 2, 2, 2])
+        ->and(array_unique($keys))->toBe($keys);
+});
+
+it('keeps a repair pair that was answered when a later repair job fails, sends only the texts still out alone, and stores what one text to a job does', function () {
+    // The comment, five labels and the id: seven texts.
+    $csv = "ticket,comment,a,b,c,d,e\nT-1,Ada Lovelace one,Grace Hopper,two,Alan Turing,three,four\n";
+    $mapping = ['text' => 'comment', 'external_id' => 'ticket', 'labels' => ['a', 'b', 'c', 'd', 'e']];
+    $result = function (int $perJob, int $renamed, array $script) use ($csv, $mapping): array {
+        config(['masking.texts_per_job' => $perJob]);
+        $this->bridge->reportModel(StubBridge::MODEL);
+        $this->bridge->script($script);
+        $space = ($this->space)();
+        $import = importFile($space->editor, $space->source, $csv, $mapping);
+        $this->sent->exchangeArray([]);
+        // The job that carries the seventh text, and every one after it, answers under another model name.
+        $this->transport->afterEachSubmission(function () use ($renamed): void {
+            if (count($this->sent) === $renamed - 1) {
+                $this->bridge->reportModel('stub-names-renamed');
+            }
+        });
+
+        expect(($this->run)($import, 50, $space)[0])->toBe(MaskingProcessor::DONE);
+
+        return [($this->result)($import), array_map(count(...), $this->sent->getArrayCopy()), $this->sent->getArrayCopy()];
+    };
+
+    [$alone, $aloneSizes] = $result(1, 7, []);
+    // The second of the jobs that send the six texts of the old name again times out; the first was answered.
+    [$batched, $sizes, $sent] = $result(2, 4, ['ok', 'ok', 'ok', 'ok', 'ok', 'timed_out']);
+    $keys = $this->bridge->sentKeys();
+
+    expect($batched)->toBe($alone)
+        ->and(array_column($alone['rows'], 0))->toBe(['stored'])
+        ->and(array_column($alone['rows'], 2))->toBe([0])
+        ->and(array_unique(array_column(end($alone['rows'])[4], 6)))->toBe(['stub-names-renamed'])
+        ->and($aloneSizes)->toBe(array_fill(0, 13, 1))
+        // Three pairs and the seventh text under the first name; the fourth job answers under the new one, so the six
+        // texts of the old name go again in pairs. The first repair pair is answered, the second times out, and the four
+        // texts still out (that pair's two and the third pair's two) go one to a job: the answered pair is not sent again.
+        ->and($sizes)->toBe([2, 2, 2, 1, 2, 2, 1, 1, 1, 1])
+        ->and(array_merge(...array_slice($sent, 6)))->toBe(array_merge($sent[5], $sent[2]))
+        ->and(array_intersect(array_merge(...array_slice($sent, 6)), $sent[4]))->toBe([])
         ->and(array_unique($keys))->toBe($keys);
 });
 
