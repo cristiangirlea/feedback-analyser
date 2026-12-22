@@ -76,7 +76,8 @@ beforeEach(function () {
     $this->source = sourceIn($this->editor->workspace);
     $this->bridge = stubBridge($transport);
     $this->transport = $transport;
-    config(['embedding.model_manifest_dir' => embeddingManifest()]);
+    // Set here, so a different setting in the environment cannot change what is expected.
+    config(['embedding.model_manifest_dir' => embeddingManifest(), 'embedding.batch_texts' => 32]);
 
     $this->comment = fn (string $text, ?Workspace $workspace = null, ?int $source = null): Comment => commentIn($workspace ?? $this->editor->workspace, $source ?? $this->source->id, $text);
     $this->segment = fn (Comment $comment, int $ordinal, string $text): Segment => app(WorkspaceContext::class)->run($comment->workspace_id, fn (): Segment => Segment::query()->create([
@@ -92,6 +93,24 @@ beforeEach(function () {
     Event::listen(MessageLogged::class, function (MessageLogged $event): void {
         $this->logged[] = $event->message.' '.json_encode($event->context);
     });
+});
+
+it('stores a vector for each segment the masking stage stored with an imported comment', function () {
+    config(['segments.clauses' => true, 'segments.default_language' => 'en']);
+    $import = importFile($this->editor, $this->source, "comment\n\"Ada Lovelace wrote, but the parcel was late. Support was kind.\"\n");
+    maskImport($this->workspace, $import);
+    $segments = everywhere('segments')->orderBy('ordinal')->get();
+
+    expect($segments->pluck('masked_text')->all())->toBe(['[PER] wrote, ', 'but the parcel was late. ', 'Support was kind.'])
+        ->and(($this->embed)()[0])->toBe(EmbeddingProcessor::DONE);
+
+    $vectors = collect(($this->vectors)())->whereNotNull('segment_id');
+
+    expect($vectors->pluck('segment_id')->sort()->values()->all())->toBe($segments->pluck('id')->sort()->values()->all());
+
+    foreach ($segments as $segment) {
+        expect($vectors->firstWhere('segment_id', $segment->id)['embedding'])->toBe(($this->vectorText)($segment->masked_text));
+    }
 });
 
 it('stores a vector for each comment and each segment, under the model the bridge named with the manifest\'s revision and hashes', function () {
@@ -233,8 +252,9 @@ it('sends only masked text: a planted original never reaches the bridge\'s embed
     $everything[] = DB::table('jobs')->get()->toJson();
     $everything[] = DB::table('failed_jobs')->get()->toJson();
 
-    expect($sent)->toBe([['[PER] wrote from [EMAIL]. The parcel was late.']])
-        ->and(($this->vectors)())->toHaveCount(1)
+    // The comment and the two segments the masking stage stored with it.
+    expect($sent)->toBe([['[PER] wrote from [EMAIL]. The parcel was late.', '[PER] wrote from [EMAIL]. ', 'The parcel was late.']])
+        ->and(($this->vectors)())->toHaveCount(3)
         ->and(collect($payloads)->filter(fn (string $payload): bool => json_decode($payload, true)['displayName'] === EmbedWorkspaceJob::class))->not->toBeEmpty()
         ->and(DB::table('jobs')->count())->toBe(0);
 

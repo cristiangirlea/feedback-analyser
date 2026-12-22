@@ -129,7 +129,7 @@ final readonly class SentenceSplitter
      *
      * @return list<string>
      */
-    private static function sentences(string $text): array
+    public static function sentences(string $text): array
     {
         $iterator = IntlBreakIterator::createSentenceInstance('');
 

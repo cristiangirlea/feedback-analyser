@@ -115,6 +115,12 @@ function withoutDatabasePolicies(array $tables = ['workspaces', 'memberships', '
         }
     };
 
+    // Before any policy changes, so a set-up that fails part way leaves no permissive policy for later tests.
+    test()->beforeApplicationDestroyed(function () use ($drop): void {
+        AcrossWorkspaces::$everyRowIsVisible = false;
+        $drop();
+    });
+
     $drop();
 
     foreach ($tables as $table) {
@@ -122,11 +128,6 @@ function withoutDatabasePolicies(array $tables = ['workspaces', 'memberships', '
     }
 
     AcrossWorkspaces::$everyRowIsVisible = true;
-
-    test()->beforeApplicationDestroyed(function () use ($drop): void {
-        AcrossWorkspaces::$everyRowIsVisible = false;
-        $drop();
-    });
 }
 
 // A workspace row can only be changed inside that workspace.

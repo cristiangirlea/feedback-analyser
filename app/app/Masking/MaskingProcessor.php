@@ -15,6 +15,7 @@ use App\Models\Import;
 use App\Models\ImportRow;
 use App\Models\MaskSpan;
 use App\Models\RegisteredModel;
+use App\Segmentation\SegmentWriter;
 use Closure;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Config;
@@ -26,7 +27,7 @@ use Throwable;
 /**
  * The work of the masking job for one parsed import. A run reads a batch of pending rows from
  * the upload by line number, masks each row's texts through the bridge, and stores each answer
- * as a comment with its spans, in one transaction with the row's new status. A row the bridge
+ * as a comment with its spans and segments, in one transaction with the row's new status. A row the bridge
  * refuses or answers wrongly is quarantined with a code. A row whose jobs keep ending without an
  * answer is never judged here: it holds the import until a person skips or resumes it. When no
  * row is pending the import is finished and its upload deleted. Nothing of a row's text is
@@ -47,7 +48,7 @@ final readonly class MaskingProcessor
 
     private const string LABEL = 'label:';
 
-    public function __construct(private ImportFile $file, private ImportLifecycle $lifecycle, private Masker $masker, private MaskingLease $lease, private MaskingClock $clock) {}
+    public function __construct(private ImportFile $file, private ImportLifecycle $lifecycle, private Masker $masker, private MaskingLease $lease, private MaskingClock $clock, private SegmentWriter $segments) {}
 
     /**
      * One run under the import's lease. A run that finds a pause in force or another run's lease
@@ -414,7 +415,7 @@ final readonly class MaskingProcessor
     }
 
     /**
-     * The comment, its spans and the row's new status, in one transaction under the import's
+     * The comment, its spans, its segments and the row's new status, in one transaction under the import's
      * locks. A row another run has stored meanwhile, or an import that has ended or is gone, is
      * left as it is. True when the row moved on (stored, or marked a duplicate).
      *
@@ -484,6 +485,8 @@ final readonly class MaskingProcessor
                     'score' => $span['score'],
                 ]);
             }
+
+            $this->segments->write($comment);
 
             RowSubmissions::end($row, ['status' => RowStatus::Stored]);
             // A step forward: an import that waits for the bridge counts its hours from here.

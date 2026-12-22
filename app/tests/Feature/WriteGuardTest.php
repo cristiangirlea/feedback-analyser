@@ -6,9 +6,11 @@ use App\Models\ApiToken;
 use App\Models\Concerns\BelongsToWorkspace;
 use App\Models\Invitation;
 use App\Models\Membership;
+use App\Models\Segment;
 use App\Support\WorkspaceContext;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -139,6 +141,103 @@ it('refuses every bulk insert through the model, with or without a workspace', f
     'upsert' => [fn (array $row) => Membership::query()->upsert([$row], ['workspace_id', 'user_id'], ['role'])],
     'updateOrInsert' => [fn (array $row) => Membership::query()->updateOrInsert(['user_id' => $row['user_id']], $row)],
 ]);
+
+describe('the bulk insert of segments', function () {
+    beforeEach(function () {
+        $this->comment = commentIn($this->a->workspace, sourceIn($this->a->workspace), 'Ab.');
+        // Segments keep their row security here, so each workspace's are counted inside it.
+        $this->segments = fn (): int => ($this->inA)(fn () => DB::table('segments')->count()) + ($this->inB)(fn () => DB::table('segments')->count());
+        $this->segment = fn (int $ordinal, array $extra = []): Segment => (new Segment(['comment_id' => $this->comment->id, 'ordinal' => $ordinal, 'start_offset' => 0, 'end_offset' => 1, 'masked_text' => 'A']))->forceFill($extra);
+    });
+
+    it('inserts new segments only as their own saves would, for the current workspace', function () {
+        $new = $this->segment;
+
+        expect(fn () => Segment::insertNew([$new(0)]))->toThrow(WorkspaceContextException::class, 'No workspace');
+        expect(fn () => ($this->inA)(fn () => Segment::insertNew([$new(0), $new(1, ['workspace_id' => $this->b->workspace->id])])))
+            ->toThrow(WorkspaceContextException::class, 'other than the current');
+        ($this->inA)(fn () => $new(9)->save());
+        expect(fn () => ($this->inA)(fn () => Segment::insertNew([Segment::query()->firstOrFail()])))->toThrow(WorkspaceContextException::class, 'in bulk');
+        expect(fn () => ($this->inA)(fn () => Segment::insertNew([$new(0), new ApiToken(['name' => 'x'])])))->toThrow(WorkspaceContextException::class, 'in bulk');
+        expect(fn () => ($this->inA)(fn () => Segment::insertNew([$new(0), $new(1, ['id' => 999999])])))->toThrow(WorkspaceContextException::class, 'in bulk');
+
+        // A listener that moves a row to another workspace after the stamp: the insert of a single save refuses that too.
+        Segment::creating(function (Segment $segment): void {
+            if ($segment->ordinal === 1) {
+                $segment->workspace_id = $this->b->workspace->id;
+            }
+        });
+        expect(fn () => ($this->inA)(fn () => Segment::insertNew([$new(0), $new(1)])))->toThrow(WorkspaceContextException::class, 'in bulk');
+        expect(($this->segments)())->toBe(1);
+
+        expect(($this->inA)(fn () => Segment::insertNew([$new(2), $new(3)])))->toBe(2);
+        expect(($this->inA)(fn () => DB::table('segments')->orderBy('ordinal')->pluck('ordinal')->all()))->toBe([2, 3, 9]);
+    });
+
+    it('fires saving, stamps the workspace and fires creating in the order a save does', function () {
+        $seen = [];
+        foreach (['saving', 'creating'] as $event) {
+            Segment::registerModelEvent($event, function (Segment $segment) use (&$seen, $event): void {
+                $seen[] = [$segment->ordinal, $event, $segment->workspace_id];
+            });
+        }
+
+        ($this->inA)(fn () => ($this->segment)(0)->save());
+        ($this->inA)(fn () => Segment::insertNew([($this->segment)(1)]));
+
+        $a = $this->a->workspace->id;
+        expect($seen)->toBe([[0, 'saving', null], [0, 'creating', $a], [1, 'saving', null], [1, 'creating', $a]]);
+    });
+
+    it('writes none of the segments when a listener halts any one of them', function (string $event) {
+        Segment::registerModelEvent($event, fn (Segment $segment): ?bool => $segment->ordinal === 1 ? false : null);
+
+        expect(fn () => ($this->inA)(fn () => Segment::insertNew([($this->segment)(0), ($this->segment)(1), ($this->segment)(2)])))
+            ->toThrow(LogicException::class, 'none of them was written');
+        expect(($this->segments)())->toBe(0);
+    })->with(['saving', 'creating']);
+
+    it('writes through the table and connection of the segments themselves, and one of each to a call', function () {
+        // Made by the role that owns the tables, granted by hand and dropped after the test's transaction.
+        $schema = Schema::connection(TestCase::OWNER_CONNECTION);
+        $schema->dropIfExists('segment_probes');
+        $this->beforeApplicationDestroyed(fn () => $schema->dropIfExists('segment_probes'));
+        $schema->create('segment_probes', function (Blueprint $table): void {
+            $table->id();
+            $table->foreignId('workspace_id');
+            $table->unsignedBigInteger('comment_id');
+            $table->unsignedInteger('ordinal');
+            $table->unsignedInteger('start_offset');
+            $table->unsignedInteger('end_offset');
+            $table->text('masked_text');
+        });
+        $role = '"'.config('database.connections.pgsql.username').'"';
+        asOwner()->statement("grant select, insert on segment_probes to {$role}");
+        asOwner()->statement("grant usage on sequence segment_probes_id_seq to {$role}");
+        $inProbe = fn (int $ordinal): Segment => ($this->segment)($ordinal)->setTable('segment_probes');
+
+        expect(($this->inA)(fn () => Segment::insertNew([$inProbe(0), $inProbe(1)])))->toBe(2)
+            ->and(DB::table('segment_probes')->count())->toBe(2)
+            ->and(($this->segments)())->toBe(0);
+        expect(fn () => ($this->inA)(fn () => Segment::insertNew([$inProbe(2), ($this->segment)(3)])))->toThrow(WorkspaceContextException::class, 'in bulk');
+
+        // A connection to a database that does not exist: the insert fails there, and nowhere else.
+        config(['database.connections.segment_probe' => ['database' => 'fa_no_such_database'] + config('database.connections.pgsql')]);
+        $elsewhere = fn (int $ordinal): Segment => ($this->segment)($ordinal)->setConnection('segment_probe');
+        expect(fn () => ($this->inA)(fn () => Segment::insertNew([$elsewhere(4), ($this->segment)(5)])))->toThrow(WorkspaceContextException::class, 'in bulk');
+
+        try {
+            ($this->inA)(fn () => Segment::insertNew([$elsewhere(4), $elsewhere(5)]));
+            $failedOn = null;
+        } catch (QueryException $e) {
+            $failedOn = $e->connectionName;
+        }
+
+        expect($failedOn)->toBe('segment_probe')
+            ->and(($this->segments)())->toBe(0)
+            ->and(DB::table('segment_probes')->count())->toBe(2);
+    });
+});
 
 it('confines a forced delete through the builder to the current workspace', function () {
     $delete = fn () => ApiToken::query()->where('id', $this->a->tokenId)->forceDelete();

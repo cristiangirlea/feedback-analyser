@@ -743,7 +743,7 @@ the names in hard social-media text. It is not anonymisation and not a complianc
 - **Stored**: for each row, in one transaction under the import's locks (workspace, source,
   import), the `comments` row (masked text, source, external id, dedup key, date, rating,
   language, labels masked), one `mask_spans` row per masked part (both pairs of offsets, label, the rule, or the
-  model from the `models` registry, and score), and the row set to `stored`. An external id in
+  model from the `models` registry, and score), its segments (see Segments), and the row set to `stored`. An external id in
   which the bridge found anything is stored empty; the row's dedup key, made from it before, stays
   as it was. A row another run stored meanwhile is left alone; a row whose key a comment already
   has, from this import or another, becomes `duplicate`. That is looked up under the locks before
@@ -899,6 +899,72 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   bridge over HTTP that fails in each of these ways, and searches every table, every queue
   payload as it was written, the failure record, the worker's output and the stub's output for
   values planted in the text, including after a database error whose message carries them.
+
+## Segments
+
+A segment is one sentence or clause of a comment. `App\Segmentation\Segmenter` cuts a text into
+them: each has its ordinal (from 0), its start and end in Unicode code points (the end is
+exclusive) and its text. Segments touch and, joined in order, are the text again, byte for byte;
+white space stays with the segment before it, and every cut is between graphemes. Where ICU ends
+a sentence inside a grapheme (a joiner after punctuation) or inside a masked placeholder (it reads
+an opening bracket after a full stop as closing punctuation), the two are taken as one sentence.
+
+**Stored** in `segments` (ordinal, start and end offsets, masked text), cut from the comment's
+masked text in its language, in the masking stage's transaction that stores the comment: a comment
+is never stored without its segments, and a failure while cutting or writing them rolls the
+comment back too and fails that run as any error in the transaction does. The embedding stage
+then gives each segment a vector. Segments are cut once: changing `SEGMENT_CLAUSES`,
+`SEGMENT_DEFAULT_LANGUAGE` or the rule files later does not change the segments already stored.
+
+**After an upgrade**, comments stored before the masking stage stored segments have none. A
+maintainer runs, once for each workspace:
+
+```sh
+php artisan segments:backfill --workspace=<id>
+```
+
+It segments the workspace's comments that have no segments, `--batch` (200 by default, at most
+1,000) to a transaction, skips every comment that has segments, and then queues the workspace's
+embedding, so the new segments get vectors. A transaction also stops taking comments before its
+segments would pass `--segments` (2,000 by default, 1 to 20,000), since a comment of many short
+clauses can have thousands; a comment with more than that goes alone. Its segments are written
+500 rows to an insert, as the masking stage writes them, so the workspace's lock, which the
+others wait on, is held for a bounded time. It prints counts only, refuses a workspace that does
+not exist, and is safe to run again and while imports, embedding or a deletion run: each batch
+takes the workspace's lock first, as they do, so they take turns, and a comment segmented or
+deleted meanwhile is left alone. `comments still without segments` above 0 counts comments stored
+without segments after the run passed them, which a later run takes. On an error it stops, stores
+nothing of the batch it was in, exits with 1 and names the error in the log only, without text. An
+error after the last batch (the final count or queueing the embedding) leaves every segment
+stored: the command says so, says the embedding may not be queued, and exits with 1; the scheduled
+`php artisan embeddings:resume` queues it, or a maintainer runs it by hand.
+
+The sentences are the masking stage's (ICU's rules). The clause rules cut a sentence further and
+never join two. They run in this order, and between two words the first one that cuts wins, so no
+rule makes a segment without a word:
+
+- **Semicolon**: after it, when white space, a letter or a digit follows; not at the end of an
+  HTML entity, which is recognised by its shape (`&name;`, `&#39;`, `&#x27;`), not from a list.
+  A line break already ends a sentence, so white space after one starts the next segment.
+- **Dash**: after an em or en dash, or hyphens with white space on both sides; not between two
+  digits (0 to 9 in any script).
+- **Contrast word** (but, however, although, though, whereas, yet): before the word, when a word
+  stands before it and one after it in the clause the rules above leave. Of several in a row only
+  the first is cut at.
+- **Comma**: in each clause the rules above leave, after a comma that white space follows, when
+  at least two words stand on each side, up to the last cut and the next comma. A clause with two
+  or more commas and an "and" or "or" after the last is a list and is not cut at commas. Every
+  comma counts here, with or without white space, except one between two digits ("1,000") and
+  one with no word after it in its clause.
+
+No rule cuts inside a masked placeholder such as `[PERSON]`. The rules are one file per language
+in `app/Segmentation/clauses`, matched on the primary subtag of the comment's language ("en-GB"
+and "en_GB" are "en"). A comment that names no language takes `SEGMENT_DEFAULT_LANGUAGE`; a
+language without a file is cut into sentences only. `SEGMENT_CLAUSES=false` switches every clause
+rule off, which leaves the sentences.
+
+Known limits: a contrast word used in another sense ("not yet happy") is cut too. The rules are
+tuned later, on an evaluation's development split only.
 
 ## Embedding
 
@@ -1237,6 +1303,8 @@ Everything comes from the environment. No value below is a real one.
 | `MASK_RETRY_BASE_MS`, `MASK_RETRY_MAX_MS` | `250`, `4000` | The first wait before a retry, doubling up to the second; a bridge that asks for longer pauses the import |
 | `MASK_PAUSE_SECONDS` | `60` | How long a paused import waits before its next run, when the bridge gave no `Retry-After` |
 | `MASK_MODEL_MANIFEST_DIR` | empty | The folder of the bridge's model files (`models` in its cache volume), whose `manifest.json` files give the revision and file hashes the `models` registry records; the stack mounts it read-only into the worker. Empty pauses masking |
+| `SEGMENT_CLAUSES` | `true` | `false` switches the clause rules off: a segment is then a whole sentence |
+| `SEGMENT_DEFAULT_LANGUAGE` | `en` | The language whose clause rules cut a comment that names none |
 | `EMBED_WINDOW_CHARS` | `512` | Longest window of a long comment, in characters; a comment no longer is one window. 1 to 8192, or the app refuses to boot. See "Embedding" for how the default was chosen |
 | `EMBED_BATCH_TEXTS` | `32` | Texts to one bridge job, 1 to 32 |
 | `EMBED_TASK_TIMEOUT_MS` | `20000` | The bridge's deadline for one embed job, its queue time included; 100 to 298000 |
