@@ -340,18 +340,12 @@ final class Masker
             $missing = $this->missing($row);
 
             if ($missing !== []) {
+                // One job at a time, built from what is still out: a failed job of several texts sends the rest alone.
                 $perJob = isset($this->alone[$row]) ? 1 : $this->settings['per_job'];
+                $stop = $this->send(self::jobs(array_map(fn (int $text): array => [$row, $text], $missing), $this->items, $this->settings['limit'], $perJob)[0]);
 
-                foreach (self::jobs(array_map(fn (int $text): array => [$row, $text], $missing), $this->items, $this->settings['limit'], $perJob) as $job) {
-                    $stop = $this->send($job);
-
-                    if ($stop !== null) {
-                        return $stop;
-                    }
-
-                    if (isset($this->outcomes[$row])) {
-                        break;
-                    }
+                if ($stop !== null) {
+                    return $stop;
                 }
 
                 continue;

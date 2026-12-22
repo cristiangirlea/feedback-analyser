@@ -37,6 +37,7 @@ beforeEach(function () {
         'masking.retries' => 3,
         'masking.max_text_chars' => 8192,
         'masking.entities' => ['PER'],
+        'masking.min_score' => 0.85,
         'masking.task_timeout_ms' => 20000,
         'ai_bridge.request_timeout_ms' => 2000,
     ]);
@@ -486,33 +487,92 @@ it('stores a row alone in its import whose texts each pass alone but fail togeth
         ->and($sizes)->toBe([3, 1, 1, 1]);
 });
 
-it('writes a copy whose earlier rows have their outcomes before the next job, so a pause leaves it as one text to a job does', function () {
-    // The first row fills a job, and the last row's job gets a server error that pauses the run.
-    config(['masking.retries' => 3]);
-    $this->bridge->byText(['XDOWNX' => 'error']);
-    $rows = ['Ada Lovelace one', 'Grace Hopper two', 'Alan Turing XDOWNX three'];
-    $paused = function (int $perJob) use ($rows): array {
+it('sends a row\'s texts still out alone from the moment one of the jobs that send its texts again fails, and stores what one text to a job does', function () {
+    // The comment, five labels and the id: seven texts.
+    $csv = "ticket,comment,a,b,c,d,e\nT-1,Ada Lovelace one,Grace Hopper,two,Alan Turing,three,four\n";
+    $mapping = ['text' => 'comment', 'external_id' => 'ticket', 'labels' => ['a', 'b', 'c', 'd', 'e']];
+    $result = function (int $perJob, int $renamed, array $script) use ($csv, $mapping): array {
         config(['masking.texts_per_job' => $perJob]);
+        $this->bridge->reportModel(StubBridge::MODEL);
+        $this->bridge->script($script);
         $space = ($this->space)();
-        $import = ($this->import)($rows, $space);
-        // Another import stored the second row's key meanwhile: a copy, which needs no bridge.
-        $key = everywhere('import_rows')->where('import_id', $import)->where('line_number', 3)->value('dedup_key');
-        app(WorkspaceContext::class)->run($space->id, fn () => Comment::query()->create(['source_id' => $space->source->id, 'masked_text' => '[PER] stored before', 'dedup_key' => $key, 'labels' => '{}']));
+        $import = importFile($space->editor, $space->source, $csv, $mapping);
         $this->sent->exchangeArray([]);
+        // The job that carries the seventh text, and every one after it, answers under another model name.
+        $this->transport->afterEachSubmission(function () use ($renamed): void {
+            if (count($this->sent) === $renamed - 1) {
+                $this->bridge->reportModel('stub-names-renamed');
+            }
+        });
 
-        expect(($this->run)($import, 50, $space)[0])->toBe(MaskingProcessor::PAUSED);
+        expect(maskImport($space->id, $import))->toBe(MaskingProcessor::DONE);
 
         return [($this->result)($import), array_map(count(...), $this->sent->getArrayCopy())];
     };
 
-    [$alone] = $paused(1);
-    [$batched, $sizes] = $paused(3);
+    [$alone, $aloneSizes] = $result(1, 7, []);
+    // The first of the jobs that send the six texts of the old name again times out.
+    [$batched, $sizes] = $result(2, 4, ['ok', 'ok', 'ok', 'ok', 'timed_out']);
+    $keys = $this->bridge->sentKeys();
 
     expect($batched)->toBe($alone)
-        ->and(array_column($alone['rows'], 0))->toBe(['stored', 'duplicate', 'pending'])
-        ->and($alone['report']['rows_duplicate'])->toBe(1)
-        ->and($sizes)->toBe([3, 3]);
+        ->and(array_column($alone['rows'], 0))->toBe(['stored'])
+        ->and(array_column($alone['rows'], 2))->toBe([0])
+        ->and(array_unique(array_column(end($alone['rows'])[4], 6)))->toBe(['stub-names-renamed'])
+        ->and($aloneSizes)->toBe(array_fill(0, 13, 1))
+        // Four jobs, the first again of two texts, then each text still out alone.
+        ->and($sizes)->toBe([2, 2, 2, 1, 2, 1, 1, 1, 1, 1, 1])
+        ->and(array_unique($keys))->toBe($keys);
 });
+
+it('writes a row that needs no bridge once its earlier rows have their outcomes, before the next job, so a pause leaves it as one text to a job does', function (string $status, string $counter) {
+    // The first row fills a job, and the last row's job gets a server error that pauses the run.
+    config(['masking.retries' => 3]);
+    $this->bridge->byText(['XDOWNX' => 'error']);
+    // The second row's comment is the longest: a lower limit of the reader leaves only that line unread.
+    $rows = ['Ada Lovelace one', 'Grace Hopper two, with a comment longer than the others', 'Alan Turing XDOWNX three'];
+    $paused = function (int $perJob) use ($rows, $status): array {
+        config(['masking.texts_per_job' => $perJob, 'imports.max_text_chars' => 20000]);
+        $space = ($this->space)();
+        $import = ($this->import)($rows, $space);
+
+        if ($status === 'duplicate') {
+            // Another import stored the second row's key meanwhile: a copy, which needs no bridge.
+            $key = everywhere('import_rows')->where('import_id', $import)->where('line_number', 3)->value('dedup_key');
+            app(WorkspaceContext::class)->run($space->id, fn () => Comment::query()->create(['source_id' => $space->source->id, 'masked_text' => '[PER] stored before', 'dedup_key' => $key, 'labels' => '{}']));
+        } else {
+            config(['imports.max_text_chars' => 40]);
+        }
+
+        $this->sent->exchangeArray([]);
+        // The second row and the import's counters as each job is sent.
+        $seen = [];
+        $this->transport->afterEachSubmission(function () use ($import, &$seen): void {
+            $seen[] = [
+                everywhere('import_rows')->where('import_id', $import)->where('line_number', 3)->value('status'),
+                (array) everywhere('imports')->where('id', $import)->first(['rows_duplicate', 'rows_rejected']),
+            ];
+        });
+
+        expect(($this->run)($import, 50, $space)[0])->toBe(MaskingProcessor::PAUSED);
+
+        return [($this->result)($import), array_map(count(...), $this->sent->getArrayCopy()), $seen];
+    };
+
+    [$alone] = $paused(1);
+    [$batched, $sizes, $seen] = $paused(3);
+    $counts = fn (int $count): array => ['rows_duplicate' => $counter === 'rows_duplicate' ? $count : 0, 'rows_rejected' => $counter === 'rows_rejected' ? $count : 0];
+
+    expect($batched)->toBe($alone)
+        ->and(array_column($alone['rows'], 0))->toBe(['stored', $status, 'pending'])
+        ->and($alone['report'][$counter])->toBe(1)
+        ->and($sizes)->toBe([3, 3])
+        // Not yet at the first row's job; written, counted, when the last row's job is sent.
+        ->and($seen)->toBe([['pending', $counts(0)], [$status, $counts(1)]]);
+})->with([
+    'a copy of a stored comment' => ['duplicate', 'rows_duplicate'],
+    'a line the upload no longer reads' => ['quarantined', 'rows_rejected'],
+]);
 
 it('charges a row whose own job timed out before a later job can stop the run, and sends none of its other texts', function () {
     // Two texts to a job: the first row's comment and label go together, then its comment alone, and its id would open the next job.
