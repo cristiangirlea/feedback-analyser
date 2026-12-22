@@ -19,7 +19,8 @@ use Throwable;
  * longer than the bridge takes, a window around every cut inside a sentence, and its extra texts
  * (label values, the external id). The texts of several rows go in row order into jobs of up to
  * `MASK_TEXTS_PER_JOB` texts. A job that carried several rows and failed gives no row an outcome:
- * each of its rows sends those texts again in jobs of its own, and gets its outcome from them.
+ * each of its rows sends its texts still to answer again one to a job, as `MASK_TEXTS_PER_JOB=1`
+ * would, and gets its outcome from them; the row's submissions keep that until it is answered.
  * Every exception of the bridge's client is caught here and becomes an outcome with a code:
  * nothing of the text leaves this class but to the bridge. README.md, "Masking", has the retry rules.
  *
@@ -54,7 +55,7 @@ final class Masker
     /** @var array<int, string> the model the bridge named in a row's newest answer of this run */
     private array $reported = [];
 
-    /** @var array<int, list<int>> each row's texts that a failed job of several rows carried: they go again in jobs of the row alone */
+    /** @var array<int, true> the rows a failed job of several rows carried: their texts go one to a job */
     private array $alone = [];
 
     /** @var Settings */
@@ -149,6 +150,18 @@ final class Masker
         }
 
         foreach ($flights as $job => $parts) {
+            if (! self::agree($parts)) {
+                // Entries that disagree about their job are not what this class wrote: those texts are sent again.
+                ($this->together)(function () use ($parts): void {
+                    foreach ($parts as $part) {
+                        unset($this->segments[$part['row']][$part['name']]);
+                        $this->rows[$part['row']]->submissions->drop($part['name']);
+                    }
+                });
+
+                continue;
+            }
+
             $total = $parts[0]['total'];
             $answer = $this->job(null, $this->rows[$parts[0]['row']], $job, $parts, $total);
 
@@ -170,14 +183,21 @@ final class Masker
 
         $head = 0;
 
-        foreach (self::jobs($this->unsent(), $this->items, $this->settings['limit'], $this->settings['per_job']) as $job) {
+        // Each job comes from what is still unsent: a row with an outcome sends no more, and is written before the next job, which starts at a later row.
+        while (true) {
+            $job = self::jobs($this->unsent(), $this->items, $this->settings['limit'], $this->settings['per_job'])[0] ?? null;
+
             // Every row before this job's first has all its texts answered.
-            for (; $head < $job[0]['row']; $head++) {
+            for (; $head < ($job === null ? count($this->rows) : $job[0]['row']); $head++) {
                 $stop = $this->settle($head, $settle);
 
                 if ($stop !== false) {
                     return $stop === true ? null : $stop;
                 }
+            }
+
+            if ($job === null) {
+                return null;
             }
 
             if ($this->clock->now() >= $until) {
@@ -190,16 +210,29 @@ final class Masker
                 return $stop;
             }
         }
+    }
 
-        for (; $head < count($this->rows); $head++) {
-            $stop = $this->settle($head, $settle);
+    /**
+     * Whether the saved entries that name one job agree: one total, within the client's limit, and
+     * slices that lie within it and do not overlap.
+     *
+     * @param  non-empty-list<array{offset: int, count: int, total: int}>  $parts
+     */
+    private static function agree(array $parts): bool
+    {
+        $total = $parts[0]['total'];
+        usort($parts, fn (array $a, array $b): int => $a['offset'] <=> $b['offset']);
+        $end = 0;
 
-            if ($stop !== false) {
-                return $stop === true ? null : $stop;
+        foreach ($parts as $part) {
+            if ($part['total'] !== $total || $part['count'] < 1 || $part['offset'] < $end || $total < $part['offset'] + $part['count']) {
+                return false;
             }
+
+            $end = $part['offset'] + $part['count'];
         }
 
-        return null;
+        return $total <= Client::MAX_TEXTS;
     }
 
     /**
@@ -214,6 +247,10 @@ final class Masker
         $items = $this->items[$index];
         $this->segments[$index] = [];
         $covered = [];
+
+        if ($row->submissions->alone()) {
+            $this->alone[$index] = true;
+        }
         $flights = [];
 
         foreach ($row->submissions->saved() as $name => $saved) {
@@ -253,7 +290,7 @@ final class Masker
     }
 
     /**
-     * Every text of the rows still open that no segment holds and that may share a job, in row
+     * Every text that no segment holds of the rows still open whose texts may share a job, in row
      * order: what goes to new jobs of several rows.
      *
      * @return list<array{int, int}> row and text
@@ -263,8 +300,8 @@ final class Masker
         $unsent = [];
 
         foreach ($this->items as $row => $items) {
-            if (! isset($this->outcomes[$row])) {
-                foreach (array_diff($this->missing($row), $this->alone[$row] ?? []) as $text) {
+            if (! isset($this->outcomes[$row]) && ! isset($this->alone[$row])) {
+                foreach ($this->missing($row) as $text) {
                     $unsent[] = [$row, $text];
                 }
             }
@@ -291,8 +328,8 @@ final class Masker
 
     /**
      * Gives the row its outcome, once each of its texts is answered by the model the bridge named
-     * last: texts a failed job of several rows carried, and texts answered by another name, go to
-     * the bridge again in jobs of this row alone first. False when the work goes on, true when
+     * last: the texts of a row that a failed job of several rows carried go to the bridge one to a
+     * job, and texts answered by another name in jobs of this row alone, first. False when the work goes on, true when
      * `$settle` ended it, or what stopped it.
      *
      * @param  Closure(int, MaskOutcome): bool  $settle
@@ -303,7 +340,9 @@ final class Masker
             $missing = $this->missing($row);
 
             if ($missing !== []) {
-                foreach (self::jobs(array_map(fn (int $text): array => [$row, $text], $missing), $this->items, $this->settings['limit'], $this->settings['per_job']) as $job) {
+                $perJob = isset($this->alone[$row]) ? 1 : $this->settings['per_job'];
+
+                foreach (self::jobs(array_map(fn (int $text): array => [$row, $text], $missing), $this->items, $this->settings['limit'], $perJob) as $job) {
                     $stop = $this->send($job);
 
                     if ($stop !== null) {
@@ -408,8 +447,9 @@ final class Masker
     /**
      * Takes in what became of a job: each segment's checked answer is saved, all in one write. A
      * job of one row that failed gives that row its outcome; one of several rows gives none, and
-     * its segments are forgotten so their rows send those texts again alone. A slice that fails
-     * the checks counts as that alone. Null when the work goes on, or what stopped it.
+     * its segments are forgotten, in the write that has their rows send their texts one to a job
+     * from then on. A slice that fails the checks counts as that alone. Null when the work goes
+     * on, or what stopped it.
      *
      * @param  non-empty-list<array{row: int, start: int, count: int, name: string, offset: int}>  $parts
      */
@@ -432,7 +472,7 @@ final class Masker
             if ($read instanceof MaskOutcome) {
                 if ($shared) {
                     unset($this->segments[$part['row']][$part['name']]);
-                    $this->alone[$part['row']] = [...$this->alone[$part['row']] ?? [], ...range($part['start'], $part['start'] + $part['count'] - 1)];
+                    $this->alone[$part['row']] = true;
                     $failed[] = $part;
                 } else {
                     $this->outcomes[$part['row']] ??= $read;
@@ -449,15 +489,26 @@ final class Masker
         // Checked: later steps and runs rebuild the segments from their spans and never ask the bridge again.
         ($this->together)(function () use ($done, $failed): void {
             foreach ($done as [$part, $read]) {
-                $this->rows[$part['row']]->submissions->done($part['name'], $read['model'], array_column($read['texts'], 1));
+                $submissions = $this->rows[$part['row']]->submissions;
+                $submissions->done($part['name'], $read['model'], array_column($read['texts'], 1));
+
+                if (isset($this->alone[$part['row']]) && $this->answeredAll($part['row'])) {
+                    $submissions->endAlone();
+                }
             }
 
             foreach ($failed as $part) {
-                $this->rows[$part['row']]->submissions->drop($part['name']);
+                $this->rows[$part['row']]->submissions->goAlone($part['name']);
             }
         });
 
         return null;
+    }
+
+    // Whether every text of the row has its answer.
+    private function answeredAll(int $row): bool
+    {
+        return $this->missing($row) === [] && array_all($this->segments[$row], fn (array $segment): bool => $segment['answer'] !== null);
     }
 
     /**
@@ -642,6 +693,7 @@ final class Masker
 
             foreach ($saved[$index] as $span) {
                 if ($span['start'] < $cursor || $span['start'] >= $span['end'] || $span['end'] > $length
+                    || $span['score'] < 0 || $span['score'] > 1
                     || (str_starts_with($span['source'], 'model:') && $span['model'] === '')) {
                     return null;
                 }

@@ -38,6 +38,15 @@ interface Submissions
     // Forgets the segment's job or answer: it is gone, or ended in a way that says nothing about the row.
     public function drop(string $segment): void;
 
+    // Whether the row's texts still to answer each go in a job of their own, since a job it shared with other rows failed.
+    public function alone(): bool;
+
+    // Forgets the segment's job of several rows, which failed, and in the same write sends the row's texts alone from now on, on later runs too.
+    public function goAlone(string $segment): void;
+
+    // Every text of the row is answered: later texts may share jobs again.
+    public function endAlone(): void;
+
     /**
      * Saves the checked answer of the segment in place of its job, and forgets in the same write
      * every answer saved under another model's name: a row's answers carry one name.

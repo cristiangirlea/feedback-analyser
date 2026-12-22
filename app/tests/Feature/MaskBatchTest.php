@@ -7,9 +7,11 @@ use App\Masking\MaskingClock;
 use App\Masking\MaskingLease;
 use App\Masking\MaskingProcessor;
 use App\Masking\MaskOutcome;
+use App\Masking\RowSubmissions;
 use App\Models\Comment;
 use App\Models\ImportRow;
 use App\Support\WorkspaceContext;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use PhpAiBridge\Client;
@@ -26,6 +28,8 @@ use Tests\Support\StubTransport;
  */
 
 beforeEach(function () {
+    // The client's limit: a test that counts texts to a job does not lean on the default. Each row here is three texts.
+    config(['masking.texts_per_job' => 32]);
     $this->bridge = stubBridge($transport);
     $this->transport = $transport;
     // The texts of every submission, as the bridge was given them.
@@ -147,12 +151,13 @@ it('stores exactly what one text to a job stores, from fewer jobs of at most 32 
         ->and(max($characters))->toBeLessThanOrEqual(400);
 });
 
-it('stores the other rows of a job that fails for one row as they would be alone, and gives that row its own outcome', function (string $step) {
+it('stores the other rows of a job that fails for one row as they would be alone, and gives that row its own outcome', function (string $step, array $jobs) {
     $this->bridge->byText(['XBADX' => $step]);
     $rows = ['Ada Lovelace one', 'Grace Hopper XBADX two', 'Alan Turing three'];
     $import = ($this->import)($rows);
 
     ($this->run)($import);
+    $sent = array_map(count(...), $this->sent->getArrayCopy());
 
     // The same row in an import of its own, so every job it has is its own.
     $space = ($this->space)();
@@ -160,7 +165,7 @@ it('stores the other rows of a job that fails for one row as they would be alone
     ($this->run)($alone, 50, $space);
     $outcome = fn (int $import, int $line): array => (array) everywhere('import_rows')->where('import_id', $import)->where('line_number', $line)->first(['status', 'reason', 'mask_faults']);
 
-    expect(count($this->sent[0]))->toBe(9)
+    expect($sent)->toBe($jobs)
         ->and(array_values(($this->masked)($import)))->toBe(['[PER] one', null, '[PER] three'])
         ->and(rowsOf($import)[2])->toBe(['stored', null])
         ->and(rowsOf($import)[4])->toBe(['stored', null])
@@ -171,13 +176,15 @@ it('stores the other rows of a job that fails for one row as they would be alone
     $keys = $this->bridge->sentKeys();
     expect(array_unique($keys))->toBe($keys);
 })->with([
-    'a refused text' => ['refuse'],
-    'a failed task' => ['failed'],
-    'a timeout' => ['timed_out'],
-    'a crash' => ['crashed'],
-    'too few results' => ['fewer_results'],
-    'an answer that does not mask' => ['unmasked'],
-    'a span past its text' => ['bad_span'],
+    // The whole job fails: every row's texts go again, one to a job, and the bad row's first one ends it.
+    'a refused text' => ['refuse', [9, 1, 1, 1, 1, 1, 1, 1]],
+    'a failed task' => ['failed', [9, 1, 1, 1, 1, 1, 1, 1]],
+    'a timeout' => ['timed_out', [9, 1, 1, 1, 1, 1, 1, 1]],
+    'a crash' => ['crashed', [9, 1, 1, 1, 1, 1, 1, 1]],
+    'too few results' => ['fewer_results', [9, 1, 1, 1, 1, 1, 1, 1]],
+    // Only the bad row's slice is wrong: the others keep theirs, and only that row's text goes again.
+    'an answer that does not mask' => ['unmasked_text', [9, 1]],
+    'a span past its text' => ['bad_span_text', [9, 1]],
 ]);
 
 it('gives no row an outcome when a job of several rows fails for a reason that stops the stage, and the rerun stores what one row at a time would', function (array $script, int $retries = 3) {
@@ -246,21 +253,24 @@ it('sends the rows of a saved job of several rows that failed again alone, with 
 
     expect(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
         ->and(rowsOf($import))->toBe([2 => ['stored', null], 3 => ['quarantined', 'mask_failed'], 4 => ['stored', null]])
-        // The job of all three, then one of each row alone.
-        ->and(array_map(count(...), $this->sent->getArrayCopy()))->toBe([9, 3, 3, 3]);
+        // The job of all three, then each text alone; the failed row's first text ends it.
+        ->and(array_map(count(...), $this->sent->getArrayCopy()))->toBe([9, 1, 1, 1, 1, 1, 1, 1]);
 });
 
 it('reads the job of several rows again when the worker died before its answer was saved', function () {
     $import = ($this->import)(['Ada Lovelace one', 'Grace Hopper two', 'Alan Turing three']);
     $stop = true;
-    // The worker dies in the transaction that saves the answer, after the job was saved for all three rows.
-    ImportRow::updating(function (ImportRow $row) use (&$stop): void {
-        if ($stop && str_contains((string) $row->mask_jobs, ':done:')) {
+    $answers = 0;
+    // The worker dies in the transaction that saves the answer, after the first row's answer is written and before the second's.
+    ImportRow::updating(function (ImportRow $row) use (&$stop, &$answers): void {
+        if ($stop && str_contains((string) $row->mask_jobs, ':done:') && ++$answers === 2) {
             throw new RuntimeException('stopped for the test');
         }
     });
 
+    // The first row's answer went in the same transaction as the second's: it was undone with it.
     expect(fn () => ($this->run)($import))->toThrow(RuntimeException::class)
+        ->and($answers)->toBe(2)
         ->and(array_map(fn (int $line): int => preg_match('/\A\{0:[0-9a-f]{16}:[a-f0-9]{32}:3:[036]:9\}\z/', ($this->column)($import, $line)), [2, 3, 4]))->toBe([1, 1, 1]);
 
     $stop = false;
@@ -386,3 +396,169 @@ it('reads a setting that is not a number as none, and pauses', function () {
         ->and(($this->run)($import)[0])->toBe(MaskingProcessor::PAUSED)
         ->and($this->bridge->submissions())->toBe(0);
 });
+
+it('keeps a failed job\'s rows on one text to a job across runs, and never builds that job again', function () {
+    $clock = new FakeClock;
+    app()->instance(MaskingClock::class, $clock);
+    $this->bridge->byText(['XBADX' => 'failed']);
+    // The failed job's answer comes six seconds in, and so does the second answer after it.
+    $this->transport->afterEachSubmission(fn (int $n) => $clock->advance(in_array($n, [1, 3], true) ? 6 : 0));
+    $import = ($this->import)(['Ada Lovelace one', 'Grace Hopper XBADX two', 'Alan Turing three']);
+    $run = fn (float $deadline): array => app(WorkspaceContext::class)->run($this->main->id, fn (): array => app(MaskingProcessor::class)->run($import, $clock->now() + 30, $clock->now() + $deadline));
+    $sizes = fn (): array => array_map(count(...), $this->sent->getArrayCopy());
+
+    // Too little time is left for a text alone: the run ends, and each row keeps only that it goes alone.
+    expect($run(9)[0])->toBe(MaskingProcessor::MORE)
+        ->and($sizes())->toBe([9])
+        ->and(rowsOf($import))->toBe([2 => ['pending', null], 3 => ['pending', null], 4 => ['pending', null]])
+        ->and(array_map(fn (int $line): string => ($this->column)($import, $line), [2, 3, 4]))->toBe(['{alone}', '{alone}', '{alone}']);
+
+    // The next run sends texts alone, and ends after two.
+    expect($run(9)[0])->toBe(MaskingProcessor::MORE)
+        ->and($sizes())->toBe([9, 1, 1])
+        ->and(($this->column)($import, 2))->toStartWith('{alone,')->toContain(':done:1:');
+
+    expect($run(50)[0])->toBe(MaskingProcessor::DONE)
+        ->and($sizes())->toBe([9, 1, 1, 1, 1, 1, 1, 1])
+        ->and(rowsOf($import))->toBe([2 => ['stored', null], 3 => ['quarantined', 'mask_failed'], 4 => ['stored', null]])
+        ->and(array_values(($this->masked)($import)))->toBe(['[PER] one', null, '[PER] three']);
+});
+
+it('stores a row whose texts each pass alone but fail together exactly as one text to a job does', function () {
+    // A job fails when it carries both the comment's marker and the id's.
+    $this->bridge->byText(['XAX&XBX' => 'failed']);
+    $rows = ['Ada Lovelace one', ['T-XBX', 'Grace Hopper XAX two'], 'Alan Turing three'];
+    $result = function (int $perJob) use ($rows): array {
+        config(['masking.texts_per_job' => $perJob]);
+        $space = ($this->space)();
+        $import = ($this->import)($rows, $space);
+        $this->sent->exchangeArray([]);
+
+        expect(maskImport($space->id, $import))->toBe(MaskingProcessor::DONE);
+
+        return [($this->result)($import), array_map(count(...), $this->sent->getArrayCopy())];
+    };
+
+    [$alone] = $result(1);
+    [$batched, $sizes] = $result(32);
+
+    expect($batched)->toBe($alone)
+        ->and(array_column($alone['rows'], 0))->toBe(['stored', 'stored', 'stored'])
+        // The job of all three failed; then every text went alone, the two of the second row in jobs of their own.
+        ->and($sizes)->toBe([9, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
+});
+
+it('charges a row whose own job timed out before a later job can stop the run, and sends none of its other texts', function () {
+    // Two texts to a job: the first row's comment and label go alone, and its id would open the next job.
+    config(['masking.texts_per_job' => 2]);
+    $this->bridge->byText(['XSLOWX' => 'timed_out', 'XDOWNX' => 'error']);
+    $import = ($this->import)([['T-ONE', 'Ada Lovelace XSLOWX one'], 'Grace Hopper XDOWNX two']);
+
+    expect(($this->run)($import)[0])->toBe(MaskingProcessor::PAUSED)
+        ->and(($this->faults)($import))->toBe([1, 0])
+        ->and(rowsOf($import))->toBe([2 => ['pending', null], 3 => ['pending', null]])
+        ->and(array_map(count(...), $this->sent->getArrayCopy()))->toBe([2, 2])
+        ->and(array_merge(...$this->sent->getArrayCopy()))->not->toContain('T-ONE');
+});
+
+it('leaves a copy after the row that holds the import pending, with the report one text to a job gives at the hold', function () {
+    config(['masking.retries' => 0]);
+    $this->bridge->byText(['XSLOWX' => 'timed_out']);
+    $rows = ['Ada Lovelace one', 'Grace Hopper XSLOWX two', 'Alan Turing three'];
+    $held = function (int $perJob) use ($rows): array {
+        config(['masking.texts_per_job' => $perJob]);
+        $space = ($this->space)();
+        $import = ($this->import)($rows, $space);
+        // Another import stored the last row's key meanwhile: a copy, after the row that holds the import.
+        $key = everywhere('import_rows')->where('import_id', $import)->where('line_number', 4)->value('dedup_key');
+        app(WorkspaceContext::class)->run($space->id, fn () => Comment::query()->create(['source_id' => $space->source->id, 'masked_text' => '[PER] stored before', 'dedup_key' => $key, 'labels' => '{}']));
+
+        expect(($this->run)($import, 50, $space)[0])->toBe(MaskingProcessor::DONE);
+
+        return ($this->result)($import);
+    };
+
+    $alone = $held(1);
+    $batched = $held(32);
+
+    expect($batched)->toBe($alone)
+        ->and($alone['report']['mask_held_line'])->toBe(3)
+        ->and(array_column($alone['rows'], 0))->toBe(['stored', 'pending', 'pending'])
+        ->and($alone['report']['rows_duplicate'])->toBe(0);
+});
+
+it('refuses in the column a checkpoint element that is not one record, or a slice that cannot be', function (string $element) {
+    $import = ($this->import)(['Ada Lovelace one']);
+    $job = '0:'.str_repeat('a', 16).':'.str_repeat('b', 32);
+    $write = fn (string $saved) => DB::transaction(fn () => app(WorkspaceContext::class)->run($this->main->id, fn () => ImportRow::query()->where('import_id', $import)->update(['mask_jobs' => $saved])));
+
+    $write("{alone,{$job}:3:6:9,{$job}:1:31:32}");
+
+    expect(($this->column)($import, 2))->toBe("{alone,{$job}:3:6:9,{$job}:1:31:32}")
+        ->and(fn () => $write('{'.str_replace('JOB', $job, $element).'}'))->toThrow(QueryException::class, 'import_rows_mask_jobs_check');
+})->with([
+    'two records in one element' => ['"JOB:3:0:9,JOB:3:3:9"'],
+    'a slice past its job' => ['JOB:3:8:9'],
+    'no texts' => ['JOB:0:0:9'],
+    'a job of no texts' => ['JOB:1:0:0'],
+    'a job past the client\'s limit' => ['JOB:1:0:33'],
+    'a number past an int' => ['JOB:3:0:99999999999999999999'],
+    'an answer of no texts' => ['0:'.str_repeat('c', 16).':done:0:stub-model'],
+    'a missing element' => ['NULL'],
+    'another word' => ['alone2'],
+]);
+
+it('sends again the texts of saved entries of one job that disagree, and stores what one text to a job does', function (string $from, string $to) {
+    $this->bridge->script(['slow']);
+    $import = ($this->import)(['Ada Lovelace one', 'Grace Hopper two', 'Alan Turing three']);
+
+    expect(($this->run)($import, 3.6)[0])->toBe(MaskingProcessor::MORE);
+
+    $saved = str_replace($from, $to, ($this->column)($import, 3));
+    app(WorkspaceContext::class)->run($this->main->id, fn () => ImportRow::query()->where('import_id', $import)->where('line_number', 3)->update(['mask_jobs' => $saved]));
+    $this->bridge->finishSlow();
+
+    expect(($this->column)($import, 3))->toContain($to)
+        ->and(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
+        ->and(array_values(($this->masked)($import)))->toBe(['[PER] one', '[PER] two', '[PER] three'])
+        // The saved job is never read: all three rows' texts go in a new one.
+        ->and(array_map(count(...), $this->sent->getArrayCopy()))->toBe([9, 9]);
+})->with([
+    'a total of its own' => [':3:3:9', ':3:3:6'],
+    'overlapping slices' => [':3:3:9', ':3:0:9'],
+]);
+
+it('sends again a saved answer with one span outside the bridge\'s ranges, and keeps the other rows\' answers', function () {
+    $import = ($this->import)(['Ada Lovelace one', 'Grace Hopper two', 'Alan Turing three']);
+    $comments = 0;
+    // The worker dies while it stores the second row: the second and third rows keep their answers.
+    Comment::creating(function () use (&$comments): void {
+        if (++$comments === 2) {
+            throw new RuntimeException('stopped for the test');
+        }
+    });
+
+    expect(fn () => ($this->run)($import))->toThrow(RuntimeException::class);
+
+    // A score past 1 in one record of the second row's answer.
+    $saved = ($this->column)($import, 3);
+    app(WorkspaceContext::class)->run($this->main->id, fn () => ImportRow::query()->where('import_id', $import)->where('line_number', 3)->update(['mask_jobs' => str_replace(':model:PER:0.97', ':model:PER:9.7', $saved)]));
+
+    expect(($this->column)($import, 3))->toContain(':9.7')
+        ->and(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
+        ->and(array_values(($this->masked)($import)))->toBe(['[PER] one', '[PER] two', '[PER] three'])
+        ->and((float) everywhere('mask_spans')->get()->max('score'))->toBeLessThanOrEqual(1.0)
+        // Only the second row's texts went again.
+        ->and(array_map(count(...), $this->sent->getArrayCopy()))->toBe([9, 3]);
+});
+
+it('leaves out whole a saved segment with a record it cannot read, and every segment for a record of none', function (string $bad, array $kept) {
+    $a = '0:'.str_repeat('a', 16);
+    $b = '3:'.str_repeat('b', 16);
+    $saved = new RowSubmissions(fn (Closure $change): mixed => null, "{{$a}:0:0:4:PER:model:PER:0.97,{$bad},{$a}:done:1:stub-model,{$b}:done:1:stub-model}");
+
+    expect(array_keys($saved->saved()))->toBe(array_map(fn (string $name): string => ['a' => $a, 'b' => $b][$name], $kept));
+})->with([
+    'a span of the segment that does not read' => ['0:'.str_repeat('a', 16).':0:5:9:per:model:PER:0.97', ['b']],
+    'a record that names no segment' => ['Ada Lovelace', []],
+]);

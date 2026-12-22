@@ -9,40 +9,52 @@ return new class extends Migration
 
     private const string JOB_ID = '([a-z0-9][a-z0-9-]{0,15}-)?[a-f0-9]{32}';
 
+    private const string DONE = self::BATCH.':done:[0-9]{1,2}(:[A-Za-z0-9._:/+-]{1,255})?';
+
+    private const string SPAN = self::BATCH.':[0-9]{1,2}:[0-9]{1,5}:[0-9]{1,5}:[A-Z][A-Z0-9_]{0,31}:(rule:[a-z][a-z0-9_]{0,63}|model:[A-Z][A-Z0-9_]{0,31}):[0-9](\.[0-9]{1,17})?(e-[0-9]{1,3})?';
+
+    // The client's limit on the texts of one job.
+    private const int MAX_TEXTS = 32;
+
+    private const string FUNCTION = 'import_rows_mask_jobs_valid(character varying[])';
+
     public function up(): void
     {
-        // A job may carry several rows' texts: each row keeps its segment's count, its place among the job's texts, and their number.
-        $this->setEntries([self::BATCH.':'.self::JOB_ID, self::BATCH.':'.self::JOB_ID.':[0-9]{1,2}:[0-9]{1,2}:[0-9]{1,2}']);
+        // Each element on its own: a job in flight as its slice of a job that may carry several rows (count, offset, the job's texts), a batch done, a span, or `alone`.
+        $max = self::MAX_TEXTS;
+        $job = self::BATCH.':'.self::JOB_ID.':[0-9]{1,2}:[0-9]{1,2}:[0-9]{1,2}';
+        [$count, $offset, $total] = ["split_part(e, ':', 4)::int", "split_part(e, ':', 5)::int", "split_part(e, ':', 6)::int"];
+
+        DB::statement(implode("\n", [
+            'create or replace function '.str_replace('(', '(entries ', self::FUNCTION).' returns boolean language sql immutable parallel safe as $fn$',
+            'select coalesce(bool_and(case',
+            '    when e is null then false',
+            "    when e ~ '^".self::BATCH.':'.self::JOB_ID."$' then true",
+            "    when e ~ '^{$job}$' then {$count} >= 1 and {$total} <= {$max} and {$offset} + {$count} <= {$total}",
+            "    when e ~ '^".self::DONE."$' then {$count} >= 1",
+            "    when e ~ '^".self::SPAN."$' then true",
+            "    else e = 'alone' end), true) from unnest(entries) as e",
+            '$fn$',
+        ]));
+        DB::statement('alter table import_rows drop constraint import_rows_mask_jobs_check');
+        DB::statement('alter table import_rows add constraint import_rows_mask_jobs_check check ('.str_replace('character varying[]', 'mask_jobs', self::FUNCTION).')');
     }
 
     public function down(): void
     {
+        DB::statement('alter table import_rows drop constraint import_rows_mask_jobs_check');
         // A row in flight under the newer shape is sent again; the policy is forced on the owning role too, so it is lifted for this one statement.
         DB::statement('alter table import_rows no force row level security');
-        DB::statement("update import_rows set mask_jobs = '{}' where not (".self::check([self::BATCH.':'.self::JOB_ID]).')');
+        DB::statement("update import_rows set mask_jobs = '{}' where not (".self::earlier().')');
         DB::statement('alter table import_rows force row level security');
-        $this->setEntries([self::BATCH.':'.self::JOB_ID]);
+        DB::statement('alter table import_rows add constraint import_rows_mask_jobs_check check ('.self::earlier().')');
+        DB::statement('drop function '.self::FUNCTION);
     }
 
-    /**
-     * @param  list<string>  $jobs  the shapes of a job in flight
-     */
-    private function setEntries(array $jobs): void
+    // The column's check before this migration: a job in flight, a batch done, or one span, as offsets and codes.
+    private static function earlier(): string
     {
-        DB::statement('alter table import_rows drop constraint import_rows_mask_jobs_check');
-        DB::statement('alter table import_rows add constraint import_rows_mask_jobs_check check ('.self::check($jobs).')');
-    }
-
-    /**
-     * The column's check: a job in flight, a batch done, or one span, as offsets and codes.
-     *
-     * @param  list<string>  $jobs
-     */
-    private static function check(array $jobs): string
-    {
-        $done = self::BATCH.':done:[0-9]{1,2}(:[A-Za-z0-9._:/+-]{1,255})?';
-        $span = self::BATCH.':[0-9]{1,2}:[0-9]{1,5}:[0-9]{1,5}:[A-Z][A-Z0-9_]{0,31}:(rule:[a-z][a-z0-9_]{0,63}|model:[A-Z][A-Z0-9_]{0,31}):[0-9](\.[0-9]{1,17})?(e-[0-9]{1,3})?';
-        $entry = '('.implode('|', [...$jobs, $done, $span]).')';
+        $entry = '('.implode('|', [self::BATCH.':'.self::JOB_ID, self::DONE, self::SPAN]).')';
 
         return "array_to_string(mask_jobs, ',', '*') ~ '^({$entry}(,{$entry})*)?$'";
     }

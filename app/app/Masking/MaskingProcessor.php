@@ -154,6 +154,17 @@ final readonly class MaskingProcessor
         // The rows that go to the bridge, in order, with what they are masked from.
         $ready = [];
         $masked = [];
+        /** @var array<int, list<array{ImportRow, bool}>> $plain the rows that need no bridge (malformed or not), by how many rows that do come before them: each is written once those have their outcomes */
+        $plain = [];
+        $writePlain = function (int $before) use ($import, $token, &$plain, &$moved): void {
+            foreach ($plain[$before] ?? [] as [$row, $malformed]) {
+                $moved = ($malformed
+                    ? $this->quarantine($import->id, $token, $row->id, RowReason::MalformedRow)
+                    : $this->duplicate($import->id, $token, $row->id)) || $moved;
+            }
+
+            unset($plain[$before]);
+        };
 
         foreach ($pending as $row) {
             if ($this->clock->now() >= $until) {
@@ -165,14 +176,14 @@ final readonly class MaskingProcessor
 
             if ($mapped === null) {
                 // The file no longer reads this line as a good row; there is nothing to mask, unless another import stored its key.
-                $moved = $this->quarantine($import->id, $token, $row->id, RowReason::MalformedRow) || $moved;
+                $plain[count($masked)][] = [$row, true];
 
                 continue;
             }
 
             // A comment of its key was stored meanwhile, perhaps by another import: nothing to send.
             if (Comment::query()->where('dedup_key', $row->dedup_key)->exists()) {
-                $moved = $this->duplicate($import->id, $token, $row->id) || $moved;
+                $plain[count($masked)][] = [$row, false];
 
                 continue;
             }
@@ -189,10 +200,14 @@ final readonly class MaskingProcessor
             $masked[] = new MaskRow($mapped->text, self::extras($mapped), self::keyOf($row), $provenance['revision'].' '.$provenance['file_hash'], $submissions);
         }
 
+        // The rows before the first that needs the bridge have their outcomes now, whatever stops the run.
+        $writePlain(0);
+
         if ($stop === null && $masked !== [] && $provenance !== null) {
             // Each row's outcome, in row order, written in its own transaction as it comes; false ends the work.
-            $settle = function (int $index, MaskOutcome $outcome) use ($import, $token, $ready, $retries, $provenance, &$moved, &$stored, &$faulted, &$held): bool {
+            $settle = function (int $index, MaskOutcome $outcome) use ($import, $token, $ready, $retries, $provenance, $writePlain, &$moved, &$stored, &$faulted, &$held): bool {
                 [$row, $mapped] = $ready[$index];
+                $writePlain($index);
 
                 if ($outcome->kind === MaskOutcome::MASKED) {
                     if ($this->store($import, $token, $row->id, $mapped, $outcome, $provenance)) {
@@ -232,6 +247,11 @@ final readonly class MaskingProcessor
 
             if ($held) {
                 return [self::DONE, 0];
+            }
+
+            // Every row that needed the bridge has its outcome: the rows after the last come next.
+            if ($stop === null) {
+                $writePlain(count($masked));
             }
 
             // A job ended for a reason of the bridge as a whole: no row is charged, and the import waits.

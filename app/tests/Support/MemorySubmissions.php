@@ -23,6 +23,8 @@ final class MemorySubmissions implements Submissions
     /** @var array<string, Checkpoint> */
     public array $answers = [];
 
+    public bool $alone = false;
+
     // Runs before each number is given, as a wait for a lock would.
     public function __construct(private readonly ?Closure $beforeNext = null) {}
 
@@ -48,6 +50,22 @@ final class MemorySubmissions implements Submissions
     public function drop(string $batch): void
     {
         unset($this->jobs[$batch], $this->answers[$batch]);
+    }
+
+    public function alone(): bool
+    {
+        return $this->alone;
+    }
+
+    public function goAlone(string $segment): void
+    {
+        unset($this->jobs[$segment], $this->answers[$segment]);
+        $this->alone = true;
+    }
+
+    public function endAlone(): void
+    {
+        $this->alone = false;
     }
 
     public function done(string $batch, string $model, array $spans): void
