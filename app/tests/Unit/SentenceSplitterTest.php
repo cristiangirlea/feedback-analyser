@@ -203,3 +203,8 @@ it('reads a text\'s graphemes once for its pieces and every window, and gives ea
 it('refuses a limit below one character', function () {
     expect(fn () => new SentenceSplitter(0))->toThrow(InvalidArgumentException::class);
 });
+
+it('gives no sentence of the empty text, one at a time or as a list', function () {
+    expect(iterator_to_array(SentenceSplitter::eachSentence('')))->toBe([])
+        ->and(SentenceSplitter::sentences(''))->toBe([]);
+});
