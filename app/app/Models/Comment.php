@@ -76,6 +76,14 @@ class Comment extends Model
     }
 
     /**
+     * @return HasMany<Segment, $this>
+     */
+    public function segments(): HasMany
+    {
+        return $this->hasMany(Segment::class);
+    }
+
+    /**
      * The spans as the comment API gives them: the masked pair and the label, never the original pair.
      *
      * @return HasMany<MaskSpan, $this>

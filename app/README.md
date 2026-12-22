@@ -743,7 +743,7 @@ the names in hard social-media text. It is not anonymisation and not a complianc
 - **Stored**: for each row, in one transaction under the import's locks (workspace, source,
   import), the `comments` row (masked text, source, external id, dedup key, date, rating,
   language, labels masked), one `mask_spans` row per masked part (both pairs of offsets, label, the rule, or the
-  model from the `models` registry, and score), and the row set to `stored`. An external id in
+  model from the `models` registry, and score), its segments (see Segments), and the row set to `stored`. An external id in
   which the bridge found anything is stored empty; the row's dedup key, made from it before, stays
   as it was. A row another run stored meanwhile is left alone; a row whose key a comment already
   has, from this import or another, becomes `duplicate`. That is looked up under the locks before
@@ -908,7 +908,27 @@ exclusive) and its text. Segments touch and, joined in order, are the text again
 white space stays with the segment before it, and every cut is between graphemes. Where ICU ends
 a sentence inside a grapheme (a joiner after punctuation) or inside a masked placeholder (it reads
 an opening bracket after a full stop as closing punctuation), the two are taken as one sentence.
-Nothing stores segments yet, and no job makes them.
+
+**Stored** in `segments` (ordinal, start and end offsets, masked text), cut from the comment's
+masked text in its language, in the masking stage's transaction that stores the comment: a comment
+is never stored without its segments, and a failure while cutting or writing them rolls the
+comment back too and fails that run as any error in the transaction does. The embedding stage
+then gives each segment a vector. Segments are cut once: changing `SEGMENT_CLAUSES`,
+`SEGMENT_DEFAULT_LANGUAGE` or the rule files later does not change the segments already stored.
+
+**After an upgrade**, comments stored before the masking stage stored segments have none. A
+maintainer runs, once for each workspace:
+
+```sh
+php artisan segments:backfill --workspace=<id>
+```
+
+It segments the workspace's comments that have no segments, `--batch` (200 by default, at most
+1,000) to a transaction, skips every comment that has segments, and then queues the workspace's
+embedding, so the new segments get vectors. It prints counts only, refuses a workspace that does
+not exist, and is safe to run again and while imports run: a comment another run is working on is
+left to that run, and `comments still without segments` above 0 counts such comments (or ones
+being deleted), which a later run takes.
 
 The sentences are the masking stage's (ICU's rules). The clause rules cut a sentence further and
 never join two. They run in this order, and between two words the first one that cuts wins, so no
