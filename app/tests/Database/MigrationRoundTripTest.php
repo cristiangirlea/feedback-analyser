@@ -16,6 +16,8 @@ const SEARCH_MIGRATION = 'database/migrations/2026_12_08_000002_search_comments_
 
 const MASKING_MIGRATION = 'database/migrations/2026_12_09_000000_prepare_tables_for_masking.php';
 
+const DEMO_MARKER_MIGRATION = 'database/migrations/2026_12_09_000001_add_demo_marker_to_workspaces.php';
+
 /**
  * Everything the migrations made in the schema, as text that can be compared.
  *
@@ -222,11 +224,10 @@ it('fills the search vector of comments stored while the trigger was away, in ev
 it('runs the masking migration after the comment search view exists, and rolls it back with the view in place', function () {
     $files = array_map(fn (string $file): string => 'database/migrations/'.basename($file), glob(database_path('migrations/*.php')));
     sort($files, SORT_STRING);
-    // Later migrations are left out: this is about the masking migration and the ones before it.
-    $files = array_values(array_filter($files, fn (string $file): bool => strcmp($file, MASKING_MIGRATION) <= 0));
-    // The masking migration sorts after every other one of these, so a database migrated without it runs it last.
-    expect(end($files))->toBe(MASKING_MIGRATION);
-    $earlier = array_values(array_filter($files, fn (string $file): bool => $file !== MASKING_MIGRATION));
+    // The masking migration comes straight after the search migration, so a database migrated up to there runs it next.
+    $at = array_search(MASKING_MIGRATION, $files, true);
+    expect($at)->toBeInt();
+    $earlier = array_slice($files, 0, (int) $at);
     expect(end($earlier))->toBe(SEARCH_MIGRATION);
 
     $database = DB::connection('round_trip');
@@ -257,7 +258,7 @@ it('runs the masking migration after the comment search view exists, and rolls i
     expect($definition)->not->toBeNull()
         ->and($listed())->toBe([[$comment, $import]]);
 
-    $this->artisan('migrate', ['--database' => 'round_trip', '--path' => [MASKING_MIGRATION]])->assertSuccessful();
+    $this->artisan('migrate', ['--database' => 'round_trip', '--path' => MASKING_MIGRATION])->assertSuccessful();
     $names = $ran();
     expect(end($names))->toBe(basename(MASKING_MIGRATION, '.php'))
         ->and($maskingColumn())->toBe(1)
@@ -303,4 +304,33 @@ it('runs the masking migration after the comment search view exists, and rolls i
         ->and($spanColumns())->toBe(['start_offset', 'end_offset'])
         ->and(array_map(fn (object $row): array => (array) $row, $database->select('select start_offset, end_offset from mask_spans')))
         ->toBe([['start_offset' => 5, 'end_offset' => 10]]);
+});
+
+it('rolls the demo marker migration back on its own, keeping every workspace and source, and runs it again', function () {
+    $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
+    $database = DB::connection('round_trip');
+    $markers = fn (): array => array_column($database->select("select table_name || '.' || column_name as line from information_schema.columns where table_schema = ? and column_name = 'demo' order by table_name", [ROUND_TRIP_SCHEMA]), 'line');
+    $kept = function () use ($database): array {
+        $database->select("select set_config('app.workspace_id', '7', false)");
+
+        return [$database->scalar('select name from workspaces where id = 7'), $database->scalar('select name from sources where workspace_id = 7')];
+    };
+
+    $database->select("select set_config('app.workspace_id', '7', false)");
+    $database->insert("insert into workspaces (id, name, demo, created_at, updated_at) values (7, 'W', true, now(), now())");
+    $database->insert("insert into sources (workspace_id, name, demo) values (7, 'S', true)");
+    $database->select("select set_config('app.workspace_id', '', false)");
+
+    expect($markers())->toBe(['sources.demo', 'workspaces.demo']);
+
+    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--path' => DEMO_MARKER_MIGRATION])->assertSuccessful();
+
+    expect($markers())->toBe([])
+        ->and($kept())->toBe(['W', 'S'])
+        ->and(array_column($database->select('select migration from migrations'), 'migration'))->not->toContain(basename(DEMO_MARKER_MIGRATION, '.php'));
+
+    $this->artisan('migrate', ['--database' => 'round_trip', '--path' => DEMO_MARKER_MIGRATION])->assertSuccessful();
+
+    expect($markers())->toBe(['sources.demo', 'workspaces.demo'])
+        ->and($kept())->toBe(['W', 'S']);
 });

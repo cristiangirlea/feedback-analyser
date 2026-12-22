@@ -13,6 +13,7 @@ use Illuminate\Support\Carbon;
  * @property int $workspace_id
  * @property string $name
  * @property array<string, mixed> $column_mapping
+ * @property bool $demo set by the demo seed alone; no request can set it
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  */
@@ -29,6 +30,6 @@ class Source extends Model
      */
     protected function casts(): array
     {
-        return ['column_mapping' => 'array'];
+        return ['column_mapping' => 'array', 'demo' => 'boolean'];
     }
 }

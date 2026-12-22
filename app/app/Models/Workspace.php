@@ -20,6 +20,7 @@ use Illuminate\Support\Carbon;
  * @property string|null $embed_lease_until
  * @property string|null $embed_paused_until
  * @property int $embed_idle_runs the embedding runs in a row that stored nothing
+ * @property bool $demo set by the demo seed alone; no request can set it
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  */
@@ -29,6 +30,14 @@ class Workspace extends Model
     use HasFactory;
 
     protected $fillable = ['name'];
+
+    /**
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return ['demo' => 'boolean'];
+    }
 
     /**
      * A new workspace is written inside itself: the database lets a workspace row through only
