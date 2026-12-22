@@ -5,6 +5,7 @@ namespace App\Masking;
 use App\Bridge\BridgeCalls;
 use App\Enums\RowReason;
 use Closure;
+use Generator;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Facades\Config;
 use InvalidArgumentException;
@@ -51,6 +52,9 @@ final class Masker
 
     /** @var array<int, true> the rows a failed job of several texts carried: their texts go one to a job */
     private array $alone = [];
+
+    // The texts the planning of jobs has read in the latest run: the next job's and one past it, for each job.
+    public private(set) int $planned = 0;
 
     /** @var Settings */
     private array $settings;
@@ -108,6 +112,7 @@ final class Masker
         [$this->settings, $this->client, $this->deadline, $this->rows] = [$settings, $client, $deadline, $rows];
         $this->together = $together ?? fn (Closure $write) => $write();
         [$this->items, $this->segments, $this->outcomes, $this->reported, $this->alone] = [[], [], [], [], []];
+        $this->planned = 0;
 
         try {
             return $this->work($until, $settle);
@@ -181,7 +186,7 @@ final class Masker
 
         // Each job comes from what is still unsent: a row with an outcome sends no more, and is written before the next job, which starts at a later row.
         while (true) {
-            $job = self::jobs($this->unsent(), $this->items, $this->settings['limit'], $this->settings['per_job'])[0] ?? null;
+            $job = $this->nextJob($this->unsent(), $this->settings['per_job']);
 
             // Every row before this job's first has all its texts answered.
             for (; $head < ($job === null ? count($this->rows) : $job[0]['row']); $head++) {
@@ -289,21 +294,17 @@ final class Masker
      * Every text that no segment holds of the rows still open whose texts may share a job, in row
      * order: what goes to new jobs of several rows.
      *
-     * @return list<array{int, int}> row and text
+     * @return Generator<int, array{int, int}> row and text
      */
-    private function unsent(): array
+    private function unsent(): Generator
     {
-        $unsent = [];
-
         foreach ($this->items as $row => $items) {
             if (! isset($this->outcomes[$row]) && ! isset($this->alone[$row])) {
                 foreach ($this->missing($row) as $text) {
-                    $unsent[] = [$row, $text];
+                    yield [$row, $text];
                 }
             }
         }
-
-        return $unsent;
     }
 
     /**
@@ -338,7 +339,7 @@ final class Masker
             if ($missing !== []) {
                 // One job at a time, built from what is still out: a failed job of several texts sends the rest alone.
                 $perJob = isset($this->alone[$row]) ? 1 : $this->settings['per_job'];
-                $stop = $this->send(self::jobs(array_map(fn (int $text): array => [$row, $text], $missing), $this->items, $this->settings['limit'], $perJob)[0]);
+                $stop = $this->send($this->nextJob(array_map(fn (int $text): array => [$row, $text], $missing), $perJob) ?? []);
 
                 if ($stop !== null) {
                     return $stop;
@@ -360,7 +361,14 @@ final class Masker
             $this->outcomes[$row] = $this->outcome($row);
         }
 
-        return $settle($row, $this->outcomes[$row]) ? false : true;
+        if (! $settle($row, $this->outcomes[$row])) {
+            return true;
+        }
+
+        // Written: nothing of the row is read again, so its texts and answers go now, not at the end of the batch.
+        unset($this->items[$row], $this->segments[$row], $this->outcomes[$row], $this->reported[$row], $this->alone[$row]);
+
+        return false;
     }
 
     // The masked row, from the answers of its segments.
@@ -592,28 +600,25 @@ final class Masker
     }
 
     /**
-     * The texts, in the order given, in jobs of at most the limit in code points (a longer text
-     * alone) and `$perJob` texts; each job as its segments, runs of one row's texts in a row.
+     * The next job of the texts, in the order given: as many as fit in the limit in code points (a
+     * longer text alone) and `$perJob` texts, as its segments, runs of one row's texts in a row.
+     * The texts after it are not read. Null when there are none.
      *
-     * @param  list<array{int, int}>  $texts  row and text
-     * @param  array<int, list<Item>>  $items
-     * @return list<non-empty-list<array{row: int, start: int, count: int}>>
+     * @param  iterable<array{int, int}>  $texts  row and text
+     * @return non-empty-list<array{row: int, start: int, count: int}>|null
      */
-    private static function jobs(array $texts, array $items, int $limit, int $perJob): array
+    private function nextJob(iterable $texts, int $perJob): ?array
     {
-        $jobs = [];
         $current = [];
         $size = 0;
         $count = 0;
 
         foreach ($texts as [$row, $index]) {
-            $length = mb_strlen($items[$row][$index]['text'], 'UTF-8');
+            $this->planned++;
+            $length = mb_strlen($this->items[$row][$index]['text'], 'UTF-8');
 
-            if ($current !== [] && ($size + $length > $limit || $count >= $perJob)) {
-                $jobs[] = $current;
-                $current = [];
-                $size = 0;
-                $count = 0;
+            if ($current !== [] && ($size + $length > $this->settings['limit'] || $count >= $perJob)) {
+                return $current;
             }
 
             $last = count($current) - 1;
@@ -628,11 +633,7 @@ final class Masker
             $count++;
         }
 
-        if ($current !== []) {
-            $jobs[] = $current;
-        }
-
-        return $jobs;
+        return $current === [] ? null : $current;
     }
 
     /**

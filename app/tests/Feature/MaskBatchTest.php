@@ -7,8 +7,10 @@ use App\Masking\MaskingClock;
 use App\Masking\MaskingLease;
 use App\Masking\MaskingProcessor;
 use App\Masking\MaskOutcome;
+use App\Masking\MaskRow;
 use App\Masking\RowSubmissions;
 use App\Masking\SentenceSplitter;
+use App\Masking\Submissions;
 use App\Models\Comment;
 use App\Models\ImportRow;
 use App\Support\WorkspaceContext;
@@ -878,4 +880,126 @@ it('reads the graphemes of a comment of one sentence near the importer\'s limit 
         ->and(array_map(fn (SentenceSplitter $splitter): int => $splitter->scans(), $splitters))->toBe([1, 1])
         // Twice the text, about twice the reading, though it has twice the windows.
         ->and($read[1] / $read[0])->toBeGreaterThan(1.9)->toBeLessThan(2.1);
+});
+
+// A row's submissions that keep nothing, so what a batch holds is the Masker's own.
+function submissionsKeptNowhere(): Submissions
+{
+    return new class implements Submissions
+    {
+        private int $number = 0;
+
+        public function next(): ?int
+        {
+            return ++$this->number;
+        }
+
+        public function saved(): array
+        {
+            return [];
+        }
+
+        public function accepted(string $segment, string $jobId, int $count, int $offset, int $total): void {}
+
+        public function drop(string $segment): void {}
+
+        public function alone(): bool
+        {
+            return false;
+        }
+
+        public function goAlone(string $segment): void {}
+
+        public function endAlone(): void {}
+
+        public function done(string $segment, string $model, array $spans): void {}
+
+        public function keep(array $segments): void {}
+    };
+}
+
+// Room for one row's texts, answers and outcome at a time, and for the job being answered; far less than a batch's.
+const MASK_BATCH_PEAK_BYTES = 16 * 1024 * 1024;
+
+it('lets go of each row\'s texts and answers once its outcome is written, so a full batch of the longest comments dense with spans stays small', function () {
+    config(['masking.batch_rows' => 100, 'masking.texts_per_job' => 32, 'masking.max_text_chars' => 8192]);
+    // The stub's own client: the recorder of this file keeps every text sent, which is not the Masker's.
+    app()->instance(Client::class, new Client('http://bridge.invalid:8090', StubBridge::TOKEN, 2000, $this->transport));
+    $rows = [];
+
+    foreach (range(1, config('masking.batch_rows')) as $i) {
+        // The importer's longest comment, a name or an address every few words.
+        $text = mb_substr(str_repeat("Ada Lovelace met Grace Hopper at mail{$i}@example.test and Alan Turing. ", 300), 0, config('imports.max_text_chars'), 'UTF-8');
+        $rows[] = new MaskRow($text, ['external_id' => "T-{$i}"], "fa-mask-{$i}-abc", 'test-model-files', submissionsKeptNowhere());
+    }
+
+    $masker = app(Masker::class);
+    $kinds = [];
+    $spans = 0;
+    // Room for a Masker that keeps every row, so it fails the bound below rather than ending the run.
+    $limit = ini_set('memory_limit', '1024M');
+    gc_collect_cycles();
+    memory_reset_peak_usage();
+    $before = memory_get_usage();
+
+    try {
+        $stop = $masker->maskRows($rows, PHP_FLOAT_MAX, microtime(true) + 600, function (int $index, MaskOutcome $outcome) use (&$kinds, &$spans): bool {
+            $kinds[] = $outcome->kind;
+            $spans += count($outcome->spans);
+            // The bridge's own record of the jobs answered so far is not the Masker's either.
+            $this->bridge->forget();
+
+            return true;
+        });
+        $added = memory_get_peak_usage() - $before;
+    } finally {
+        // What the run freed goes back to the system first: the limit cannot be set below what PHP still holds,
+        // which only a Masker that kept every row leaves behind, and the bound below fails that one first.
+        gc_mem_caches();
+        @ini_set('memory_limit', (string) $limit);
+    }
+
+    expect($stop)->toBeNull()
+        ->and(array_count_values($kinds))->toBe([MaskOutcome::MASKED => 100])
+        ->and(mb_strlen($rows[99]->text, 'UTF-8'))->toBe(20000)
+        // Four spans to a sentence of 71 characters, in every row.
+        ->and($spans)->toBeGreaterThan(100 * 1100)
+        ->and($added)->toBeLessThan(MASK_BATCH_PEAK_BYTES)
+        ->and(ini_get('memory_limit'))->toBe($limit);
+});
+
+it('plans only the next job, reading its texts and one past it, and sends the same jobs as planning them all would', function () {
+    config(['masking.batch_rows' => 100, 'masking.texts_per_job' => 32, 'masking.max_text_chars' => 400]);
+    $rows = [];
+
+    foreach (range(1, 100) as $i) {
+        // Sentences of different lengths, so jobs end on the character limit and on the count of texts.
+        $text = $i % 3 === 0 ? "Row {$i} from Ada Lovelace." : implode(' ', array_map(fn (int $n): string => "Sentence {$n} of row {$i} by Grace Hopper.".str_repeat(' And more', $n % 4), range(1, 24)));
+        $rows[] = new MaskRow($text, ['external_id' => "T-{$i}"], "fa-mask-{$i}-abc", 'test-model-files', new MemorySubmissions);
+    }
+
+    $masker = app(Masker::class);
+    $kinds = [];
+    $stop = $masker->maskRows($rows, PHP_FLOAT_MAX, microtime(true) + 600, function (int $index, MaskOutcome $outcome) use (&$kinds): bool {
+        $kinds[] = $outcome->kind;
+
+        return true;
+    });
+    $sent = $this->sent->getArrayCopy();
+    $texts = array_merge(...$sent);
+    $length = fn (array $job): int => array_sum(array_map(fn (string $text): int => mb_strlen($text, 'UTF-8'), $job));
+    $greedy = true;
+
+    // Each job is as full as the order allows: the next job's first text would not have fitted in it.
+    foreach (array_slice($sent, 0, -1) as $index => $job) {
+        $greedy = $greedy && $length($job) <= 400 && count($job) <= 32
+            && (count($job) === 32 || $length($job) + mb_strlen($sent[$index + 1][0], 'UTF-8') > 400);
+    }
+
+    expect($stop)->toBeNull()
+        ->and(array_count_values($kinds))->toBe([MaskOutcome::MASKED => 100])
+        ->and(count($sent))->toBeGreaterThan(150)
+        ->and($greedy)->toBeTrue()
+        // Every text of a job, and the one after it that did not fit, once per job; planning them all reads thousands of times more.
+        ->and($masker->planned)->toBeLessThanOrEqual(count($texts) + count($sent));
 });
