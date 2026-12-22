@@ -1015,8 +1015,75 @@ it('plans only the next job, reading its texts and one past it, and sends the sa
         ->and($greedy)->toBeTrue()
         // Every text of a job, and the one after it that did not fit, once per job; planning them all reads thousands of times more.
         ->and($masker->planned)->toBeLessThanOrEqual(count($texts) + count($sent))
-        // And no more are handed to the planning than it reads: a list of every unsent text, built again for each job, fails this.
-        ->and($masker->handed)->toBeLessThanOrEqual(count($texts) + count($sent))
+        // Each text sent once, and for every job but the last the one after it that did not fit; neither a list built whole nor one built again per job gives this.
+        ->and($masker->handed)->toBe(count($texts) + count($sent) - 1)
         // The same jobs in the same order, the last included.
         ->and($sent)->toBe($expected);
+});
+
+/**
+ * The rows masked in one run, against the stub bridge: what stopped it, each row's index and kind of outcome, and the Masker.
+ *
+ * @param  list<array{string, array<string, string>}>  $rows  each row's comment and extras
+ * @return array{MaskOutcome|null, array<int, string>, Masker}
+ */
+function maskedInOneRun(array $rows): array
+{
+    $masker = app(Masker::class);
+    $kinds = [];
+    $stop = $masker->maskRows(array_map(
+        fn (int $i, array $row): MaskRow => new MaskRow($row[0], $row[1], "fa-mask-{$i}-abc", 'test-model-files', new MemorySubmissions),
+        array_keys($rows),
+        $rows,
+    ), PHP_FLOAT_MAX, microtime(true) + 600, function (int $index, MaskOutcome $outcome) use (&$kinds): bool {
+        $kinds[$index] = $outcome->kind;
+
+        return true;
+    });
+
+    return [$stop, $kinds, $masker];
+}
+
+it('starts a new job at the text past the count a job takes, however short the texts', function () {
+    $letters = [...range('A', 'Z'), ...range('a', 'g')];
+    [$stop, $kinds, $masker] = maskedInOneRun(array_map(fn (string $letter): array => [$letter, []], $letters));
+    $sent = $this->sent->getArrayCopy();
+
+    expect($stop)->toBeNull()
+        ->and($kinds)->toBe(array_fill(0, 33, MaskOutcome::MASKED))
+        // Thirty-two texts of one character each, far below the character limit; the thirty-third goes on.
+        ->and($sent)->toBe([array_slice($letters, 0, 32), ['g']])
+        ->and($masker->handed)->toBe(33 + 2 - 1);
+});
+
+it('sends a window one character past the limit alone, and groups the texts before and after it as any others', function () {
+    config(['masking.max_text_chars' => 511]);
+    // One sentence of 856 characters: cut after its white space at 256 and after the limit at 767, so the first window is 2 x 256 characters.
+    $long = str_repeat('a', 255).' '.str_repeat('b', 600);
+    [$stop, $kinds, $masker] = maskedInOneRun([['Before.', ['external_id' => 'T-1']], [$long, ['external_id' => 'T-2']], ['After.', ['external_id' => 'T-3']]]);
+    $sent = $this->sent->getArrayCopy();
+
+    expect($stop)->toBeNull()
+        ->and($kinds)->toBe(array_fill(0, 3, MaskOutcome::MASKED))
+        ->and(mb_strlen($sent[1][0], 'UTF-8'))->toBe(511 + 1)
+        ->and($sent)->toBe([
+            ['Before.', 'T-1', str_repeat('a', 255).' '],
+            // The window around the first cut, alone.
+            [str_repeat('a', 255).' '.str_repeat('b', 256)],
+            // The second piece, at the limit: the window after it does not fit beside it.
+            [str_repeat('b', 511)],
+            // The window around the second cut, the last piece, and the texts of the next row.
+            [str_repeat('b', 345), str_repeat('b', 89), 'T-2', 'After.', 'T-3'],
+        ])
+        ->and($masker->handed)->toBe(10 + 4 - 1);
+});
+
+it('sends nothing of a row of white space alone, and the next row\'s texts follow on in the same job', function () {
+    [$stop, $kinds, $masker] = maskedInOneRun([['First.', ['external_id' => 'T-1']], [" \t\n ", []], ['Third.', ['external_id' => 'T-3']]]);
+    $sent = $this->sent->getArrayCopy();
+
+    expect($stop)->toBeNull()
+        ->and($kinds)->toBe(array_fill(0, 3, MaskOutcome::MASKED))
+        ->and($sent)->toBe([['First.', 'T-1', 'Third.', 'T-3']])
+        ->and($masker->handed)->toBe(4 + 1 - 1);
 });
