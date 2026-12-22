@@ -12,6 +12,12 @@ final class UploadUnavailable extends RuntimeException
 
     public const string NO_MAPPING = 'no_mapping';
 
+    // Not a CSV or JSON text file, by its own first bytes.
+    public const string NOT_TEXT = 'not_text';
+
+    // Larger than a file may be.
+    public const string TOO_LARGE = 'too_large';
+
     // No first record, or names that are empty or repeat.
     public const string NO_COLUMNS = 'no_columns';
 
