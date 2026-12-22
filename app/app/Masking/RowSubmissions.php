@@ -8,12 +8,13 @@ use Illuminate\Database\Eloquent\Builder;
 
 /**
  * A row's submissions as its own columns keep them: `mask_attempts` for the numbers, `mask_jobs`
- * for its batches. A batch in flight is one `batch:job id`; a batch done is
- * `batch:done:texts:model`, with the model the bridge named, and one
- * `batch:text:start:end:LABEL:source:score` per span: offsets and codes, never text. Every write goes through the processor, under the import's locks.
+ * for its segments. A segment in flight is one `segment:job id:texts:offset:job's texts`; a
+ * segment done is `segment:done:texts:model`, with the model the bridge named, and one
+ * `segment:text:start:end:LABEL:source:score` per span: offsets and codes, never text. Every write goes through the processor, under the import's locks.
  *
  * @phpstan-import-type Span from Submissions
  * @phpstan-import-type Checkpoint from Submissions
+ * @phpstan-import-type Flight from Submissions
  */
 final class RowSubmissions implements Submissions
 {
@@ -21,13 +22,13 @@ final class RowSubmissions implements Submissions
     public const string NONE = '{}';
 
     // Each entry as the column's constraint takes it; anything else is not read.
-    private const string JOB = '/\A([0-9]{1,6}:[0-9a-f]{16}):((?:[a-z0-9][a-z0-9-]{0,15}-)?[a-f0-9]{32})\z/';
+    private const string JOB = '/\A([0-9]{1,6}:[0-9a-f]{16}):((?:[a-z0-9][a-z0-9-]{0,15}-)?[a-f0-9]{32}):([0-9]{1,2}):([0-9]{1,2}):([0-9]{1,2})\z/';
 
     private const string DONE = '/\A([0-9]{1,6}:[0-9a-f]{16}):done:([0-9]{1,2}):([A-Za-z0-9._:\/+-]{1,255})\z/';
 
     private const string SPAN = '/\A([0-9]{1,6}:[0-9a-f]{16}):([0-9]{1,2}):([0-9]{1,5}):([0-9]{1,5}):([A-Z][A-Z0-9_]{0,31}):(rule:[a-z][a-z0-9_]{0,63}|model:[A-Z][A-Z0-9_]{0,31}):([0-9](?:\.[0-9]{1,17})?(?:e-[0-9]{1,3})?)\z/';
 
-    /** @var array<string, string|Checkpoint> */
+    /** @var array<string, Flight|Checkpoint> */
     private array $batches;
 
     /**
@@ -42,7 +43,7 @@ final class RowSubmissions implements Submissions
     // The column with every job taken out and the answers kept: for a job that ended, in the transaction that charges the row for it.
     public static function withoutJobs(string $saved): string
     {
-        return self::encode(array_filter(self::decode($saved), is_array(...)));
+        return self::encode(array_filter(self::decode($saved), fn (array $value): bool => ! isset($value['job'])));
     }
 
     /**
@@ -68,16 +69,14 @@ final class RowSubmissions implements Submissions
         return is_int($number) ? $number : null;
     }
 
-    public function job(string $batch): ?string
+    public function saved(): array
     {
-        $saved = $this->batches[$batch] ?? null;
-
-        return is_string($saved) ? $saved : null;
+        return $this->batches;
     }
 
-    public function accepted(string $batch, string $jobId): void
+    public function accepted(string $segment, string $jobId, int $count, int $offset, int $total): void
     {
-        $this->put($batch, $jobId);
+        $this->put($segment, ['job' => $jobId, 'count' => $count, 'offset' => $offset, 'total' => $total]);
     }
 
     public function drop(string $batch): void
@@ -89,7 +88,7 @@ final class RowSubmissions implements Submissions
     {
         // A row's checkpoints carry one model's name: one of another name goes in the same statement.
         $change = function (array $saved) use ($batch, $model, $spans): array {
-            $saved = array_filter($saved, fn (string|array $value): bool => is_string($value) || $value['model'] === $model);
+            $saved = array_filter($saved, fn (array $value): bool => isset($value['job']) || $value['model'] === $model);
             $saved[$batch] = ['model' => $model, 'spans' => $spans];
 
             return $saved;
@@ -97,13 +96,6 @@ final class RowSubmissions implements Submissions
 
         $this->batches = $change($this->batches);
         $this->write($change);
-    }
-
-    public function answer(string $batch): ?array
-    {
-        $saved = $this->batches[$batch] ?? null;
-
-        return is_array($saved) ? $saved : null;
     }
 
     public function keep(array $batches): void
@@ -119,9 +111,9 @@ final class RowSubmissions implements Submissions
     }
 
     /**
-     * @param  string|Checkpoint|null  $value  a job, an answer, or nothing
+     * @param  Flight|Checkpoint|null  $value  a job, an answer, or nothing
      */
-    private function put(string $batch, string|array|null $value): void
+    private function put(string $batch, ?array $value): void
     {
         if ($value === null) {
             unset($this->batches[$batch]);
@@ -141,7 +133,7 @@ final class RowSubmissions implements Submissions
     }
 
     /**
-     * @param  Closure(array<string, string|Checkpoint>): array<string, string|Checkpoint>  $change
+     * @param  Closure(array<string, Flight|Checkpoint>): array<string, Flight|Checkpoint>  $change
      */
     private function write(Closure $change): void
     {
@@ -153,15 +145,15 @@ final class RowSubmissions implements Submissions
     }
 
     /**
-     * @param  array<string, string|Checkpoint>  $batches
+     * @param  array<string, Flight|Checkpoint>  $batches
      */
     private static function encode(array $batches): string
     {
         $entries = [];
 
         foreach ($batches as $batch => $saved) {
-            if (is_string($saved)) {
-                $entries[] = "{$batch}:{$saved}";
+            if (isset($saved['job'])) {
+                $entries[] = "{$batch}:{$saved['job']}:{$saved['count']}:{$saved['offset']}:{$saved['total']}";
 
                 continue;
             }
@@ -182,7 +174,7 @@ final class RowSubmissions implements Submissions
     }
 
     /**
-     * @return array<string, string|Checkpoint>
+     * @return array<string, Flight|Checkpoint>
      */
     private static function decode(string $saved): array
     {
@@ -193,7 +185,7 @@ final class RowSubmissions implements Submissions
 
         foreach (explode(',', trim($saved, '{}')) as $entry) {
             if (preg_match(self::JOB, $entry, $m) === 1) {
-                $jobs[$m[1]] = $m[2];
+                $jobs[$m[1]] = ['job' => $m[2], 'count' => (int) $m[3], 'offset' => (int) $m[4], 'total' => (int) $m[5]];
             } elseif (preg_match(self::DONE, $entry, $m) === 1) {
                 $counts[$m[1]] = (int) $m[2];
                 $models[$m[1]] = $m[3];

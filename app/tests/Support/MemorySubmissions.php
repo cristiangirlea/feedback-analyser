@@ -11,12 +11,13 @@ use Closure;
  * forgets them.
  *
  * @phpstan-import-type Checkpoint from Submissions
+ * @phpstan-import-type Flight from Submissions
  */
 final class MemorySubmissions implements Submissions
 {
     public int $number = 0;
 
-    /** @var array<string, string> */
+    /** @var array<string, Flight> */
     public array $jobs = [];
 
     /** @var array<string, Checkpoint> */
@@ -34,14 +35,14 @@ final class MemorySubmissions implements Submissions
         return ++$this->number;
     }
 
-    public function job(string $batch): ?string
+    public function saved(): array
     {
-        return $this->jobs[$batch] ?? null;
+        return $this->jobs + $this->answers;
     }
 
-    public function accepted(string $batch, string $jobId): void
+    public function accepted(string $segment, string $jobId, int $count, int $offset, int $total): void
     {
-        $this->jobs[$batch] = $jobId;
+        $this->jobs[$segment] = ['job' => $jobId, 'count' => $count, 'offset' => $offset, 'total' => $total];
     }
 
     public function drop(string $batch): void
@@ -54,11 +55,6 @@ final class MemorySubmissions implements Submissions
         unset($this->jobs[$batch]);
         $this->answers = array_filter($this->answers, fn (array $answer): bool => $answer['model'] === $model);
         $this->answers[$batch] = ['model' => $model, 'spans' => $spans];
-    }
-
-    public function answer(string $batch): ?array
-    {
-        return $this->answers[$batch] ?? null;
     }
 
     public function keep(array $batches): void

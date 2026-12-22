@@ -345,8 +345,8 @@ it('masks label values and the external id through the bridge: a label is stored
         // The dedup key was made from the id before masking and stays as it was.
         ->and(array_column($comments, 'dedup_key'))->toBe($keys)
         ->and(json_encode($comments))->not->toContain('192.0.2.1')
-        // One job per row: the comment, its label and its id together.
-        ->and($this->bridge->made())->toBe(2);
+        // One job for both rows: each one's comment, label and id together.
+        ->and($this->bridge->made())->toBe(1);
 });
 
 it('places spans by code point after emoji and combining marks, as PHP and the bridge count them', function () {
@@ -377,6 +377,8 @@ it('quarantines a comment with a grapheme longer than a piece, and cuts beside a
 });
 
 it('retries a busy bridge and a lost answer, each submission under a key of its own, and stores each row once', function () {
+    // Three texts to a job, each row's comment, label and id: every job is one row's, as the script counts them.
+    config(['masking.texts_per_job' => 3]);
     // The stub asks for a second, as the bridge does; a cap below that would pause instead.
     config(['masking.retry_max_ms' => 1000]);
     $this->bridge->script(['busy', 'draining', 'ok', 'lost_answer', 'ok']);
@@ -432,6 +434,8 @@ it('refuses an answer with fewer or more results than the texts sent, for a comm
 })->with(['two results for three texts' => ['fewer_results'], 'four results for three texts' => ['more_results']]);
 
 it('holds the import, and quarantines nothing, when a row\'s jobs keep ending without an answer past the retries', function (string $ending, string $reason) {
+    // Three texts to a job, each row's comment, label and id: every job is one row's, as the script counts them.
+    config(['masking.texts_per_job' => 3]);
     config(['masking.retries' => 1]);
     // The first row's job ends so, the next two are masked, and the first row's next job ends so again.
     $this->bridge->script([$ending, 'ok', 'ok', $ending]);
@@ -457,6 +461,8 @@ it('holds the import, and quarantines nothing, when a row\'s jobs keep ending wi
 ]);
 
 it('holds the import for a lone row that keeps timing out with the default retries, and goes on once a person resumes it', function () {
+    // Three texts to a job, each row's comment, label and id: every job is one row's, as the script counts them.
+    config(['masking.texts_per_job' => 3]);
     // A always times out, B is stored in the first run, and no other row is left to store.
     $this->bridge->script(['timed_out', 'ok', 'timed_out', 'timed_out', 'timed_out']);
     $import = ($this->import)(['Ada Lovelace poison', 'Ada Lovelace healthy']);
@@ -540,6 +546,8 @@ it('writes the hold of a row that ends past the retries at the very end of its r
 });
 
 it('only pauses, and never holds or charges a row, when the bridge\'s children keep failing to start, for more runs than the retries', function () {
+    // Three texts to a job, each row's comment, label and id: every job is one row's, as the script counts them.
+    config(['masking.texts_per_job' => 3]);
     config(['masking.retries' => 1]);
     $this->bridge->script(array_fill(0, 4, 'start_failed'));
     $import = ($this->import)(['Ada Lovelace one', 'Ada Lovelace two']);
@@ -747,6 +755,8 @@ it('stores a row whose job a restarted bridge failed, under a new key on the nex
 });
 
 it('quarantines a row at once for a failed job, a refused text or an answer that does not fit, and stores none of them', function () {
+    // Three texts to a job, each row's comment, label and id: every job is one row's, as the script counts them.
+    config(['masking.texts_per_job' => 3]);
     $this->bridge->script(['failed', 'refuse', 'unmasked', 'bad_span', 'newline_label']);
     $import = ($this->import)(['Ada Lovelace one', 'Ada Lovelace two', 'Ada Lovelace three', 'Ada Lovelace four', 'ada@example.test five']);
 
@@ -1046,6 +1056,8 @@ it('resumes the masking of an import parsed before an upgrade, when nothing was 
 });
 
 it('lets one run work on an import at a time: a resume or a second run while one works touches no row and counts no fault', function () {
+    // Three texts to a job, each row's comment, label and id: every job is one row's, as the script counts them.
+    config(['masking.texts_per_job' => 3]);
     // The review's overlap: A's job crashes, and while A waits on it a resume and a second run B come.
     $this->bridge->script(['crashed']);
     $import = ($this->import)(['Ada Lovelace one', 'Ada Lovelace two']);
@@ -1072,6 +1084,8 @@ it('lets one run work on an import at a time: a resume or a second run while one
 });
 
 it('keeps a second run out when the unique lock expired while the first still waited, which the lease does', function () {
+    // Three texts to a job, each row's comment, label and id: every job is one row's, as the script counts them.
+    config(['masking.texts_per_job' => 3]);
     $import = ($this->import)(['Ada Lovelace one', 'Ada Lovelace two']);
     Bus::fake([MaskImportJob::class]);
     // The first run waits in the queue; its unique lock is gone, so the resume queues a second.
@@ -1460,7 +1474,7 @@ it('rebuilds the batches it checked from their saved spans once the bridge has f
 
     // Two batches done, kept as offsets and codes; the third as its job.
     expect(preg_grep('/:done:/', $saved))->toHaveCount(2)
-        ->and(preg_grep('/\A[0-9]+:[0-9a-f]{16}:[a-f0-9]{32}\z/', $saved))->toHaveCount(1)
+        ->and(preg_grep('/\A[0-9]+:[0-9a-f]{16}:[a-f0-9]{32}:[0-9]+:[0-9]+:[0-9]+\z/', $saved))->toHaveCount(1)
         ->and(implode(',', $saved))->not->toContain('Lovelace')->not->toContain('Hopper')->not->toContain('email');
 
     // The bridge's retention passed: all three jobs are gone.
@@ -1900,6 +1914,8 @@ it('submits nothing it could not finish before the run must end', function () {
 });
 
 it('stores a row once when a second run masks the same import meanwhile, and the bridge makes one job per key', function () {
+    // Three texts to a job, each row's comment, label and id: every job is one row's, as the script counts them.
+    config(['masking.texts_per_job' => 3]);
     $import = ($this->import)(['Ada Lovelace one', 'Ada Lovelace two']);
     // While the first run waits for its first answer, a second run masks the whole import.
     $this->transport->afterFirstSubmission(fn () => maskImport($this->workspace, $import));

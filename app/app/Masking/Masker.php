@@ -3,6 +3,7 @@
 namespace App\Masking;
 
 use App\Enums\RowReason;
+use Closure;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Facades\Config;
 use InvalidArgumentException;
@@ -14,11 +15,21 @@ use PhpAiBridge\RedactBatchResult;
 use Throwable;
 
 /**
- * Masks one row through the bridge's `redact` task: its comment, cut into pieces when it is
- * longer than the bridge takes, a window around every cut inside a sentence, and its extra
- * texts (label values, the external id), several texts to a job. Every exception of the
- * bridge's client is caught here and becomes an outcome with a code: nothing of the text leaves
- * this class but to the bridge. README.md, "Masking", has the retry rules.
+ * Masks rows through the bridge's `redact` task: each row's comment, cut into pieces when it is
+ * longer than the bridge takes, a window around every cut inside a sentence, and its extra texts
+ * (label values, the external id). The texts of several rows go in row order into jobs of up to
+ * `MASK_TEXTS_PER_JOB` texts. A job that carried several rows and failed gives no row an outcome:
+ * each of its rows sends those texts again in jobs of its own, and gets its outcome from them.
+ * Every exception of the bridge's client is caught here and becomes an outcome with a code:
+ * nothing of the text leaves this class but to the bridge. README.md, "Masking", has the retry rules.
+ *
+ * @phpstan-import-type Span from Submissions
+ *
+ * @phpstan-type Item array{text: string, offset: int, order: int, cut: int|null, extra: string|null}
+ * @phpstan-type Answer array{string, list<Span>}
+ * @phpstan-type Segment array{start: int, count: int, answer: list<Answer>|null, model: string|null}
+ * @phpstan-type Part array{row: int, start: int, count: int, name: string}
+ * @phpstan-type Settings array{entities: list<string>, min_score: float, timeout: int, limit: int, per_job: int}
  */
 final class Masker
 {
@@ -28,9 +39,39 @@ final class Masker
     // White space as the bridge strips it (Unicode spaces, separators and the C0 and C1 ones), which PHP's trim() does not.
     private const string BLANK = '[\s\p{Z}\x{1C}-\x{1F}\x{85}]';
 
+    /** @var list<MaskRow> */
+    private array $rows = [];
+
+    /** @var array<int, list<Item>> */
+    private array $items = [];
+
+    /** @var array<int, array<string, Segment>> each row's segments, by name */
+    private array $segments = [];
+
+    /** @var array<int, MaskOutcome> the outcome a row has before all its texts are answered */
+    private array $outcomes = [];
+
+    /** @var array<int, string> the model the bridge named in a row's newest answer of this run */
+    private array $reported = [];
+
+    /** @var array<int, list<int>> each row's texts that a failed job of several rows carried: they go again in jobs of the row alone */
+    private array $alone = [];
+
+    /** @var Settings */
+    private array $settings;
+
+    private Client $client;
+
+    private float $deadline;
+
+    /** @var Closure(Closure(): void): void */
+    private Closure $together;
+
     public function __construct(private readonly Container $container, private readonly MaskingClock $clock) {}
 
     /**
+     * One row alone: its outcome, or what stopped the work before it had one.
+     *
      * @param  array<string, string>  $extras  short texts stored beside the comment, by name
      * @param  string  $key  printable ASCII naming this row, the same on every run
      * @param  string  $model  the identity of the model files the bridge loads, as the app reads it before it submits
@@ -39,77 +80,272 @@ final class Masker
      */
     public function mask(string $text, array $extras, string $key, string $model, Submissions $submissions, float $deadline): MaskOutcome
     {
+        $outcome = MaskOutcome::later();
+        $stop = $this->maskRows([new MaskRow($text, $extras, $key, $model, $submissions)], PHP_FLOAT_MAX, $deadline, function (int $index, MaskOutcome $settled) use (&$outcome): bool {
+            $outcome = $settled;
+
+            return true;
+        });
+
+        return $stop ?? $outcome;
+    }
+
+    /**
+     * Masks the rows, in their order, and gives each row's outcome (masked, quarantined or faulted)
+     * to `$settle` in that order, once every earlier row has had its own. Returns what stopped the
+     * work before every row had an outcome (paused, later, interrupted), or null.
+     *
+     * @param  list<MaskRow>  $rows
+     * @param  float  $until  clock time after which no job of rows not yet answered is sent
+     * @param  float  $deadline  clock time in seconds by which every wait has ended
+     * @param  Closure(int, MaskOutcome): bool  $settle  false ends the work at once
+     * @param  (Closure(Closure(): void): void)|null  $together  runs writes to several rows' submissions as one
+     */
+    public function maskRows(array $rows, float $until, float $deadline, Closure $settle, ?Closure $together = null): ?MaskOutcome
+    {
         $settings = self::settings();
+        $client = $settings === null ? null : $this->client();
 
-        if ($settings === null) {
+        if ($settings === null || $client === null) {
             return MaskOutcome::paused(MaskOutcome::BRIDGE_NOT_CONFIGURED, Config::integer('masking.pause_seconds'));
         }
 
-        $client = $this->client();
-
-        if ($client === null) {
-            return MaskOutcome::paused(MaskOutcome::BRIDGE_NOT_CONFIGURED, Config::integer('masking.pause_seconds'));
-        }
-
-        $splitter = new SentenceSplitter($settings['limit']);
+        [$this->settings, $this->client, $this->deadline, $this->rows] = [$settings, $client, $deadline, $rows];
+        $this->together = $together ?? fn (Closure $write) => $write();
+        [$this->items, $this->segments, $this->outcomes, $this->reported, $this->alone] = [[], [], [], [], []];
 
         try {
-            $pieces = $splitter->split($text);
-        } catch (UnsplittableText) {
-            return MaskOutcome::quarantined(RowReason::MaskGraphemeTooLong);
+            return $this->work($until, $settle);
+        } finally {
+            [$this->rows, $this->items, $this->segments, $this->outcomes, $this->reported, $this->alone] = [[], [], [], [], [], []];
         }
+    }
 
-        $texts = self::texts($text, $pieces, $splitter, $extras);
-        $spans = [];
-        $windowSpans = [];
-        $found = [];
+    /**
+     * @param  Closure(int, MaskOutcome): bool  $settle
+     */
+    private function work(float $until, Closure $settle): ?MaskOutcome
+    {
+        $splitter = new SentenceSplitter($this->settings['limit']);
+        // The jobs saved by an earlier run, each with the segments it carries.
+        $flights = [];
 
-        $batches = self::jobs($texts, $settings['limit']);
-        $names = array_map(fn (int $index, array $job): string => $index.':'.self::fingerprint(array_column($job, 'text'), $key, $model, $settings), array_keys($batches), $batches);
-        // Work done under other settings or model files, or for other texts, is never read again.
-        $submissions->keep($names);
-        $answers = [];
-        // The model each answer names, and the one the bridge answered with last.
-        $models = [];
-        $reported = null;
-
-        foreach ($batches as $index => $job) {
-            $jobTexts = array_column($job, 'text');
-            $saved = $submissions->answer($names[$index]);
-            $restored = $saved === null ? null : self::restored($saved['spans'], $jobTexts);
-
-            if ($restored !== null) {
-                $answers[$index] = $restored;
-                $models[$index] = $saved['model'];
+        foreach ($this->rows as $index => $row) {
+            try {
+                $pieces = $splitter->split($row->text);
+            } catch (UnsplittableText) {
+                $this->items[$index] = [];
+                $this->segments[$index] = [];
+                $this->outcomes[$index] = MaskOutcome::quarantined(RowReason::MaskGraphemeTooLong);
 
                 continue;
             }
 
-            $answer = $this->job($client, $jobTexts, $key, $submissions, $names[$index], $deadline, $settings);
+            $this->items[$index] = self::texts($row->text, $pieces, $splitter, $row->extras);
 
-            if ($answer instanceof MaskOutcome) {
-                return $answer;
+            foreach ($this->restore($index) as $flight) {
+                $flights[$flight['job']][] = $flight;
             }
-
-            $answers[$index] = $answer['texts'];
-            $models[$index] = $reported = $answer['model'];
         }
 
-        // Saving an answer of a new name removed the checkpoints read before it: those batches are sent again.
-        while ($reported !== null && ($index = array_search(true, array_map(fn (string $by): bool => $by !== $reported, $models), true)) !== false) {
-            $answer = $this->job($client, array_column($batches[$index], 'text'), $key, $submissions, $names[$index], $deadline, $settings);
+        foreach ($flights as $job => $parts) {
+            $total = $parts[0]['total'];
+            $answer = $this->job(null, $this->rows[$parts[0]['row']], $job, $parts, $total);
 
-            if ($answer instanceof MaskOutcome) {
-                return $answer;
+            if ($answer === null) {
+                // Gone at the bridge: its texts are sent again with the others.
+                foreach ($parts as $part) {
+                    unset($this->segments[$part['row']][$part['name']]);
+                }
+
+                continue;
             }
 
-            $answers[$index] = $answer['texts'];
-            $models[$index] = $reported = $answer['model'];
+            $stop = $this->answered($parts, $total, $answer);
+
+            if ($stop !== null) {
+                return $stop;
+            }
         }
 
-        foreach ($batches as $index => $job) {
-            foreach ($job as $position => $item) {
-                [$masked, $itemSpans] = $answers[$index][$position];
+        $head = 0;
+
+        foreach (self::jobs($this->unsent(), $this->items, $this->settings['limit'], $this->settings['per_job']) as $job) {
+            // Every row before this job's first has all its texts answered.
+            for (; $head < $job[0]['row']; $head++) {
+                $stop = $this->settle($head, $settle);
+
+                if ($stop !== false) {
+                    return $stop === true ? null : $stop;
+                }
+            }
+
+            if ($this->clock->now() >= $until) {
+                return MaskOutcome::later();
+            }
+
+            $stop = $this->send($job);
+
+            if ($stop !== null) {
+                return $stop;
+            }
+        }
+
+        for (; $head < count($this->rows); $head++) {
+            $stop = $this->settle($head, $settle);
+
+            if ($stop !== false) {
+                return $stop === true ? null : $stop;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The row's saved segments that still fit its texts, the settings and the model files: the
+     * answers are restored, and the jobs in flight returned by job id. Every other is forgotten.
+     *
+     * @return list<array{job: string, row: int, start: int, count: int, name: string, offset: int, total: int}>
+     */
+    private function restore(int $index): array
+    {
+        $row = $this->rows[$index];
+        $items = $this->items[$index];
+        $this->segments[$index] = [];
+        $covered = [];
+        $flights = [];
+
+        foreach ($row->submissions->saved() as $name => $saved) {
+            $start = (int) strstr($name, ':', true);
+            $count = isset($saved['job']) ? $saved['count'] : count($saved['spans']);
+            $texts = array_column(array_slice($items, $start, $count), 'text');
+            $range = range($start, $start + max(1, $count) - 1);
+
+            if ($count < 1 || count($texts) !== $count || $this->name($index, $start, $count) !== $name || array_intersect($range, $covered) !== []) {
+                continue;
+            }
+
+            if (isset($saved['job'])) {
+                if ($saved['total'] < $saved['offset'] + $count || $saved['total'] > Client::MAX_TEXTS) {
+                    continue;
+                }
+
+                $flights[] = ['job' => $saved['job'], 'row' => $index, 'start' => $start, 'count' => $count, 'name' => $name, 'offset' => $saved['offset'], 'total' => $saved['total']];
+                $this->segments[$index][$name] = ['start' => $start, 'count' => $count, 'answer' => null, 'model' => null];
+            } else {
+                $answer = self::restored($saved['spans'], $texts);
+
+                if ($answer === null) {
+                    continue;
+                }
+
+                $this->segments[$index][$name] = ['start' => $start, 'count' => $count, 'answer' => $answer, 'model' => $saved['model']];
+            }
+
+            $covered = [...$covered, ...$range];
+        }
+
+        // Work done under other settings or model files, or for other texts, is never read again.
+        $row->submissions->keep(array_keys($this->segments[$index]));
+
+        return $flights;
+    }
+
+    /**
+     * Every text of the rows still open that no segment holds and that may share a job, in row
+     * order: what goes to new jobs of several rows.
+     *
+     * @return list<array{int, int}> row and text
+     */
+    private function unsent(): array
+    {
+        $unsent = [];
+
+        foreach ($this->items as $row => $items) {
+            if (! isset($this->outcomes[$row])) {
+                foreach (array_diff($this->missing($row), $this->alone[$row] ?? []) as $text) {
+                    $unsent[] = [$row, $text];
+                }
+            }
+        }
+
+        return $unsent;
+    }
+
+    /**
+     * The row's texts that no segment holds.
+     *
+     * @return list<int>
+     */
+    private function missing(int $row): array
+    {
+        $held = [];
+
+        foreach ($this->segments[$row] as $segment) {
+            $held = [...$held, ...range($segment['start'], $segment['start'] + $segment['count'] - 1)];
+        }
+
+        return array_values(array_diff(array_keys($this->items[$row]), $held));
+    }
+
+    /**
+     * Gives the row its outcome, once each of its texts is answered by the model the bridge named
+     * last: texts a failed job of several rows carried, and texts answered by another name, go to
+     * the bridge again in jobs of this row alone first. False when the work goes on, true when
+     * `$settle` ended it, or what stopped it.
+     *
+     * @param  Closure(int, MaskOutcome): bool  $settle
+     */
+    private function settle(int $row, Closure $settle): MaskOutcome|bool
+    {
+        while (! isset($this->outcomes[$row])) {
+            $missing = $this->missing($row);
+
+            if ($missing !== []) {
+                foreach (self::jobs(array_map(fn (int $text): array => [$row, $text], $missing), $this->items, $this->settings['limit'], $this->settings['per_job']) as $job) {
+                    $stop = $this->send($job);
+
+                    if ($stop !== null) {
+                        return $stop;
+                    }
+
+                    if (isset($this->outcomes[$row])) {
+                        break;
+                    }
+                }
+
+                continue;
+            }
+
+            // Saving an answer of a new name removed the row's checkpoints of other names: those texts are sent again.
+            $reported = $this->reported[$row] ?? null;
+            $stale = array_filter($this->segments[$row], fn (array $segment): bool => $reported !== null && $segment['model'] !== $reported);
+
+            if ($stale !== []) {
+                $this->segments[$row] = array_diff_key($this->segments[$row], $stale);
+
+                continue;
+            }
+
+            $this->outcomes[$row] = $this->outcome($row);
+        }
+
+        return $settle($row, $this->outcomes[$row]) ? false : true;
+    }
+
+    // The masked row, from the answers of its segments.
+    private function outcome(int $row): MaskOutcome
+    {
+        $text = $this->rows[$row]->text;
+        $extras = $this->rows[$row]->extras;
+        $spans = [];
+        $windowSpans = [];
+        $found = [];
+
+        foreach ($this->segments[$row] as $segment) {
+            foreach ($segment['answer'] ?? [] as $position => [$masked, $itemSpans]) {
+                $item = $this->items[$row][$segment['start'] + $position];
 
                 if ($item['extra'] !== null) {
                     $found[$item['extra']] = ['text' => $masked, 'found' => $itemSpans !== []];
@@ -145,6 +381,99 @@ final class Masker
         return MaskOutcome::masked($maskedText, $placed, $extrasOut);
     }
 
+    /**
+     * Sends one new job and takes in its answer. Null when the work goes on, or what stopped it.
+     *
+     * @param  list<array{row: int, start: int, count: int}>  $job
+     */
+    private function send(array $job): ?MaskOutcome
+    {
+        $texts = [];
+        $parts = [];
+
+        foreach ($job as $segment) {
+            $parts[] = $segment + ['name' => $this->name($segment['row'], $segment['start'], $segment['count']), 'offset' => count($texts)];
+            $texts = [...$texts, ...array_column(array_slice($this->items[$segment['row']], $segment['start'], $segment['count']), 'text')];
+        }
+
+        foreach ($parts as $part) {
+            $this->segments[$part['row']][$part['name']] = ['start' => $part['start'], 'count' => $part['count'], 'answer' => null, 'model' => null];
+        }
+
+        $answer = $this->job($texts, $this->rows[$parts[0]['row']], null, $parts, count($texts));
+
+        return $this->answered($parts, count($texts), $answer ?? MaskOutcome::later());
+    }
+
+    /**
+     * Takes in what became of a job: each segment's checked answer is saved, all in one write. A
+     * job of one row that failed gives that row its outcome; one of several rows gives none, and
+     * its segments are forgotten so their rows send those texts again alone. A slice that fails
+     * the checks counts as that alone. Null when the work goes on, or what stopped it.
+     *
+     * @param  non-empty-list<array{row: int, start: int, count: int, name: string, offset: int}>  $parts
+     */
+    private function answered(array $parts, int $total, Job|MaskOutcome $answer): ?MaskOutcome
+    {
+        if ($answer instanceof MaskOutcome && in_array($answer->kind, [MaskOutcome::PAUSED, MaskOutcome::LATER, MaskOutcome::INTERRUPTED], true)) {
+            return $answer;
+        }
+
+        $rows = array_unique(array_column($parts, 'row'));
+        // A job of several rows, or one whose other rows this run does not hold.
+        $shared = count($rows) > 1 || array_sum(array_column($parts, 'count')) < $total;
+        $done = [];
+        $failed = [];
+
+        foreach ($parts as $part) {
+            $texts = array_column(array_slice($this->items[$part['row']], $part['start'], $part['count']), 'text');
+            $read = $answer instanceof Job ? self::read($answer, $part['offset'], $texts, $total) : $answer;
+
+            if ($read instanceof MaskOutcome) {
+                if ($shared) {
+                    unset($this->segments[$part['row']][$part['name']]);
+                    $this->alone[$part['row']] = [...$this->alone[$part['row']] ?? [], ...range($part['start'], $part['start'] + $part['count'] - 1)];
+                    $failed[] = $part;
+                } else {
+                    $this->outcomes[$part['row']] ??= $read;
+                }
+
+                continue;
+            }
+
+            $this->segments[$part['row']][$part['name']]['answer'] = $read['texts'];
+            $this->segments[$part['row']][$part['name']]['model'] = $this->reported[$part['row']] = $read['model'];
+            $done[] = [$part, $read];
+        }
+
+        // Checked: later steps and runs rebuild the segments from their spans and never ask the bridge again.
+        ($this->together)(function () use ($done, $failed): void {
+            foreach ($done as [$part, $read]) {
+                $this->rows[$part['row']]->submissions->done($part['name'], $read['model'], array_column($read['texts'], 1));
+            }
+
+            foreach ($failed as $part) {
+                $this->rows[$part['row']]->submissions->drop($part['name']);
+            }
+        });
+
+        return null;
+    }
+
+    /**
+     * The name of a segment of the row: where it starts, and a fingerprint of the row's key, the
+     * model files, every setting that changes a text's answer (the split limit moves the cuts), the
+     * start and the length of each text, never the text, so a saved job or answer is only read for
+     * the texts and the model it was made for.
+     */
+    private function name(int $row, int $start, int $count): string
+    {
+        $lengths = array_map(fn (array $item): int => mb_strlen($item['text'], 'UTF-8'), array_slice($this->items[$row], $start, $count));
+        $settings = $this->settings;
+
+        return $start.':'.substr(hash('sha256', json_encode([$this->rows[$row]->key, $this->rows[$row]->model, $settings['entities'], $settings['min_score'], $settings['limit'], $settings['timeout'], $start, $lengths], JSON_THROW_ON_ERROR)), 0, 16);
+    }
+
     // Milliseconds one request to the bridge may take.
     private static function requestTimeout(): int
     {
@@ -171,7 +500,7 @@ final class Masker
      * What the masking asks of the bridge, checked once against the client's own limits: a
      * wrong setting pauses every import rather than quarantining its rows.
      *
-     * @return array{entities: list<string>, min_score: float, timeout: int, limit: int}|null
+     * @return Settings|null
      */
     private static function settings(): ?array
     {
@@ -179,12 +508,14 @@ final class Masker
         $minScore = Config::float('masking.min_score');
         $timeout = Config::integer('masking.task_timeout_ms');
         $limit = min(Config::integer('masking.max_text_chars'), Client::MAX_TEXT_CHARACTERS);
+        $perJob = Config::get('masking.texts_per_job');
 
         if (! array_is_list($entities) || array_diff($entities, ['PER', 'ORG', 'LOC']) !== [] || count(array_unique($entities)) !== count($entities)
             || ! is_finite($minScore) || $minScore < 0 || $minScore > 1
             // The wait allows two seconds past the bridge's deadline, within the client's 300000.
             || $timeout < 100 || $timeout > 298000
-            || $limit < 1) {
+            || $limit < 1
+            || ! is_int($perJob) || $perJob < 1 || $perJob > Client::MAX_TEXTS) {
             return null;
         }
 
@@ -194,6 +525,7 @@ final class Masker
             'min_score' => $minScore,
             'timeout' => $timeout,
             'limit' => $limit,
+            'per_job' => $perJob,
         ];
     }
 
@@ -245,28 +577,40 @@ final class Masker
     }
 
     /**
-     * The texts in jobs of at most the limit in code points (a longer text alone) and the bridge's count of texts.
+     * The texts, in the order given, in jobs of at most the limit in code points (a longer text
+     * alone) and `$perJob` texts; each job as its segments, runs of one row's texts in a row.
      *
-     * @param  list<array{text: string, offset: int, order: int, cut: int|null, extra: string|null}>  $texts
-     * @return list<list<array{text: string, offset: int, order: int, cut: int|null, extra: string|null}>>
+     * @param  list<array{int, int}>  $texts  row and text
+     * @param  array<int, list<Item>>  $items
+     * @return list<non-empty-list<array{row: int, start: int, count: int}>>
      */
-    private static function jobs(array $texts, int $limit): array
+    private static function jobs(array $texts, array $items, int $limit, int $perJob): array
     {
         $jobs = [];
         $current = [];
         $size = 0;
+        $count = 0;
 
-        foreach ($texts as $item) {
-            $length = mb_strlen($item['text'], 'UTF-8');
+        foreach ($texts as [$row, $index]) {
+            $length = mb_strlen($items[$row][$index]['text'], 'UTF-8');
 
-            if ($current !== [] && ($size + $length > $limit || count($current) >= Client::MAX_TEXTS)) {
+            if ($current !== [] && ($size + $length > $limit || $count >= $perJob)) {
                 $jobs[] = $current;
                 $current = [];
                 $size = 0;
+                $count = 0;
             }
 
-            $current[] = $item;
+            $last = count($current) - 1;
+
+            if ($last >= 0 && $current[$last]['row'] === $row && $current[$last]['start'] + $current[$last]['count'] === $index) {
+                $current[$last]['count']++;
+            } else {
+                $current[] = ['row' => $row, 'start' => $index, 'count' => 1];
+            }
+
             $size += $length;
+            $count++;
         }
 
         if ($current !== []) {
@@ -277,27 +621,12 @@ final class Masker
     }
 
     /**
-     * What names a batch beside its place in the row: the row's key, the model files, every
-     * setting (the split limit moves the cuts) and the length of each text, never the text, so a
-     * saved job or answer is only read for the texts and the model it was made for.
+     * A segment's saved answer applied to its texts again, as read() would give it; null when it
+     * does not fit the texts, and the segment goes to the bridge again.
      *
+     * @param  list<list<Span>>  $saved
      * @param  list<string>  $texts
-     * @param  array{entities: list<string>, min_score: float, timeout: int, limit: int}  $settings
-     */
-    private static function fingerprint(array $texts, string $key, string $model, array $settings): string
-    {
-        $lengths = array_map(fn (string $text): int => mb_strlen($text, 'UTF-8'), $texts);
-
-        return substr(hash('sha256', json_encode([$key, $model, $settings['entities'], $settings['min_score'], $settings['limit'], $settings['timeout'], $lengths], JSON_THROW_ON_ERROR)), 0, 16);
-    }
-
-    /**
-     * A batch's saved answer applied to its texts again, as read() would give it; null when there
-     * is none, or it does not fit the texts, and the batch goes to the bridge.
-     *
-     * @param  list<list<array{start: int, end: int, label: string, source: string, score: float, model: string}>>  $saved
-     * @param  list<string>  $texts
-     * @return list<array{string, list<array{start: int, end: int, label: string, source: string, score: float, model: string}>}>|null
+     * @return list<Answer>|null
      */
     private static function restored(array $saved, array $texts): ?array
     {
@@ -331,53 +660,57 @@ final class Masker
      *
      * @phpstan-impure
      */
-    private function fits(float $deadline, int $requestTimeout): bool
+    private function fits(int $requestTimeout): bool
     {
-        return (int) floor(($deadline - self::MARGIN - $this->clock->now()) * 1000) >= $requestTimeout + 100;
+        return (int) floor(($this->deadline - self::MARGIN - $this->clock->now()) * 1000) >= $requestTimeout + 100;
     }
 
     /**
      * One job of the bridge for the given texts, retried as README.md says. A job the bridge
-     * accepted for the batch before, in this run or an earlier one, is read again; only a batch
-     * with no live job is submitted, under a number of the row's never used before, so the bridge
-     * never meets a key twice, even one whose job it lost. A checked answer is saved for the batch
-     * with the model the bridge named.
+     * accepted before, in this run or an earlier one, is read again; only texts with no live job
+     * are submitted, under a number of the first row's never used before, so the bridge never
+     * meets a key twice, even one whose job it lost. The job is saved, as soon as the bridge
+     * accepts it, for every segment it carries, in one write.
      *
-     * @param  list<string>  $texts
-     * @param  array{entities: list<string>, min_score: float, timeout: int, limit: int}  $settings
-     * @return array{model: string, texts: list<array{string, list<array{start: int, end: int, label: string, source: string, score: float, model: string}>}>}|MaskOutcome
+     * @param  list<string>|null  $texts  the job's texts; null for a job saved by an earlier run, which is only read
+     * @param  MaskRow  $lead  the row whose numbers name the job
+     * @param  non-empty-list<array{row: int, start: int, count: int, name: string, offset: int}>  $parts
+     * @return Job|MaskOutcome|null the job that succeeded, what ended it, or null when a saved job is gone
      */
-    private function job(Client $client, array $texts, string $key, Submissions $submissions, string $batch, float $deadline, array $settings): array|MaskOutcome
+    private function job(?array $texts, MaskRow $lead, ?string $id, array $parts, int $total): Job|MaskOutcome|null
     {
         $retries = max(0, Config::integer('masking.retries'));
         $requestTimeout = self::requestTimeout();
+        $settings = $this->settings;
         $transient = 0;
         $lost = 0;
-        $id = $submissions->job($batch);
-        // A job of an earlier run that the bridge no longer has says nothing about this run's bridge.
-        $earlier = $id !== null;
         $job = null;
+        $dropped = fn () => ($this->together)(function () use ($parts): void {
+            foreach ($parts as $part) {
+                $this->rows[$part['row']]->submissions->drop($part['name']);
+            }
+        });
 
         while (true) {
             if ($id === null) {
-                if (! $this->fits($deadline, $requestTimeout)) {
+                if ($texts === null || ! $this->fits($requestTimeout)) {
                     return MaskOutcome::later();
                 }
 
-                $number = $submissions->next();
+                $number = $lead->submissions->next();
 
                 // Saving the number may have waited on a lock: the request must still fit.
-                if ($number === null || ! $this->fits($deadline, $requestTimeout)) {
+                if ($number === null || ! $this->fits($requestTimeout)) {
                     return MaskOutcome::later();
                 }
 
                 try {
-                    $job = $client->submitRedactBatch($texts, $settings['entities'], $settings['min_score'], $settings['timeout'], "{$key}-a{$number}");
+                    $job = $this->client->submitRedactBatch($texts, $settings['entities'], $settings['min_score'], $settings['timeout'], "{$lead->key}-a{$number}");
                 } catch (BridgeException $e) {
                     $kind = self::kindOf($e, submitting: true);
 
                     if ($kind === 'transient' || $kind === 'busy') {
-                        $stop = $this->retryOrStop($kind, $e->retryAfterSeconds, $transient, $retries, $deadline);
+                        $stop = $this->retryOrStop($kind, $e->retryAfterSeconds, $transient, $retries);
 
                         if ($stop === null) {
                             continue;
@@ -395,11 +728,15 @@ final class Masker
                 }
 
                 $id = $job->id;
-                $submissions->accepted($batch, $id);
+                ($this->together)(function () use ($parts, $id, $total): void {
+                    foreach ($parts as $part) {
+                        $this->rows[$part['row']]->submissions->accepted($part['name'], $id, $part['count'], $part['offset'], $total);
+                    }
+                });
             }
 
             while ($job === null || ! $job->isTerminal()) {
-                $budget = (int) floor(($deadline - self::MARGIN - $this->clock->now()) * 1000);
+                $budget = (int) floor(($this->deadline - self::MARGIN - $this->clock->now()) * 1000);
                 $cappedByRun = $budget < $settings['timeout'] + 2000;
 
                 if ($budget < 1) {
@@ -407,20 +744,23 @@ final class Masker
                 }
 
                 try {
-                    $job = $client->wait($id, min($budget, $settings['timeout'] + 2000));
+                    $job = $this->client->wait($id, min($budget, $settings['timeout'] + 2000));
                 } catch (BridgeException $e) {
                     $kind = self::kindOf($e, submitting: false);
 
                     // The job is gone, as after a restart that kept nothing: a new submission, and a pause once that keeps happening.
                     if ($kind === 'lost') {
-                        $submissions->drop($batch);
+                        $dropped();
                         [$id, $job] = [null, null];
 
-                        if (! $earlier && ++$lost > $retries) {
-                            return MaskOutcome::paused(MaskOutcome::BRIDGE_UNAVAILABLE, Config::integer('masking.pause_seconds'));
+                        // A job of an earlier run that the bridge no longer has says nothing about this run's bridge.
+                        if ($texts === null) {
+                            return null;
                         }
 
-                        $earlier = false;
+                        if (++$lost > $retries) {
+                            return MaskOutcome::paused(MaskOutcome::BRIDGE_UNAVAILABLE, Config::integer('masking.pause_seconds'));
+                        }
 
                         continue 2;
                     }
@@ -431,7 +771,7 @@ final class Masker
                     }
 
                     if ($kind === 'transient' || $kind === 'busy' || $kind === 'slow') {
-                        $stop = $this->retryOrStop($kind, $e->retryAfterSeconds, $transient, $retries, $deadline);
+                        $stop = $this->retryOrStop($kind, $e->retryAfterSeconds, $transient, $retries);
 
                         if ($stop === null) {
                             continue;
@@ -445,21 +785,14 @@ final class Masker
             }
 
             if ($job->status === 'succeeded') {
-                $answers = self::read($job, $texts);
-
-                // Checked: later steps and runs rebuild the batch from its spans and never ask the bridge again.
-                if (is_array($answers)) {
-                    $submissions->done($batch, $answers['model'], array_column($answers['texts'], 1));
-                }
-
-                return $answers;
+                return $job;
             }
 
             $outcome = self::ending($job);
 
-            // One charged to the row, or quarantining it, is forgotten in the transaction that records that.
+            // One charged to a row, or quarantining it, is forgotten in the transaction that records that.
             if ($outcome->kind === MaskOutcome::INTERRUPTED) {
-                $submissions->drop($batch);
+                $dropped();
             }
 
             return $outcome;
@@ -484,16 +817,26 @@ final class Masker
     }
 
     /**
-     * A successful answer, held to the texts it is for: each one's spans fit, and its masked text
-     * is the original with each span replaced by its label.
+     * A successful answer's slice for one segment, held to the segment's texts: the answer holds a
+     * result for each of the job's texts, each of the segment's spans fit, and its masked text is
+     * the original with each span replaced by its label.
      *
-     * @param  list<string>  $texts
-     * @return array{model: string, texts: list<array{string, list<array{start: int, end: int, label: string, source: string, score: float, model: string}>}>}|MaskOutcome
+     * @param  int  $offset  where the segment's first text is among the job's
+     * @param  list<string>  $texts  the segment's texts
+     * @param  int  $total  the job's texts
+     * @return array{model: string, texts: list<Answer>}|MaskOutcome
      */
-    private static function read(Job $job, array $texts): array|MaskOutcome
+    private static function read(Job $job, int $offset, array $texts, int $total): array|MaskOutcome
     {
+        $entries = $job->result['results'] ?? null;
+
+        if (! is_array($entries) || ! array_is_list($entries) || count($entries) !== $total) {
+            return MaskOutcome::quarantined(RowReason::MaskInvalidAnswer);
+        }
+
         try {
-            $batch = RedactBatchResult::fromJob($job, $texts);
+            $slice = Job::fromArray(['result' => ['model' => $job->result['model'] ?? null, 'results' => array_slice($entries, $offset, count($texts))]] + $job->toArray());
+            $batch = RedactBatchResult::fromJob($slice, $texts);
         } catch (BridgeException) {
             return MaskOutcome::quarantined(RowReason::MaskInvalidAnswer);
         }
@@ -680,7 +1023,7 @@ final class Masker
      * a pause once the retries are spent or the bridge asks for longer than a retry may wait,
      * or later when the wait would pass the run's deadline.
      */
-    private function retryOrStop(string $kind, ?int $retryAfter, int &$transient, int $retries, float $deadline): ?MaskOutcome
+    private function retryOrStop(string $kind, ?int $retryAfter, int &$transient, int $retries): ?MaskOutcome
     {
         $retryAfter = $kind === 'busy' ? $retryAfter : null;
 
@@ -691,11 +1034,11 @@ final class Masker
             );
         }
 
-        return $this->backOff($transient, $retryAfter, $deadline) ? null : MaskOutcome::later();
+        return $this->backOff($transient, $retryAfter) ? null : MaskOutcome::later();
     }
 
     // Waits before a retry: doubling from the base, or what the bridge asked for. False when that would pass the deadline.
-    private function backOff(int $try, ?int $retryAfter, float $deadline): bool
+    private function backOff(int $try, ?int $retryAfter): bool
     {
         $base = max(1, Config::integer('masking.retry_base_ms'));
         $ms = min(Config::integer('masking.retry_max_ms'), $base * (2 ** max(0, $try - 1)));
@@ -704,7 +1047,7 @@ final class Masker
             $ms = max($ms, $retryAfter * 1000);
         }
 
-        if ($this->clock->now() + $ms / 1000 + self::MARGIN >= $deadline) {
+        if ($this->clock->now() + $ms / 1000 + self::MARGIN >= $this->deadline) {
             return false;
         }
 

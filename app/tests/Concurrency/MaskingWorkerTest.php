@@ -243,6 +243,8 @@ it('finds the marker where it is meant to be, so the searches below prove someth
 });
 
 it('keeps the marker out of every table, every payload pushed, and the worker\'s and the bridge\'s output, whichever way the bridge fails', function () {
+    // Two texts to a job, each row's comment and id: every job is one row's, as the script counts them.
+    $this->settings = ['MASK_TEXTS_PER_JOB' => '2'];
     ($this->startBridge)();
     $this->bridge->script([
         // The first run.
