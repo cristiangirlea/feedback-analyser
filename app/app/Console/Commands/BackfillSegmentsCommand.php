@@ -17,12 +17,16 @@ use Throwable;
  * transaction that takes the workspace's row first, as every writer of comments, segments and
  * vectors does: so it never holds a lock another writer waits on while it waits for one. The
  * batch is read again under that lock, so a comment segmented or deleted meanwhile is left
- * alone and two runs at once write each segment once. It prints counts, never text; a failure
+ * alone and two runs at once write each segment once. A batch also ends before the comment that
+ * would take its segments past `--segments`, since the lock is held while they are written; a
+ * comment over that limit alone is a batch of its own. It prints counts, never text; a failure
  * is reported to the log through the app's redaction and named on the terminal without detail.
  */
 final class BackfillSegmentsCommand extends WorkspaceCommand
 {
-    protected $signature = 'segments:backfill {--batch=200 : Comments to a transaction, 1 to 1000}';
+    protected $signature = 'segments:backfill
+        {--batch=200 : Comments to a transaction, 1 to 1000}
+        {--segments=2000 : Segments to a transaction, 1 to 20000; a comment with more goes alone}';
 
     protected $description = 'Store the segments of the workspace\'s comments that have none, then queue their embedding';
 
@@ -37,6 +41,16 @@ final class BackfillSegmentsCommand extends WorkspaceCommand
             return self::INVALID;
         }
 
+        $limit = $this->option('segments');
+        $limit = is_scalar($limit) ? (string) $limit : '';
+
+        if (preg_match('/\A[1-9][0-9]{0,4}\z/', $limit) !== 1 || (int) $limit > 20000) {
+            $this->error('Give --segments as a whole number from 1 to 20000.');
+
+            return self::INVALID;
+        }
+
+        $limit = (int) $limit;
         $writer = app(SegmentWriter::class);
         $locks = app(WorkspaceLocks::class);
         $after = 0;
@@ -52,21 +66,32 @@ final class BackfillSegmentsCommand extends WorkspaceCommand
                     break;
                 }
 
-                [$cut, $written] = DB::transaction(function () use ($writer, $locks, $ids): array {
+                [$cut, $written, $last] = DB::transaction(function () use ($writer, $locks, $ids, $limit): array {
                     $locks->workspace();
                     $cut = 0;
                     $written = 0;
+                    $last = $ids[count($ids) - 1];
+                    $previous = 0;
 
                     // Under the lock: a comment another run segmented, or one deleted with its source, since the read above is gone from here.
                     foreach (self::unsegmented()->whereIn('id', $ids)->orderBy('id')->get(['id', 'masked_text', 'language']) as $comment) {
-                        $written += $writer->write($comment);
+                        $segments = $writer->cut($comment);
+
+                        // The next batch starts with this comment.
+                        if ($cut > 0 && $written + count($segments) > $limit) {
+                            $last = $previous;
+                            break;
+                        }
+
+                        $written += $writer->store($comment, $segments);
                         $cut++;
+                        $previous = (int) $comment->id;
                     }
 
-                    return [$cut, $written];
+                    return [$cut, $written, $last];
                 });
 
-                $after = $ids[count($ids) - 1];
+                $after = $last;
                 $comments += $cut;
                 $segments += $written;
             }

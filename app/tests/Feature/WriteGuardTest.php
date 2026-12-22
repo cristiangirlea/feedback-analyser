@@ -140,6 +140,25 @@ it('refuses every bulk insert through the model, with or without a workspace', f
     'updateOrInsert' => [fn (array $row) => Membership::query()->updateOrInsert(['user_id' => $row['user_id']], $row)],
 ]);
 
+it('inserts new models in one statement only as their own saves would, for the current workspace', function () {
+    $c = actor();
+    $new = fn (int $userId, array $extra = []): Membership => (new Membership(['user_id' => $userId, 'role' => Role::Viewer]))->forceFill($extra);
+
+    expect(fn () => Membership::insertNew([$new($this->b->user->id)]))->toThrow(WorkspaceContextException::class, 'No workspace');
+    expect(fn () => ($this->inA)(fn () => Membership::insertNew([$new($c->user->id), $new($this->b->user->id, ['workspace_id' => $this->b->workspace->id])])))
+        ->toThrow(WorkspaceContextException::class, 'other than the current');
+    expect(fn () => ($this->inA)(fn () => Membership::insertNew([Membership::query()->firstOrFail()])))->toThrow(WorkspaceContextException::class, 'in bulk');
+    expect(fn () => ($this->inA)(fn () => Membership::insertNew([new ApiToken(['name' => 'x'])])))->toThrow(WorkspaceContextException::class, 'in bulk');
+    expect(fn () => ($this->inA)(fn () => Membership::insertNew([$new($c->user->id), $new($this->b->user->id, ['id' => 999999])])))->toThrow(WorkspaceContextException::class, 'in bulk');
+    expect(everywhere('memberships')->count())->toBe(3);
+
+    expect(($this->inA)(fn () => Membership::insertNew([$new($this->b->user->id), $new($c->user->id)])))->toBe(2);
+
+    $added = everywhere('memberships')->whereIn('user_id', [$this->b->user->id, $c->user->id])->where('workspace_id', $this->a->workspace->id)->get();
+    expect($added)->toHaveCount(2)
+        ->and($added->pluck('created_at')->filter()->count())->toBe(2);
+});
+
 it('confines a forced delete through the builder to the current workspace', function () {
     $delete = fn () => ApiToken::query()->where('id', $this->a->tokenId)->forceDelete();
     $unscoped = fn () => ApiToken::query()->withoutGlobalScopes()->where('id', $this->a->tokenId)->forceDelete();

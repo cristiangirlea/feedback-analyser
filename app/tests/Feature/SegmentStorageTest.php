@@ -7,6 +7,7 @@ use App\Masking\MaskingProcessor;
 use App\Models\Comment;
 use App\Models\Segment;
 use App\Segmentation\Segmenter;
+use App\Segmentation\SegmentWriter;
 use App\Support\WorkspaceContext;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
@@ -215,11 +216,18 @@ it('refuses a workspace that does not exist, and a batch out of range, and write
     [$unknown, $unknownOutput] = ($this->backfill)($this->workspace + 1000);
     [$batch] = ($this->backfill)($this->workspace, ['--batch' => 0]);
     [$tooLarge] = ($this->backfill)($this->workspace, ['--batch' => 1001]);
+    [$noSegments, $noSegmentsOutput] = ($this->backfill)($this->workspace, ['--segments' => 0]);
+    [$tooManySegments] = ($this->backfill)($this->workspace, ['--segments' => 20001]);
+    [$notANumber] = ($this->backfill)($this->workspace, ['--segments' => '1e3']);
 
     expect($unknown)->toBe(1)
         ->and($unknownOutput)->toContain('There is no workspace')
         ->and($batch)->toBe(2)
         ->and($tooLarge)->toBe(2)
+        ->and($noSegments)->toBe(2)
+        ->and($noSegmentsOutput)->toContain('Give --segments as a whole number from 1 to 20000.')
+        ->and($tooManySegments)->toBe(2)
+        ->and($notANumber)->toBe(2)
         ->and(everywhere('segments')->count())->toBe(0);
     Bus::assertNotDispatched(EmbedWorkspaceJob::class);
 });
@@ -268,10 +276,10 @@ it('reports a failure of the backfill without any text of a comment, on the term
 
     [$code, $output] = ($this->backfill)($this->workspace);
 
-    // The two earlier inserts of the batch went through and were rolled back with the failing one.
+    // The first comment's two rows went in and were rolled back with the second's insert of two, which fails on its first.
     expect($code)->toBe(1)
         ->and(count(($this->expected)('The parcel was late, but intact.', null)))->toBe(2)
-        ->and($inserts)->toBe(3)
+        ->and($inserts)->toBe(4)
         ->and($output)->toContain('The backfill stopped on an error after 0 comments')
         ->and(everywhere('segments')->count())->toBe(0)
         ->and(implode("\n", $logged))->toContain('SQLSTATE[23514]', 'insert into \"segments\"');
@@ -395,4 +403,79 @@ it('stores the segmenter\'s segments of a comment whose masked text is white spa
         ->and(($this->stored)())->toBe([$comment->id => [[0, 0, 3, " \t\n"], [1, 3, 4, ' ']]])
         ->and($output)->toContain('comments segmented: 1', 'segments stored: 2', 'comments still without segments: 0')
         ->and($again)->toContain('comments segmented: 0', 'comments still without segments: 0');
+});
+
+it('stores a comment of thousands of short clauses with all its segments in a few inserts', function () {
+    // 5,000 clauses in 19,999 characters, under the import's limit on a text.
+    $text = str_repeat('ok; ', 4999).'ok.';
+    $import = ($this->import)("comment,lang\n\"{$text}\",en\n");
+    $inserts = 0;
+    DB::listen(function (QueryExecuted $query) use (&$inserts): void {
+        if (str_starts_with($query->sql, 'insert into "segments"')) {
+            $inserts++;
+        }
+    });
+
+    expect(maskImport($this->workspace, $import))->toBe(MaskingProcessor::DONE);
+
+    $comment = everywhere('comments')->get()->sole();
+    $stored = ($this->stored)()[$comment->id];
+
+    expect($comment->masked_text)->toBe($text)
+        ->and($stored)->toHaveCount(5000)
+        ->and($stored)->toBe(($this->expected)($text, 'en'))
+        ->and($inserts)->toBe((int) ceil(5000 / SegmentWriter::ROWS_PER_INSERT))
+        ->and(everywhere('segments')->distinct()->pluck('workspace_id')->all())->toBe([$this->workspace]);
+});
+
+/*
+ * The backfill's batches as the database sees them: the comments whose segments each insert
+ * writes, grouped by the lock on the workspace's row that starts each batch.
+ */
+function backfillBatches(Closure $run): array
+{
+    $batches = [];
+    DB::listen(function (QueryExecuted $query) use (&$batches): void {
+        if (preg_match('/^select \* from "workspaces" where .* for update$/', $query->sql) === 1) {
+            $batches[] = [];
+        } elseif (str_starts_with($query->sql, 'insert into "segments"')) {
+            // Each row's values in column order: comment_id first, six to a row.
+            foreach (array_chunk($query->bindings, 6) as $row) {
+                $batches[count($batches) - 1][] = $row[0];
+            }
+        }
+    });
+    $run();
+
+    return array_map(fn (array $ids): array => array_values(array_unique($ids)), $batches);
+}
+
+it('ends a backfill batch before the comment that would take its segments past the limit', function () {
+    Bus::fake([EmbedWorkspaceJob::class]);
+    $ids = array_map(fn (string $text): int => commentIn($this->editor->workspace, $this->source, $text)->id, ['One, but two.', 'Three, but four.', 'Five, but six.', 'Seven, but eight.', 'Nine, but ten.']);
+
+    // Two segments each: a third comment would make six.
+    $batches = backfillBatches(function () use (&$code, &$output): void {
+        [$code, $output] = ($this->backfill)($this->workspace, ['--segments' => 5]);
+    });
+
+    expect($code)->toBe(0)
+        ->and($batches)->toBe([[$ids[0], $ids[1]], [$ids[2], $ids[3]], [$ids[4]]])
+        ->and(everywhere('segments')->count())->toBe(10)
+        ->and($output)->toContain('comments segmented: 5', 'segments stored: 10', 'comments still without segments: 0');
+});
+
+it('takes a comment with more segments than the limit alone in its batch', function () {
+    Bus::fake([EmbedWorkspaceJob::class]);
+    $ids = array_map(fn (string $text): int => commentIn($this->editor->workspace, $this->source, $text)->id, ['One, but two.', 'a; b; c; d; e.', 'Five, but six.']);
+
+    $batches = backfillBatches(function () use (&$code, &$output): void {
+        [$code, $output] = ($this->backfill)($this->workspace, ['--segments' => 3]);
+    });
+
+    expect($code)->toBe(0)
+        ->and($batches)->toBe([[$ids[0]], [$ids[1]], [$ids[2]]])
+        ->and(($this->stored)()[$ids[1]])->toBe(($this->expected)('a; b; c; d; e.', null))
+        ->and(count(($this->stored)()[$ids[1]]))->toBe(5)
+        ->and($output)->toContain('comments segmented: 3', 'segments stored: 9', 'comments still without segments: 0');
 });

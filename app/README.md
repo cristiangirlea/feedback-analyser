@@ -925,7 +925,11 @@ php artisan segments:backfill --workspace=<id>
 
 It segments the workspace's comments that have no segments, `--batch` (200 by default, at most
 1,000) to a transaction, skips every comment that has segments, and then queues the workspace's
-embedding, so the new segments get vectors. It prints counts only, refuses a workspace that does
+embedding, so the new segments get vectors. A transaction also stops taking comments before its
+segments would pass `--segments` (2,000 by default, 1 to 20,000), since a comment of many short
+clauses can have thousands; a comment with more than that goes alone. Its segments are written
+500 rows to an insert, as the masking stage writes them, so the workspace's lock, which the
+others wait on, is held for a bounded time. It prints counts only, refuses a workspace that does
 not exist, and is safe to run again and while imports, embedding or a deletion run: each batch
 takes the workspace's lock first, as they do, so they take turns, and a comment segmented or
 deleted meanwhile is left alone. `comments still without segments` above 0 counts comments stored
