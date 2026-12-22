@@ -25,6 +25,7 @@ use Illuminate\Contracts\Queue\Job as JobContract;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Database\Events\TransactionCommitted;
+use Illuminate\Database\Events\TransactionRolledBack;
 use Illuminate\Database\QueryException;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Queue\Events\JobQueueing;
@@ -1215,7 +1216,8 @@ it('gives a grapheme longer than the window a window of its own, and cuts the re
 });
 
 it('keeps one embedding job waiting per workspace through every sweep while no worker runs, and queues a lost one again once the mark runs out', function () {
-    config(['queue.default' => 'database', 'cache.default' => 'database']);
+    // The lifetime of the mark and of the unique lock comes from these, whatever the environment sets.
+    config(['queue.default' => 'database', 'cache.default' => 'database', 'embedding.job_timeout' => 55, 'masking.pause_seconds' => 60]);
     Cache::forgetDriver('database');
     $this->freezeSecond();
     $jobs = fn (): int => DB::table('jobs')->count();
@@ -1244,10 +1246,15 @@ it('keeps one embedding job waiting per workspace through every sweep while no w
 
     $this->travel(2)->seconds();
     $sweep(1);
-    expect($jobs())->toBe(1);
+    expect($jobs())->toBe(1)
+        ->and($mark())->toBe(now()->utc()->addSeconds($holds)->format('Y-m-d H:i:s'));
 
-    // Hours on, past the mark and the unique lock, with the workers still stopped: the one job still waits.
-    $this->travel(6)->hours();
+    // Past the mark and the unique lock, with the workers still stopped: only the queue says the one job still waits.
+    $this->travel($holds + 1)->seconds();
+    $lock = Cache::lock(UniqueLock::getKey(new EmbedWorkspaceJob($this->workspace)));
+    expect($mark())->toBeLessThan(now()->utc()->format('Y-m-d H:i:s'))
+        ->and($lock->get())->toBeTrue();
+    $lock->release();
     $sweep(3);
     expect($jobs())->toBe(1);
 
@@ -1287,16 +1294,26 @@ it('runs the switch of a rebuild as one short transaction that looks for no text
     ($this->comment)('Support was kind.');
     ($this->embed)();
     $this->bridge->reportEmbedModel('stub-embed-model-b');
-    $current = [];
+    // The statements of each open transaction, from its start to its commit; a nested one also counts in those around it.
+    $open = [];
     $switch = null;
-    Event::listen(TransactionBeginning::class, function () use (&$current): void {
-        $current = [];
+    Event::listen(TransactionBeginning::class, function () use (&$open): void {
+        $open[] = [];
     });
-    DB::listen(function (QueryExecuted $query) use (&$current, &$switch): void {
-        $current[] = $query->sql;
+    DB::listen(function (QueryExecuted $query) use (&$open): void {
+        foreach (array_keys($open) as $level) {
+            $open[$level][] = $query->sql;
+        }
+    });
+    Event::listen(TransactionRolledBack::class, function () use (&$open): void {
+        array_pop($open);
+    });
+    // The innermost transaction that committed the model update is the switch.
+    Event::listen(TransactionCommitted::class, function () use (&$open, &$switch): void {
+        $statements = array_pop($open) ?? [];
 
-        if (str_contains($query->sql, '"embedding_model_id" = ') && str_contains($query->sql, '"embed_cleanup_pending" = ')) {
-            $switch = $current;
+        if ($switch === null && collect($statements)->contains(fn (string $sql): bool => str_contains($sql, '"embedding_model_id" = ') && str_contains($sql, '"embed_cleanup_pending" = '))) {
+            $switch = $statements;
         }
     });
 
