@@ -1384,7 +1384,7 @@ Everything comes from the environment. No value below is a real one.
 | `EMBED_MODEL_MANIFEST_DIR` | `MASK_MODEL_MANIFEST_DIR` | The folder whose `embed/manifest.json` names the embedding model's files; the bridge's model fetch writes it beside the masking models' manifests, so the default is the same folder. Empty pauses embedding |
 | `SENTIMENT_TEXT_CHARS` | `1020` | Longest direct classification in code points, 1 to 8192 |
 | `SENTIMENT_BATCH_TEXTS` | `32` | Texts per classify job, 1 to 32 |
-| `SENTIMENT_TASK_TIMEOUT_MS` | `EMBED_TASK_TIMEOUT_MS`, then `MASK_TASK_TIMEOUT_MS` (normally `20000`) | Deadline including queue time, 100 to 298000 ms |
+| `SENTIMENT_TASK_TIMEOUT_MS` | `EMBED_TASK_TIMEOUT_MS`, then `20000` | Deadline including queue time, 100 to 298000 ms |
 | `SENTIMENT_JOB_SECONDS`, `SENTIMENT_JOB_TIMEOUT` | `EMBED_JOB_SECONDS`, `EMBED_JOB_TIMEOUT`, then the corresponding `MASK_JOB_SECONDS`, `MASK_JOB_TIMEOUT` | Time to start batches and worker timeout. The app checks the same bounds at boot as for embedding |
 | `SENTIMENT_MODEL_MANIFEST_DIR` | `MASK_MODEL_MANIFEST_DIR` | Folder containing `classify/manifest.json`. Empty pauses sentiment |
 | `RETRIEVAL_TIMEOUT_MS` | `5000` | The time budget of one search; a search over it answers 503 and writes no record |

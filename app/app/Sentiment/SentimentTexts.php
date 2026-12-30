@@ -68,7 +68,7 @@ final class SentimentTexts extends PendingTexts
     /** @return Builder<Comment> */
     private function unlabelledComments(?int $modelId): Builder
     {
-        return $this->comments($modelId, 0)->whereRaw("translate(masked_text, ?, '') <> ''", [BridgeCalls::WHITESPACE]);
+        return $this->comments($modelId, 0)->whereRaw("ltrim(masked_text, ?) <> ''", [BridgeCalls::WHITESPACE]);
     }
 
     /** @return Builder<Segment> */
@@ -83,6 +83,6 @@ final class SentimentTexts extends PendingTexts
      */
     private function classifiable(Builder $segments): Builder
     {
-        return $segments->whereRaw("translate(left(masked_text, ?), ?, '') <> ''", [Config::integer('sentiment.text_chars'), BridgeCalls::WHITESPACE]);
+        return $segments->whereRaw("ltrim(left(masked_text, ?), ?) <> ''", [Config::integer('sentiment.text_chars'), BridgeCalls::WHITESPACE]);
     }
 }

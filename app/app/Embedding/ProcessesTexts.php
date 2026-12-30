@@ -166,16 +166,20 @@ trait ProcessesTexts
             $probing = false;
 
             if ($items === [] && $target !== null) {
-                $derived = $this->derive($workspaceId, $token, $target, $rebuild);
+                $beforeDerivation = $counts[self::STORED];
+                do {
+                    $derived = $this->derive($workspaceId, $token, $target, $rebuild);
 
-                if (is_string($derived)) {
-                    $stop = [self::PAUSED, $derived, Config::integer('masking.pause_seconds')];
-                    break;
-                }
+                    if (is_string($derived)) {
+                        $stop = [self::PAUSED, $derived, Config::integer('masking.pause_seconds')];
+                        break 2;
+                    }
 
-                $counts[self::STORED] += $derived;
+                    $counts[self::STORED] += $derived;
+                } while ($derived > 0 && $this->clock->now() < $until);
 
-                if ($derived > 0) {
+                // Check for texts that arrived during derivation before finishing or switching models.
+                if ($counts[self::STORED] > $beforeDerivation) {
                     continue;
                 }
             }
@@ -239,7 +243,7 @@ trait ProcessesTexts
             // A batch this run could not wait out is left to the next run, which has the time.
             if (! $this->calls->fits($deadline, TextBatchClient::batchMs(self::STAGE))) {
                 // A fresh run whose setup took more than EmbeddingSettings::SETUP_RESERVE_MS would requeue without progress, so it waits.
-                $stop = $counts['texts_sent'] === 0 ? [self::PAUSED, self::NO_TIME, Config::integer('masking.pause_seconds')] : [self::MORE, null, 0];
+                $stop = $counts['texts_sent'] === 0 && $counts[self::STORED] === 0 ? [self::PAUSED, self::NO_TIME, Config::integer('masking.pause_seconds')] : [self::MORE, null, 0];
                 break;
             }
 

@@ -16,6 +16,7 @@ use App\Sentiment\SentimentLease;
 use App\Sentiment\SentimentProcessor;
 use App\Sentiment\SentimentQueue;
 use App\Support\WorkspaceContext;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\Artisan;
@@ -44,6 +45,15 @@ beforeEach(function () {
     $this->sent = fn (): array => collect($this->transport->bodies)->map(fn ($body) => json_decode($body, true))->where('task', 'classify')->pluck('input.texts')->values()->all();
     $this->labels = fn () => ($this->inside)(fn () => Sentiment::query()->ofCurrentModel()->orderBy('id')->get());
     $this->resume = fn () => ($this->inside)(fn () => Workspace::query()->whereKey($this->workspace)->update(['sentiment_paused_until' => null]));
+    $this->derivations = function (int $count): void {
+        config(['sentiment.text_chars' => 8]);
+        foreach (range(1, $count) as $i) {
+            $comment = ($this->comment)("Good reply {$i}.");
+            ($this->segment)($comment, 0, 'Good');
+        }
+        ($this->classify)();
+        ($this->inside)(fn () => Sentiment::query()->where('derived', true)->delete());
+    };
     $this->rebuild = fn () => Artisan::call('sentiment:rebuild', ['--workspace' => $this->workspace]);
 });
 
@@ -456,17 +466,98 @@ it('derives and rebuilds across blank segments without a zero sum', function () 
 });
 
 it('inherits the embedding deadlines at boot', function () {
-    $process = new Process([PHP_BINARY, 'artisan', 'list', '--raw'], base_path(), [
-        'EMBED_TASK_TIMEOUT_MS' => '60000', 'EMBED_JOB_TIMEOUT' => '70', 'QUEUE_RETRY_AFTER' => '90',
-    ]);
-    $process->run();
-    expect($process->isSuccessful())->toBeTrue($process->getErrorOutput().$process->getOutput());
+    foreach ([
+        ['EMBED_TASK_TIMEOUT_MS' => '60000', 'EMBED_JOB_TIMEOUT' => '70', 'QUEUE_RETRY_AFTER' => '90'],
+        ['MASK_TASK_TIMEOUT_MS' => '50000'],
+    ] as $environment) {
+        $process = new Process([PHP_BINARY, 'artisan', 'list', '--raw'], base_path(), $environment);
+        $process->run();
+        expect($process->isSuccessful())->toBeTrue($process->getErrorOutput().$process->getOutput());
+    }
+
     $config = new Process([PHP_BINARY, '-r', 'require "vendor/autoload.php"; echo json_encode(require "config/sentiment.php");'], base_path(), [
         'EMBED_JOB_SECONDS' => '42', 'MASK_JOB_SECONDS' => '35', 'MASK_TASK_TIMEOUT_MS' => '12345',
     ]);
     $config->mustRun();
     $settings = json_decode($config->getOutput(), true);
-    expect($settings['job_seconds'])->toBe(42)->and($settings['task_timeout_ms'])->toBe(12345);
+    expect($settings['job_seconds'])->toBe(42)->and($settings['task_timeout_ms'])->toBe(20000);
+});
+
+it('continues a rebuild that only derived a label before the probe ran out of time', function () {
+    ($this->derivations)(1);
+    ($this->inside)(fn () => Workspace::query()->whereKey($this->workspace)->update(['sentiment_model_id' => null]));
+    $clock = new StillClock;
+    app()->instance(MaskingClock::class, $clock);
+    Sentiment::created(fn () => $clock->advance(30));
+
+    expect(($this->rebuild)())->toBe(0)
+        ->and(($this->labels)()->where('derived', true))->toHaveCount(1)
+        ->and(($this->sent)())->toBe([['Good'], [SentimentProcessor::PROBE_TEXT]])
+        ->and(everywhere('analysis_runs')->where('kind', 'classify_rebuild')->orderBy('id')->pluck('status')->all())->toBe(['more', 'done']);
+});
+
+it('pauses a rebuild that could neither send nor store anything', function () {
+    $clock = new StillClock;
+    app()->instance(MaskingClock::class, $clock);
+    $run = ($this->inside)(fn () => app(SentimentProcessor::class)->run($this->workspace, $clock->now() + 10, $clock->now() + 20, rebuild: true));
+
+    expect($run)->toBe([SentimentProcessor::PAUSED, 30, 'run_too_short', 0])
+        ->and(($this->sent)())->toBe([]);
+});
+
+it('reads pending segments only before and after all derivation groups', function (int $count) {
+    ($this->derivations)($count);
+    $reads = 0;
+    DB::listen(function (QueryExecuted $query) use (&$reads) {
+        if (str_starts_with($query->sql, 'select "id", "masked_text" from "segments"')) {
+            $reads++;
+        }
+    });
+
+    expect(($this->classify)())->toBe([SentimentProcessor::DONE, 0, null, $count])
+        ->and($reads)->toBe(2);
+})->with([1, 33]);
+
+it('finds a new text after deriving the waiting labels', function () {
+    ($this->derivations)(1);
+    Sentiment::created(function (Sentiment $label) {
+        if ($label->derived) {
+            ($this->comment)('Later.');
+        }
+    });
+
+    expect(($this->classify)())->toBe([SentimentProcessor::DONE, 0, null, 2])
+        ->and(($this->sent)())->toBe([['Good'], ['Later.']]);
+});
+
+it('resumes sentiment when only a derived label is missing', function () {
+    ($this->derivations)(1);
+    config(['queue.default' => 'database', 'cache.default' => 'database']);
+    Cache::forgetDriver('database');
+    expect(Artisan::call('sentiment:resume'))->toBe(0)
+        ->and(DB::table('jobs')->count())->toBe(1);
+    Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0]);
+
+    expect(($this->labels)()->where('derived', true))->toHaveCount(1)
+        ->and(($this->sent)())->toBe([['Good']]);
+});
+
+it('queues the rest of the derivations when the run reaches its time limit', function () {
+    ($this->derivations)(33);
+    config(['queue.default' => 'database', 'cache.default' => 'database']);
+    Cache::forgetDriver('database');
+    $clock = new StillClock;
+    app()->instance(MaskingClock::class, $clock);
+    Sentiment::created(fn () => $clock->advance(2));
+    Artisan::call('sentiment:resume');
+    $work = fn () => Artisan::call('queue:work', ['--once' => true, '--sleep' => 0]);
+    $work();
+    expect(($this->labels)()->where('derived', true))->toHaveCount(32)
+        ->and(DB::table('jobs')->sole()->available_at)->toBeLessThanOrEqual(now()->timestamp);
+    $work();
+    expect(($this->labels)()->where('derived', true))->toHaveCount(33)
+        ->and(DB::table('jobs')->count())->toBe(0)
+        ->and(everywhere('analysis_runs')->orderBy('id')->pluck('status')->all())->toBe(['done', 'more', 'done']);
 });
 
 it('checks derivation only after the last batch', function () {
