@@ -2,7 +2,8 @@
 
 A self-hosted web application that turns a company's free-text customer feedback into themes,
 sentiment and trends, answers questions about it with the sources shown, and drafts follow-up
-actions for a person to approve. Status: groundwork; nothing runs yet.
+actions for a person to approve. Status: import, masking, sentiment and themes run; 0.1 is not
+released.
 
 `docs/design.md` is the design and `docs/decisions/README.md` lists the decisions behind it. Read
 the section for the part you touch; don't reopen a decision, and don't copy the design into code
