@@ -277,10 +277,12 @@ from the environment that is not there; the check fails if it does.
   The check fails if another service holds it.
 - `LLM_BASE_URL` is the base URL of a model server (an OpenAI-compatible chat API, with its
   `/v1`). Empty, the calling services use the `llm` profile's server when that profile runs, and no
-  model server otherwise; a value set here always wins. Nothing calls a model server yet.
+  model server otherwise; a value set here always wins. The analyst calls it to name themes.
   `app`, `worker` and `analyst` map `host.docker.internal` to the host
   (`extra_hosts: ["host.docker.internal:host-gateway"]`), but reaching a server on the host needs a
   network with a route out, which the stack does not give by default.
+- `LLM_MODEL` selects the model identifier the analyst sends for theme naming. It defaults
+  to `default`. Use up to 255 ASCII letters, digits or characters from `._:/+-`.
 - `LLM_API_KEY` is the bearer key of the `llm` profile's server. `llm`, `app`, `worker` and
   `analyst` hold it and no other service does; the server refuses to start while it is empty,
   `change-me`, shorter than 32 characters or holds a comma, and `generate-secrets.sh` fills it (and

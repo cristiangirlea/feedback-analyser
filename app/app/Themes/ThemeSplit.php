@@ -2,15 +2,15 @@
 
 namespace App\Themes;
 
+use App\Models\Builders\WorkspaceBuilder;
 use App\Models\Embedding;
 use App\Models\Segment;
 use App\Models\ThemeAssignment;
-use Illuminate\Database\Eloquent\Builder;
 
 final class ThemeSplit
 {
-    /** @return Builder<Embedding> */
-    private static function vectors(int $theme): Builder
+    /** @return WorkspaceBuilder<Embedding> */
+    private static function vectors(int $theme): WorkspaceBuilder
     {
         return Embedding::query()->ofCurrentModel()->whereIn('segment_id', ThemeAssignment::query()->where('theme_id', $theme)->select('segment_id'));
     }
@@ -25,14 +25,14 @@ final class ThemeSplit
         }
 
         // Farthest first, with ties by id, so a second read of the same members starts alike.
-        $first = (clone $vectors)->orderBy('segment_id')->firstOrFail();
+        $first = (clone $vectors)->orderBy('segment_id')->limit(1)->plainRows()->firstOrFail();
         $centres = [$first->embedding];
         $chosen = [$first->segment_id];
         while (count($centres) < min($groups, $count)) {
             $terms = array_fill(0, count($centres), 'embedding <-> ?::vector');
             $next = (clone $vectors)->whereNotIn('segment_id', $chosen)
                 ->orderByRaw('least('.implode(', ', $terms).') desc', $centres)
-                ->orderBy('segment_id')->firstOrFail();
+                ->orderBy('segment_id')->limit(1)->plainRows()->firstOrFail();
             $centres[] = $next->embedding;
             $chosen[] = $next->segment_id;
         }
@@ -41,12 +41,12 @@ final class ThemeSplit
         for ($round = 0; $round < 20; $round++) {
             $distances = implode(', ', array_fill(0, count($centres), 'embedding <-> ?::vector'));
             $rows = (clone $vectors)->select('segment_id')->selectRaw("array[$distances] as distances", $centres)
-                ->orderBy('segment_id')->cursor();
+                ->orderBy('segment_id')->plainRows();
             $next = array_fill(0, count($centres), []);
             foreach ($rows as $row) {
-                $values = array_map(floatval(...), explode(',', trim((string) $row->getAttribute('distances'), '{}')));
+                $values = array_map(floatval(...), explode(',', trim((string) $row->distances, '{}')));
                 $index = array_search(min($values), $values, true);
-                $next[$index][] = $row->segment_id;
+                $next[$index][] = (int) $row->segment_id;
             }
             // Identical vectors can leave an empty cluster, so give it a member of the largest.
             foreach ($next as $index => $ids) {
@@ -62,7 +62,7 @@ final class ThemeSplit
             $parts = $next;
             foreach ($parts as $index => $ids) {
                 if ($ids !== []) {
-                    $centres[$index] = (clone $vectors)->whereIntegerInRaw('segment_id', $ids)->selectRaw('avg(embedding)::text as mean')->firstOrFail()->getAttribute('mean');
+                    $centres[$index] = (clone $vectors)->whereIntegerInRaw('segment_id', $ids)->selectRaw('avg(embedding)::text as mean')->limit(1)->plainRows()->firstOrFail()->mean;
                 }
             }
         }

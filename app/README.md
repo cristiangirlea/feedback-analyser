@@ -506,8 +506,6 @@ Each of these is decided by the work that first uses it.
   `filters`, `scores`, `citations`, `check_results`). `column_mapping` and `report` are described
   under "Imports".
 - **A vector index** on `embeddings` and `themes`: its kind and parameters wait for measurement.
-- **How a person's merge, split or move of a theme is written**: the rules have a table
-  (`theme_rules`), and the edits that write them come with the board.
 - **Who asked a question, and when a draft was decided**: the audit log records both; a column
   is added if a screen needs one.
 - **Limits and counters of an agent run**, and the text of a brief beyond the draft.
@@ -710,10 +708,13 @@ in one container that has the upload volume. Without the scheduler nothing is sw
 every table that points at a source. `tests/Feature/SourceTest.php` reads the catalogue, so a
 table added later with such a reference fails until it is named there, and what hangs from those
 tables must go with them by a cascading foreign key. In the same transaction the app computes the
-affected centres again from the vectors that stay and removes their suggestions. It deletes empty
-themes named by the model, unless a rule names them. An empty theme named by a person keeps its
-name and loses its keywords. For a theme with members left, only keywords still found in their
-masked segment text survive. The app restores keyword names, clears model descriptions and exemplars, and offers the remaining members for naming again.
+affected centres again from the vectors that stay and removes their suggestions. It deletes
+themes that lose their last member and have a model name, unless a rule or a merge points to them. An empty theme named by a person keeps its
+name and loses its keywords. An edit can leave words from the source on a theme its members
+have left. The app therefore checks every theme in the workspace, including merged and empty
+ones. Only keywords still found in the theme's remaining masked text survive. The app restores
+keyword names, clears model descriptions and exemplars even after a rename, and offers open
+themes with members for naming again. Names typed by a person stay.
 
 **The audit log** gets `source.created`, `source.updated`, `source.deleted`, `import.created`,
 `import.replaced`, `import.started`, `import.parsed`, `import.finished`, `import.failed` and
@@ -1238,10 +1239,11 @@ answers with ids, numbers and keywords.
   `theme_suggestions` for a person. Theme ids stay what they are: the analyst's own ids for new
   themes are replaced by the app's.
 - **Edits as rules.** `theme_rules` hold a person's edits as the package's rules (`rule-<id>` in
-  a request). Every rule that names a segment being sent goes with it, with the assignments and
-  themes it names. A run that cannot obey a rule fails with `rule_conflict` and the rule's id in
-  its counts, and stores nothing; so does `search_budget`, when the package gave up looking for a
-  grouping that obeys them all.
+  a request). Edits name only assigned segments. Their assignments keep the edit in later runs.
+  A rule that names a segment being sent goes with it, with the assignments and themes it
+  names. A run that cannot obey a rule fails with `rule_conflict` and the rule's id in its counts,
+  and stores nothing. The same holds for `search_budget` when the package gives up looking for
+  a grouping that obeys them all.
 - **Requests.** The protocol takes at most 262,144 bytes, so a request carries about a hundred
   segments with their 4 nearest open themes, centres and counts, filled to 240,000 bytes.
   Grouping starts with the earliest waiting segment and takes its nearest neighbours across
@@ -1257,7 +1259,8 @@ answers with ids, numbers and keywords.
   and counts segments placed elsewhere as `assigned_elsewhere`. A zero mean leaves the centre,
   its model and the new distances null.
   A rebuild refreshes centres, removes merge suggestions and makes checks for the old model expire.
-  A fresh merge suggestion replaces the one for the same pair in either order.
+  A fresh merge suggestion replaces the one for the same pair in either order. The app
+  skips a merge suggestion when a rule keeps the two themes apart.
 - **Failures** end the run with a code in a failed `analysis_runs` row and nothing else stored:
   `analyst_busy`, `analyst_unreachable`, `analyst_slow` and `changed_meanwhile` queue the job
   again after a minute; `analyst_failed`, `analyst_invalid_answer` and `no_embedding_model` wait
@@ -1291,23 +1294,30 @@ The call runs outside the lock. The store checks the version, status, author and
 again under the workspace lock before saving the name, description and exemplars together.
 
 Each attempt records a `themes_name` run with counts, a failure code if any and a short
-model identifier when safe. A missing or refusing server holds the workspace for an hour.
-A busy or unreachable server retries after a minute. Three invalid answers leave the
-keywords in place until grouping adds a member or a person names the theme. A person's
-name takes precedence, including when a request is already in flight.
+model identifier when safe. The job takes the fewest failures first, then the lowest id.
+A missing configuration, a redirect or a 401, 403 or 404 holds the workspace for an hour.
+A busy or unreachable server retries after a minute without charging the theme. A refusal
+of the content or size, a timeout, a failed job or an invalid answer counts against that
+theme. Three failures leave the keywords in place until grouping adds a member or a person
+names the theme. A person's name takes precedence, including when a request is already in flight.
 
 Theme lists and details return `id`, `name`, `keywords`, `description`, `named_by`, `status`,
 `member_count`, `version` and `merged_into_id`. The count uses the same assignments as the
 segment list. Each edit takes the current `version` and returns the updated theme and
 `destinations` (ids). A stale version gives 409 `stale_theme`. Missing or foreign ids give
-404. An optional `suggestion_id` on a merge or split must belong to that edit. A rename
+404. Each edit advances the version of every theme it changes. Saving a model name also
+advances it. Assigning members, updating counts or centres and rebuilding vectors leave
+it alone. An optional `suggestion_id` on a merge or split must belong to that edit. A rename
 takes one line of 1 to 80 characters without controls, bidirectional or zero-width characters.
 The bridge masks it before the write. A masking failure gives 503 `masking_failed`.
+A masked name over 80 characters gives 422 `invalid_name`.
 
 The workspace lock covers the edit, its rules and a single audit entry with the person's
-id, theme id and action. A rule conflict gives 409 `rule_conflict` with the earlier `rule`
-id and rolls everything back. Archive keeps the members. Merge keeps the destination and
-holds the combined members together. Later segments near the merged theme's old centre
+id, theme id and action. The newest edit wins. The app removes moved members from earlier
+rules they would break and drops empty groups and rules that no longer constrain anything.
+A merge carries pins to the destination and removes joined groups from rules that kept
+them apart. Archive keeps the members. Merge keeps the destination and holds the combined
+members together. Later segments near the merged theme's old centre
 may be proposed again as a new theme. Move and split pin their members to their new themes.
 A split also keeps its parts apart. The unpicked members stay. A single picked group leaves at least one member behind. All groups may be picked together.
 The app computes deterministic k-means over the current vectors because a whole theme can

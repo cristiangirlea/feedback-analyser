@@ -33,7 +33,7 @@ it('names from the nearest eight and stores only sent exemplars', function () {
         ->and($input['segments'][0]['text'])->toBe(str_repeat('界', 500))
         ->and($stub->bodies[0])->toContain('themes.name');
     $data = call($this->editor->token, 'GET', themeUrl($this->editor, $theme->id))->assertOk()->json('data');
-    expect($data['name'])->toBe('Delivery delays')->and($data['description'])->toBe('Late parcels')
+    expect($data['version'])->toBe($theme->version + 1)->and($data['name'])->toBe('Delivery delays')->and($data['description'])->toBe('Late parcels')
         ->and($data['exemplars'][0]['id'])->toBe($ids[1])
         ->and($data['exemplars'][0]['masked_text'])->toBe(str_repeat('界', 501));
     $run = everywhere('analysis_runs')->where('kind', 'themes_name')->get()->sole();
@@ -75,7 +75,7 @@ it('holds the whole workspace for an hour on a missing or refusing server', func
         ->and(everywhere('themes')->pluck('name')->all())->toBe(['parcel', 'parcel']);
     $this->travel(61)->minutes();
     expect($schedule->queue('name'))->toBe(1);
-    stubAnalyst(fn () => ['error' => 'model_refused']);
+    stubAnalyst(fn () => ['error' => 'model_unavailable']);
     $job = Queue::pop();
     inWorkspace($this->workspace, fn () => $job->fire());
     $job->delete();
@@ -93,7 +93,7 @@ it('delays a busy or unreachable naming job without charging its theme', functio
         ->and(DB::table('jobs')->value('available_at'))->toBeGreaterThanOrEqual(time() + 55)
         ->and(everywhere('themes')->value('naming_failures'))->toBe(0);
     stubAnalyst(fn () => ['error' => 'model_unreachable']);
-    expect(($this->name)())->toBe(60);
+    expect(($this->name)())->toBe(60)->and(everywhere('themes')->value('naming_failures'))->toBe(0);
 });
 
 it('enforces exemplar membership in the database', function () {
@@ -125,3 +125,26 @@ it('drops an answer whose sent member left while the analyst worked', function (
         ->and(everywhere('themes')->where('id', $theme->id)->value('name'))->toBe('parcel')
         ->and(everywhere('analysis_runs')->where('reason', 'changed_meanwhile')->count())->toBe(1);
 });
+
+it('names the second theme before retrying the first', function (array|string $failure) {
+    $first = segmentIn($this->workspace, 'First', axis(0));
+    $second = segmentIn($this->workspace, 'Second', axis(1));
+    $bad = themeFrom($this->workspace, [$first]);
+    $good = themeFrom($this->workspace, [$second]);
+    $stub = stubAnalyst(fn ($input) => $input['segments'][0]['id'] === (string) $first
+        ? $failure : ['name' => 'Second theme', 'description' => 'Named', 'exemplars' => [(string) $second]]);
+    expect(($this->name)())->toBeNull();
+    $themes = everywhere('themes')->orderBy('id')->get();
+    expect([$themes[0]->name, $themes[0]->naming_failures, $themes[0]->version])->toBe(['parcel', 3, $bad->version])
+        ->and([$themes[1]->name, $themes[1]->naming_failures, $themes[1]->version])->toBe(['Second theme', 0, $good->version + 1])
+        ->and(array_map(fn ($body) => json_decode($body, true)['input']['segments'][0]['id'], $stub->bodies))
+        ->toBe(array_map(strval(...), [$first, $second, $first, $first]));
+})->with([
+    'refusal' => [['error' => 'model_refused']],
+    'slow' => [['error' => 'model_slow']],
+    'failed' => [['error' => 'model_failed']],
+    'invalid' => [['name' => 'Incomplete']],
+    'submission refused' => ['refuse'],
+    'job timed out' => ['timed_out'],
+    'job failed' => ['failed'],
+]);

@@ -24,7 +24,12 @@ final readonly class NamingProcessor
 
     public const string INVALID = 'model_invalid_answer';
 
-    private const array HOLD = ['model_not_configured', 'model_refused', AnalystCalls::NOT_CONFIGURED, AnalystCalls::REFUSED];
+    private const array HOLD = ['model_not_configured', 'model_unavailable', AnalystCalls::NOT_CONFIGURED, AnalystCalls::UNAVAILABLE];
+
+    private const array CHARGE = [
+        self::INVALID, 'model_refused', 'model_slow', 'model_failed',
+        AnalystCalls::REFUSED, AnalystCalls::SLOW, AnalystCalls::FAILED,
+    ];
 
     public function __construct(private AnalystCalls $calls, private MaskingClock $clock, private WorkspaceLocks $locks) {}
 
@@ -52,7 +57,7 @@ final readonly class NamingProcessor
         }
         $timeout = Config::integer('themes.name_task_timeout_ms');
         while ($this->clock->now() < $until && $this->calls->fits($deadline, AnalystCalls::callMs($timeout))) {
-            $theme = self::waiting()->orderBy('id')->first();
+            $theme = self::waiting()->orderBy('naming_failures')->orderBy('id')->first();
             if ($theme === null) {
                 return null;
             }
@@ -77,7 +82,7 @@ final readonly class NamingProcessor
             if (in_array($failure, self::HOLD, true)) {
                 return null;
             }
-            if ($failure !== null && $failure !== self::INVALID) {
+            if ($failure !== null && ! in_array($failure, self::CHARGE, true)) {
                 return GroupWorkspaceJob::RETRY_SECONDS;
             }
         }
@@ -114,7 +119,7 @@ final readonly class NamingProcessor
             $stored = 0;
             if ($current === null || ThemeAssignment::query()->where('theme_id', $theme->id)->whereIn('segment_id', $ids)->count() !== count($ids)) {
                 $failure = GroupingProcessor::CHANGED;
-            } elseif ($failure === self::INVALID) {
+            } elseif (in_array($failure, self::CHARGE, true)) {
                 $current->increment('naming_failures');
             } elseif (is_array($answer)) {
                 $current->update(['name' => $answer['name'], 'description' => $answer['description'], 'model_named' => true, 'naming_failures' => 0]);

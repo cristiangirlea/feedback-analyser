@@ -19,7 +19,7 @@ final class ThemeName
      */
     public static function answer(array $result, array $ids): array|string
     {
-        if (count($result) === 1 && in_array($result['error'] ?? null, ['model_busy', 'model_not_configured', 'model_unreachable', 'model_refused'], true)) {
+        if (count($result) === 1 && in_array($result['error'] ?? null, ['model_busy', 'model_not_configured', 'model_unreachable', 'model_refused', 'model_unavailable', 'model_slow', 'model_failed'], true)) {
             return $result['error'];
         }
 

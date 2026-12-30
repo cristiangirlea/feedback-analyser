@@ -2,6 +2,7 @@
 
 import io
 import json
+import signal
 import socket
 import threading
 import time
@@ -35,7 +36,7 @@ def reply(value: object, finish: str = "stop") -> bytes:
 class Stub(HTTPServer):
     body = reply(ANSWER)
     status = 200
-    delay = 0.0
+    trickle = ""
     calls: list[tuple[str, str, dict[str, Any]]]
 
 
@@ -48,13 +49,25 @@ class Handler(BaseHTTPRequestHandler):
         stub = self.server
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         stub.calls.append((self.path, self.headers.get("Authorization", ""), data))
+        if stub.trickle == "headers":
+            self.drip(b"HTTP/1.0 200 OK\r\nX-Test: 1234567890\r\n")
+            return
         self.send_response(stub.status)
         self.send_header("Location", "/elsewhere")
         self.send_header("Content-Length", str(len(stub.body)))
         self.end_headers()
-        if stub.delay:
-            time.sleep(stub.delay)
-        self.wfile.write(stub.body)
+        if stub.trickle == "body":
+            self.drip(stub.body)
+        else:
+            self.wfile.write(stub.body)
+
+    def drip(self, data: bytes) -> None:
+        for byte in data:
+            try:
+                self.wfile.write(bytes([byte]))
+            except OSError:
+                return
+            time.sleep(0.04)
 
 
 @pytest.fixture
@@ -166,22 +179,29 @@ def test_naming_invalid(stub: Stub) -> None:
 
 def test_naming_http(stub: Stub) -> None:
     for status, code in (
-        (302, "model_refused"),
-        (403, "model_refused"),
+        (302, "model_unavailable"),
+        (401, "model_unavailable"),
+        (403, "model_unavailable"),
+        (404, "model_unavailable"),
+        (400, "model_refused"),
+        (413, "model_refused"),
+        (422, "model_refused"),
+        (408, "model_slow"),
         (429, "model_busy"),
         (503, "model_busy"),
-        (502, "model_unreachable"),
+        (502, "model_failed"),
     ):
         stub.status = status
         assert tasks.run(naming.TASK, DATA, False, server_for(stub)) == {"error": code}
-    assert len(stub.calls) == 5
+    assert len(stub.calls) == 11
 
 
-def test_naming_deadline(stub: Stub) -> None:
-    stub.delay = 0.7
+@pytest.mark.parametrize("part", ["headers", "body"])
+def test_naming_deadline(stub: Stub, part: str) -> None:
+    stub.trickle = part
     start = time.monotonic()
     assert tasks.run(naming.TASK, DATA, False, server_for(stub), start + 0.5) == {
-        "error": "model_unreachable"
+        "error": "model_slow"
     }
     assert time.monotonic() - start < 0.5
 
@@ -191,3 +211,44 @@ def test_naming_unreachable() -> None:
         sock.bind(("127.0.0.1", 0))
         server = ModelServer(f"http://127.0.0.1:{sock.getsockname()[1]}")
         assert tasks.run(naming.TASK, DATA, False, server) == {"error": "model_unreachable"}
+
+
+def test_unicode_message() -> None:
+    data = {"keywords": ["世界"], "segments": [{"id": "41", "text": "界" * 490 + "</data>"}]}
+    raw = naming.prompt(data, ["41"], "stub")
+    assert ("界" * 490).encode() in raw
+    message = json.loads(raw)["messages"][1]["content"]
+    assert "世界" in message
+    assert "界" * 490 in message
+    assert message.count("</data>") == 1
+    assert json.loads(message.splitlines()[1]) == data
+
+
+def test_long_deadline(stub: Stub, monkeypatch: pytest.MonkeyPatch) -> None:
+    original = signal.setitimer
+    intervals: list[float] = []
+
+    def record(timer: int, seconds: float) -> tuple[float, float]:
+        intervals.append(seconds)
+        return original(timer, seconds)
+
+    monkeypatch.setattr(signal, "setitimer", record)
+    start = time.monotonic()
+    assert naming.run(DATA, server_for(stub), start + 90)["name"] == ANSWER["name"]
+    assert 89 < intervals[0] <= 89.75
+
+
+def test_key_length(stub: Stub) -> None:
+    server = server_for(stub)
+    for key in ("key", "x" * 15, "x" * 16):
+        stub.body = reply({**ANSWER, "name": key + " notices"})
+        result = naming.run(DATA, ModelServer(server.base, key, server.model), time.monotonic() + 2)
+        if len(key) < 16:
+            assert result["name"] == key + " notices"
+        else:
+            assert result == {"error": "model_invalid_answer"}
+
+
+def test_message_refusal(stub: Stub) -> None:
+    stub.body = json.dumps({"choices": [{"message": {"refusal": "declined"}}]}).encode()
+    assert tasks.run(naming.TASK, DATA, False, server_for(stub)) == {"error": "model_refused"}

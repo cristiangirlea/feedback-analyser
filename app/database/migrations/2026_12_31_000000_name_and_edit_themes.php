@@ -17,12 +17,14 @@ return new class extends Migration
             add column merged_into_id bigint,
             add constraint themes_merged_into_foreign foreign key (workspace_id, merged_into_id)
                 references themes (workspace_id, id) on delete set null (merged_into_id)');
-        DB::statement("create index themes_waiting_for_names on themes (workspace_id, id)
+        DB::statement("create index themes_waiting_for_names on themes (workspace_id, naming_failures, id)
             where named_by = 'model' and not model_named and naming_failures < 3 and status in ('active', 'proposed')");
-        // The centre updates use set operations, so the version must advance there too.
         DB::statement('create or replace function advance_theme_version() returns trigger language plpgsql as $$
             begin new.version := old.version + 1; return new; end $$');
-        DB::statement('create trigger theme_version before update on themes for each row execute function advance_theme_version()');
+        DB::statement('create trigger theme_version before update on themes for each row
+            when (row(new.version, new.status, new.name, new.named_by, new.model_named, new.description, new.keywords)
+                is distinct from row(old.version, old.status, old.name, old.named_by, old.model_named, old.description, old.keywords))
+            execute function advance_theme_version()');
 
         DB::statement('alter table theme_assignments add constraint theme_assignment_membership unique (workspace_id, theme_id, segment_id)');
         Schema::create('theme_exemplars', function (Blueprint $table): void {
