@@ -35,6 +35,10 @@ abstract class TestCase extends BaseTestCase
     {
         parent::setUp();
 
+        // The test before and its application, replaced just now, sit in reference cycles; PHP alone
+        // frees them only after hundreds of tests, which lets the suite outgrow the default memory limit.
+        gc_collect_cycles();
+
         // An import's masking waits for a test that asks for it (withMasking()); the others see their imports stay parsed.
         Bus::fake([MaskImportJob::class]);
 

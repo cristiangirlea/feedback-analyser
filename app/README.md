@@ -741,9 +741,25 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   the lease has not run out: a run that outlived its lease writes nothing and ends, whether or not
   another has taken it.
 - **What is sent.** A row's texts go to the bridge several to a job (`redact` with `texts`, up to
-  32, at most `MASK_MAX_TEXT_CHARS` characters to a job, a longer text alone): the comment, in
-  pieces when it is long; a window around every cut inside a sentence; the value of each mapped
-  label; and the external id.
+  `MASK_TEXTS_PER_JOB`, at most `MASK_MAX_TEXT_CHARS` characters to a job, a longer text alone):
+  the comment, in pieces when it is long; a window around every cut inside a sentence; the value
+  of each mapped label; and the external id. The texts of the run's rows fill the jobs in row
+  order, so one job may carry several short rows, or the last pieces of a long comment and the
+  next rows' texts; at 1 every text has a job of its own. Each row is still written alone, in row
+  order, with the outcome it would have alone.
+- **A failed job of several texts**, of one row or more, charges, holds or quarantines none of them: a refusal, a failed
+  or timed-out job, a crash, or an answer that does not fit the texts or fails the checks below
+  sends each of its rows' texts still to answer again one to a job, as `MASK_TEXTS_PER_JOB=1`
+  would, and the row's outcome comes from those, so a bad row cannot take the others down. The
+  write that forgets the failed job marks each of its rows `alone` in `import_rows.mask_jobs`, so
+  a later run sends them the same way, until every text of the row is answered or the row ends.
+  An answer whose slice for one row fails the checks sends that row alone, and the other rows keep
+  theirs. Once a job of one text gives a row its outcome, none of its other texts is sent, and
+  the outcome is written before the next job. A row that needs no bridge (a copy, or a line the
+  upload no longer reads) is written as soon as every earlier row has its outcome, before the next
+  job, as with one text to a job. What stops the run (a
+  bridge that is busy, out of reach or restarted, the lease lost, the run's time) stops it as for
+  one row, and no row gets an outcome.
 - **Stored**: for each row, in one transaction under the import's locks (workspace, source,
   import), the `comments` row (masked text, source, external id, dedup key, date, rating,
   language, labels masked), one `mask_spans` row per masked part (both pairs of offsets, label, the rule, or the
@@ -784,22 +800,26 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   kept as it is.
 - **Retries.** Every submission of a row has an idempotency key of its own: the row's id, part of
   its dedup key and `a` with the row's next number (`import_rows.mask_attempts`), which is counted
-  up and saved under the lease before the submission is sent. Every new submission takes the next
+  up and saved under the lease before the submission is sent; a job of several rows takes the
+  number and the key of its first row. Every new submission takes the next
   number, so the bridge never meets a key twice, not even one whose job it has lost. A row's
-  progress is kept by batch in `import_rows.mask_jobs`, under the batch's place in the row and a
-  fingerprint of the row, the model files (the revision and file hashes the manifests give, read
-  before anything is sent), every masking setting (entities, score, the split limit and the task
-  timeout) and the length of each text. Once a batch's answer passes the checks below, its
+  progress is kept by segment (the run of its texts that went in one job) in `import_rows.mask_jobs`,
+  under the segment's place in the row and a fingerprint of the row, the model files (the
+  revision and file hashes the manifests give, read before anything is sent), every masking
+  setting that changes an answer (entities, score, the split limit and the task timeout; not
+  `MASK_TEXTS_PER_JOB`) and the length of each text. So a row's saved work does not depend on the
+  rows it shared a job with, and a later run with other rows pending still reads it. Once a segment's answer passes the checks below, its
   checkpoint is saved: the offsets, label, source and score of each span and the model's name as
   the bridge gave it, never text (the column's constraint takes no other shape). A later step or run rebuilds that
-  batch from the original text and its checkpoint, with no call to the bridge. The job the bridge
-  accepted for the batch in flight is saved as soon as it answers, and a later run reads it rather
-  than sending the batch again; if that job is gone or expired, that batch alone is sent again
-  under the next number. A checkpoint or job whose fingerprint differs from the current one (the
+  segment from the original text and its checkpoint, with no call to the bridge. The job the bridge
+  accepted is saved, as soon as it answers, on every row it carries, in one transaction, with
+  where each row's segment sits among the job's texts; a later run reads it, and each row checks
+  its own slice of the answer, rather than sending the texts again, even when the other rows have
+  been stored meanwhile; if that job is gone or expired, its texts are sent again under a new number. A checkpoint or job whose fingerprint differs from the current one (the
   settings changed, so the cuts may have moved, or the model files did) is dropped and never read.
   A row's checkpoints always carry one model's name: the write that saves a checkpoint under a
   name the bridge newly reports removes, in the same statement, every checkpoint of the row saved
-  under another name, and those batches are sent again, so a worker that stops between the two
+  under another name, and those segments are sent again, so a worker that stops between the two
   never leaves both names behind. Checkpoints that all carry one name and need no fresh answer
   are stored under that name: the fingerprint is what detects changed model files, and a name
   that changes with identical files is the same model. Every change that ends a row (stored,
@@ -853,8 +873,8 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   `MASK_RETRY_MAX_MS`; a submission answered with a server error, 401, 404, 431 (a header the
   worker refuses), or something that is not a job (another service at that address); a poll
   answered so; `BRIDGE_*` settings that are missing or malformed; `MASK_ENTITIES`,
-  `MASK_MIN_SCORE` or `MASK_TASK_TIMEOUT_MS` outside what the client takes (`PER`, `ORG`, `LOC`;
-  0 to 1; 100 to 298000); and no model manifests, or one that does not name exactly the files the
+  `MASK_MIN_SCORE`, `MASK_TASK_TIMEOUT_MS` or `MASK_TEXTS_PER_JOB` outside what the client takes
+  (`PER`, `ORG`, `LOC`; 0 to 1; 100 to 298000; 1 to 32); and no model manifests, or one that does not name exactly the files the
   worker loads (`model.onnx` and `tokenizer.json` in `redact` and `redact-uncased`, at v0.7.0)
   each with a SHA-256, holds a key the fetch does not write, or is larger than 4 KiB or than the
   registry's columns. The run ends and the next is queued with a delay (`Retry-After`, or
@@ -1366,6 +1386,7 @@ Everything comes from the environment. No value below is a real one.
 | `MASK_MAX_TEXT_CHARS` | `8192` | Longest text sent to the bridge in one piece, in characters; the bridge's own limit, which a longer comment is split to fit |
 | `MASK_ENTITIES`, `MASK_MIN_SCORE` | `PER`, `0.85` | What the bridge's model masks besides its rules (any of `PER`, `ORG`, `LOC`, comma separated; empty for rules only), and its threshold |
 | `MASK_TASK_TIMEOUT_MS` | `20000` | The bridge's deadline for one text, its queue time included |
+| `MASK_TEXTS_PER_JOB` | `32` | Texts sent to the bridge in one job, of one row or several in row order: 1 to 32 (the client's limit); 1 gives every text a job of its own. Outside that range masking pauses (`bridge_not_configured`) |
 | `MASK_BATCH_ROWS` | `100` | Pending rows one run reads from the upload in one pass |
 | `MASK_JOB_SECONDS`, `MASK_JOB_TIMEOUT` | `40`, `55` | How long one run of the masking job starts new rows, and when the worker ends it (the job's own timeout, in place of the worker's `--timeout`). The app refuses to boot unless the first is above `BRIDGE_REQUEST_TIMEOUT_MS` plus 2 seconds, the second at least the first plus 5, and `QUEUE_RETRY_AFTER` above the second |
 | `MASK_RETRIES` | `3` | Retries of one bridge job on a busy, unreachable or slow bridge before the import pauses, and how many of a row's jobs may end without an answer (since its last resume) before the row holds its import for a person. The masking job's own attempts are fixed at three |

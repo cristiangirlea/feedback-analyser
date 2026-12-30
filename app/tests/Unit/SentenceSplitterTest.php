@@ -106,6 +106,39 @@ it('gives the window around a cut: at most 256 code points on each side, between
     expect($splitter->window('abcdef', 3))->toBe([0, 'abcdef']);
 });
 
+it('gives an empty window at a cut past the end of the text, and the whole text at or just past its end', function () {
+    $splitter = new SentenceSplitter(8192);
+
+    expect($splitter->window('abc', 260))->toBe([260, ''])
+        ->and($splitter->window('abc', 3))->toBe([0, 'abc'])
+        ->and($splitter->window('abc', 4))->toBe([0, 'abc'])
+        ->and($splitter->windows('abc', [1, 260]))->toBe([[0, 'abc'], [260, '']]);
+});
+
+it('gives each of two texts of one length but other graphemes its own pieces and windows from one splitter', function () {
+    // The same length in bytes and code points: a letter with a combining mark, or two letters, in a run cut between graphemes.
+    $joined = 'She wrote. '.str_repeat("Zoe\u{0308}", 100).'. Done again.';
+    $apart = 'She wrote. '.str_repeat("Zoe\u{00E9}", 100).'. Done again.';
+    $read = function (SentenceSplitter $splitter, string $text): array {
+        $pieces = $splitter->split($text);
+        $cuts = array_values(array_map(fn (array $piece): int => $piece[0] + mb_strlen($piece[1], 'UTF-8'), array_filter($pieces, fn (array $piece): bool => ! $piece[2])));
+
+        return [$pieces, $cuts, $splitter->windows($text, $cuts)];
+    };
+    $reused = new SentenceSplitter(39);
+    $first = $read($reused, $joined);
+    $second = $read($reused, $apart);
+
+    expect([strlen($joined), mb_strlen($joined, 'UTF-8')])->toBe([strlen($apart), mb_strlen($apart, 'UTF-8')])
+        ->and(graphemeBoundariesOf($joined))->not->toBe(graphemeBoundariesOf($apart))
+        ->and($first)->toBe($read(new SentenceSplitter(39), $joined))
+        ->and($second)->toBe($read(new SentenceSplitter(39), $apart))
+        ->and($first[1])->not->toBe($second[1])
+        // Each window of the first text again, after the second was read.
+        ->and($reused->windows($joined, $first[1]))->toBe($first[2])
+        ->and($reused->scans())->toBe(3);
+});
+
 it('cuts a run with no white space at the last whole grapheme, never between a letter and its mark', function () {
     // "e" with a combining acute accent: two code points, one grapheme.
     $accented = str_repeat("e\u{0301}", 6);
@@ -144,6 +177,34 @@ it('keeps a family emoji whole when a run without white space must be cut', func
     expect(array_column($pieces, 1))->toBe([$family, $family, $family]);
 });
 
+it('reads a text\'s graphemes once for its pieces and every window, and gives each window as the boundaries around its cut do', function () {
+    // One sentence with marks and emoji, cut into many pieces inside it.
+    $family = "\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+    $text = str_repeat("Zoe\u{0308} wrote {$family} again and ", 120).'stopped';
+    $splitter = new SentenceSplitter(40);
+    $pieces = $splitter->split($text);
+    $cuts = array_map(fn (array $piece): int => $piece[0] + mb_strlen($piece[1], 'UTF-8'), array_filter($pieces, fn (array $piece): bool => ! $piece[2]));
+    $windows = $splitter->windows($text, array_values($cuts));
+    $boundaries = graphemeBoundariesOf($text);
+    // The window by its definition: the farthest boundaries within 256 code points of the cut.
+    $expected = array_map(function (int $cut) use ($boundaries, $text): array {
+        $start = min([$cut, ...array_filter($boundaries, fn (int $b): bool => $b >= $cut - SentenceSplitter::WINDOW)]);
+        $end = max([$cut, ...array_filter($boundaries, fn (int $b): bool => $b <= $cut + SentenceSplitter::WINDOW)]);
+
+        return [$start, mb_substr($text, $start, $end - $start, 'UTF-8')];
+    }, array_values($cuts));
+
+    assertPiecesOf($text, $pieces, 40);
+    expect(count($cuts))->toBeGreaterThan(80)
+        ->and($windows)->toBe($expected)
+        ->and($splitter->scans())->toBe(1);
+});
+
 it('refuses a limit below one character', function () {
     expect(fn () => new SentenceSplitter(0))->toThrow(InvalidArgumentException::class);
+});
+
+it('gives no sentence of the empty text, one at a time or as a list', function () {
+    expect(iterator_to_array(SentenceSplitter::eachSentence('')))->toBe([])
+        ->and(SentenceSplitter::sentences(''))->toBe([]);
 });

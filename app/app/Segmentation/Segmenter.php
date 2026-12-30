@@ -89,7 +89,8 @@ final readonly class Segmenter
 
         $sentence = '';
 
-        foreach (SentenceSplitter::sentences($text) as $part) {
+        // One sentence at a time: a list of them all would outgrow the result on a text of many short sentences.
+        foreach (SentenceSplitter::eachSentence($text) as $part) {
             $sentence .= $part;
 
             // ICU can end a sentence inside a grapheme or a placeholder: then it runs on into the next.

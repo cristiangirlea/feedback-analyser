@@ -1,8 +1,10 @@
 <?php
 
 use App\Search\CommentCorpus;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 
 /*
  * Every migration up, every migration down, and up again, in a schema of its own so the tables
@@ -19,6 +21,8 @@ const MASKING_MIGRATION = 'database/migrations/2026_12_09_000000_prepare_tables_
 const DEMO_MARKER_MIGRATION = 'database/migrations/2026_12_09_000001_add_demo_marker_to_workspaces.php';
 
 const EMBEDDING_MIGRATION = 'database/migrations/2026_12_10_000000_prepare_tables_for_embedding.php';
+
+const SHARED_JOBS_MIGRATION = 'database/migrations/2026_12_22_000000_let_masking_jobs_carry_several_rows.php';
 
 /**
  * Everything the migrations made in the schema, as text that can be compared.
@@ -87,7 +91,14 @@ beforeEach(function () {
 
 afterEach(function () {
     DB::disconnect('round_trip');
-    asOwner()->statement('drop schema if exists '.ROUND_TRIP_SCHEMA.' cascade');
+    // Another session's lock on the schema fails the teardown rather than holding it for ever.
+    asOwner()->statement("set lock_timeout = '10s'");
+
+    try {
+        asOwner()->statement('drop schema if exists '.ROUND_TRIP_SCHEMA.' cascade');
+    } finally {
+        asOwner()->statement('reset lock_timeout');
+    }
 });
 
 it('migrates up, down to empty and up again to the same schema', function () {
@@ -101,8 +112,8 @@ it('migrates up, down to empty and up again to the same schema', function () {
     // The run really happened here, and not in the schema the other tests use.
     expect(count($first['row security']))->toBeGreaterThanOrEqual(20)
         ->and($first['policies'])->not->toBe([])
-        // The four lookups, the trigger that fills the comments' search vector, and the package's guard on its records.
-        ->and($first['functions'])->toHaveCount(6)
+        // The four lookups, the trigger that fills the comments' search vector, the package's guard on its records, and the check of each masking checkpoint.
+        ->and($first['functions'])->toHaveCount(7)
         ->and(implode("\n", $first['functions']))->toContain('"'.ROUND_TRIP_SCHEMA.'".api_tokens')->not->toContain('public');
 
     $this->artisan('migrate:reset', ['--database' => 'round_trip'])->assertSuccessful();
@@ -335,6 +346,77 @@ it('rolls the demo marker migration back on its own, keeping every workspace and
 
     expect($markers())->toBe(['sources.demo', 'workspaces.demo'])
         ->and($kept())->toBe(['W', 'S']);
+});
+
+it('rolls the migration for jobs of several rows back on its own, emptying only the rows that hold a job or a mark of the newer shape', function () {
+    $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
+    $database = DB::connection('round_trip');
+    $flight = '0:'.str_repeat('a', 16).':'.str_repeat('b', 32).':3:6:9';
+    $done = '0:'.str_repeat('c', 16).':done:1:stub-model';
+    $insert = fn (int $line, string $saved) => $database->insert("insert into import_rows (workspace_id, import_id, line_number, status, mask_jobs) values (7, (select id from imports), ?, 'pending', ?)", [$line, $saved]);
+    $saved = function () use ($database): array {
+        $database->select("select set_config('app.workspace_id', '7', false)");
+
+        return array_column($database->select('select mask_jobs from import_rows order by line_number'), 'mask_jobs');
+    };
+
+    $database->select("select set_config('app.workspace_id', '7', false)");
+    $database->insert("insert into workspaces (id, name, created_at, updated_at) values (7, 'W', now(), now())");
+    $database->insert("insert into sources (workspace_id, name) values (7, 'S')");
+    $database->insert('insert into imports (workspace_id, source_id, file_hash, status) values (7, (select id from sources), ?, ?)', [str_repeat('a', 64), 'parsed']);
+    $insert(1, "{{$flight}}");
+    $insert(2, "{{$done}}");
+    // A row marked to send its texts alone, with and without an answer beside the mark.
+    $insert(3, '{alone}');
+    $insert(4, "{alone,{$done}}");
+    // No workspace on the session, so the rollback must reach every row on its own.
+    $database->select("select set_config('app.workspace_id', '', false)");
+
+    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--path' => SHARED_JOBS_MIGRATION])->assertSuccessful();
+
+    expect($saved())->toBe(['{}', "{{$done}}", '{}', '{}'])
+        ->and(fn () => $database->transaction(fn () => $insert(5, "{{$flight}}")))->toThrow(QueryException::class, 'import_rows_mask_jobs_check')
+        ->and(fn () => $database->transaction(fn () => $insert(5, '{alone}')))->toThrow(QueryException::class, 'import_rows_mask_jobs_check')
+        ->and($database->scalar("select relforcerowsecurity from pg_class where oid = 'import_rows'::regclass"))->toBeTrue();
+
+    $this->artisan('migrate', ['--database' => 'round_trip', '--path' => SHARED_JOBS_MIGRATION])->assertSuccessful();
+    $database->select("select set_config('app.workspace_id', '7', false)");
+    $insert(5, "{{$flight}}");
+    $insert(6, "{alone,{$done}}");
+
+    expect($saved())->toBe(['{}', "{{$done}}", '{}', '{}', "{{$flight}}", "{alone,{$done}}"])
+        ->and(fn () => $database->transaction(fn () => $insert(7, '{0:'.str_repeat('a', 16).':Ada Lovelace}')))->toThrow(QueryException::class, 'import_rows_mask_jobs_check');
+});
+
+it('adds the check for jobs of several rows not valid, validates it outside any transaction, and gives the same definition after down and up again', function () {
+    $connection = DB::connection('round_trip');
+    // Another session's lock on the table fails the test rather than holding it for ever.
+    $connection->statement("set lock_timeout = '10s'");
+    $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
+    $check = fn (): array => (array) $connection->selectOne("select convalidated as validated, pg_get_constraintdef(oid) as definition, current_setting('lock_timeout') as lock_timeout from pg_constraint where conrelid = 'import_rows'::regclass and conname = 'import_rows_mask_jobs_check'");
+    $first = $check();
+
+    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--path' => SHARED_JOBS_MIGRATION])->assertSuccessful();
+    $earlier = $check();
+    // Each statement on the check as it runs again, with the transaction depth then, and the check as the first step left it.
+    $steps = [];
+    $afterAdd = null;
+    Event::listen(QueryExecuted::class, function (QueryExecuted $query) use ($check, &$steps, &$afterAdd): void {
+        if ($query->connectionName === 'round_trip' && str_starts_with($query->sql, 'alter table import_rows') && str_contains($query->sql, 'import_rows_mask_jobs_check')) {
+            $steps[] = [$query->connection->transactionLevel(), str_ends_with($query->sql, ' not valid') ? 'add not valid' : $query->sql];
+            $afterAdd ??= $check();
+        }
+    });
+    $this->artisan('migrate', ['--database' => 'round_trip', '--path' => SHARED_JOBS_MIGRATION])->assertSuccessful();
+
+    expect((require base_path(SHARED_JOBS_MIGRATION))->withinTransaction)->toBeFalse()
+        ->and($steps)->toBe([[1, 'add not valid'], [0, 'alter table import_rows validate constraint import_rows_mask_jobs_check']])
+        ->and($afterAdd)->toBe(['validated' => false, 'definition' => $first['definition'].' NOT VALID', 'lock_timeout' => '10s'])
+        ->and($first['validated'])->toBeTrue()
+        ->and($first['definition'])->toBe('CHECK (import_rows_mask_jobs_valid(mask_jobs))')
+        ->and($earlier['validated'])->toBeTrue()
+        ->and($earlier['definition'])->not->toBe($first['definition'])
+        ->and($check())->toBe($first);
 });
 
 it('rolls the embedding migration back with the vectors and runs it stored, keeping other runs, so a comment is pending again after', function () {

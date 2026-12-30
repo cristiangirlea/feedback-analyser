@@ -49,7 +49,8 @@ beforeEach(function () {
 
     // Line 2 times out with no retries left, so the first run holds the import before line 3 is tried.
     $this->held = function (array $texts = ['Ada Lovelace poison', 'Ada Lovelace healthy'], string $header = 'comment', array $mapping = ['text' => 'comment']): int {
-        config(['masking.retries' => 0]);
+        // One text to a job: each row here has one, so the script's first step is line 2's job alone.
+        config(['masking.retries' => 0, 'masking.texts_per_job' => 1]);
         $this->bridge->script(['timed_out']);
         $import = importFile($this->editor, $this->source, "{$header}\n".implode("\n", $texts)."\n", $mapping);
         // The worker let go of the queued run's lock when it took the run that held the import.
