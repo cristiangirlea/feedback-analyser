@@ -55,7 +55,10 @@ final readonly class SourceDeletion
         $source->delete();
         ThemeSuggestion::query()->where(fn ($query) => $query->whereIn('theme_id', $affected)->orWhereIn('other_theme_id', $affected))->delete();
         // An edit can leave words behind after the last member of a source moves away.
-        foreach (Theme::query()->lazyById() as $theme) {
+        $themes = Theme::query()->where(fn ($query) => $query->whereIn('id', $affected)
+            ->orWhereJsonContains('departed_source_ids', [$source->id]));
+        foreach ($themes->lazyById() as $theme) {
+            $theme->departed_source_ids = array_values(array_diff($theme->departed_source_ids, [$source->id]));
             $this->retainWords($theme, in_array($theme->id, $affected, true));
         }
 

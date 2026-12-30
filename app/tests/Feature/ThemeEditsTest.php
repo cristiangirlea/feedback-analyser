@@ -21,7 +21,8 @@ beforeEach(function () {
     $this->b = segmentIn($this->workspace, 'Late package', axis(0));
     $this->c = segmentIn($this->workspace, 'Service desk', axis(1));
     $this->source = themeFrom($this->workspace, [$this->a, $this->b, $this->c], Theme::PROPOSED);
-    $this->target = themeFrom($this->workspace, [segmentIn($this->workspace, 'Desk', axis(1))]);
+    $this->targetMember = segmentIn($this->workspace, 'Desk', axis(1));
+    $this->target = themeFrom($this->workspace, [$this->targetMember]);
     $this->url = themeUrl($this->editor, $this->source->id);
     $this->edit = fn (string $action, array $body = []) => call($this->editor->token, 'POST', $this->url.'/'.$action, $body + ['version' => $this->source->version]);
     $this->to = ['into' => $this->target->id, 'into_version' => $this->target->version];
@@ -181,7 +182,7 @@ it('discards a name when a person renames during the call', function () {
         ->and(everywhere('analysis_runs')->where('reason', 'changed_meanwhile')->count())->toBe(1);
 });
 
-function checkEditedThemes(object $workspace, ?int $new = null): void
+function checkEditedThemes(object $workspace, ?int $new = null, array $merges = []): void
 {
     $before = assignmentsIn($workspace);
     $rules = inWorkspace($workspace, fn () => ThemeRule::query()->orderBy('id')->get());
@@ -207,9 +208,9 @@ function checkEditedThemes(object $workspace, ?int $new = null): void
         }
     }
     $new ??= segmentIn($workspace, 'Unrelated', axis(3));
-    $stub = stubAnalyst(fn ($input) => grouped(unassigned: array_column($input['segments'], 'id')));
+    $stub = stubAnalyst(fn ($input) => grouped(unassigned: array_column($input['segments'], 'id'), merges: $input['mode'] === 'group' ? $merges : []));
     groupIn($workspace);
-    groupIn($workspace, 'group');
+    expect(groupIn($workspace, 'group')[0])->toBe('done');
     expect(array_column($stub->inputs, 'mode'))->toBe(['assign', 'group'])
         ->and(array_column($stub->inputs, 'rules'))->toBe([[], []])
         ->and(array_column($stub->inputs[1]['segments'], 'id'))->toBe([(string) $new])
@@ -327,6 +328,71 @@ it('reads plain rows in the split preview', function () {
     expect($hydrated)->toBe(0);
 });
 
+it('preserves unrelated names and examples when deleting a source', function (string $kind) {
+    $owner = actor(Role::Owner, $this->workspace);
+    $id = inWorkspace($this->workspace, function () {
+        $this->target->update(['name' => 'Help desk', 'description' => 'Support hours', 'model_named' => true]);
+        ThemeExemplar::query()->create(['theme_id' => $this->target->id, 'segment_id' => $this->targetMember]);
+
+        return Comment::query()->findOrFail(Segment::query()->findOrFail($this->a)->comment_id)->source_id;
+    });
+    if ($kind === 'person') {
+        stubBridge();
+        editCurrent($this->editor, $this->target->id, 'rename', ['name' => 'My desk']);
+    } elseif ($kind === 'archived') {
+        editCurrent($this->editor, $this->target->id, 'archive', []);
+    }
+    $url = themeUrl($this->editor, $this->target->id);
+    $before = call($this->editor->token, 'GET', $url)->assertOk()->json('data');
+    expect($before['exemplars'])->toHaveCount(1)->and($before['description'])->toBe('Support hours')
+        ->and($before['keywords'])->not->toBeEmpty();
+    call($owner->token, 'DELETE', "api/v1/workspaces/{$this->workspace->id}/sources/{$id}")->assertSuccessful();
+    expect(call($this->editor->token, 'GET', $url)->assertOk()->json('data'))->toBe($before);
+})->with(['model', 'person', 'archived']);
+
+it('forgets only the departed source that was deleted', function () {
+    $owner = actor(Role::Owner, $this->workspace);
+    [$x, $y] = inWorkspace($this->workspace, function () {
+        $a = Comment::query()->findOrFail(Segment::query()->findOrFail($this->a)->comment_id);
+        $b = Comment::query()->findOrFail(Segment::query()->findOrFail($this->b)->comment_id);
+        $b->update(['source_id' => $a->source_id]);
+        $this->source->update(['name' => 'Parcel delay', 'description' => 'Late parcels', 'model_named' => true]);
+        ThemeExemplar::query()->create(['theme_id' => $this->source->id, 'segment_id' => $this->c]);
+
+        return [$a->source_id, Comment::query()->findOrFail(Segment::query()->findOrFail($this->targetMember)->comment_id)->source_id];
+    });
+    foreach ([$this->a, $this->b] as $segment) {
+        editCurrent($this->editor, $this->source->id, 'move', ['segments' => [$segment]], $this->target->id);
+    }
+    $history = fn () => inWorkspace($this->workspace, fn () => Theme::query()->findOrFail($this->source->id)->departed_source_ids);
+    $before = call($this->editor->token, 'GET', $this->url)->assertOk()->json('data');
+    call($owner->token, 'DELETE', "api/v1/workspaces/{$this->workspace->id}/sources/{$y}")->assertSuccessful();
+    expect(call($this->editor->token, 'GET', $this->url)->assertOk()->json('data'))->toBe($before)
+        ->and($history())->toBe([$x]);
+    call($owner->token, 'DELETE', "api/v1/workspaces/{$this->workspace->id}/sources/{$x}")->assertSuccessful();
+    $data = call($this->editor->token, 'GET', $this->url)->assertOk()->json('data');
+    expect($data['name'])->toBe('Unnamed theme')->and($data['keywords'])->toBe([])
+        ->and($data['description'])->toBeNull()->and($data['exemplars'])->toBe([])
+        ->and($history())->toBe([]);
+});
+
+it('keeps the other departed source when one is deleted', function () {
+    $owner = actor(Role::Owner, $this->workspace);
+    [$x, $y] = inWorkspace($this->workspace, fn () => [
+        Comment::query()->findOrFail(Segment::query()->findOrFail($this->a)->comment_id)->source_id,
+        Comment::query()->findOrFail(Segment::query()->findOrFail($this->b)->comment_id)->source_id,
+    ]);
+    foreach ([$this->a, $this->b] as $segment) {
+        editCurrent($this->editor, $this->source->id, 'move', ['segments' => [$segment]], $this->target->id);
+    }
+    $history = fn () => inWorkspace($this->workspace, fn () => Theme::query()->findOrFail($this->source->id)->departed_source_ids);
+    expect($history())->toBe([$x, $y]);
+    call($owner->token, 'DELETE', "api/v1/workspaces/{$this->workspace->id}/sources/{$x}")->assertSuccessful();
+    expect($history())->toBe([$y]);
+    call($owner->token, 'DELETE', "api/v1/workspaces/{$this->workspace->id}/sources/{$y}")->assertSuccessful();
+    expect($history())->toBe([]);
+});
+
 it('removes old words after source deletion', function (string $action) {
     $owner = actor(Role::Owner, $this->workspace);
     $sourceId = inWorkspace($this->workspace, function () {
@@ -344,6 +410,10 @@ it('removes old words after source deletion', function (string $action) {
         editCurrent($this->editor, $id, 'split', ['groups' => [[$this->a], [$this->b, $this->c]]]);
     } else {
         editCurrent($this->editor, $id, $action, $action === 'move' ? ['segments' => [$this->a]] : [], $this->target->id);
+    }
+    if ($action === 'merge') {
+        $departed = inWorkspace($this->workspace, fn () => Theme::query()->findOrFail($id)->departed_source_ids);
+        expect($departed)->toHaveCount(3)->and($departed)->toContain($sourceId);
     }
     call($owner->token, 'DELETE', "api/v1/workspaces/{$this->workspace->id}/sources/{$sourceId}")->assertSuccessful();
     $data = call($this->editor->token, 'GET', $this->url)->assertOk()->json('data');
@@ -364,9 +434,30 @@ it('keeps the rest of a separation when two groups merge', function () {
     stubAnalyst(fn () => grouped([[(string) $fourth, (string) $this->source->id]]));
     groupIn($this->workspace);
     $groups = [[$this->a], [$this->b], [$this->c], [$fourth]];
-    [$left, $right] = editCurrent($this->editor, $this->source->id, 'split', ['groups' => $groups]);
+    [$left, $right, $third] = editCurrent($this->editor, $this->source->id, 'split', ['groups' => $groups]);
     editCurrent($this->editor, $left, 'merge', [], $right);
+    checkEditedThemes($this->workspace, merges: [
+        ['themes' => [(string) $right, (string) $third], 'distance' => 0.1],
+    ]);
+    expect(everywhere('theme_suggestions')->count())->toBe(0);
     $rule = everywhere('theme_rules')->where('kind', 'cannot_link')->get()->sole();
-    expect(json_decode($rule->groups, true))->toBe([[$this->c], [$fourth]]);
-    checkEditedThemes($this->workspace);
+    expect(json_decode($rule->groups, true))->toBe([[$this->a, $this->b], [$this->c], [$fourth]]);
+});
+
+it('keeps the remaining members apart after a partial merge', function () {
+    $fourth = segmentIn($this->workspace, 'Counter', axis(2));
+    stubAnalyst(fn () => grouped([[(string) $fourth, (string) $this->source->id]]));
+    groupIn($this->workspace);
+    [$left, $right] = editCurrent($this->editor, $this->source->id, 'split', ['groups' => [[$this->a, $this->b], [$this->c, $fourth]]]);
+    [$second] = editCurrent($this->editor, $left, 'split', ['groups' => [[$this->b]]]);
+    [$last] = editCurrent($this->editor, $right, 'split', ['groups' => [[$fourth]]]);
+    editCurrent($this->editor, $left, 'merge', [], $right);
+    checkEditedThemes($this->workspace, merges: [
+        ['themes' => [(string) $second, (string) $last], 'distance' => 0.1],
+        ['themes' => [(string) $second, (string) $this->target->id], 'distance' => 0.1],
+    ]);
+    $suggestion = everywhere('theme_suggestions')->get()->sole();
+    expect([$suggestion->theme_id, $suggestion->other_theme_id])->toBe([$this->target->id, $second]);
+    $rule = everywhere('theme_rules')->where('kind', 'cannot_link')->get()->sole();
+    expect(json_decode($rule->groups, true))->toBe([[$this->a, $this->c], [$this->b], [$fourth]]);
 });

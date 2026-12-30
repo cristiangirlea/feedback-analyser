@@ -15,6 +15,7 @@ return new class extends Migration
             add column model_named boolean not null default false,
             add column naming_failures smallint not null default 0 check (naming_failures between 0 and 3),
             add column merged_into_id bigint,
+            add column departed_source_ids jsonb not null default \'[]\',
             add constraint themes_merged_into_foreign foreign key (workspace_id, merged_into_id)
                 references themes (workspace_id, id) on delete set null (merged_into_id)');
         DB::statement("create index themes_waiting_for_names on themes (workspace_id, naming_failures, id)
@@ -46,6 +47,6 @@ return new class extends Migration
         DB::statement('alter table theme_assignments drop constraint theme_assignment_membership');
         DB::statement('drop trigger theme_version on themes');
         DB::statement('drop function advance_theme_version()');
-        DB::statement('alter table themes drop column version, drop column model_named, drop column naming_failures, drop column merged_into_id');
+        DB::statement('alter table themes drop column version, drop column model_named, drop column naming_failures, drop column merged_into_id, drop column departed_source_ids');
     }
 };

@@ -178,8 +178,14 @@ def run(payload: dict[str, object], server: ModelServer, deadline: float) -> dic
     previous = signal.signal(signal.SIGALRM, _expired)
     signal.setitimer(signal.ITIMER_REAL, seconds)
     try:
+        try:
+            conn.connect()
+        except TimeoutError:
+            return {"error": "model_unreachable"}
         conn.request("POST", url.path.rstrip("/") + "/chat/completions", data, headers)
         with conn.getresponse() as response:
+            if response.status in (502, 504):
+                return {"error": "model_unreachable"}
             if response.status in (429, 503):
                 return {"error": "model_busy"}
             if response.status in (401, 403, 404) or 300 <= response.status < 400:

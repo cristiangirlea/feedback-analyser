@@ -2,6 +2,7 @@
 
 namespace App\Themes;
 
+use App\Models\Comment;
 use App\Models\Segment;
 use App\Models\Theme;
 use App\Models\ThemeAssignment;
@@ -64,6 +65,13 @@ final class ThemeEdits
         if ($action === 'split' && count($parts) === 1 && ThemeAssignment::query()->where('theme_id', $source->id)->count() === count($ids)) {
             self::refuse('empty_remainder');
         }
+        // A merge also lists the destination's members, so only count the source theme's assignments.
+        $leaving = ThemeAssignment::query()->where('theme_id', $source->id)->whereIntegerInRaw('segment_id', $ids)->select('segment_id');
+        $comments = Segment::query()->whereIn('id', $leaving)->select('comment_id');
+        $departing = Comment::query()->whereIn('id', $comments)->distinct()->pluck('source_id')->all();
+        $source->departed_source_ids = array_values(array_unique([...$source->departed_source_ids, ...$departing]));
+        $source->save();
+
         $changed = [$source->id];
         $keywords = $target === null ? ThemeSplit::keywords($parts) : [];
         foreach ($parts as $index => $part) {
@@ -161,14 +169,25 @@ final class ThemeEdits
         }
 
         $kept = [];
+        $joined = [];
         foreach ($groups as $group) {
             $remaining = [];
             foreach ($group as $id) {
                 if (! isset($assignments[$id])) {
                     continue;
                 }
-                if (count($owners[$assignments[$id]]) > 1 && ($merge || isset($moved[$id]))) {
-                    continue;
+                $theme = $assignments[$id];
+                if (count($owners[$theme]) > 1) {
+                    if ($merge) {
+                        // Only the joined members cross the separation when a group has since split.
+                        $joined[$theme] ??= count($kept);
+                        $kept[$joined[$theme]][] = $id;
+
+                        continue;
+                    }
+                    if (isset($moved[$id])) {
+                        continue;
+                    }
                 }
                 $remaining[] = $id;
             }

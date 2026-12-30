@@ -535,6 +535,7 @@ it('rolls naming back with a named theme and its assignments in place', function
     $database->insert("insert into analysis_runs (workspace_id, kind, status) values (7, 'themes_name', 'succeeded')");
     $database->insert("insert into themes (workspace_id, name, status, named_by, model_named) values (7, 'Parcel', 'active', 'model', true)");
     $database->insert('insert into theme_assignments (workspace_id, theme_id, segment_id, analysis_run_id) select 7, t.id, s.id, r.id from themes t, segments s, analysis_runs r');
+    $database->update('update themes set departed_source_ids = jsonb_build_array((select id from sources))');
     $database->insert('insert into theme_exemplars (workspace_id, theme_id, segment_id) select workspace_id, theme_id, segment_id from theme_assignments');
     $this->artisan('migrate:rollback', $options + ['--path' => $path])->assertSuccessful();
     expect($database->scalar('select name from themes'))->toBe('Parcel')
@@ -542,5 +543,6 @@ it('rolls naming back with a named theme and its assignments in place', function
         ->and($database->scalar("select to_regclass('migration_round_trip.theme_exemplars')"))->toBeNull();
     $this->artisan('migrate', $options)->assertSuccessful();
     expect($database->scalar('select version from themes'))->toBe(1)
+        ->and($database->scalar('select departed_source_ids from themes'))->toBe('[]')
         ->and($database->scalar("select relforcerowsecurity from pg_class where oid = 'theme_exemplars'::regclass"))->toBeTrue();
 });

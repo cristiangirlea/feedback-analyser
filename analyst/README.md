@@ -172,7 +172,8 @@ A result has `name` (1 to 80 characters), `description` (up to 300), and `exempl
 or more distinct ids from the request). Control, bidirectional and zero-width characters
 are refused. A short model identifier may be included as `model`. A failure gives just
 `error` with `model_not_configured`, `model_busy` (429 or 503), `model_unreachable`
-(transport), `model_slow` (timeout or 408), `model_failed` (other server failure),
+(transport, connection timeout, 502 or 504), `model_slow` (timeout after connecting or 408),
+`model_failed` (other server failure, including 500),
 `model_unavailable` (redirect, 401, 403 or 404), `model_refused` (a refusal in the message,
 400, 413 or 422) or `model_invalid_answer` (including empty, incomplete and oversized
 replies). The worker checks for the bearer key in answers when it has at least 16 characters.

@@ -465,7 +465,7 @@ policy. Timestamps without a time zone hold UTC.
 | `embeddings` | A segment or a comment (one of the two), window ordinal, model, `vector(384)` | One per segment and model; one per comment, window and model. Indexed by workspace and model. Read through `Embedding::ofCurrentModel()` (see "Embedding") |
 | `sentiments` | A segment or a comment (one of the two), label (positive, neutral, negative), score, model and whether it was derived from segments | One per target and model. Indexed by workspace and model. Read through `Sentiment::ofCurrentModel()` |
 | `analysis_runs` | Kind, settings and model versions (JSON), counts (JSON), status, the code a run paused with, started and finished | No text, by constraint: the counts are an object of numbers under keys shaped like codes, and the code is one (`bridge_busy`) |
-| `themes` | Name, keywords (JSON), description, status (proposed, active, merged, archived), centre `vector(384)` with its model and the count of vectors in its mean, named by (model, person), the grouping run that made it, version, naming state and the id merged into | |
+| `themes` | Name, keywords (JSON), description, status (proposed, active, merged, archived), centre `vector(384)` with its model and the count of vectors in its mean, named by (model, person), the grouping run that made it, version, naming state, the id merged into and the source ids of members taken away by edits | Each source id appears once and leaves the list when the source is deleted |
 | `theme_assignments` | Segment, theme, distance to the centre at placement, analysis run | One per segment. A model switch resets distances to the rebuilt centres |
 | `theme_exemplars` | Selected segment ids | A foreign key to the workspace, theme and segment of the assignment removes the exemplar when the assignment moves or goes |
 | `theme_rules` | A person's edit as a rule of the themes package: kind (`must_link`, `cannot_link`, `items_in_theme`), the theme for `items_in_theme`, the segment ids in groups (JSON) | Ids only, by constraint: a list of non-empty lists of whole numbers, two or more lists for `cannot_link` and one otherwise. Removed with its theme |
@@ -711,8 +711,9 @@ tables must go with them by a cascading foreign key. In the same transaction the
 affected centres again from the vectors that stay and removes their suggestions. It deletes
 themes that lose their last member and have a model name, unless a rule or a merge points to them. An empty theme named by a person keeps its
 name and loses its keywords. An edit can leave words from the source on a theme its members
-have left. The app therefore checks every theme in the workspace, including merged and empty
-ones. Only keywords still found in the theme's remaining masked text survive. The app restores
+have left. The app checks only themes with a member from that source or with its id recorded
+by a merge, move or split, including merged and empty themes. Only keywords still found in
+the theme's remaining masked text survive. The app restores
 keyword names, clears model descriptions and exemplars even after a rename, and offers open
 themes with members for naming again. Names typed by a person stay.
 
@@ -1298,8 +1299,10 @@ model identifier when safe. The job takes the fewest failures first, then the lo
 A missing configuration, a redirect or a 401, 403 or 404 holds the workspace for an hour.
 A busy or unreachable server retries after a minute without charging the theme. A refusal
 of the content or size, a timeout, a failed job or an invalid answer counts against that
-theme. Three failures leave the keywords in place until grouping adds a member or a person
-names the theme. A person's name takes precedence, including when a request is already in flight.
+theme. After a timeout or failed job the next request also waits a minute. A refusal or
+invalid answer lets the job continue straight away. Three failures leave the keywords in
+place until grouping adds a member or a person names the theme. A person's name takes precedence,
+including when a request is already in flight.
 
 Theme lists and details return `id`, `name`, `keywords`, `description`, `named_by`, `status`,
 `member_count`, `version` and `merged_into_id`. The count uses the same assignments as the
@@ -1315,9 +1318,10 @@ A masked name over 80 characters gives 422 `invalid_name`.
 The workspace lock covers the edit, its rules and a single audit entry with the person's
 id, theme id and action. The newest edit wins. The app removes moved members from earlier
 rules they would break and drops empty groups and rules that no longer constrain anything.
-A merge carries pins to the destination and removes joined groups from rules that kept
-them apart. Archive keeps the members. Merge keeps the destination and holds the combined
-members together. Later segments near the merged theme's old centre
+A merge carries pins to the destination and combines joined groups in the rule that kept
+them apart. The combined group stays separate from every other group in that rule.
+Archive keeps the members. Merge keeps the destination and holds the combined members
+together. Later segments near the merged theme's old centre
 may be proposed again as a new theme. Move and split pin their members to their new themes.
 A split also keeps its parts apart. The unpicked members stay. A single picked group leaves at least one member behind. All groups may be picked together.
 The app computes deterministic k-means over the current vectors because a whole theme can

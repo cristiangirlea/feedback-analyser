@@ -82,7 +82,7 @@ final readonly class NamingProcessor
             if (in_array($failure, self::HOLD, true)) {
                 return null;
             }
-            if ($failure !== null && ! in_array($failure, self::CHARGE, true)) {
+            if ($failure !== null && ! in_array($failure, [self::INVALID, 'model_refused', AnalystCalls::REFUSED], true)) {
                 return GroupWorkspaceJob::RETRY_SECONDS;
             }
         }

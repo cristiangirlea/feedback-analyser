@@ -96,6 +96,27 @@ it('delays a busy or unreachable naming job without charging its theme', functio
     expect(($this->name)())->toBe(60)->and(everywhere('themes')->value('naming_failures'))->toBe(0);
 });
 
+it('pauses before the next theme after a server failure', function (string $code, int $charge) {
+    $first = segmentIn($this->workspace, 'First', axis(0));
+    $second = segmentIn($this->workspace, 'Second', axis(1));
+    themeFrom($this->workspace, [$first]);
+    themeFrom($this->workspace, [$second]);
+    $stub = stubAnalyst(fn ($input) => $input['segments'][0]['id'] === (string) $first
+        ? ['error' => $code] : ['name' => 'Second theme', 'description' => 'Named', 'exemplars' => [(string) $second]]);
+    config(['queue.default' => 'database']);
+    app(ThemesSchedule::class)->queue('name');
+    $job = Queue::pop();
+    inWorkspace($this->workspace, fn () => $job->fire());
+    expect($stub->inputs)->toHaveCount(1)
+        ->and(everywhere('themes')->orderBy('id')->pluck('naming_failures')->all())->toBe([$charge, 0])
+        ->and(DB::table('jobs')->value('available_at'))->toBeGreaterThanOrEqual(time() + 55)
+        ->and(Queue::pop())->toBeNull();
+})->with([
+    'unreachable' => ['model_unreachable', 0],
+    'failed' => ['model_failed', 1],
+    'slow' => ['model_slow', 1],
+]);
+
 it('enforces exemplar membership in the database', function () {
     $id = segmentIn($this->workspace, 'Private marker', axis(0));
     $other = segmentIn($this->workspace, 'Other', axis(1));
@@ -133,6 +154,11 @@ it('names the second theme before retrying the first', function (array|string $f
     $good = themeFrom($this->workspace, [$second]);
     $stub = stubAnalyst(fn ($input) => $input['segments'][0]['id'] === (string) $first
         ? $failure : ['name' => 'Second theme', 'description' => 'Named', 'exemplars' => [(string) $second]]);
+    if (in_array($failure, [['error' => 'model_slow'], ['error' => 'model_failed'], 'timed_out', 'failed'], true)) {
+        foreach ([1, 3, 4] as $requests) {
+            expect(($this->name)())->toBe(60)->and($stub->inputs)->toHaveCount($requests);
+        }
+    }
     expect(($this->name)())->toBeNull();
     $themes = everywhere('themes')->orderBy('id')->get();
     expect([$themes[0]->name, $themes[0]->naming_failures, $themes[0]->version])->toBe(['parcel', 3, $bad->version])

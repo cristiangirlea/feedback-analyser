@@ -1,5 +1,6 @@
 """The chat request and the result through a real worker and a loopback stub."""
 
+import http.client
 import io
 import json
 import signal
@@ -189,11 +190,25 @@ def test_naming_http(stub: Stub) -> None:
         (408, "model_slow"),
         (429, "model_busy"),
         (503, "model_busy"),
-        (502, "model_failed"),
+        (500, "model_failed"),
     ):
         stub.status = status
         assert tasks.run(naming.TASK, DATA, False, server_for(stub)) == {"error": code}
     assert len(stub.calls) == 11
+
+
+@pytest.mark.parametrize("status", [502, 504])
+def test_gateway_outage(stub: Stub, status: int) -> None:
+    stub.status = status
+    assert tasks.run(naming.TASK, DATA, False, server_for(stub)) == {"error": "model_unreachable"}
+
+
+def test_connect_timeout(stub: Stub, monkeypatch: pytest.MonkeyPatch) -> None:
+    def timeout(_connection: http.client.HTTPConnection) -> None:
+        raise TimeoutError
+
+    monkeypatch.setattr(http.client.HTTPConnection, "connect", timeout)
+    assert tasks.run(naming.TASK, DATA, False, server_for(stub)) == {"error": "model_unreachable"}
 
 
 @pytest.mark.parametrize("part", ["headers", "body"])

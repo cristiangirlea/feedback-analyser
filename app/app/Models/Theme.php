@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Model;
  * A theme: its name (its keywords until it is named), keywords, status, and the centre of its
  * members' vectors with the model they came from. A run that found it is kept beside it.
  *
+ * @property list<int> $departed_source_ids
  * @property int $version
  * @property int $naming_failures
  * @property bool $model_named
@@ -54,6 +55,6 @@ class Theme extends Model
      */
     protected function casts(): array
     {
-        return ['keywords' => 'array'];
+        return ['keywords' => 'array', 'departed_source_ids' => 'array'];
     }
 }
