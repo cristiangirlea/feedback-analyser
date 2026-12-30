@@ -1,24 +1,28 @@
 # analyst
 
 The Python service of the product: theme grouping, theme naming and the agent. This folder holds
-its skeleton only: an HTTP service that speaks the job protocol, runs one test task in a worker
-process, and is checked and packaged. Version 0.1.0.
+an HTTP service that speaks the job protocol, runs theme grouping and a test task in worker
+processes, and is checked and packaged. Version 0.1.0.
+
+Install the analyst through its image build. It builds `stable-themes` from this repository
+because the package is on no index.
 
 ## What is built
 
 - An HTTP service on the standard library only (sockets, threads and `multiprocessing`).
 - The job protocol of `php-python-ai-bridge` v0.6.2, protocol v1, in the subset below. The
   bridge's own protocol document is the reference; this page says what the analyst does.
-- One public task, `test.delay`, which sleeps for a bounded time and returns a small typed
-  result. Three more tasks exist for the tests and are refused unless `ANALYST_TEST_TASKS=1`:
+- `themes.group`: one run of the themes package's stable layer (`packages/themes`) on the ids,
+  vectors and masked texts the app sends. See "Theme grouping" below.
+- `test.delay`, which sleeps for a bounded time and returns a small typed result. Three more tasks exist for the tests and are refused unless `ANALYST_TEST_TASKS=1`:
   `test.hold` runs until the test creates its release file, `test.die` waits the same way and
   then kills its worker, and `test.env` lists the worker's `ANALYST_` variables.
-- A hardened container image and a check that builds it, starts it and runs one job.
+- A hardened container image and a check that builds it, starts it and runs jobs in it.
 
 ## What is not built yet
 
-Grouping, theme naming, the agent, LangGraph, any database access, any model call, and the
-dependency on the themes and evaluation packages. No job carries comment text. Persistence of
+Theme naming, the agent, LangGraph, any database access, any model call, and the dependency on
+the evaluation package. Only `themes.group` carries text, and only masked segment text. Persistence of
 jobs (they live in memory and a restart loses them), several tokens, owners, an instance prefix on
 job ids, the `models_loading` readiness reason and the warning for a non-loopback host are not
 built either.
@@ -108,6 +112,50 @@ returns, and none is started after a stop began. An unexpected error in it is lo
 `monitor_error` line and the thread goes on. A service whose start fails part of the way closes
 its port and stops its workers.
 
+## Theme grouping
+
+`themes.group` places segments in themes with the themes package. The input is strict JSON with
+exactly these keys:
+
+| Key | Holds |
+|---|---|
+| `mode` | `assign`: new segments join the nearest existing theme within the bound, or stay unassigned; no engine runs. `group`: the same, then the engine groups what is left and new themes are proposed. |
+| `engine` | `plain`, `standard` or `own`: the package's engine for `group`. |
+| `bound`, `min_group_size`, `groups` | The layer's settings: the cosine distance bound (between 0 and 2), the smallest new theme (1 to 1000), and the most new themes the plain engine can make (1 to 1000). |
+| `dimensions` | The width of every vector, 1 to 4096. |
+| `segments` | 1 to 2000 of `{"id", "vector"}`, plus `"text"` (masked, at most 8192 characters) in `group` mode. |
+| `themes` | Up to 2000 of `{"id", "status", "centre", "member_count"}`: status `proposed`, `active` or `archived`; centre a vector or null. |
+| `assignments` | `[segment id, theme id]` of segments already in a theme that a rule names; none of them is in `segments`. |
+| `rules` | Up to 1000 of a person's edits: `must_link` (`items`), `cannot_link` (`groups`) and `items_in_theme` (`theme`, `items`), each with an `id`. |
+
+Ids are decimal strings; a rule id is lower case letters, digits, `_`, `/` and `-`. A vector is
+base64 of little-endian 32-bit floats, finite and not all zero; a segment's vector is also of
+length one within 0.001, as the package takes it (a theme's centre may have any length).
+Anything else, an unknown engine or a value past a bound, is refused at submission with the
+fixed 400 `invalid_request`, which names nothing of the input. The protocol's body limit of 262144 bytes holds as for every task,
+so one request carries about a hundred vectors; the app sends its work in requests of that size.
+
+The centre is the mean of the current vectors. The layer uses the member count to recover
+their sum before adding new members. Older callers may omit the count and supply only a
+direction. The plain engine uses the package's bounded option, joining nearby groups and leaving
+out blocks beyond the bound of their centre.
+Terms longer than 64 letters after case folding are left out before ranking. The stable layer owns theme
+ids: an existing theme keeps the app's id, and a new one gets the package's id, derived from its
+members. The answer is one of:
+
+| `outcome` | With |
+|---|---|
+| `grouped` | `assigned` (pairs of segment and existing theme), `unassigned`, `new_themes` (`id`, `members`, `keywords` of `term` and `weight`), `merge_suggestions` and `split_suggestions`, as the package returns them. A suggestion is never applied. |
+| `rule_conflict` | `rule` and `conflicts_with`: the rule the run could not keep. Nothing is grouped. |
+| `search_budget` | `rule`: the plain engine found no grouping within its budget. |
+| `engine_unavailable` | `extra`: the standard engine needs the `bertopic` extra, which the image does not install. |
+
+The full job response must fit 262,144 bytes. For grouping, the analyst drops the lowest-weight
+keywords first until the response fits. A result still too large ends the job with `task_failed`.
+The service retains compact JSON bytes. The worker ends at the job's `timeout_ms` deadline.
+numpy and the package are imported in a worker when it first runs the task,
+never in the service process.
+
 ## Settings
 
 Read once at start. A missing token or an invalid value refuses the start with a message naming
@@ -149,7 +197,7 @@ SIGTERM or SIGINT starts a drain: new submissions get 503 `draining`, queued job
 running is reported `cancelled`. Give the container a stop timeout longer than the drain time.
 
 ```
-docker build --tag analyst analyst
+docker build --build-context themes=packages/themes --tag analyst analyst
 docker run --detach --name analyst \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   --ipc none --tmpfs /dev/mqueue:ro \
@@ -174,11 +222,13 @@ regular file, not a link, readable by that user and by nobody else.
 ## Checks
 
 `bash scripts/check_analyst.sh` (also run by `scripts/check.sh`) first tests its own clean-up
-against a stand-in for docker, then builds a check image from this folder only, runs `ruff check`,
+against a stand-in for docker, then builds a check image from this folder and the themes package, runs `ruff check`,
 `ruff format --check`, `mypy` (strict) and `pytest` in it with no network, then builds the
 production image, starts it with the flags above, waits for health, checks from inside the
 container that it runs as 10001 with no capabilities and that only `/tmp` takes a write, runs one
-`test.delay` job, and stops it. Its `curl` calls bypass any proxy. A resource the script cannot
+`test.delay` job, then two `themes.group` jobs at once with the plain engine (so both workers load
+numpy and scikit-learn within the memory limit). It checks both results, retains sixteen large
+groupings, verifies the container's peak memory and stops it. Its `curl` calls bypass any proxy. A resource the script cannot
 show to be gone fails the run, and so does a `docker inspect` that fails while it waits for
 health. Its clean-up is set before anything exists and ignores signals from its first line.
 
@@ -192,9 +242,12 @@ monitor one pass at a time, with the test playing the workers on real pipes and 
 `test_connection.py` serves one connection from a scripted peer on such a clock, so budgets,
 drains and deadlines are checked to the second without waiting.
 
-`requirements-dev.txt` is locked with hashes and installed with `--require-hashes` and
-`--only-binary=:all:`. The service itself has no third-party dependency. The base image is pinned
-by digest.
+`requirements.txt` (the service's runtime dependencies: those of the themes package),
+`requirements-build.txt` (the build backend that turns the package into a wheel, in a build stage
+only) and `requirements-dev.txt` are locked with hashes and installed with `--require-hashes` and
+`--only-binary=:all:`. The themes package is built from `packages/themes`, given to the image
+build as the context `themes`: `docker build --build-context themes=packages/themes analyst`. The
+base image is pinned by digest.
 
 ## Licence
 

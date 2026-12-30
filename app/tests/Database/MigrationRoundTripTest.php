@@ -465,3 +465,42 @@ it('rolls the embedding migration back with the vectors and runs it stored, keep
     expect($pending())->toHaveCount(1)
         ->and($counts())->toBe([0, ['themes'], 1]);
 });
+
+it('rolls grouping back with a null distance under forced row security', function () {
+    $options = ['--database' => 'round_trip'];
+    $this->artisan('migrate', $options)->assertSuccessful();
+    $database = DB::connection('round_trip');
+    $database->select("select set_config('app.workspace_id', '7', false)");
+    $database->insert("insert into workspaces (id, name, created_at, updated_at) values (7, 'W', now(), now())");
+    $database->insert("insert into sources (workspace_id, name) values (7, 'S')");
+    $database->insert("insert into comments (workspace_id, source_id, masked_text, dedup_key) values (7, (select id from sources), 'Box', 'one')");
+    $database->insert("insert into segments (workspace_id, comment_id, ordinal, start_offset, end_offset, masked_text) values (7, (select id from comments), 0, 0, 3, 'Box')");
+    $database->insert("insert into models (task, name, revision, file_hash) values ('embed', 'm', 'r', 'h')");
+    $database->insert('insert into embeddings (workspace_id, segment_id, model_id, embedding) values (7, (select id from segments), (select id from models), array_fill(0.5, array[384])::vector)');
+    $database->insert("insert into analysis_runs (workspace_id, kind, status) values (7, 'themes_group', 'succeeded'), (7, 'themes_assign', 'failed'), (7, 'embed', 'succeeded')");
+    $database->insert("insert into themes (workspace_id, name, status, named_by, centre, centre_model_id, member_count, analysis_run_id)
+        select 7, name, 'active', 'model', embedding, model_id, 1, (select id from analysis_runs where kind = 'themes_group')
+        from embeddings cross join (values ('Kept'), ('Grouped')) as names(name)");
+    $database->insert("insert into themes (workspace_id, name, status, named_by, centre, centre_model_id, member_count)
+        select 7, 'Box', 'active', 'person', embedding, model_id, 1 from embeddings");
+    $database->insert("insert into segments (workspace_id, comment_id, ordinal, start_offset, end_offset, masked_text)
+        select 7, comment_id, n, 0, 3, 'Box' from segments cross join generate_series(1, 2) n");
+    $database->insert('insert into embeddings (workspace_id, segment_id, model_id, embedding)
+        select 7, s.id, e.model_id, e.embedding from segments s cross join embeddings e where s.ordinal > 0');
+    $database->insert("insert into theme_assignments (workspace_id, theme_id, segment_id, analysis_run_id)
+        select 7, t.id, s.id, r.id from themes t join segments s on s.ordinal = case t.name when 'Kept' then 0 when 'Grouped' then 1 else 2 end
+        join analysis_runs r on r.kind = case when t.name = 'Kept' then 'embed' else 'themes_group' end");
+    $database->select("select set_config('app.workspace_id', '', false)");
+    $this->artisan('migrate:rollback', $options + ['--path' => 'database/migrations/2026_12_22_000000_prepare_tables_for_grouping.php'])->assertSuccessful();
+    $database->select("select set_config('app.workspace_id', '7', false)");
+    expect($database->scalar('select distance from theme_assignments'))->toEqual(0)
+        ->and(array_column($database->select('select kind from analysis_runs'), 'kind'))->toBe(['embed']);
+    $this->artisan('migrate', $options)->assertSuccessful();
+    $database->select("select set_config('app.workspace_id', '7', false)");
+    expect(array_column($database->select('select name from themes order by name'), 'name'))->toBe(['Box', 'Kept'])
+        ->and($database->scalar("select centre is null and centre_model_id is null and member_count = 0 from themes where name = 'Box'"))->toBeTrue()
+        ->and($database->scalar("select centre is not null and centre_model_id is not null and member_count = 1 from themes where name = 'Kept'"))->toBeTrue();
+    foreach (['theme_assignments', 'analysis_runs', 'themes'] as $table) {
+        expect($database->scalar('select relforcerowsecurity from pg_class where oid = ?::regclass', [$table]))->toBeTrue();
+    }
+});

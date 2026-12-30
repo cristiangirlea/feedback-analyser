@@ -4,8 +4,15 @@ namespace App\Imports;
 
 use App\Models\Comment;
 use App\Models\Import;
+use App\Models\Segment;
 use App\Models\Source;
+use App\Models\Theme;
+use App\Models\ThemeAssignment;
+use App\Models\ThemeRule;
+use App\Models\ThemeSuggestion;
+use App\Models\Workspace;
 use App\Support\Audit;
+use App\Themes\ThemeCentres;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 
@@ -32,11 +39,23 @@ final readonly class SourceDeletion
         // After the workspace and the source, the imports: the order the worker locks them in too.
         $stored = Import::query()->where('source_id', $source->id)->orderBy('id')->lockForUpdate()->pluck('stored_name')->filter()->all();
 
+        $segments = Segment::query()->whereIn('comment_id', Comment::query()->where('source_id', $source->id)->select('id'));
+        $affected = ThemeAssignment::query()->whereIn('segment_id', $segments->select('id'))->distinct()->pluck('theme_id')->all();
+
+        $modelId = Workspace::query()->whereKey($workspaceId)->value('embedding_model_id');
+        if ($affected !== [] && is_int($modelId)) {
+            ThemeCentres::removing($modelId, $source->id);
+        }
+
         foreach (self::REMOVES as $model) {
             $model::query()->where('source_id', $source->id)->delete();
         }
 
         $source->delete();
+        ThemeSuggestion::query()->where(fn ($query) => $query->whereIn('theme_id', $affected)->orWhereIn('other_theme_id', $affected))->delete();
+        foreach (Theme::query()->whereIn('id', $affected)->get() as $theme) {
+            $this->retainWords($theme);
+        }
 
         // The audit row has no foreign key to the source, so it outlives it.
         Audit::record(Audit::SOURCE_DELETED, Audit::SUBJECT_SOURCE, $source->id, $userId);
@@ -46,5 +65,37 @@ final readonly class SourceDeletion
                 $this->uploads->delete($workspaceId, (string) $name);
             }
         });
+    }
+
+    private function retainWords(Theme $theme): void
+    {
+        $members = Segment::query()->whereIn('id', ThemeAssignment::query()->where('theme_id', $theme->id)->select('segment_id'));
+        if (! $members->exists() && $theme->named_by === 'model' && ! ThemeRule::query()->where('theme_id', $theme->id)->exists()) {
+            $theme->delete();
+
+            return;
+        }
+
+        $wanted = array_flip(array_column($theme->keywords, 'term'));
+        $kept = [];
+        if ($wanted !== []) {
+            foreach ($members->cursor() as $member) {
+                $text = preg_replace('/\[[A-Z][A-Z0-9_]*\]/', ' ', $member->masked_text);
+                preg_match_all('/\p{L}{2,}/u', mb_convert_case((string) $text, MB_CASE_FOLD, 'UTF-8'), $words);
+                foreach ($words[0] as $word) {
+                    if (isset($wanted[$word])) {
+                        $kept[$word] = true;
+                    }
+                }
+                if (count($kept) === count($wanted)) {
+                    break;
+                }
+            }
+        }
+        $theme->keywords = array_values(array_filter($theme->keywords, fn ($keyword) => isset($kept[$keyword['term']])));
+        if ($theme->named_by === 'model') {
+            $theme->name = Theme::nameFrom($theme->keywords);
+        }
+        $theme->save();
     }
 }

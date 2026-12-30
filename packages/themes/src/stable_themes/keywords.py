@@ -31,6 +31,7 @@ def class_keywords(
     *,
     top: int = 10,
     stop_words: Collection[str] = (),
+    max_length: int | None = None,
 ) -> dict[str, tuple[Keyword, ...]]:
     """Term weights per class: term frequency in the class times log(1 + A / f).
 
@@ -38,12 +39,18 @@ def class_keywords(
     Terms are ordered by weight, then by the term itself, so ties are stable.
     """
     whole(top, "top", minimum=1)
+    if max_length is not None:
+        whole(max_length, "maximum term length", minimum=2)
     skipped = {word.casefold() for word in stop_words}
     counts: dict[str, Counter[str]] = {}
     for name in sorted(texts_by_class):
         counter: Counter[str] = Counter()
         for text in texts_by_class[name]:
-            counter.update(term for term in tokenise(text) if term not in skipped)
+            counter.update(
+                term
+                for term in tokenise(text)
+                if term not in skipped and (max_length is None or len(term) <= max_length)
+            )
         counts[name] = counter
     overall: Counter[str] = Counter()
     for counter in counts.values():
@@ -71,6 +78,7 @@ def theme_keywords(
     *,
     top: int = 10,
     stop_words: Collection[str] = (),
+    max_length: int | None = None,
 ) -> dict[str, tuple[Keyword, ...]]:
     """Keywords per theme from the masked texts of its members.
 
@@ -81,4 +89,4 @@ def theme_keywords(
         theme = assignments.get(item)
         if theme is not None:
             by_theme.setdefault(theme, []).append(texts[item])
-    return class_keywords(by_theme, top=top, stop_words=stop_words)
+    return class_keywords(by_theme, top=top, stop_words=stop_words, max_length=max_length)

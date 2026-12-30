@@ -412,7 +412,7 @@ services:
 
   analyst:
     <<: *service
-    build: { context: ./analyst }
+    build: { context: ./analyst, additional_contexts: { themes: ./packages/themes } }
     image: ${IMAGE_PREFIX:-feedback-analyser}/analyst:local
     # The image's own command, behind the same choice of model server as the API's services.
     entrypoint:

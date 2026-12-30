@@ -146,8 +146,8 @@ it('removes a source with its imports, their rows, its comments and what hangs f
         ->and(everywhere('imports')->pluck('id')->all())->toBe([$keptImport])
         ->and(everywhere('import_rows')->pluck('import_id')->all())->toBe([$keptImport])
         ->and(everywhere('comments')->pluck('source_id')->all())->toBe([$kept->id])
-        // A theme is not part of a source and stays.
-        ->and(everywhere('themes')->count())->toBe(2)
+        // The model's theme loses its only member.
+        ->and(everywhere('themes')->pluck('name')->all())->toBe(['Theme b'])
         // The upload of the deleted source's import is gone from the disk too.
         ->and(Storage::disk('uploads')->allFiles())->toHaveCount(1);
 

@@ -5,11 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "feedback-analyser-analyst"
 version = "0.1.0"
-description = "The analyst service: a job-protocol HTTP service that runs tasks in worker processes."
+description = "The analyst service: a job-protocol HTTP service that runs tasks in worker processes, theme grouping among them."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 license = { text = "MIT" }
-dependencies = []
+dependencies = [
+    "stable-themes>=0.1,<0.2",
+    "numpy>=2.0",
+]
 
 [project.optional-dependencies]
 dev = [

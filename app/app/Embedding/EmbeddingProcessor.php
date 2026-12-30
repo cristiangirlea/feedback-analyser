@@ -13,6 +13,7 @@ use App\Models\RegisteredModel;
 use App\Models\Segment;
 use App\Models\Workspace;
 use App\Support\WorkspaceLocks;
+use App\Themes\ThemeCentres;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
@@ -525,7 +526,8 @@ final readonly class EmbeddingProcessor
                 return self::OTHER_MODEL;
             }
 
-            Workspace::withoutTimestamps(fn (): int => Workspace::query()->whereKey($workspaceId)->update(['embedding_model_id' => $target, 'embed_paused_until' => null, 'embed_cleanup_pending' => true]));
+            ThemeCentres::rebuild($target);
+            Workspace::withoutTimestamps(fn (): int => Workspace::query()->whereKey($workspaceId)->update(['theme_passes' => null, 'embedding_model_id' => $target, 'embed_paused_until' => null, 'embed_cleanup_pending' => true]));
             Log::info('Embeddings rebuilt.', ['workspace' => $workspaceId, 'model' => $target]);
 
             return self::SWITCHED;

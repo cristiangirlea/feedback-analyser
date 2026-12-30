@@ -2,10 +2,12 @@
 
 namespace App\Providers;
 
+use App\Analyst\AnalystCalls;
 use App\Embedding\EmbeddingSettings;
 use App\Http\Middleware\AuthenticateApiToken;
 use App\Http\Middleware\ReservingThrottle;
 use App\Jobs\DispatchGuard;
+use App\Jobs\GroupWorkspaceJob;
 use App\Jobs\GuardedDispatcher;
 use App\Jobs\JobFailures;
 use App\Jobs\WorkspaceJob;
@@ -25,6 +27,7 @@ use App\Support\MigrationConnection;
 use App\Support\RequestBody;
 use App\Support\WorkspaceContext;
 use App\Support\WorkspaceSession;
+use App\Themes\ThemesSettings;
 use Citable\Retrieval\Rerank\Reranker;
 use Illuminate\Bus\Dispatcher;
 use Illuminate\Cache\RateLimiter as FrameworkRateLimiter;
@@ -88,6 +91,8 @@ class AppServiceProvider extends ServiceProvider
         $this->app->singleton(MigrationConnection::class);
         $this->app->singleton(DispatchGuard::class);
         $this->app->singleton(JobFailures::class);
+        // The analyst speaks the bridge's protocol, so it has the bridge's client on its own address and token.
+        $this->app->singleton(AnalystCalls::CLIENT, fn () => AnalystCalls::makeClient(Config::get('analyst.url'), Config::get('analyst.token'), Config::get('analyst.request_timeout_ms')));
         $this->app->bind(Segmenter::class, fn (): Segmenter => new Segmenter(Config::boolean('segments.clauses'), Config::string('segments.default_language')));
 
         // The bus asks the guard before any workspace job leaves it.
@@ -159,6 +164,19 @@ class AppServiceProvider extends ServiceProvider
             Config::integer('queue.connections.database.retry_after'),
         )];
 
+        $problems = [...$problems, ...ThemesSettings::problems(
+            Config::string('themes.engine'),
+            Config::float('themes.bound'),
+            Config::integer('themes.min_group_size'),
+            Config::integer('themes.groups'),
+            Config::string('themes.schedule'),
+            Config::integer('themes.task_timeout_ms'),
+            Config::integer('themes.job_seconds'),
+            Config::integer('themes.job_timeout'),
+            Config::integer('analyst.request_timeout_ms'),
+            Config::integer('queue.connections.database.retry_after'),
+        )];
+
         if ($problems !== []) {
             throw new RuntimeException(implode(' ', $problems));
         }
@@ -202,7 +220,12 @@ class AppServiceProvider extends ServiceProvider
                 return [WorkspaceJob::PAYLOAD_KEY => null];
             }
 
-            return [WorkspaceJob::PAYLOAD_KEY => $job->workspaceId];
+            $metadata = [WorkspaceJob::PAYLOAD_KEY => $job->workspaceId];
+            if ($job instanceof GroupWorkspaceJob) {
+                $metadata['groupingMode'] = $job->mode;
+            }
+
+            return $metadata;
         });
 
         $context = fn (): WorkspaceContext => $this->app->make(WorkspaceContext::class);

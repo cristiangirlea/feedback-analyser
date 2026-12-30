@@ -21,9 +21,9 @@ if ! docker info >/dev/null 2>&1; then
 fi
 
 run_id="$$-${RANDOM}"
-core_image="themes-check-core:${run_id}"
-extra_image="themes-check-extra:${run_id}"
-container="themes-check-${run_id}"
+core_image="fa-themes-check-core:${run_id}"
+extra_image="fa-themes-check-extra:${run_id}"
+container="fa-themes-check-${run_id}"
 # Only what this run made is cleaned up, so nothing is reported for what never existed.
 built_images=()
 container_used=0

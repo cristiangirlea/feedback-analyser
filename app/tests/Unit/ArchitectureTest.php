@@ -34,6 +34,10 @@ const ALLOWED_WAYS_ROUND = [
     'Http/Controllers/CommentController.php' => ['DB::table('],
     // Reads the queue's own jobs table, which has no model and holds no workspace rows, to see whether a job already waits.
     'Embedding/EmbeddingQueue.php' => ['DB::connection('],
+    // The same table, for the same reason.
+    'Jobs/GroupWorkspaceJob.php' => ['DB::table('],
+    // Set-based updates of vectors the builder cannot write; each names the workspace on every table it reads or writes.
+    'Themes/ThemeCentres.php' => ['DB::insert/update/delete('],
 ];
 
 /**

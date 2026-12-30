@@ -361,7 +361,8 @@ it('retries a run killed at its timeout after the bridge answered and before the
     ($this->startBridge)();
     // A short run, so the worker's alarm ends it while the database holds the comment's insert.
     // The embedding run's timeout follows the masking one's, so its task must fit the four seconds of waits that leaves, less the setup's half second.
-    $this->settings = ['MASK_JOB_SECONDS' => '3', 'MASK_JOB_TIMEOUT' => '8', 'QUEUE_RETRY_AFTER' => '10', 'EMBED_TASK_TIMEOUT_MS' => '900'];
+    // The grouping run's timeout must stay under the retry too, with room for one analyst call.
+    $this->settings = ['MASK_JOB_SECONDS' => '3', 'MASK_JOB_TIMEOUT' => '8', 'QUEUE_RETRY_AFTER' => '10', 'EMBED_TASK_TIMEOUT_MS' => '900', 'THEMES_JOB_SECONDS' => '1', 'THEMES_JOB_TIMEOUT' => '9', 'THEMES_TASK_TIMEOUT_MS' => '900', 'ANALYST_REQUEST_TIMEOUT_MS' => '500'];
     asOwner()->statement('create sequence test_slow_once');
     asOwner()->statement("create function test_slow_comment() returns trigger language plpgsql security definer as \$\$ begin if nextval('test_slow_once') = 1 then perform pg_sleep(12); end if; return new; end \$\$");
     asOwner()->statement('create trigger test_slow_comments before insert on comments for each row execute function test_slow_comment()');

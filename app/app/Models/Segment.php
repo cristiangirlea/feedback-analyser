@@ -19,6 +19,9 @@ use LogicException;
  * @property int $start_offset
  * @property int $end_offset
  * @property string $masked_text
+ * @property int|null $theme_checked_model_id
+ * @property int|null $theme_group_pass_id
+ * @property string|null $theme_checked_at when the grouping stage first offered it to the existing themes
  */
 class Segment extends Model
 {
