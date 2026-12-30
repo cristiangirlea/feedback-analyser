@@ -882,6 +882,26 @@ it('recovers the last vector after deleting most of a theme built in batches', f
     expect(groupIn($this->workspace)[0])->toBe(GroupingProcessor::DONE);
 });
 
+it('takes the mean from what stays after deleting a small part of a theme', function () {
+    $theme = themeIn($this->workspace, axis(5));
+    $ids = [segmentIn($this->workspace, 'Parcel', axis(0)), segmentIn($this->workspace, 'Box', axis(0, 0.2)), segmentIn($this->workspace, 'Delivery', axis(0, 0.4))];
+    inWorkspace($this->workspace, function () use ($theme, $ids) {
+        $run = AnalysisRun::query()->create(['kind' => 'themes_assign', 'status' => 'succeeded']);
+        foreach ($ids as $id) {
+            ThemeAssignment::query()->create(['theme_id' => $theme, 'segment_id' => $id, 'analysis_run_id' => $run->id]);
+        }
+        // The stored centre is off, as rounding leaves it; subtracting would carry that on.
+        Theme::query()->whereKey($theme)->update(['member_count' => 3]);
+        $source = Source::query()->findOrFail(Comment::query()->whereKey(Segment::query()->findOrFail($ids[2])->comment_id)->value('source_id'));
+        DB::transaction(function () use ($source) {
+            app(WorkspaceLocks::class)->workspace();
+            app(SourceDeletion::class)->delete($source, null);
+        });
+        expect(ThemeAssignment::query()->where('theme_id', $theme)->count())->toBe(2);
+    });
+    checkThemeMean($this->workspace, $theme);
+});
+
 it('updates only the new distance and keeps the mean across placements and deletion', function () {
     $ids = [];
     for ($i = 0; $i < 25; $i++) {

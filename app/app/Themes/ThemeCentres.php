@@ -27,9 +27,8 @@ final class ThemeCentres
                join comments c on c.workspace_id = s.workspace_id and c.id = s.comment_id'
             : '';
         $filter = $removing ? 'c.source_id = ?' : 'a.analysis_run_id = ?';
-        $sign = $removing ? '-' : '+';
-        // Subtracting most of a sum can leave its rounding error larger than the remaining vectors allow.
-        $recalculate = $removing ? '(t.centre is null or d.n >= t.member_count - d.n)' : 't.centre is null';
+        // Subtracting from a mean keeps its rounding error while the members shrink, so a removal reads what stays.
+        $recalculate = $removing ? 'true' : 't.centre is null';
         $exclude = $removing ? 'and not exists (select 1 from changed x where x.segment_id = a.segment_id)' : '';
         DB::update("
             with changed as (
@@ -51,12 +50,11 @@ final class ThemeCentres
                 group by a.theme_id
             ), totals as (
                 select t.id,
-                    case when $recalculate then coalesce(m.n, 0) else t.member_count $sign d.n end as n,
+                    case when $recalculate then coalesce(m.n, 0) else t.member_count + d.n end as n,
                     case when $recalculate then m.mean
                          when d.n = 0 then t.centre
-                         when t.member_count $sign d.n > 0 then
-                            (t.centre * array_fill(t.member_count::real, array[384])::vector $sign d.total)
-                            * array_fill((1.0 / (t.member_count $sign d.n))::real, array[384])::vector
+                         else (t.centre * array_fill(t.member_count::real, array[384])::vector + d.total)
+                            * array_fill((1.0 / (t.member_count + d.n))::real, array[384])::vector
                     end as mean
                 from delta d
                 join themes t on t.workspace_id = ? and t.id = d.theme_id

@@ -17,10 +17,10 @@ use Illuminate\Support\Facades\DB;
 /**
  * Places the segments of one workspace in themes through the analyst: `assign` offers new
  * segments to the existing themes, `group` (the scheduled run) groups the unassigned ones. The
- * payload holds the workspace id, mode and optional starting ids. The workspace holds the
- * committed progress of each pass. A run works for a
- * bounded time and queues the next; a busy, unreachable or slow analyst, or data that changed
- * under a run, queues it with a delay. Any other failure queues nothing: the schedule tries again.
+ * payload holds the workspace id, the mode, optional starting ids and whether the schedule sent
+ * it. The workspace holds the committed progress of each pass. A run works for a bounded time
+ * and queues the next; a busy, unreachable or slow analyst, or data that changed under a run,
+ * queues it with a delay. Any other failure queues nothing: the schedule tries again.
  */
 final class GroupWorkspaceJob extends WorkspaceJob
 {

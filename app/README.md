@@ -698,11 +698,11 @@ in one container that has the upload volume. Without the scheduler nothing is sw
 **Deleting a source** is for an owner. It goes through `App\Imports\SourceDeletion`, which names
 every table that points at a source. `tests/Feature/SourceTest.php` reads the catalogue, so a
 table added later with such a reference fails until it is named there, and what hangs from those
-tables must go with them by a cascading foreign key. In the same transaction the app subtracts
-the removed vectors from affected centres and removes their suggestions. It deletes empty themes
-named by the model. An empty theme named by a person keeps its name and loses its keywords.
-For a theme with members left, only keywords still found in their masked segment text survive.
-The app makes model names again from those words.
+tables must go with them by a cascading foreign key. In the same transaction the app computes the
+affected centres again from the vectors that stay and removes their suggestions. It deletes empty
+themes named by the model, unless a rule names them. An empty theme named by a person keeps its
+name and loses its keywords. For a theme with members left, only keywords still found in their
+masked segment text survive. The app makes model names again from those words.
 
 **The audit log** gets `source.created`, `source.updated`, `source.deleted`, `import.created`,
 `import.replaced`, `import.started`, `import.parsed`, `import.finished`, `import.failed` and
@@ -1204,7 +1204,7 @@ answers with ids, numbers and keywords.
   affected mode alone for an hour after one. Retries of a busy or unreachable analyst use masking's waits (`MASK_RETRIES`,
   `MASK_RETRY_BASE_MS`, `MASK_RETRY_MAX_MS`).
 - **Jobs.** `App\Jobs\GroupWorkspaceJob` is a workspace job whose payload is the workspace id, the
-  mode and two ids. The database queue admits one waiting or running job per workspace and mode.
+  mode, two ids and whether the schedule sent it. The database queue admits one waiting or running job per workspace and mode.
   Each batch saves the cursor, first run, model and upper segment id with the assignments.
   A worker retry or the next schedule resumes an unfinished pass. A job has three attempts. `php artisan
   themes:queue assign` runs every five minutes and `php artisan themes:queue group` on
