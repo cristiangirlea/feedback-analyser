@@ -3,9 +3,11 @@
 namespace App\Jobs;
 
 use App\Embedding\EmbeddingProcessor;
-use App\Sentiment\SentimentResume;
+use App\Sentiment\SentimentQueue;
 use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\Log;
+use Throwable;
 
 final class EmbedWorkspaceJob extends TextWorkspaceJob
 {
@@ -13,7 +15,11 @@ final class EmbedWorkspaceJob extends TextWorkspaceJob
     {
         // One dispatch at commit covers both stages, even when embedding has to pause.
         if ($this->workspaceId !== null && $this->job !== null && ! $this->job instanceof SyncJob && Config::string('sentiment.model_manifest_dir') !== '') {
-            app(SentimentResume::class)->consider($this->workspaceId);
+            try {
+                SentimentQueue::dispatch($this->workspaceId);
+            } catch (Throwable $e) {
+                Log::error('Sentiment dispatch failed.', ['workspace' => $this->workspaceId, 'exception' => $e::class]);
+            }
         }
 
         $this->process($processor);

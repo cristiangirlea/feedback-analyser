@@ -21,9 +21,6 @@ final class SentimentResume extends EmbeddingResume
             return false;
         }
 
-        $model = $workspace->sentiment_model_id;
-        $pending = $this->texts->next($model, 1) !== [] || ($model !== null && $this->texts->ready($model)->exists());
-
-        return $pending && SentimentQueue::dispatch($workspaceId);
+        return $this->texts->hasWork($workspace->sentiment_model_id) && SentimentQueue::dispatch($workspaceId);
     }
 }

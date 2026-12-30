@@ -104,6 +104,11 @@ class PendingTexts
         return $pending;
     }
 
+    public function hasWork(?int $modelId): bool
+    {
+        return $this->next($modelId, 1) !== [];
+    }
+
     /** @return Builder<Comment> */
     protected function comments(?int $modelId, int $after): Builder
     {

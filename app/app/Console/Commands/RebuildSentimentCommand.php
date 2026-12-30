@@ -8,6 +8,8 @@ use App\Masking\MaskingClock;
 use App\Models\Sentiment;
 use App\Sentiment\SentimentProcessor;
 use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\Log;
+use Throwable;
 
 /**
  * Labels every comment and segment of one workspace under the model the bridge has now, beside
@@ -27,7 +29,14 @@ final class RebuildSentimentCommand extends WorkspaceCommand
 
         while (true) {
             $started = $clock->now();
-            [$outcome, $wait, $reason, $stored] = $processor->run($workspaceId, $started + Config::integer('sentiment.job_seconds'), $started + max(1, Config::integer('sentiment.job_timeout') - EmbeddingSettings::END_MARGIN_SECONDS), rebuild: true);
+            try {
+                [$outcome, $wait, $reason, $stored] = $processor->run($workspaceId, $started + Config::integer('sentiment.job_seconds'), $started + max(1, Config::integer('sentiment.job_timeout') - EmbeddingSettings::END_MARGIN_SECONDS), rebuild: true);
+            } catch (Throwable $e) {
+                Log::error('Sentiment rebuild failed.', ['workspace' => $workspaceId, 'exception' => $e::class]);
+                $this->error('The rebuild stopped on an error. The log has the exception class.');
+
+                return self::FAILURE;
+            }
 
             if ($outcome === SentimentProcessor::DONE) {
                 $this->line(sprintf('Rebuilt. Labels of the current model: %d', Sentiment::query()->ofCurrentModel()->count()));

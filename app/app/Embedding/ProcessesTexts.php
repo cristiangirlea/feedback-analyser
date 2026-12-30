@@ -152,15 +152,20 @@ trait ProcessesTexts
             $stop = [self::PAUSED, self::MODEL_CHANGED, Config::integer('masking.pause_seconds')];
         }
 
+        if ($stop !== null && ! $rebuild && self::TASK === 'classify' && ! $this->pending->hasWork($target)) {
+            return [self::DONE, 0, null, 0];
+        }
+
         while ($stop === null) {
             if ($this->clock->now() >= $until) {
                 $stop = [self::MORE, null, 0];
                 break;
             }
 
-            $derived = 0;
+            $items = $this->pending->next($target, $limit);
+            $probing = false;
 
-            if ($target !== null) {
+            if ($items === [] && $target !== null) {
                 $derived = $this->derive($workspaceId, $token, $target, $rebuild);
 
                 if (is_string($derived)) {
@@ -169,13 +174,10 @@ trait ProcessesTexts
                 }
 
                 $counts[self::STORED] += $derived;
-            }
 
-            $items = $this->pending->next($target, $limit);
-            $probing = false;
-
-            if ($items === [] && $derived > 0) {
-                continue;
+                if ($derived > 0) {
+                    continue;
+                }
             }
 
             if ($items === []) {

@@ -933,7 +933,7 @@ an opening bracket after a full stop as closing punctuation), the two are taken 
 masked text in its language, in the masking stage's transaction that stores the comment: a comment
 is never stored without its segments, and a failure while cutting or writing them rolls the
 comment back too and fails that run as any error in the transaction does. The embedding stage
-then gives each segment a vector and sentiment gives it a label. Segments are cut once: changing `SEGMENT_CLAUSES`,
+then gives each segment with text a vector and sentiment gives it a label. Segments are cut once: changing `SEGMENT_CLAUSES`,
 `SEGMENT_DEFAULT_LANGUAGE` or the rule files later does not change the segments already stored.
 
 **After an upgrade**, comments stored before the masking stage stored segments have none. A
@@ -1154,15 +1154,21 @@ is unmeasured and the score is not a calibrated confidence.
   allows about two characters per token, with room in ordinary English prose, where a token
   often spans four or five characters. Codes, unusual words and some scripts can use more
   tokens. The model silently cuts the rest. For a segment longer than the limit the app sends
-  only its beginning, cut at a Unicode code point boundary.
+  only its beginning, cut at a Unicode code point boundary. The app skips a comment or segment
+  made up entirely of white space, including no-break spaces. For a segment it checks the part
+  left after the cut. These texts get no label and never hold up a run, a resume or a rebuild.
 - **Long comments.** A comment above the limit gets no call of its own. Once every segment
-  has a label under the same model, the app adds the scores for each label and takes the
-  largest sum. Ties go to negative, then neutral, then positive. The stored score is the
+  with text to classify has a label under the same model, the app adds the scores for each
+  label and takes the largest sum. Ties go to negative, then neutral, then positive. The stored score is the
   winning sum divided by the sum of all segment scores. A change to the segments invalidates
-  this derived label. A long comment with no segments waits for `segments:backfill`.
+  this derived label. A long comment whose segments are all blank gets no label. A long comment
+  with text and no segments waits for `segments:backfill`.
 - **Jobs.** The dispatch after a comment commits also starts sentiment. When the worker takes
-  up embedding it queues `App\Jobs\SentimentWorkspaceJob` for pending texts if a manifest
-  folder is configured. The scheduled `php artisan sentiment:resume` runs every five minutes
+  up embedding it queues `App\Jobs\SentimentWorkspaceJob` directly if a manifest folder is
+  configured. A failed dispatch logs the exception class and embedding goes on. A sentiment
+  job with nothing to do finishes silently without a run record, even if the files have
+  changed. The scheduled
+  `php artisan sentiment:resume` runs every five minutes
   and also covers old comments, backfills, lost jobs, the synchronous queue and missing
   settings. Each job carries the workspace id. Sentiment has its own queue mark, lease, pause
   and idle count. It uses embedding's batch size and byte limits, retry rules, time margins
@@ -1378,8 +1384,8 @@ Everything comes from the environment. No value below is a real one.
 | `EMBED_MODEL_MANIFEST_DIR` | `MASK_MODEL_MANIFEST_DIR` | The folder whose `embed/manifest.json` names the embedding model's files; the bridge's model fetch writes it beside the masking models' manifests, so the default is the same folder. Empty pauses embedding |
 | `SENTIMENT_TEXT_CHARS` | `1020` | Longest direct classification in code points, 1 to 8192 |
 | `SENTIMENT_BATCH_TEXTS` | `32` | Texts per classify job, 1 to 32 |
-| `SENTIMENT_TASK_TIMEOUT_MS` | `EMBED_TASK_TIMEOUT_MS` (normally `20000`) | Deadline including queue time, 100 to 298000 ms |
-| `SENTIMENT_JOB_SECONDS`, `SENTIMENT_JOB_TIMEOUT` | `MASK_JOB_SECONDS`, `MASK_JOB_TIMEOUT` | Time to start batches and worker timeout. The app checks the same bounds at boot as for embedding |
+| `SENTIMENT_TASK_TIMEOUT_MS` | `EMBED_TASK_TIMEOUT_MS`, then `MASK_TASK_TIMEOUT_MS` (normally `20000`) | Deadline including queue time, 100 to 298000 ms |
+| `SENTIMENT_JOB_SECONDS`, `SENTIMENT_JOB_TIMEOUT` | `EMBED_JOB_SECONDS`, `EMBED_JOB_TIMEOUT`, then the corresponding `MASK_JOB_SECONDS`, `MASK_JOB_TIMEOUT` | Time to start batches and worker timeout. The app checks the same bounds at boot as for embedding |
 | `SENTIMENT_MODEL_MANIFEST_DIR` | `MASK_MODEL_MANIFEST_DIR` | Folder containing `classify/manifest.json`. Empty pauses sentiment |
 | `RETRIEVAL_TIMEOUT_MS` | `5000` | The time budget of one search; a search over it answers 503 and writes no record |
 | `RETRIEVAL_QUERY_DIGEST`, `RETRIEVAL_QUERY_DIGEST_KEY` | `false`, none | With the digest on, each search record keeps an HMAC-SHA-256 of the words, keyed with the secret (at least 32 bytes), so equal searches can be told apart without reading them; with it on and no key, every search is refused |

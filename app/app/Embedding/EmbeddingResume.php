@@ -53,7 +53,7 @@ class EmbeddingResume
     {
         $workspace = EmbeddingLease::free(Workspace::query()->whereKey($workspaceId))->first(['id', 'embedding_model_id', 'embed_cleanup_pending']);
 
-        if ($workspace === null || (! $workspace->embed_cleanup_pending && $this->pending->next($workspace->embedding_model_id, 1) === [])) {
+        if ($workspace === null || (! $workspace->embed_cleanup_pending && ! $this->pending->hasWork($workspace->embedding_model_id))) {
             return false;
         }
 

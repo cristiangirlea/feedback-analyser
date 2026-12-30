@@ -26,7 +26,9 @@ final readonly class BridgeCalls
     public const string UNREACHABLE = 'bridge_unreachable';
 
     // White space as the bridge strips it (Unicode spaces, separators and the C0 and C1 ones), which PHP's trim() does not.
-    private const string BLANK = '[\s\p{Z}\x{1C}-\x{1F}\x{85}]';
+    public const string WHITESPACE = " \t\n\r\v\f\x1C\x1D\x1E\x1F\u{85}\u{A0}\u{1680}\u{180E}"
+        ."\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200A}"
+        ."\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}";
 
     public function __construct(private Container $container, private MaskingClock $clock) {}
 
@@ -55,7 +57,7 @@ final readonly class BridgeCalls
     // White space alone holds nothing for a model, and neither the client nor the bridge takes it.
     public static function blank(string $text): bool
     {
-        return trim($text) === '' || preg_match('/^'.self::BLANK.'*$/u', $text) === 1;
+        return trim($text) === '' || preg_match('/^['.self::WHITESPACE.']*$/u', $text) === 1;
     }
 
     /**

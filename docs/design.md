@@ -453,6 +453,10 @@ The pinned bridge release provides both batched masking and sentiment (decision 
 The app sends up to 32 texts per job for either task and reads the labels and scores
 through the PHP client's typed `ClassifyResult`.
 
+Masking collects each result straight away. The Compose file lowers `BRIDGE_RETENTION_SECONDS`
+and raises `BRIDGE_RESULT_CAPACITY` so the worker can admit more jobs per second than one child
+can mask. The admission rate is the number of results kept divided by the time they are kept.
+
 ## 9. Ask (release 0.2)
 
 A fixed pipeline, not an agent. The retrieval package (below) carries the steps; the app gives it

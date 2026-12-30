@@ -15,15 +15,11 @@ use App\Models\Sentiment;
 use App\Models\Workspace;
 use App\Support\WorkspaceLocks;
 use Illuminate\Support\Facades\DB;
-use RuntimeException;
-use Throwable;
 
 /** @phpstan-import-type Pending from PendingTexts */
 final readonly class SentimentProcessor
 {
-    use ProcessesTexts {
-        run as private runStage;
-    }
+    use ProcessesTexts;
 
     public const string TASK = 'classify';
 
@@ -57,17 +53,6 @@ final readonly class SentimentProcessor
         private MaskingClock $clock,
         private WorkspaceLocks $locks,
     ) {}
-
-    /** @return array{string, int, string|null, int} */
-    public function run(int $workspaceId, float $until, float $deadline, bool $rebuild = false): array
-    {
-        try {
-            return $this->runStage($workspaceId, $until, $deadline, $rebuild);
-        } catch (Throwable) {
-            // A transport or database exception can contain the request or the bindings.
-            throw new RuntimeException('sentiment_failed');
-        }
-    }
 
     private function prepare(Workspace $workspace, string $token, float $until): bool
     {
@@ -138,7 +123,7 @@ final readonly class SentimentProcessor
             $ids = $this->pending->ready($target)->limit(self::DERIVED_PER_TRANSACTION)->pluck('id');
 
             foreach ($ids as $id) {
-                $segments = Segment::query()->where('comment_id', $id)->select('id');
+                $segments = $this->pending->classifiableSegments()->where('comment_id', $id)->select('id');
                 $labels = Sentiment::query()->whereIn('segment_id', $segments);
                 if ($rebuild) {
                     $labels->where('model_id', $target);

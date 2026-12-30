@@ -1,5 +1,6 @@
 <?php
 
+use App\Bridge\BridgeCalls;
 use App\Enums\Role;
 use App\Jobs\SentimentWorkspaceJob;
 use App\Masking\MaskingClock;
@@ -10,8 +11,10 @@ use App\Models\Segment;
 use App\Models\Sentiment;
 use App\Models\Workspace;
 use App\Providers\AppServiceProvider;
+use App\Segmentation\SegmentWriter;
 use App\Sentiment\SentimentLease;
 use App\Sentiment\SentimentProcessor;
+use App\Sentiment\SentimentQueue;
 use App\Support\WorkspaceContext;
 use Illuminate\Database\QueryException;
 use Illuminate\Log\Events\MessageLogged;
@@ -20,6 +23,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use PhpAiBridge\Client;
+use Symfony\Component\Process\Process;
 use Tests\Support\StillClock;
 use Tests\Support\StubBridge;
 
@@ -187,8 +191,8 @@ it('keeps old sentiment visible until the stopped rebuild completes', function (
     ($this->classify)();
     $old = ($this->labels)()->sole()->model_id;
     config(['sentiment.model_manifest_dir' => sentimentManifest('2')]);
-    expect(($this->classify)()[2])->toBe('sentiment_rebuild_needed');
-    ($this->resume)();
+    expect(($this->classify)())->toBe([SentimentProcessor::DONE, 0, null, 0])
+        ->and(everywhere('analysis_runs')->count())->toBe(1);
     ($this->comment)('Two.');
     expect(($this->classify)()[2])->toBe('sentiment_rebuild_needed')
         ->and(($this->sent)())->toBe([['One.']]);
@@ -295,20 +299,20 @@ it('resumes sentiment for backfilled segments of an old comment', function () {
         ->and(($this->sent)())->toBe([['Good. Bad.'], ['Good. ', 'Bad.']]);
 });
 
-it('redacts a sentiment storage exception and rolls back its batch', function () {
+it('preserves a sentiment storage exception and rolls back its batch', function () {
     ($this->comment)('Good.');
     ($this->comment)('Private parcel.');
     Sentiment::creating(function (Sentiment $row): void {
         if ($row->label === 'neutral') {
-            throw new RuntimeException('Private parcel.');
+            throw new LogicException('Private parcel.');
         }
     });
 
     try {
         ($this->classify)();
         $this->fail('The storage error did not escape the job.');
-    } catch (RuntimeException $error) {
-        expect($error->getMessage())->toBe('sentiment_failed')
+    } catch (LogicException $error) {
+        expect($error->getMessage())->toBe('Private parcel.')
             ->and($error->getPrevious())->toBeNull()
             ->and(everywhere('sentiments')->count())->toBe(0);
     }
@@ -389,4 +393,172 @@ it('rejects a sentiment write after the workspace lease expires', function () {
     expect(($this->classify)()[3])->toBe(0)
         ->and(($this->labels)())->toHaveCount(0)
         ->and(RegisteredModel::query()->where('task', 'classify')->count())->toBe(0);
+});
+
+it('labels past a blank line and finishes the workspace', function () {
+    $first = ($this->comment)("Good food.\n\nBad seats.");
+    $later = ($this->comment)('Good service.');
+    ($this->inside)(fn () => app(SegmentWriter::class)->write($first));
+    expect(everywhere('segments')->orderBy('ordinal')->pluck('masked_text')->all())->toBe(["Good food.\n", "\n", 'Bad seats.'])
+        ->and(($this->classify)()[0])->toBe(SentimentProcessor::DONE)
+        ->and(($this->labels)()->pluck('comment_id')->filter()->values()->all())->toBe([$first->id, $later->id])
+        ->and(($this->sent)())->toBe([[$first->masked_text, $later->masked_text, "Good food.\n", 'Bad seats.']])
+        ->and(everywhere('analysis_runs')->first()->status)->toBe('done');
+});
+
+it('skips no-break spaces and blank prefixes on resume and rebuild', function () {
+    config(['sentiment.text_chars' => 4]);
+    $space = "\u{00a0}";
+    $allSpaces = BridgeCalls::WHITESPACE;
+    expect(BridgeCalls::blank($allSpaces))->toBeTrue();
+    $spaces = ($this->comment)($allSpaces);
+    ($this->segment)($spaces, 0, $allSpaces);
+    $blank = ($this->comment)($space);
+    ($this->segment)($blank, 0, $space);
+    $long = ($this->comment)(str_repeat($space, 5));
+    ($this->segment)($long, 0, $long->masked_text);
+    $prefix = ($this->comment)(str_repeat($space, 4).'Good');
+    ($this->segment)($prefix, 0, $prefix->masked_text);
+    config(['queue.default' => 'database', 'cache.default' => 'database']);
+    Cache::forgetDriver('database');
+    Artisan::call('sentiment:resume');
+    expect(DB::table('jobs')->count())->toBe(0)
+        ->and(($this->classify)()[0])->toBe(SentimentProcessor::DONE)
+        ->and(everywhere('analysis_runs')->count())->toBe(0)
+        ->and(($this->rebuild)())->toBe(0)
+        ->and(($this->sent)())->toBe([[SentimentProcessor::PROBE_TEXT]])
+        ->and(($this->labels)())->toHaveCount(0);
+    Artisan::call('sentiment:resume');
+    expect(DB::table('jobs')->count())->toBe(0);
+});
+
+it('derives and rebuilds across blank segments without a zero sum', function () {
+    config(['sentiment.text_chars' => 10]);
+    $long = ($this->comment)("Good.\n\nBad.");
+    $short = ($this->comment)('Later.');
+    $blank = ($this->comment)("\u{00a0}");
+    ($this->segment)($blank, 0, "\u{00a0}");
+    $empty = ($this->comment)(str_repeat(' ', 12));
+    ($this->segment)($empty, 0, $empty->masked_text);
+    $prefix = ($this->comment)(str_repeat(' ', 10).'Good.');
+    ($this->segment)($prefix, 0, $prefix->masked_text);
+    ($this->inside)(fn () => app(SegmentWriter::class)->write($long));
+    expect(($this->classify)()[0])->toBe(SentimentProcessor::DONE)
+        ->and(($this->labels)()->where('comment_id', $long->id)->sole()->derived)->toBeTrue();
+    $good = StubBridge::classificationOf("Good.\n")['score'];
+    $bad = StubBridge::classificationOf('Bad.')['score'];
+    expect(($this->labels)()->where('comment_id', $long->id)->sole()->score)->toBe(max($good, $bad) / ($good + $bad));
+    config(['sentiment.model_manifest_dir' => sentimentManifest('2')]);
+    expect(($this->rebuild)())->toBe(0)
+        ->and(($this->labels)())->toHaveCount(4)
+        ->and(($this->labels)()->where('comment_id', $long->id)->sole()->derived)->toBeTrue()
+        ->and(($this->sent)())->toBe(array_fill(0, 2, [$short->masked_text, "Good.\n", 'Bad.']));
+});
+
+it('inherits the embedding deadlines at boot', function () {
+    $process = new Process([PHP_BINARY, 'artisan', 'list', '--raw'], base_path(), [
+        'EMBED_TASK_TIMEOUT_MS' => '60000', 'EMBED_JOB_TIMEOUT' => '70', 'QUEUE_RETRY_AFTER' => '90',
+    ]);
+    $process->run();
+    expect($process->isSuccessful())->toBeTrue($process->getErrorOutput().$process->getOutput());
+    $config = new Process([PHP_BINARY, '-r', 'require "vendor/autoload.php"; echo json_encode(require "config/sentiment.php");'], base_path(), [
+        'EMBED_JOB_SECONDS' => '42', 'MASK_JOB_SECONDS' => '35', 'MASK_TASK_TIMEOUT_MS' => '12345',
+    ]);
+    $config->mustRun();
+    $settings = json_decode($config->getOutput(), true);
+    expect($settings['job_seconds'])->toBe(42)->and($settings['task_timeout_ms'])->toBe(12345);
+});
+
+it('checks derivation only after the last batch', function () {
+    config(['sentiment.batch_texts' => 1]);
+    foreach (range(1, 6) as $i) {
+        ($this->comment)("Good {$i}.");
+    }
+    $checks = 0;
+    DB::listen(function ($query) use (&$checks) {
+        if (str_contains($query->sql, 'from "comments"') && str_contains($query->sql, 'from "segments"')) {
+            $checks++;
+        }
+    });
+    expect(($this->classify)()[3])->toBe(6)->and($checks)->toBe(1);
+    config(['sentiment.batch_texts' => 6]);
+    foreach (range(1, 6) as $i) {
+        ($this->comment)("Bad {$i}.");
+    }
+    $checks = 0;
+    expect(($this->classify)()[3])->toBe(6)->and($checks)->toBe(1);
+});
+
+it('invalidates a derived label on a bulk segment write', function () {
+    config(['sentiment.text_chars' => 8]);
+    $comment = ($this->comment)('Bad. Good high');
+    $writer = app(SegmentWriter::class);
+    $parts = $writer->cut($comment);
+    ($this->inside)(fn () => $writer->store($comment, [$parts[0]]));
+    ($this->classify)();
+    expect(($this->labels)()->where('comment_id', $comment->id)->sole()->derived)->toBeTrue();
+    ($this->inside)(fn () => $writer->store($comment, [$parts[1]]));
+    expect(($this->labels)()->where('comment_id', $comment->id))->toHaveCount(0);
+    ($this->classify)();
+    expect(($this->labels)()->where('comment_id', $comment->id)->sole()->label)->toBe('positive');
+});
+
+it('labels backfilled segments through the queue', function () {
+    config(['sentiment.text_chars' => 8, 'embedding.model_manifest_dir' => embeddingManifest()]);
+    $comment = ($this->comment)('Good. Bad.');
+    config(['queue.default' => 'database', 'cache.default' => 'database']);
+    Cache::forgetDriver('database');
+    expect(Artisan::call('segments:backfill', ['--workspace' => $this->workspace]))->toBe(0);
+    Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0, '--max-jobs' => 5]);
+    expect(($this->labels)())->toHaveCount(3)
+        ->and(($this->labels)()->where('comment_id', $comment->id)->sole()->derived)->toBeTrue()
+        ->and(everywhere('embeddings')->count())->toBe(3)
+        ->and(DB::table('jobs')->count())->toBe(0);
+});
+
+it('reports the original sentiment failure without leaking text', function () {
+    $marker = 'Private parcel 8391';
+    ($this->comment)('Good.');
+    ($this->classify)();
+    ($this->comment)($marker);
+    $logged = [];
+    Event::listen(MessageLogged::class, function (MessageLogged $event) use (&$logged) {
+        $logged[] = $event->message.' '.json_encode($event->context);
+    });
+    Sentiment::creating(fn () => throw new LogicException($marker));
+    config(['queue.default' => 'database', 'cache.default' => 'database']);
+    Cache::forgetDriver('database');
+    Artisan::call('sentiment:resume');
+    Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0, '--max-jobs' => 5]);
+    $output = Artisan::output();
+    $failure = DB::table('failed_jobs')->sole();
+    expect($failure->attempts)->toBe(3)
+        ->and($failure->exception_class)->toBe(LogicException::class)
+        ->and($failure->job_class)->toBe(SentimentWorkspaceJob::class)
+        ->and(implode("\n", $logged))->toContain(LogicException::class)->not->toContain($marker)
+        ->and(json_encode($failure))->not->toContain($marker)
+        ->and(everywhere('analysis_runs')->count())->toBe(1)
+        ->and(everywhere('analysis_runs')->get()->toJson())->not->toContain($marker)
+        ->and($output)->not->toContain($marker)
+        ->and(($this->rebuild)())->toBe(1)
+        ->and(Artisan::output())->not->toContain($marker)
+        ->and(implode("\n", $logged))->not->toContain($marker);
+});
+
+it('finishes an empty sentiment job silently even with missing files', function () {
+    ($this->comment)('Good.');
+    ($this->classify)();
+    config(['sentiment.model_manifest_dir' => '', 'queue.default' => 'database', 'cache.default' => 'database']);
+    Cache::forgetDriver('database');
+    $logged = [];
+    Event::listen(MessageLogged::class, function (MessageLogged $event) use (&$logged) {
+        $logged[] = $event->message;
+    });
+    ($this->inside)(fn () => SentimentQueue::dispatch($this->workspace));
+    Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0, '--max-jobs' => 5]);
+    expect($logged)->toBe([])
+        ->and(everywhere('analysis_runs')->count())->toBe(1)
+        ->and(DB::table('jobs')->count())->toBe(0)
+        ->and(DB::table('failed_jobs')->count())->toBe(0)
+        ->and(($this->sent)())->toBe([['Good.']]);
 });
