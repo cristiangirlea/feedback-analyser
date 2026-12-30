@@ -22,14 +22,16 @@ use PhpAiBridge\Client;
  *
  * @phpstan-type Pending array{kind: string, id: int, ordinal: int, windows: int, chars: int|null, text: string}
  */
-final class PendingTexts
+class PendingTexts
 {
     public const string COMMENT = 'comment';
 
     public const string SEGMENT = 'segment';
 
     // Rows read in one query while looking for pending texts.
-    private const int CHUNK = 200;
+    protected const string RELATION = 'embeddings';
+
+    protected const int CHUNK = 200;
 
     /**
      * Up to the limit of texts, the comments' windows first, a comment's other windows before its window 0.
@@ -45,9 +47,8 @@ final class PendingTexts
         $after = 0;
 
         while (count($pending) < $limit) {
-            $comments = Comment::query()
-                ->when($modelId !== null, fn (Builder $query) => $query->whereDoesntHave('embeddings', fn (Builder $vectors) => $vectors->where('model_id', $modelId)->where('window_ordinal', 0)))
-                ->where('id', '>', $after)->orderBy('id')->limit(self::CHUNK)->get(['id', 'masked_text']);
+            $comments = $this->comments($modelId, $after)
+                ->limit(self::CHUNK)->get(['id', 'masked_text']);
 
             if ($comments->isEmpty()) {
                 break;
@@ -78,9 +79,8 @@ final class PendingTexts
         $after = 0;
 
         while (count($pending) < $limit) {
-            $segments = Segment::query()
-                ->when($modelId !== null, fn (Builder $query) => $query->whereDoesntHave('embeddings', fn (Builder $vectors) => $vectors->where('model_id', $modelId)))
-                ->where('id', '>', $after)->orderBy('id')->limit(self::CHUNK)->get(['id', 'masked_text']);
+            $segments = $this->segments($modelId, $after)
+                ->limit(self::CHUNK)->get(['id', 'masked_text']);
 
             if ($segments->isEmpty()) {
                 break;
@@ -102,6 +102,22 @@ final class PendingTexts
         }
 
         return $pending;
+    }
+
+    /** @return Builder<Comment> */
+    protected function comments(?int $modelId, int $after): Builder
+    {
+        return Comment::query()
+            ->when($modelId !== null, fn (Builder $query) => $query->whereDoesntHave(static::RELATION, fn (Builder $rows) => $rows->where('model_id', $modelId)->when(static::RELATION === 'embeddings', fn (Builder $query) => $query->where('window_ordinal', 0))))
+            ->where('id', '>', $after)->orderBy('id');
+    }
+
+    /** @return Builder<Segment> */
+    protected function segments(?int $modelId, int $after): Builder
+    {
+        return Segment::query()
+            ->when($modelId !== null, fn (Builder $query) => $query->whereDoesntHave(static::RELATION, fn (Builder $rows) => $rows->where('model_id', $modelId)))
+            ->where('id', '>', $after)->orderBy('id');
     }
 
     // The model reads a segment's start only; one longer than the bridge takes is sent as its first piece.

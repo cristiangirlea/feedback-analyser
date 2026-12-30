@@ -465,3 +465,20 @@ it('rolls the embedding migration back with the vectors and runs it stored, keep
     expect($pending())->toHaveCount(1)
         ->and($counts())->toBe([0, ['themes'], 1]);
 });
+
+it('keeps sentiment rows and forced policies across rollback and reapplication', function () {
+    $path = 'database/migrations/2026_12_30_000000_prepare_tables_for_sentiment.php';
+    $this->artisan('migrate', ['--database' => 'round_trip'])->assertSuccessful();
+    $database = DB::connection('round_trip');
+    $database->select("select set_config('app.workspace_id', '7', false)");
+    $database->insert("insert into workspaces (id, name, created_at, updated_at) values (7, 'W', now(), now())");
+    $database->insert("insert into sources (workspace_id, name) values (7, 'S')");
+    $database->insert('insert into comments (workspace_id, source_id, masked_text, dedup_key) values (7, (select id from sources), ?, ?)', ['Good.', str_repeat('a', 64)]);
+    $database->insert("insert into models (task, name, revision, file_hash, created_at, updated_at) values ('classify', 'm', 'r', 'h', now(), now())");
+    $database->insert("insert into sentiments (workspace_id, comment_id, model_id, label, score) values (7, (select id from comments), (select id from models), 'positive', 0.875)");
+    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--path' => $path])->assertSuccessful();
+    expect($database->scalar('select score from sentiments'))->toBe(0.875);
+    $this->artisan('migrate', ['--database' => 'round_trip', '--path' => $path])->assertSuccessful();
+    expect($database->scalar('select label from sentiments'))->toBe('positive')
+        ->and($database->scalar("select bool_and(relforcerowsecurity) from pg_class where oid in ('sentiments'::regclass, 'workspaces'::regclass)"))->toBeTrue();
+});

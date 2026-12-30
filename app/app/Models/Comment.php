@@ -67,6 +67,12 @@ class Comment extends Model
         );
     }
 
+    /** @return HasMany<Sentiment, $this> */
+    public function sentiments(): HasMany
+    {
+        return $this->hasMany(Sentiment::class);
+    }
+
     /**
      * @return HasMany<Embedding, $this>
      */

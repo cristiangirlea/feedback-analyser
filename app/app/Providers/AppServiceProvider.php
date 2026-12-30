@@ -154,6 +154,17 @@ class AppServiceProvider extends ServiceProvider
             Config::integer('queue.connections.database.retry_after'),
         )];
 
+        $problems = [...$problems, ...EmbeddingSettings::problems(
+            Config::integer('sentiment.text_chars'),
+            Config::integer('sentiment.batch_texts'),
+            Config::integer('sentiment.task_timeout_ms'),
+            Config::integer('sentiment.job_seconds'),
+            Config::integer('sentiment.job_timeout'),
+            Config::get('ai_bridge.request_timeout_ms'),
+            Config::integer('queue.connections.database.retry_after'),
+            'SENTIMENT',
+        )];
+
         if ($problems !== []) {
             throw new RuntimeException(implode(' ', $problems));
         }

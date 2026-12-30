@@ -24,6 +24,10 @@ final class ModelProvenance
         'embed' => ['model.onnx', 'tokenizer.json'],
     ];
 
+    public const array CLASSIFY_FILES = [
+        'classify' => ['config.json', 'model.onnx', 'tokenizer.json'],
+    ];
+
     // The keys the fetch writes, at the top of a manifest and for each file.
     private const array MANIFEST_KEYS = ['repository', 'revision', 'license', 'files'];
 
@@ -51,6 +55,12 @@ final class ModelProvenance
     public static function embed(): ?array
     {
         return self::of(Config::string('embedding.model_manifest_dir'), self::EMBED_FILES);
+    }
+
+    /** @return array{revision: string, file_hash: string}|null */
+    public static function classify(): ?array
+    {
+        return self::of(Config::string('sentiment.model_manifest_dir'), self::CLASSIFY_FILES);
     }
 
     /**

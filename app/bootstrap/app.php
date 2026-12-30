@@ -3,6 +3,7 @@
 use App\Console\Commands\CleanUploadsCommand;
 use App\Console\Commands\ResumeEmbeddingCommand;
 use App\Console\Commands\ResumeMaskingCommand;
+use App\Console\Commands\ResumeSentimentCommand;
 use App\Embedding\EmbeddingResume;
 use App\Http\Controllers\HealthController;
 use App\Http\Middleware\AuthenticateApiToken;
@@ -12,6 +13,7 @@ use App\Imports\UploadCleanup;
 use App\Jobs\JobFailures;
 use App\Logging\SecretRedactor;
 use App\Masking\MaskingResume;
+use App\Sentiment\SentimentResume;
 use App\Support\DatabaseRateLimiter;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Console\Scheduling\Schedule;
@@ -56,6 +58,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $schedule->command(ResumeMaskingCommand::class)->cron('*/'.MaskingResume::MINUTES.' * * * *')->withoutOverlapping();
         // Embedding that no queued run carries on: comments stored before an upgrade, segments, the synchronous queue, a pause's end.
         $schedule->command(ResumeEmbeddingCommand::class)->cron('*/'.EmbeddingResume::MINUTES.' * * * *')->withoutOverlapping();
+        $schedule->command(ResumeSentimentCommand::class)->cron('*/'.SentimentResume::MINUTES.' * * * *')->withoutOverlapping();
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         // The application has no pages: every error is JSON.

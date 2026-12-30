@@ -1,12 +1,12 @@
 <?php
 
 use App\Embedding\Batch;
-use App\Embedding\Embedder;
 use App\Embedding\EmbeddingLease;
 use App\Embedding\EmbeddingProcessor;
 use App\Embedding\EmbeddingQueue;
 use App\Embedding\EmbeddingSettings;
 use App\Embedding\PendingTexts;
+use App\Embedding\TextBatchClient;
 use App\Embedding\Windows;
 use App\Enums\Role;
 use App\Jobs\EmbedWorkspaceJob;
@@ -588,7 +588,7 @@ it('never queues the next run at once after a run that stored nothing, on every 
     } elseif ($path === 'embedder later') {
         // Preparing the batch used the last of the time, after the run's own check and before the embedder's.
         $clock->onRead = function (StillClock $clock) use (&$moved): void {
-            if (! $moved && collect(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS))->contains('class', Embedder::class)) {
+            if (! $moved && collect(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS))->contains('class', TextBatchClient::class)) {
                 $moved = true;
                 $clock->advance(1.0);
             }

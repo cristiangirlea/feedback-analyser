@@ -410,3 +410,29 @@ function embedTextsSent(object $transport): array
 
     return $sent;
 }
+
+function sentimentManifest(string $digit = '1'): string
+{
+    $folder = sys_get_temp_dir().'/classify-'.bin2hex(random_bytes(6));
+    mkdir("{$folder}/classify", 0700, true);
+    $files = [];
+
+    foreach (['config.json', 'model.onnx', 'tokenizer.json'] as $name) {
+        $files[$name] = ['sha256' => hash('sha256', $name.$digit), 'bytes' => 1];
+    }
+
+    file_put_contents("{$folder}/classify/manifest.json", json_encode([
+        'repository' => 'Example/stub-classifier',
+        'revision' => str_repeat($digit, 40),
+        'license' => 'none',
+        'files' => $files,
+    ], JSON_THROW_ON_ERROR));
+
+    register_shutdown_function(function () use ($folder): void {
+        @unlink("{$folder}/classify/manifest.json");
+        @rmdir("{$folder}/classify");
+        @rmdir($folder);
+    });
+
+    return $folder;
+}

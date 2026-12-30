@@ -48,6 +48,8 @@ final class StubBridge
 
     public const string MODEL = 'stub-names-not-a-model';
 
+    public const string CLASSIFY_MODEL = 'stub-classify-not-a-model';
+
     public const string EMBED_MODEL = 'stub-embed-not-a-model';
 
     // Stands in a vector until the answer is written out, where it becomes a number JSON reads as infinite.
@@ -121,6 +123,42 @@ final class StubBridge
 
             return $state;
         });
+    }
+
+    /** @param list<string> $steps */
+    public function classifyScript(array $steps): void
+    {
+        $this->change(function (array $state) use ($steps): array {
+            $state['classify_script'] = $steps;
+
+            return $state;
+        });
+    }
+
+    public function reportClassifyModel(string $name): void
+    {
+        $this->change(function (array $state) use ($name): array {
+            $state['classify_model'] = $name;
+
+            return $state;
+        });
+    }
+
+    /** @return array{label: string, score: float} */
+    public static function classificationOf(string $text): array
+    {
+        $label = match (true) {
+            str_starts_with($text, 'Bad') => 'negative',
+            str_starts_with($text, 'Good') => 'positive',
+            default => 'neutral',
+        };
+
+        return ['label' => $label, 'score' => match ($text) {
+            'Bad', 'Good', 'Even' => 0.75,
+            'Bad low' => 0.3333,
+            'Good high' => 1.0,
+            default => 0.4 + (crc32($text) % 5000) / 10000,
+        }];
     }
 
     // The embedding model's name in every embed answer from now on, as after an upgrade of the bridge.
@@ -277,17 +315,17 @@ final class StubBridge
      */
     private function answer(array &$state, string $method, string $path, ?string $authorization, ?string $body): array
     {
-        $embed = $method === 'POST' && $path === '/v1/jobs' && (json_decode((string) $body, true)['task'] ?? null) === 'embed';
+        $task = $method === 'POST' && $path === '/v1/jobs' ? (json_decode((string) $body, true)['task'] ?? null) : null;
 
-        if ($embed) {
-            $state['embed_script'] ??= [];
-            $step = array_shift($state['embed_script']) ?? 'ok';
+        if (in_array($task, ['embed', 'classify'], true)) {
+            $state[$task.'_script'] ??= [];
+            $step = array_shift($state[$task.'_script']) ?? 'ok';
 
             if ($step === 'unreachable') {
                 return self::reply(0, [], 'unreachable');
             }
 
-            $state['embed_submissions'] = ($state['embed_submissions'] ?? 0) + 1;
+            $state[$task.'_submissions'] = ($state[$task.'_submissions'] ?? 0) + 1;
         } elseif ($method === 'POST' && $path === '/v1/jobs') {
             $step = self::stepByText($state, (string) $body) ?? array_shift($state['script']) ?? ($state['default'] ?? 'ok');
 
@@ -340,7 +378,7 @@ final class StubBridge
             'header' => self::error(431, 'headers_too_large'),
             'not_found' => self::error(404, 'not_found'),
             'html' => ['status' => 200, 'headers' => ['Content-Type' => 'text/html'], 'body' => '<html><body>Welcome</body></html>', 'fault' => null],
-            default => $embed ? $this->submitEmbed($state, $step, $body) : $this->submit($state, $step, $body),
+            default => in_array($task, ['embed', 'classify'], true) ? $this->submitTexts($state, $step, $body, $task) : $this->submit($state, $step, $body),
         };
     }
 
@@ -422,13 +460,13 @@ final class StubBridge
      * @param  array<string, mixed>  $state
      * @return array{status: int, headers: array<string, string>, body: string, fault: string|null}
      */
-    private function submitEmbed(array &$state, string $step, ?string $body): array
+    private function submitTexts(array &$state, string $step, ?string $body, string $task): array
     {
         $request = json_decode((string) $body, true, 16, JSON_THROW_ON_ERROR);
         $texts = $request['input']['texts'] ?? null;
         $key = $request['idempotency_key'] ?? null;
 
-        if (! is_array($texts) || $texts === [] || count($texts) > 32) {
+        if (! is_array($texts) || $texts === [] || count($texts) > 32 || array_sum(array_map('strlen', $texts)) > 200000) {
             return self::error(400, 'invalid_request');
         }
 
@@ -442,23 +480,45 @@ final class StubBridge
             return self::reply(202, self::snapshot($state['jobs'][$state['keys'][$key]]), $step === 'lost_answer' ? 'timeout' : null);
         }
 
-        $vectors = array_map(self::vectorOf(...), $texts);
-        $dimensions = 384;
-        $model = $state['embed_model'] ?? self::EMBED_MODEL;
+        if ($task === 'classify') {
+            $results = array_map(self::classificationOf(...), $texts);
+            $model = $state['classify_model'] ?? self::CLASSIFY_MODEL;
+            $last = count($results) - 1;
 
-        match ($step) {
-            'fewer_vectors' => array_pop($vectors),
-            'more_vectors' => $vectors[] = $vectors[0],
-            // Of unit length and as wide as the answer says, so only the width is wrong.
-            'wrong_dimensions' => [$vectors, $dimensions] = [array_map(fn (string $text): array => self::vectorOf($text, 383), $texts), 383],
-            'non_finite' => $vectors[0][0] = self::NON_FINITE,
-            'zero_vector' => $vectors[0] = array_fill(0, 384, 0.0),
-            'not_unit' => $vectors[0] = array_map(fn (float $value): float => $value * 2, $vectors[0]),
-            'bad_model' => $model = "stub\nmodel",
-            default => null,
-        };
+            match ($step) {
+                'fewer_results' => array_pop($results),
+                'more_results' => $results[] = $results[0],
+                'bad_label' => $results[$last]['label'] = $texts[$last],
+                'non_finite' => $results[$last]['score'] = self::NON_FINITE,
+                'low_score' => $results[$last]['score'] = 0.3332,
+                'high_score' => $results[$last]['score'] = 1.01,
+                'string_score' => $results[$last]['score'] = '0.5',
+                'bad_model' => $model = "stub\nmodel",
+                default => null,
+            };
 
-        $job = ['id' => bin2hex(random_bytes(16)), 'task' => 'embed', 'status' => 'queued', 'timeout_ms' => $request['timeout_ms'], 'result' => ['model' => $model, 'dimensions' => $dimensions, 'vectors' => $vectors], 'error' => null, 'ending' => 'succeeded'];
+            $result = ['model' => $model, 'results' => $results];
+        } else {
+            $vectors = array_map(self::vectorOf(...), $texts);
+            $dimensions = 384;
+            $model = $state['embed_model'] ?? self::EMBED_MODEL;
+
+            match ($step) {
+                'fewer_vectors' => array_pop($vectors),
+                'more_vectors' => $vectors[] = $vectors[0],
+                // Of unit length and as wide as the answer says, so only the width is wrong.
+                'wrong_dimensions' => [$vectors, $dimensions] = [array_map(fn (string $text): array => self::vectorOf($text, 383), $texts), 383],
+                'non_finite' => $vectors[0][0] = self::NON_FINITE,
+                'zero_vector' => $vectors[0] = array_fill(0, 384, 0.0),
+                'not_unit' => $vectors[0] = array_map(fn (float $value): float => $value * 2, $vectors[0]),
+                'bad_model' => $model = "stub\nmodel",
+                default => null,
+            };
+
+            $result = ['model' => $model, 'dimensions' => $dimensions, 'vectors' => $vectors];
+        }
+
+        $job = ['id' => bin2hex(random_bytes(16)), 'task' => $task, 'status' => 'queued', 'timeout_ms' => $request['timeout_ms'], 'result' => $result, 'error' => null, 'ending' => 'succeeded'];
 
         match ($step) {
             'timed_out' => [$job['ending'], $job['error']] = ['timed_out', ['code' => 'deadline_exceeded', 'message' => 'Deadline exceeded']],
@@ -475,7 +535,7 @@ final class StubBridge
         }
 
         $state['jobs'][$job['id']] = $job;
-        $state['embed_batches'][] = count($texts);
+        $state[$task.'_batches'][] = count($texts);
 
         if (is_string($key)) {
             $state['keys'][$key] = $job['id'];

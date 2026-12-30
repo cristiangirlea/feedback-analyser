@@ -31,6 +31,12 @@ class Segment extends Model
 
     protected $fillable = ['comment_id', 'ordinal', 'start_offset', 'end_offset', 'masked_text'];
 
+    protected static function booted(): void
+    {
+        static::created(fn (Segment $segment) => Sentiment::forgetDerived([$segment->comment_id]));
+        static::deleted(fn (Segment $segment) => Sentiment::forgetDerived([$segment->comment_id]));
+    }
+
     /**
      * New segments in statements of ROWS_PER_INSERT rows, each guarded as its own save guards
      * it: `saving` fires, its workspace is stamped and checked, `creating` fires, and at the
@@ -99,7 +105,15 @@ class Segment extends Model
             $table->insert($chunk);
         }
 
+        Sentiment::forgetDerived(array_values(array_unique(array_column($rows, 'comment_id'))));
+
         return count($rows);
+    }
+
+    /** @return HasMany<Sentiment, $this> */
+    public function sentiments(): HasMany
+    {
+        return $this->hasMany(Sentiment::class);
     }
 
     /**
