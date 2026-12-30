@@ -96,7 +96,8 @@ def test_re_running_on_the_same_data_keeps_the_theme_ids() -> None:
     # The themes of a first run come back as existing themes; the same segments join them.
     first = run(request())
     existing = [
-        theme(1 if "10" in new["members"] else 2, new["centre"]) for new in first["new_themes"]
+        theme(1, NORTH[0]) if "10" in new["members"] else theme(2, EAST[0])
+        for new in first["new_themes"]
     ]
     again = run(request(themes=existing))
     assert again["new_themes"] == []
@@ -145,7 +146,7 @@ def test_archived_and_centreless_themes_take_no_items() -> None:
 
 @pytest.mark.parametrize(
     ("engine", "made"),
-    [("plain", "KMeansEngine"), ("own", "BoundEngine"), ("standard", "BertopicEngine")],
+    [("plain", "Plain"), ("own", "BoundEngine"), ("standard", "BertopicEngine")],
 )
 def test_each_engine_named_reaches_the_package(
     engine: str, made: str, monkeypatch: pytest.MonkeyPatch
@@ -318,3 +319,96 @@ def test_the_service_refuses_a_bad_request_with_a_fixed_answer(service: Service)
         "error": {"code": "invalid_request", "message": "Request does not match the task contract"}
     }
     assert SECRET.encode() not in refused.body
+
+
+def test_small_plain_batch() -> None:
+    result = run(
+        request(
+            engine="plain",
+            groups=8,
+            min_group_size=3,
+            segments=[segment(n, v, "parcel") for n, v in enumerate(NORTH, 1)],
+        )
+    )
+    assert result["new_themes"][0]["members"] == ["1", "2", "3"]
+
+
+def test_equal_ids() -> None:
+    result = run(
+        request(
+            themes=[theme(1, NORTH[0])],
+            assignments=[["1", "1"]],
+            rules=[{"id": "r", "kind": "must_link", "items": ["1", "10"]}],
+        )
+    )
+    assert ["10", "1"] in result["assigned"]
+
+
+def test_weighted_merge() -> None:
+    # Ten additions at 45 degrees cannot turn a hundred members towards the second theme.
+    result = run(
+        request(
+            mode="assign",
+            bound=0.36,
+            themes=[
+                {**theme(1, NORTH[0]), "member_count": 100},
+                {**theme(2, EAST[0]), "member_count": 1},
+            ],
+            segments=[segment(n, unit(1.001, 1)) for n in range(10, 20)],
+        )
+    )
+    assert len(result["assigned"]) == 10
+    assert result["merge_suggestions"] == []
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("rules", [{"id": "r", "kind": "items_in_theme", "theme": [], "items": ["1"]}]),
+        ("bound", 10**400),
+        ("rules", [{"id": "r", "kind": "must_link", "items": ["1"]}]),
+    ],
+    ids=["target", "overflow", "singleton"],
+)
+def test_malformed_grouping(service: Service, field: str, value: object) -> None:
+    refused = submit(service.port, grouping.TASK, {**good(), field: value})
+    assert refused.status == 400
+    assert refused.json() == {
+        "error": {"code": "invalid_request", "message": "Request does not match the task contract"}
+    }
+
+
+def test_unicode_keywords(service: Service) -> None:
+    text = "é" * 65 + " " + "界" * 64 + " parcel"
+    payload = request(min_group_size=1, segments=[segment(1, NORTH[0], text)])
+    accepted = submit(service.port, grouping.TASK, payload, timeout_ms=60000)
+    done = wait_status(service.port, accepted.json()["id"], {"succeeded"}, timeout=60)
+    assert {k["term"] for k in done["result"]["new_themes"][0]["keywords"]} == {"界" * 64, "parcel"}
+
+
+def test_compact_response(service: Service) -> None:
+    segments = []
+    for n in range(48):
+        vector = [math.sin((n + 1) * (i + 1)) for i in range(384)]
+        length = math.hypot(*vector)
+        segments.append(segment(n + 1, [x / length for x in vector], "late parcel"))
+    payload = request(
+        engine="plain", groups=48, min_group_size=1, dimensions=384, segments=segments
+    )
+    accepted = submit(service.port, grouping.TASK, payload, timeout_ms=60000)
+    done = wait_status(service.port, accepted.json()["id"], {"succeeded"}, timeout=60)
+    assert len(json.dumps(done).encode()) < 262144
+    assert len(done["result"]["new_themes"]) == 48
+    assert all("centre" not in new for new in done["result"]["new_themes"])
+
+
+def test_rounded_member_centre() -> None:
+    vector = unit(0.6, 0.8)
+    result = run(
+        request(
+            mode="assign",
+            segments=[segment(10, vector)],
+            themes=[{**theme(1, vector), "member_count": 1}],
+        )
+    )
+    assert result["assigned"] == [["10", "1"]]

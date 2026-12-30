@@ -32,6 +32,8 @@ final class ThemeRequest
 
     private const int ENTRY_BYTES = 64;
 
+    private const int TEXT_CHARS = 8192;
+
     /**
      * @param  array<string, mixed>  $input  what is sent
      * @param  list<int>  $segmentIds  the segments sent to be placed
@@ -41,9 +43,9 @@ final class ThemeRequest
 
     /**
      * The next request, or null when no segment is waiting. `assign` takes the segments never
-     * offered to the existing themes; `group` takes every unassigned one after `$after`.
+     * offered to the existing themes; `group` takes the unassigned ones left in this pass.
      */
-    public static function next(string $mode, int $modelId, int $after = 0): ?self
+    public static function next(string $mode, int $modelId, int $after = 0, int $upper = PHP_INT_MAX, ?int $passStart = null): ?self
     {
         $rules = ThemeRule::query()->orderBy('id')->get();
         $budget = self::BUDGET_BYTES - 512;
@@ -51,8 +53,8 @@ final class ThemeRequest
         $themeIds = [];
         $sent = [];
 
-        foreach (self::pending($mode, $modelId, $after) as $row) {
-            $text = $mode === GroupingProcessor::GROUP ? (string) $row->masked_text : null;
+        foreach (self::pending($mode, $modelId, $after, $upper, $passStart) as $row) {
+            $text = $mode === GroupingProcessor::GROUP ? mb_substr($row->masked_text, 0, self::TEXT_CHARS, 'UTF-8') : null;
             $candidates = self::nearest($modelId, (string) $row->embedding);
             $added = array_values(array_diff($candidates, $themeIds));
             $cost = self::VECTOR_BYTES + self::ENTRY_BYTES + ($text === null ? 0 : strlen(json_encode($text, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '')) + count($added) * (self::VECTOR_BYTES + self::ENTRY_BYTES);
@@ -83,9 +85,10 @@ final class ThemeRequest
         sort($themeIds);
 
         $themes = Theme::query()->whereIn('id', $themeIds)->orderBy('id')
-            ->get(['id', 'status', 'centre_model_id', DB::raw('centre::text as centre_text')])
+            ->get(['id', 'status', 'centre_model_id', DB::raw('centre::text as centre_text'), ThemeCentres::count($modelId)])
             ->map(fn (Theme $theme): array => [
                 'id' => (string) $theme->id,
+                'member_count' => (int) $theme->getAttribute('member_count'),
                 // A merged theme takes no items, as an archived one; the analyst knows the open states and archived.
                 'status' => in_array($theme->status, [Theme::PROPOSED, Theme::ACTIVE], true) ? $theme->status : Theme::ARCHIVED,
                 // A centre of another model's vectors has no direction among these.
@@ -127,7 +130,7 @@ final class ThemeRequest
     /**
      * @return list<object{id: int, masked_text: string, embedding: string}>
      */
-    private static function pending(string $mode, int $modelId, int $after): array
+    private static function pending(string $mode, int $modelId, int $after, int $upper, ?int $passStart): array
     {
         $query = Segment::query()
             ->join('embeddings', function ($join) use ($modelId): void {
@@ -136,13 +139,24 @@ final class ThemeRequest
                     ->where('embeddings.model_id', '=', $modelId);
             })
             ->whereNotIn('segments.id', ThemeAssignment::query()->select('segment_id'))
-            ->where('segments.id', '>', $after)
+            ->where('segments.id', '<=', $upper)
+            ->where('segments.id', '>', $passStart === null ? $after : 0)
             ->orderBy('segments.id')
             ->limit(self::READ_AHEAD)
             ->select(['segments.id', 'segments.masked_text', DB::raw('embeddings.embedding::text as embedding')]);
 
         if ($mode === GroupingProcessor::ASSIGN) {
-            $query->whereNull('segments.theme_checked_at');
+            $query->whereRaw('segments.theme_checked_model_id is distinct from ?', [$modelId]);
+        } else {
+            if ($passStart !== null) {
+                $query->whereRaw('segments.theme_group_pass_id is distinct from ?', [$passStart]);
+            }
+
+            // Keep nearby items together even when their ids span several requests.
+            $seed = (clone $query)->first()?->getAttribute('embedding');
+            if (is_string($seed)) {
+                $query->reorder()->orderByRaw('embeddings.embedding <=> ?::vector', [$seed])->orderBy('segments.id');
+            }
         }
 
         return $query->get()

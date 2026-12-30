@@ -8,7 +8,6 @@ use App\Models\AnalysisRun;
 use App\Models\Segment;
 use App\Models\Theme;
 use App\Models\ThemeAssignment;
-use App\Models\ThemeRule;
 use App\Models\ThemeSuggestion;
 use App\Models\Workspace;
 use App\Support\WorkspaceLocks;
@@ -54,7 +53,7 @@ final readonly class GroupingProcessor
 
     public const string INVALID_ANSWER = 'analyst_invalid_answer';
 
-    // Read and stored under different rules or another model: the next run reads again.
+    // A changed decision snapshot sends the whole batch back.
     public const string CHANGED = 'changed_meanwhile';
 
     // Failures a run on the queue cannot end by waiting: a person or a maintainer acts first.
@@ -72,26 +71,36 @@ final readonly class GroupingProcessor
      *
      * @param  float  $until  clock time after which no new request is started
      * @param  float  $deadline  clock time by which every wait for the analyst has ended
-     * @param  int  $after  for `group`: the last segment this pass already offered
-     * @param  int|null  $passStart  for `group`: the first run of this pass, once there is one
+     * @param  int  $after  the highest segment id already offered
+     * @param  int|null  $passStart  the first run of this pass, once there is one
      * @return array{string, string|null, int, int|null} the outcome, a failure's code, the last segment offered, and the pass's first run
      */
-    public function run(int $workspaceId, string $mode, float $until, float $deadline, int $after = 0, ?int $passStart = null): array
+    public function run(int $workspaceId, string $mode, float $until, float $deadline, int $after = 0, ?int $passStart = null, bool $queued = false): array
     {
         $taskTimeout = Config::integer('themes.task_timeout_ms');
+        $workspace = Workspace::query()->findOrFail($workspaceId);
+        $modelId = $workspace->embedding_model_id;
+        if ($modelId === null) {
+            return [self::DONE, null, $after, $passStart];
+        }
+
+        $saved = $queued ? ($workspace->theme_passes[$mode] ?? null) : null;
+        if ($saved !== null && $saved['model'] === $modelId) {
+            $after = $saved['after'];
+            $passStart = $saved['first'];
+        }
+        $upper = $saved['upper'] ?? (int) Segment::query()->max('id');
 
         while (true) {
             if ($this->clock->now() >= $until || ! $this->calls->fits($deadline, AnalystCalls::callMs($taskTimeout))) {
                 return [self::MORE, null, $after, $passStart];
             }
 
-            $modelId = Workspace::query()->whereKey($workspaceId)->value('embedding_model_id');
+            $request = DB::transaction(function () use ($mode, $modelId, $after, $upper, $passStart) {
+                $this->locks->workspace();
 
-            if (! is_int($modelId)) {
-                return [self::DONE, null, $after, $passStart];
-            }
-
-            $request = ThemeRequest::next($mode, $modelId, $mode === self::GROUP ? $after : 0);
+                return ThemeRequest::next($mode, $modelId, $after, $upper, $passStart);
+            });
 
             if ($request === null) {
                 return [self::DONE, null, $after, $passStart];
@@ -102,7 +111,7 @@ final readonly class GroupingProcessor
             $answer = $client === null ? AnalystCalls::NOT_CONFIGURED : $this->ask($client, $workspaceId, $request, $taskTimeout, $deadline);
             [$runId, $failure] = is_string($answer)
                 ? [$this->failed($mode, $request, $modelId, $started, $answer), $answer]
-                : $this->store($workspaceId, $mode, $request, $modelId, $started, $answer, $passStart);
+                : $this->store($workspaceId, $mode, $request, $modelId, $started, $answer, $passStart, $after, $upper, $queued);
 
             if ($failure !== null) {
                 Log::warning('Grouping failed.', ['workspace' => $workspaceId, 'mode' => $mode, 'reason' => $failure]);
@@ -139,27 +148,31 @@ final readonly class GroupingProcessor
     // The record of a run that stored nothing: its code, and how many segments it sent.
     private function failed(string $mode, ThemeRequest $request, int $modelId, Carbon $started, string $reason, ?int $rule = null): int
     {
-        return AnalysisRun::query()->create([
-            'kind' => self::KINDS[$mode],
-            'settings' => self::settings($mode),
-            'model_versions' => ['embed' => $modelId],
-            'counts' => ['segments_sent' => count($request->segmentIds)] + ($rule === null ? [] : ['rule' => $rule]),
-            'status' => 'failed',
-            'reason' => $reason,
-            'started_at' => $started,
-            'finished_at' => now()->utc(),
-        ])->id;
+        return DB::transaction(function () use ($mode, $request, $modelId, $started, $reason, $rule): int {
+            $this->locks->workspace();
+            $elsewhere = ThemeAssignment::query()->whereIn('segment_id', $request->segmentIds)->count();
+
+            return AnalysisRun::query()->create([
+                'kind' => self::KINDS[$mode],
+                'settings' => self::settings($mode),
+                'model_versions' => ['embed' => $modelId],
+                'counts' => ['segments_sent' => count($request->segmentIds)] + ($elsewhere > 0 ? ['assigned_elsewhere' => $elsewhere] : []) + ($rule === null ? [] : ['rule' => $rule]),
+                'status' => 'failed',
+                'reason' => $reason,
+                'started_at' => $started,
+                'finished_at' => now()->utc(),
+            ])->id;
+        });
     }
 
     /**
      * The answer, in one transaction under the workspace's lock, after the workspace row, as
-     * every writer takes them. A segment placed meanwhile keeps its theme, and a theme that was
-     * closed meanwhile takes nothing.
+     * every writer takes them. A changed decision snapshot sends the whole batch back.
      *
      * @param  array<string, mixed>  $answer
      * @return array{int, string|null} the run, and a failure's code
      */
-    private function store(int $workspaceId, string $mode, ThemeRequest $request, int $modelId, Carbon $started, array $answer, ?int $passStart): array
+    private function store(int $workspaceId, string $mode, ThemeRequest $request, int $modelId, Carbon $started, array $answer, ?int $passStart, int $after, int $upper, bool $queued): array
     {
         if ($answer['outcome'] !== 'grouped') {
             $rule = is_int($answer['rule'] ?? null) ? $answer['rule'] : null;
@@ -168,10 +181,12 @@ final readonly class GroupingProcessor
         }
 
         /** @var array{assigned: list<array{int, int}>, new_themes: list<array{id: string, members: list<int>, keywords: list<array{term: string, weight: float}>}>, merges: list<array{string, string, float}>, splits: list<array{string, list<list<int>>}>, unassigned: int} $answer */
-        $stored = DB::transaction(function () use ($workspaceId, $mode, $request, $modelId, $started, $answer, $passStart): ?array {
+        $stored = DB::transaction(function () use ($workspaceId, $mode, $request, $modelId, $started, $answer, $passStart, $after, $upper, $queued): ?array {
             $this->locks->workspace();
 
-            if (Workspace::query()->whereKey($workspaceId)->value('embedding_model_id') !== $modelId || ThemeRequest::digest(ThemeRule::query()->orderBy('id')->get()->all()) !== $request->rulesSeen) {
+            $workspace = Workspace::query()->findOrFail($workspaceId);
+            $current = ThemeRequest::next($mode, $modelId, $after, $upper, $passStart);
+            if ($workspace->embedding_model_id !== $modelId || $current?->input !== $request->input || $current->rulesSeen !== $request->rulesSeen) {
                 return null;
             }
 
@@ -182,15 +197,13 @@ final readonly class GroupingProcessor
                 'status' => 'succeeded',
                 'started_at' => $started,
             ]);
-            $free = array_flip(Segment::query()->whereIn('id', $request->segmentIds)->whereNotIn('id', ThemeAssignment::query()->select('segment_id'))->pluck('id')->all());
             $open = array_flip(Theme::query()->whereIn('status', [Theme::PROPOSED, Theme::ACTIVE])->pluck('id')->all());
             $touched = [];
             $placed = 0;
 
             foreach ($answer['assigned'] as [$segment, $theme]) {
-                if (isset($free[$segment], $open[$theme])) {
+                if (isset($open[$theme])) {
                     $this->assign($segment, $theme, $run->id);
-                    unset($free[$segment]);
                     $touched[$theme] = true;
                     $placed++;
                 }
@@ -202,7 +215,7 @@ final readonly class GroupingProcessor
             $made = [];
 
             foreach ($answer['new_themes'] as $new) {
-                $members = array_values(array_filter($new['members'], fn (int $segment): bool => isset($free[$segment])));
+                $members = $new['members'];
 
                 if (count($members) < Config::integer('themes.min_group_size')) {
                     continue;
@@ -220,20 +233,29 @@ final readonly class GroupingProcessor
 
                 foreach ($members as $segment) {
                     $this->assign($segment, $theme->id, $run->id);
-                    unset($free[$segment]);
                     $placed++;
                 }
             }
 
-            $this->recentre(array_keys($touched), $modelId, $run->id);
+            ThemeCentres::refresh($modelId, array_keys($touched));
             $suggested = $this->suggest($answer, $made, $open, $run->id);
-            Segment::query()->whereIn('id', $request->segmentIds)->whereNull('theme_checked_at')->update(['theme_checked_at' => now()->utc()]);
+            Segment::query()->whereIn('id', $request->segmentIds)->whereRaw('theme_checked_model_id is distinct from ?', [$modelId])->update(['theme_checked_model_id' => $modelId, 'theme_checked_at' => now()->utc()]);
+
+            if ($mode === self::GROUP) {
+                Segment::query()->whereIn('id', $request->segmentIds)->update(['theme_group_pass_id' => $passStart ?? $run->id]);
+            }
+            if ($queued) {
+                $passes = $workspace->theme_passes ?? [];
+                $passes[$mode] = ['after' => max($after, max($request->segmentIds)), 'first' => $passStart ?? $run->id, 'upper' => $upper, 'model' => $modelId];
+                $workspace->theme_passes = $passes;
+                $workspace->save();
+            }
 
             $run->update([
                 'counts' => [
                     'segments_sent' => count($request->segmentIds),
                     'assigned' => $placed,
-                    'unassigned' => count($free),
+                    'unassigned' => count($request->segmentIds) - $placed,
                     'new_themes' => count($made),
                     'suggestions' => $suggested,
                 ],
@@ -252,30 +274,7 @@ final readonly class GroupingProcessor
 
     private function assign(int $segment, int $theme, int $runId): void
     {
-        // The distance is set once the theme's centre includes this run's members.
-        ThemeAssignment::query()->create(['segment_id' => $segment, 'theme_id' => $theme, 'distance' => 0.0, 'analysis_run_id' => $runId]);
-    }
-
-    /**
-     * Each touched theme's centre: the mean of its members' vectors of the model; then the
-     * distance of each segment this run placed from its theme's new centre.
-     *
-     * @param  list<int>  $themeIds
-     */
-    private function recentre(array $themeIds, int $modelId, int $runId): void
-    {
-        if ($themeIds === []) {
-            return;
-        }
-
-        // Correlated on the theme's own workspace, so neither query reads another workspace's rows.
-        Theme::query()->whereIn('id', $themeIds)->update([
-            'centre' => DB::raw('(select avg(e.embedding) from theme_assignments ta join embeddings e on e.segment_id = ta.segment_id and e.workspace_id = ta.workspace_id and e.model_id = '.$modelId.' where ta.theme_id = themes.id and ta.workspace_id = themes.workspace_id)'),
-            'centre_model_id' => $modelId,
-        ]);
-        ThemeAssignment::query()->where('analysis_run_id', $runId)->update([
-            'distance' => DB::raw('(select e.embedding <=> t.centre from embeddings e join themes t on t.id = theme_assignments.theme_id and t.workspace_id = theme_assignments.workspace_id where e.segment_id = theme_assignments.segment_id and e.workspace_id = theme_assignments.workspace_id and e.model_id = '.$modelId.')'),
-        ]);
+        ThemeAssignment::query()->create(['segment_id' => $segment, 'theme_id' => $theme, 'distance' => null, 'analysis_run_id' => $runId]);
     }
 
     /**

@@ -4,8 +4,12 @@ namespace App\Imports;
 
 use App\Models\Comment;
 use App\Models\Import;
+use App\Models\Segment;
 use App\Models\Source;
+use App\Models\ThemeAssignment;
+use App\Models\Workspace;
 use App\Support\Audit;
+use App\Themes\ThemeCentres;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 
@@ -32,11 +36,15 @@ final readonly class SourceDeletion
         // After the workspace and the source, the imports: the order the worker locks them in too.
         $stored = Import::query()->where('source_id', $source->id)->orderBy('id')->lockForUpdate()->pluck('stored_name')->filter()->all();
 
+        $segments = Segment::query()->whereIn('comment_id', Comment::query()->where('source_id', $source->id)->select('id'));
+        $affected = ThemeAssignment::query()->whereIn('segment_id', $segments->select('id'))->distinct()->pluck('theme_id')->all();
+
         foreach (self::REMOVES as $model) {
             $model::query()->where('source_id', $source->id)->delete();
         }
 
         $source->delete();
+        ThemeCentres::refresh(Workspace::query()->whereKey($workspaceId)->value('embedding_model_id'), $affected);
 
         // The audit row has no foreign key to the source, so it outlives it.
         Audit::record(Audit::SOURCE_DELETED, Audit::SUBJECT_SOURCE, $source->id, $userId);

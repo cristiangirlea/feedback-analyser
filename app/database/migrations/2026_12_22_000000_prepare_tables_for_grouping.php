@@ -11,8 +11,12 @@ return new class extends Migration
     public function up(): void
     {
         // A segment's vector was offered to the existing themes once; the scheduled run still groups it while it has no theme.
-        DB::statement('alter table segments add column theme_checked_at timestamp(0)');
-        DB::statement('create index segments_theme_unchecked_index on segments (workspace_id, id) where theme_checked_at is null');
+        DB::statement('alter table segments add column theme_checked_at timestamp(0), add column theme_checked_model_id bigint');
+        DB::statement('create index segments_theme_unchecked_index on segments (workspace_id, theme_checked_model_id, id)');
+
+        DB::statement('alter table workspaces add column theme_passes jsonb');
+        DB::statement('alter table segments add column theme_group_pass_id bigint');
+        DB::statement('alter table theme_assignments alter column distance drop not null');
 
         // One theme per segment, so a retry can never store an assignment twice.
         DB::statement('create unique index theme_assignments_segment_unique on theme_assignments (workspace_id, segment_id)');
@@ -70,11 +74,15 @@ return new class extends Migration
 
     public function down(): void
     {
+        DB::statement('alter table workspaces drop column theme_passes');
+        DB::statement('alter table segments drop column theme_group_pass_id');
+        DB::statement('update theme_assignments set distance = 0 where distance is null');
+        DB::statement('alter table theme_assignments alter column distance set not null');
         Schema::dropIfExists('theme_suggestions');
         Schema::dropIfExists('theme_rules');
         DB::statement('alter table themes drop constraint themes_analysis_run_foreign, drop column analysis_run_id');
         DB::statement('drop index if exists theme_assignments_segment_unique');
         DB::statement('drop index if exists segments_theme_unchecked_index');
-        DB::statement('alter table segments drop column theme_checked_at');
+        DB::statement('alter table segments drop column theme_checked_at, drop column theme_checked_model_id');
     }
 };

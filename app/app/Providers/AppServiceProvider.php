@@ -7,6 +7,7 @@ use App\Embedding\EmbeddingSettings;
 use App\Http\Middleware\AuthenticateApiToken;
 use App\Http\Middleware\ReservingThrottle;
 use App\Jobs\DispatchGuard;
+use App\Jobs\GroupWorkspaceJob;
 use App\Jobs\GuardedDispatcher;
 use App\Jobs\JobFailures;
 use App\Jobs\WorkspaceJob;
@@ -214,7 +215,12 @@ class AppServiceProvider extends ServiceProvider
                 return [WorkspaceJob::PAYLOAD_KEY => null];
             }
 
-            return [WorkspaceJob::PAYLOAD_KEY => $job->workspaceId];
+            $metadata = [WorkspaceJob::PAYLOAD_KEY => $job->workspaceId];
+            if ($job instanceof GroupWorkspaceJob) {
+                $metadata['groupingMode'] = $job->mode;
+            }
+
+            return $metadata;
         });
 
         $context = fn (): WorkspaceContext => $this->app->make(WorkspaceContext::class);

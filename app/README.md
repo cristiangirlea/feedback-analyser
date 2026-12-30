@@ -1156,25 +1156,29 @@ answers with ids, numbers and keywords.
   its counts, and stores nothing; so does `search_budget`, when the package gave up looking for a
   grouping that obeys them all.
 - **Requests.** The protocol takes at most 262,144 bytes, so a request carries about a hundred
-  segments: each with its 4 nearest open themes and their centres, filled to 240,000 bytes. A run
-  sends requests one after another until nothing waits or `THEMES_JOB_SECONDS` is over, then
-  queues the next run.
+  segments with their 4 nearest open themes, centres and counts, filled to 240,000 bytes.
+  Grouping starts with the earliest waiting segment and takes its nearest neighbours across
+  the pass. Keywords use the first 8,192 characters of masked text and terms up to 64 letters.
+  A run sends requests until the pass ends or `THEMES_JOB_SECONDS` is over, then queues the next run.
 - **Stored** for each request in one transaction under the workspace's lock: the
   `analysis_runs` row (kind `themes_assign` or `themes_group`, the settings, the model, counts
   `segments_sent`, `assigned`, `unassigned`, `new_themes`, `suggestions`), the assignments, the new
-  themes and the suggestions. Nothing is stored when the embedding model or the rules changed
-  while the analyst worked (the job is queued again), or when the answer is not a grouping of
-  what was sent (`analyst_invalid_answer`). A segment assigned meanwhile keeps its assignment, and
-  a theme closed meanwhile takes no segment.
+  themes and the suggestions. The store checks the model, rules, assignments and candidates
+  again under the lock. A change retries the whole batch and counts segments placed elsewhere
+  as `assigned_elsewhere`. A zero mean leaves the centre, its model and distances null.
+  A rebuild refreshes centres and makes checks for the old model expire. Source deletion refreshes affected
+  centres and removes their suggestions.
 - **Failures** end the run with a code in a failed `analysis_runs` row and nothing else stored:
   `analyst_busy`, `analyst_unreachable`, `analyst_slow` and `changed_meanwhile` queue the job
   again after a minute; `analyst_failed`, `analyst_invalid_answer` and `no_embedding_model` wait
   for the next scheduled run; `analyst_not_configured`, `analyst_refused`, `engine_unavailable`,
   `rule_conflict` and `search_budget` need a maintainer or a person, so the schedule leaves the
-  workspace alone for an hour after one. Retries of a busy or unreachable analyst use masking's waits (`MASK_RETRIES`,
+  affected mode alone for an hour after one. Retries of a busy or unreachable analyst use masking's waits (`MASK_RETRIES`,
   `MASK_RETRY_BASE_MS`, `MASK_RETRY_MAX_MS`).
 - **Jobs.** `App\Jobs\GroupWorkspaceJob` is a workspace job whose payload is the workspace id, the
-  mode and two ids; unique per workspace and mode until it starts, tried three times. `php artisan
+  mode and two ids. The database queue admits one waiting or running job per workspace and mode.
+  Each batch saves the cursor, first run, model and upper segment id with the assignments.
+  A worker retry resumes the pass. A job has three attempts. `php artisan
   themes:queue assign` runs every five minutes and `php artisan themes:queue group` on
   `THEMES_GROUP_CRON`; each lists the workspaces through `app_workspace_ids()` and queues a job
   where segments wait.

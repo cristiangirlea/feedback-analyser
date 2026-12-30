@@ -4,20 +4,25 @@ namespace App\Jobs;
 
 use App\Analyst\AnalystCalls;
 use App\Masking\MaskingClock;
+use App\Models\Workspace;
+use App\Support\WorkspaceLocks;
 use App\Themes\GroupingProcessor;
-use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
+use App\Themes\ThemesSettings;
+use Illuminate\Contracts\Queue\Queue;
+use Illuminate\Queue\DatabaseQueue;
 use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Places the segments of one workspace in themes through the analyst: `assign` offers new
  * segments to the existing themes, `group` (the scheduled run) groups the unassigned ones. The
- * payload holds the workspace id, the mode and, for a pass of `group` that goes on in another
- * run, the last segment it offered and its first analysis run: ids only. A run works for a
+ * payload holds the workspace id, mode and optional starting ids. The workspace holds the
+ * committed progress of each pass. A run works for a
  * bounded time and queues the next; a busy, unreachable or slow analyst, or data that changed
  * under a run, queues it with a delay. Any other failure queues nothing: the schedule tries again.
  */
-final class GroupWorkspaceJob extends WorkspaceJob implements ShouldBeUniqueUntilProcessing
+final class GroupWorkspaceJob extends WorkspaceJob
 {
     // Seconds a job waits after the analyst was busy, out of reach or slow.
     public const int RETRY_SECONDS = 60;
@@ -33,14 +38,32 @@ final class GroupWorkspaceJob extends WorkspaceJob implements ShouldBeUniqueUnti
         $this->timeout = Config::integer('themes.job_timeout');
     }
 
-    public function uniqueId(): string
+    // The database keeps the row throughout the wait and the run, including worker retries.
+    public function queue(Queue $queue, self $job): mixed
     {
-        return $this->workspaceId.'-'.$this->mode;
+        if (! $queue instanceof DatabaseQueue || $job->workspaceId === null) {
+            return $queue->push($job);
+        }
+
+        return DB::transaction(function () use ($queue, $job) {
+            app(WorkspaceLocks::class)->workspace();
+            $waiting = DB::table('jobs')
+                ->whereRaw("payload::jsonb ->> 'displayName' = ?", [self::class])
+                ->whereRaw("payload::jsonb ->> 'workspaceId' = ?", [(string) $job->workspaceId])
+                ->whereRaw("payload::jsonb ->> 'groupingMode' = ?", [$job->mode])
+                ->exists();
+
+            if ($waiting) {
+                return false;
+            }
+
+            return $job->pushTo($queue);
+        });
     }
 
-    public function uniqueFor(): int
+    private function pushTo(Queue $queue): mixed
     {
-        return (is_int($this->delay) ? max(0, $this->delay) : 0) + Config::integer('themes.job_timeout') + self::RETRY_SECONDS;
+        return $this->delay === null ? $queue->push($this) : $queue->later($this->delay, $this);
     }
 
     public function handle(GroupingProcessor $processor): void
@@ -50,17 +73,29 @@ final class GroupWorkspaceJob extends WorkspaceJob implements ShouldBeUniqueUnti
         }
 
         $started = app(MaskingClock::class)->now();
-        [$outcome, $reason, $after, $passStart] = $processor->run($this->workspaceId, $this->mode, $started + Config::integer('themes.job_seconds'), $started + max(1, $this->timeout - 3), $this->after, $this->passStart);
+        [$outcome, $reason] = $processor->run($this->workspaceId, $this->mode, $started + Config::integer('themes.job_seconds'), $started + max(1, $this->timeout - ThemesSettings::END_MARGIN_SECONDS), $this->after, $this->passStart, queued: true);
 
-        // The synchronous queue would run the next one inside this one; there the schedule goes on.
-        if ($this->job instanceof SyncJob) {
-            return;
-        }
+        $retry = $outcome === GroupingProcessor::FAILED && in_array($reason, [AnalystCalls::BUSY, AnalystCalls::UNREACHABLE, AnalystCalls::SLOW, GroupingProcessor::CHANGED], true);
+        DB::transaction(function () use ($outcome, $retry) {
+            app(WorkspaceLocks::class)->workspace();
+            if ($outcome === GroupingProcessor::DONE || ($outcome === GroupingProcessor::FAILED && ! $retry)) {
+                $workspace = Workspace::query()->findOrFail($this->workspaceId);
+                $passes = $workspace->theme_passes ?? [];
+                unset($passes[$this->mode]);
+                $workspace->theme_passes = $passes ?: null;
+                $workspace->save();
 
-        if ($outcome === GroupingProcessor::MORE) {
-            dispatch(new self($this->workspaceId, $this->mode, $after, $passStart));
-        } elseif ($outcome === GroupingProcessor::FAILED && in_array($reason, [AnalystCalls::BUSY, AnalystCalls::UNREACHABLE, AnalystCalls::SLOW, GroupingProcessor::CHANGED], true)) {
-            dispatch((new self($this->workspaceId, $this->mode, $after, $passStart))->delay(self::RETRY_SECONDS));
-        }
+                return;
+            }
+
+            if ($this->job instanceof SyncJob) {
+                return;
+            }
+
+            // Replace the reserved row atomically, starting the next job with fresh attempts.
+            $this->job?->delete();
+            $next = new self($this->workspaceId, $this->mode);
+            dispatch($retry ? $next->delay(self::RETRY_SECONDS) : $next);
+        });
     }
 }

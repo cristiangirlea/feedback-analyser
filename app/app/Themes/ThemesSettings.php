@@ -12,6 +12,8 @@ use Cron\CronExpression;
  */
 final class ThemesSettings
 {
+    public const int END_MARGIN_SECONDS = 3;
+
     public const array ENGINES = ['plain', 'standard', 'own'];
 
     /**
@@ -51,8 +53,8 @@ final class ThemesSettings
         }
 
         // A run must still be able to wait out one call it starts just before its time is up.
-        if (($jobTimeout - $jobSeconds - BridgeCalls::MARGIN) * 1000 < $requestTimeoutMs + $taskTimeoutMs + AnalystCalls::POLL_MARGIN_MS + 100 || $jobSeconds < 1) {
-            $problems[] = 'THEMES_JOB_TIMEOUT must be at least THEMES_JOB_SECONDS plus THEMES_TASK_TIMEOUT_MS plus ANALYST_REQUEST_TIMEOUT_MS plus '.(AnalystCalls::POLL_MARGIN_MS + 100 + (int) (BridgeCalls::MARGIN * 1000)).' ms.';
+        if (($jobTimeout - $jobSeconds - self::END_MARGIN_SECONDS - BridgeCalls::MARGIN) * 1000 < $requestTimeoutMs + $taskTimeoutMs + AnalystCalls::POLL_MARGIN_MS + 100 || $jobSeconds < 1) {
+            $problems[] = 'THEMES_JOB_TIMEOUT must be at least THEMES_JOB_SECONDS plus THEMES_TASK_TIMEOUT_MS plus ANALYST_REQUEST_TIMEOUT_MS plus '.(AnalystCalls::POLL_MARGIN_MS + 100 + (int) ((self::END_MARGIN_SECONDS + BridgeCalls::MARGIN) * 1000)).' ms.';
         }
 
         if ($retryAfter <= $jobTimeout) {

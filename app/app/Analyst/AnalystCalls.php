@@ -130,7 +130,7 @@ final readonly class AnalystCalls
         }
 
         while (! $job->isTerminal()) {
-            $budget = (int) floor(($deadline - BridgeCalls::MARGIN - $this->clock->now()) * 1000);
+            $budget = (int) floor(($deadline - BridgeCalls::MARGIN - $this->clock->now()) * 1000) - self::requestTimeout();
 
             if ($budget < 1) {
                 return self::SLOW;
@@ -178,7 +178,7 @@ final readonly class AnalystCalls
         $ms = min(Config::integer('masking.retry_max_ms'), max(1, Config::integer('masking.retry_base_ms')) * (2 ** ($try - 1)));
         $ms = $retryAfter !== null ? max($ms, $retryAfter * 1000) : $ms;
 
-        if ($this->clock->now() + $ms / 1000 + BridgeCalls::MARGIN >= $deadline) {
+        if (! $this->fits($deadline - $ms / 1000, self::requestTimeout())) {
             return false;
         }
 

@@ -272,3 +272,13 @@ def test_a_drain_fails_what_is_queued_or_offered() -> None:
     with pytest.raises(HttpError) as refused:
         add(table)
     assert (refused.value.code, refused.value.retry_after) == ("draining", 1)
+
+
+def test_oversized_snapshot() -> None:
+    table = make(Clock())
+    add(table)
+    job = start(table)
+    assert table.finish(job, "succeeded", {"text": "x" * 262144}, None)
+    assert job.status == "failed"
+    assert job.result is None
+    assert job.error == {"code": "task_failed", "message": "The task failed"}

@@ -121,7 +121,7 @@ exactly these keys:
 | `bound`, `min_group_size`, `groups` | The layer's settings: the cosine distance bound (between 0 and 2), the smallest new theme (1 to 1000), and the number of groups asked of the plain engine (1 to 1000). |
 | `dimensions` | The width of every vector, 1 to 4096. |
 | `segments` | 1 to 2000 of `{"id", "vector"}`, plus `"text"` (masked, at most 8192 characters) in `group` mode. |
-| `themes` | Up to 2000 of `{"id", "status", "centre"}`: status `proposed`, `active` or `archived`; centre a vector or null. |
+| `themes` | Up to 2000 of `{"id", "status", "centre", "member_count"}`: status `proposed`, `active` or `archived`; centre a vector or null. |
 | `assignments` | `[segment id, theme id]` of segments already in a theme that a rule names; none of them is in `segments`. |
 | `rules` | Up to 1000 of a person's edits: `must_link` (`items`), `cannot_link` (`groups`) and `items_in_theme` (`theme`, `items`), each with an `id`. |
 
@@ -132,21 +132,23 @@ Anything else, an unknown engine or a value past a bound, is refused at submissi
 fixed 400 `invalid_request`, which names nothing of the input. The protocol's body limit of 262144 bytes holds as for every task,
 so one request carries about a hundred vectors; the app sends its work in requests of that size.
 
-A theme is given to the layer as its unit centre: the layer reads a theme's sum only for its
-direction, so the request needs no member list. The stable layer, not the engine, owns theme
+The centre is the mean of the current vectors. The layer uses the member count to recover
+their sum before adding new members. Older callers may omit the count and supply only a
+direction. The plain engine caps the number of groups at the number the loose items can fill.
+Terms longer than 64 letters after case folding are left out before ranking. The stable layer owns theme
 ids: an existing theme keeps the app's id, and a new one gets the package's id, derived from its
 members. The answer is one of:
 
 | `outcome` | With |
 |---|---|
-| `grouped` | `assigned` (pairs of segment and existing theme), `unassigned`, `new_themes` (`id`, `members`, `centre`, `keywords` of `term` and `weight`), `merge_suggestions` and `split_suggestions`, as the package returns them. A suggestion is never applied. |
+| `grouped` | `assigned` (pairs of segment and existing theme), `unassigned`, `new_themes` (`id`, `members`, `keywords` of `term` and `weight`), `merge_suggestions` and `split_suggestions`, as the package returns them. A suggestion is never applied. |
 | `rule_conflict` | `rule` and `conflicts_with`: the rule the run could not keep. Nothing is grouped. |
 | `search_budget` | `rule`: the plain engine found no grouping within its budget. |
 | `engine_unavailable` | `extra`: the standard engine needs the `bertopic` extra, which the image does not install. |
 
-The memory of a run is bounded by the body limit; its time by the job's `timeout_ms`, past which
-the worker is ended. With both workers running the task at once on the plain engine, the
-check's hardened container peaked at 239 MiB of its 512 MiB. numpy and the package are imported in a worker when it first runs the task,
+The full job response must fit 262,144 bytes. A larger result ends the job with `task_failed`.
+The service retains compact JSON bytes. The worker ends at the job's `timeout_ms` deadline.
+numpy and the package are imported in a worker when it first runs the task,
 never in the service process.
 
 ## Settings
@@ -220,8 +222,8 @@ against a stand-in for docker, then builds a check image from this folder and th
 production image, starts it with the flags above, waits for health, checks from inside the
 container that it runs as 10001 with no capabilities and that only `/tmp` takes a write, runs one
 `test.delay` job, then two `themes.group` jobs at once with the plain engine (so both workers load
-numpy and scikit-learn within the memory limit) and prints the container's peak memory, and stops
-it. Its `curl` calls bypass any proxy. A resource the script cannot
+numpy and scikit-learn within the memory limit). It checks both results, retains sixteen large
+groupings, verifies the container's peak memory and stops it. Its `curl` calls bypass any proxy. A resource the script cannot
 show to be gone fails the run, and so does a `docker inspect` that fails while it waits for
 health. Its clean-up is set before anything exists and ignores signals from its first line.
 

@@ -132,6 +132,10 @@ can join and leave without a mean being rounded back and forth.
 - `set_theme_state(state, theme, new)` accepts a proposed theme, archives one or brings an
   archived one back.
 
+A caller that stores full membership elsewhere can use `run(..., partial=True)` with complete
+sums and counts and only the assignments named in rules. The result is a partial view for
+this run. The saved state still requires every assignment.
+
 Treat a state as immutable. Every function returns a new one and leaves its input alone.
 
 ## Edits as rules
@@ -193,7 +197,8 @@ all themes. It does not depend on the engine.
 The tokeniser is fixed: mask labels such as `[NAME]` are removed, case is folded, and a term
 is a run of two or more letters. Numerals of any script are not letters. A mask label is never
 a keyword. Terms are ordered by weight and then by the term, so ties are stable. There is no
-built-in stop-word list; pass `stop_words` to leave terms out. `class_keywords` does the same
+built-in stop-word list; pass `stop_words` to leave terms out. Set `max_length` to omit longer
+terms before counting them. `class_keywords` does the same
 for any mapping of texts.
 
 ## The engine interface

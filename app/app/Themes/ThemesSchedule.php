@@ -8,6 +8,7 @@ use App\Models\Embedding;
 use App\Models\Segment;
 use App\Models\ThemeAssignment;
 use App\Support\WorkspaceContext;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Throwable;
 
@@ -56,7 +57,7 @@ final class ThemesSchedule
 
     private function consider(int $workspaceId, string $mode): bool
     {
-        $last = AnalysisRun::query()->whereIn('kind', GroupingProcessor::KINDS)->orderByDesc('id')->first(['status', 'reason', 'finished_at']);
+        $last = AnalysisRun::query()->where('kind', GroupingProcessor::KINDS[$mode])->orderByDesc('id')->first(['status', 'reason', 'finished_at']);
 
         if ($last !== null && $last->status === 'failed' && in_array($last->reason, GroupingProcessor::FOR_A_PERSON, true)
             && $last->finished_at !== null && $last->finished_at->gt(now()->utc()->subMinutes(self::HOLD_MINUTES))) {
@@ -66,15 +67,13 @@ final class ThemesSchedule
         $waiting = Segment::query()
             ->whereIn('id', Embedding::query()->ofCurrentModel()->whereNotNull('segment_id')->select('segment_id'))
             ->whereNotIn('id', ThemeAssignment::query()->select('segment_id'))
-            ->when($mode === GroupingProcessor::ASSIGN, fn ($query) => $query->whereNull('theme_checked_at'))
+            ->when($mode === GroupingProcessor::ASSIGN, fn ($query) => $query->whereRaw('theme_checked_model_id is distinct from (select embedding_model_id from workspaces where id = ?)', [$workspaceId]))
             ->exists();
 
         if (! $waiting) {
             return false;
         }
 
-        GroupWorkspaceJob::dispatch($workspaceId, $mode);
-
-        return true;
+        return Bus::dispatch(new GroupWorkspaceJob($workspaceId, $mode)) !== false;
     }
 }

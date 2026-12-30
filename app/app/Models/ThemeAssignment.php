@@ -13,7 +13,7 @@ use Illuminate\Database\Eloquent\Model;
  * @property int $workspace_id
  * @property int $segment_id
  * @property int $theme_id
- * @property float $distance
+ * @property float|null $distance
  * @property int $analysis_run_id
  */
 class ThemeAssignment extends Model

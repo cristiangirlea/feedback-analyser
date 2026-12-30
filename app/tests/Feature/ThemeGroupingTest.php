@@ -2,19 +2,29 @@
 
 use App\Analyst\AnalystCalls;
 use App\Enums\Role;
+use App\Imports\SourceDeletion;
 use App\Jobs\GroupWorkspaceJob;
+use App\Masking\MaskingClock;
 use App\Models\AnalysisRun;
+use App\Models\Comment;
 use App\Models\Embedding;
 use App\Models\Segment;
+use App\Models\Source;
 use App\Models\Theme;
 use App\Models\ThemeAssignment;
 use App\Models\ThemeRule;
 use App\Models\ThemeSuggestion;
 use App\Models\Workspace;
+use App\Support\WorkspaceLocks;
 use App\Themes\GroupingProcessor;
+use App\Themes\ThemeRequest;
+use App\Themes\ThemesSchedule;
 use App\Themes\ThemesSettings;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
+use Tests\Support\FakeClock;
+use Tests\Support\StillClock;
 
 /*
  * The grouping stage against the real database, with an analyst stub whose answers each test
@@ -64,7 +74,7 @@ it('offers new segments to the nearest themes and stores what the analyst places
 it('makes the first grouping\'s themes active, named by their keywords, and a later one\'s proposed', function () {
     $first = [segmentIn($this->workspace, 'Late parcel.', axis(0)), segmentIn($this->workspace, 'Parcel late again.', axis(0, 0.05)), segmentIn($this->workspace, 'Very late box.', axis(0, 0.1))];
     $keywords = [['term' => 'late', 'weight' => 0.5], ['term' => 'parcel', 'weight' => 0.3], ['term' => 'box', 'weight' => 0.1], ['term' => 'again', 'weight' => 0.05]];
-    $stub = stubAnalyst(fn (array $input): array => grouped(newThemes: [['id' => 'th_'.substr(md5(json_encode(array_column($input['segments'], 'id'))), 0, 24), 'members' => array_column($input['segments'], 'id'), 'centre' => [], 'keywords' => $keywords]]));
+    $stub = stubAnalyst(fn (array $input): array => grouped(newThemes: [['id' => 'th_'.substr(md5(json_encode(array_column($input['segments'], 'id'))), 0, 24), 'members' => array_column($input['segments'], 'id'), 'keywords' => $keywords]]));
 
     [$outcome, , $after] = groupIn($this->workspace, GroupingProcessor::GROUP);
 
@@ -90,7 +100,7 @@ it('makes the first grouping\'s themes active, named by their keywords, and a la
 
 it('keeps every theme of the first pass active, also those of its later runs', function () {
     $first = segmentIn($this->workspace, 'Late parcel.', axis(0));
-    stubAnalyst(fn (array $input): array => grouped(newThemes: [['id' => 'th_'.$input['segments'][0]['id'], 'members' => array_column($input['segments'], 'id'), 'centre' => [], 'keywords' => []]]));
+    stubAnalyst(fn (array $input): array => grouped(newThemes: [['id' => 'th_'.$input['segments'][0]['id'], 'members' => array_column($input['segments'], 'id'), 'keywords' => []]]));
     config(['themes.min_group_size' => 1]);
 
     [, , $after, $passStart] = groupIn($this->workspace, GroupingProcessor::GROUP);
@@ -115,7 +125,8 @@ it('never changes an existing assignment, also one made while the analyst worked
     // Another run places it first; this run's answer must not move it, nor store it twice.
     $stub->whileRunning = fn () => inWorkspace($this->workspace, fn () => ThemeAssignment::query()->create(['segment_id' => $meanwhile, 'theme_id' => $other, 'distance' => 0.0, 'analysis_run_id' => AnalysisRun::query()->value('id')]));
 
-    groupIn($this->workspace, GroupingProcessor::GROUP);
+    expect(groupIn($this->workspace, GroupingProcessor::GROUP)[1])->toBe(GroupingProcessor::CHANGED);
+    expect(inWorkspace($this->workspace, fn () => AnalysisRun::query()->latest('id')->first()->counts['assigned_elsewhere'] ?? 0))->toBe(1);
 
     expect(array_column($stub->inputs[0]['segments'], 'id'))->toBe([(string) $meanwhile])
         ->and(assignmentsIn($this->workspace))->toBe([[$kept, $old], [$meanwhile, $other]]);
@@ -127,7 +138,7 @@ it('stores nothing for a theme that was closed while the analyst worked', functi
     $stub = stubAnalyst(fn (array $input): array => grouped([[(string) $segment, (string) $theme]]));
     $stub->whileRunning = fn () => inWorkspace($this->workspace, fn () => Theme::query()->whereKey($theme)->update(['status' => Theme::ARCHIVED]));
 
-    groupIn($this->workspace);
+    expect(groupIn($this->workspace)[1])->toBe(GroupingProcessor::CHANGED);
 
     expect(assignmentsIn($this->workspace))->toBe([]);
 });
@@ -237,9 +248,11 @@ it('ends a run on a failing, busy, slow or refusing analyst as a typed failure, 
     'refused' => ['refuse', AnalystCalls::REFUSED],
     'a segment it was not sent' => [['assigned' => [['999999', 'THEME']]], GroupingProcessor::INVALID_ANSWER],
     'a theme it was not sent' => [['assigned' => [['SEGMENT', '999999']]], GroupingProcessor::INVALID_ANSWER],
+    'duplicate unassigned' => [['unassigned' => ['SEGMENT', 'SEGMENT']], GroupingProcessor::INVALID_ANSWER],
+    'new theme in assign' => [['new_themes' => [['id' => 'th_1', 'members' => ['SEGMENT'], 'keywords' => []]]], GroupingProcessor::INVALID_ANSWER],
     'one segment twice' => [['assigned' => [['SEGMENT', 'THEME']], 'unassigned' => ['SEGMENT']], GroupingProcessor::INVALID_ANSWER],
     'a distance that is no number' => [['merge_suggestions' => [['themes' => ['THEME', 'THEME'], 'distance' => 'near']]], GroupingProcessor::INVALID_ANSWER],
-    'a keyword that is no word' => [['new_themes' => [['id' => 'th_1', 'members' => ['SEGMENT'], 'centre' => [], 'keywords' => [['term' => str_repeat('x', 65), 'weight' => 1.0]]]]], GroupingProcessor::INVALID_ANSWER],
+    'a keyword that is no word' => [['new_themes' => [['id' => 'th_1', 'members' => ['SEGMENT'], 'keywords' => [['term' => str_repeat('x', 65), 'weight' => 1.0]]]]], GroupingProcessor::INVALID_ANSWER],
     'no outcome' => [['outcome' => 'other'], GroupingProcessor::INVALID_ANSWER],
     'a rule it was not sent' => [['outcome' => 'rule_conflict', 'rule' => 'Ada'], GroupingProcessor::INVALID_ANSWER],
     'an engine it lacks' => [['outcome' => 'engine_unavailable', 'extra' => 'bertopic'], GroupingProcessor::ENGINE_UNAVAILABLE],
@@ -339,7 +352,7 @@ it('reads and writes only its own workspace when row security stands alone', fun
     $mine = segmentIn($this->workspace, 'Mine came late.', axis(0));
     // Another workspace's rule that names this workspace's segment must never reach its request.
     inWorkspace($theirs, fn () => ThemeRule::query()->create(['kind' => ThemeRule::MUST_LINK, 'groups' => [[$theirSegment, $mine]]]));
-    $stub = stubAnalyst(fn (array $input): array => grouped(newThemes: [['id' => 'th_1', 'members' => [(string) $mine], 'centre' => [], 'keywords' => []]]));
+    $stub = stubAnalyst(fn (array $input): array => grouped(newThemes: [['id' => 'th_1', 'members' => [(string) $mine], 'keywords' => []]]));
     config(['themes.min_group_size' => 1]);
     withoutWorkspaceScope([Segment::class, Embedding::class, Theme::class, ThemeAssignment::class, ThemeRule::class, ThemeSuggestion::class, AnalysisRun::class]);
 
@@ -352,4 +365,239 @@ it('reads and writes only its own workspace when row security stands alone', fun
         ->and(everywhere('theme_assignments')->pluck('workspace_id')->all())->toBe([$this->workspace->id])
         ->and(everywhere('themes')->where('id', $theirTheme)->value('centre'))->not->toBeNull()
         ->and(everywhere('segments')->where('id', $theirSegment)->value('theme_checked_at'))->toBeNull();
+});
+
+it('bounds long masked text and continues', function () {
+    $one = segmentIn($this->workspace, str_repeat('é', 9002), axis(0));
+    $two = segmentIn($this->workspace, 'Late parcel.', axis(0));
+    $stub = stubAnalyst(fn ($input) => mb_strlen($input['segments'][0]['text']) > 8192
+        ? 'refuse' : grouped(unassigned: array_column($input['segments'], 'id')));
+    expect(groupIn($this->workspace, GroupingProcessor::GROUP)[0])->toBe(GroupingProcessor::DONE)
+        ->and(mb_strlen($stub->inputs[0]['segments'][0]['text']))->toBe(8192)
+        ->and(array_column($stub->inputs[0]['segments'], 'id'))->toBe([(string) $one, (string) $two]);
+});
+
+it('holds only the failed mode', function () {
+    segmentIn($this->workspace, 'Late parcel.', axis(0));
+    stubAnalyst(fn () => 'refuse');
+    groupIn($this->workspace, GroupingProcessor::GROUP);
+    Bus::fake([GroupWorkspaceJob::class]);
+    $schedule = app(ThemesSchedule::class);
+    expect($schedule->queue('group'))->toBe(0)->and($schedule->queue('assign'))->toBe(1);
+});
+
+it('rejects a deadline that cannot fit a call', function () {
+    expect(ThemesSettings::problems('plain', 0.3, 3, 8, '30 2 * * *', 100, 1, 6, 100, 90))
+        ->toHaveCount(1);
+});
+
+it('reserves the next submission before backing off', function () {
+    $stub = stubAnalyst(fn () => 'busy');
+    $clock = new FakeClock;
+    $calls = new AnalystCalls(app(), $clock);
+    expect($calls->call($calls->client(), 'themes.group', [], 100, 'test', $clock->now() + 2.1))
+        ->toBe(AnalystCalls::BUSY)->and($stub->bodies)->toHaveCount(1);
+});
+
+it('retries a moved centre after a concurrent assignment', function () {
+    $theme = themeIn($this->workspace, axis(0));
+    $first = segmentIn($this->workspace, 'Parcel.', axis(0));
+    $second = segmentIn($this->workspace, 'Parcel again.', axis(1));
+    config(['queue.default' => 'database']);
+    $stub = stubAnalyst(fn () => grouped([[(string) $first, (string) $theme]], [(string) $second]));
+    inWorkspace($this->workspace, function () use ($first, $second, $theme, $stub) {
+        GroupWorkspaceJob::dispatch($this->workspace->id, 'assign');
+        GroupWorkspaceJob::dispatch($this->workspace->id, 'group', $first);
+        $one = Queue::pop();
+        $two = Queue::pop();
+        $stub->whileRunning = function () use ($theme, $second, $two) {
+            stubAnalyst(fn () => grouped([[(string) $second, (string) $theme]]));
+            $two->fire();
+            $two->delete();
+        };
+        $one->fire();
+        $one->delete();
+        expect(AnalysisRun::query()->latest('id')->first()->reason)->toBe(GroupingProcessor::CHANGED)
+            ->and(Segment::query()->whereKey($first)->value('theme_checked_at'))->toBeNull();
+    });
+    expect(assignmentsIn($this->workspace))->toBe([[$second, $theme]])
+        ->and(DB::table('jobs')->count())->toBe(1)
+        ->and(DB::table('jobs')->value('available_at'))->toBeGreaterThan(time());
+});
+
+it('stores cancellation without a direction or distance', function () {
+    $ids = [];
+    foreach ([axis(0), axis(1), axis(0), axis(1)] as $n => $vector) {
+        $ids[] = segmentIn($this->workspace, 'Parcel.', $n < 2 ? $vector : array_map(fn ($x) => -$x, $vector));
+    }
+    stubAnalyst(fn () => grouped(newThemes: [['id' => 'th_1', 'members' => array_map(strval(...), $ids), 'keywords' => []]]));
+    expect(groupIn($this->workspace, 'group')[0])->toBe(GroupingProcessor::DONE);
+    inWorkspace($this->workspace, function () {
+        $theme = Theme::query()->sole();
+        expect([$theme->centre, $theme->centre_model_id])->toBe([null, null])
+            ->and(ThemeAssignment::query()->whereNull('distance')->count())->toBe(4);
+    });
+    $new = segmentIn($this->workspace, 'Again.', axis(0));
+    $stub = stubAnalyst(fn () => grouped(unassigned: [(string) $new]));
+    groupIn($this->workspace);
+    expect($stub->inputs[0]['themes'])->toBe([]);
+});
+
+it('refreshes evidence when deleting a source', function () {
+    $one = segmentIn($this->workspace, 'Parcel.', axis(0));
+    $two = segmentIn($this->workspace, 'Box.', axis(1));
+    $theme = themeIn($this->workspace, axis(0));
+    stubAnalyst(fn () => grouped([[(string) $one, (string) $theme], [(string) $two, (string) $theme]],
+        splits: [['theme' => (string) $theme, 'parts' => [[(string) $one], [(string) $two]]]]));
+    groupIn($this->workspace, 'group');
+    inWorkspace($this->workspace, function () use ($one) {
+        $source = Source::query()->findOrFail(Comment::query()->whereKey(Segment::query()->findOrFail($one)->comment_id)->value('source_id'));
+        DB::transaction(function () use ($source) {
+            app(WorkspaceLocks::class)->workspace();
+            app(SourceDeletion::class)->delete($source, null);
+        });
+        expect(ThemeSuggestion::query()->count())->toBe(0)
+            ->and(ThemeAssignment::query()->sole()->distance)->toEqualWithDelta(0, 1e-6);
+    });
+    $new = segmentIn($this->workspace, 'Another box.', axis(1));
+    $stub = stubAnalyst(fn () => grouped(unassigned: [(string) $new]));
+    groupIn($this->workspace);
+    $sent = $stub->inputs[0]['themes'][0];
+    expect($sent['member_count'])->toBe(1)
+        ->and(unpack('g*', base64_decode($sent['centre']))[2])->toBe(1.0);
+});
+
+it('locks the workspace before recording a failure', function () {
+    segmentIn($this->workspace, 'Parcel.', axis(0));
+    $stub = stubAnalyst(fn () => 'failed');
+    $queries = [];
+    $stub->whileRunning = function () use (&$queries) {
+        DB::listen(function ($query) use (&$queries) {
+            $queries[] = $query->sql;
+        });
+    };
+    groupIn($this->workspace);
+    expect(implode(' ', $queries))->toMatch('/workspaces.*for update.*insert into "analysis_runs"/');
+});
+
+it('collects a topic across request boundaries', function () {
+    $topic = [segmentIn($this->workspace, 'Parcel.', axis(0))];
+    for ($i = 1; $i <= 32; $i++) {
+        segmentIn($this->workspace, str_repeat('x', 8192), axis($i));
+    }
+    $topic[] = segmentIn($this->workspace, 'Late.', axis(0, 0.01));
+    $topic[] = segmentIn($this->workspace, 'Box.', axis(0, 0.02));
+    $stub = stubAnalyst(fn ($input) => grouped(unassigned: array_column($input['segments'], 'id')));
+    groupIn($this->workspace, 'group');
+    expect(array_column($stub->inputs[0]['segments'], 'id'))->toContain(...array_map(strval(...), $topic))
+        ->and(array_merge(...array_map(fn ($input) => array_column($input['segments'], 'id'), $stub->inputs)))->toHaveCount(35);
+});
+
+it('rechecks a changed rule assignment', function () {
+    $theme = themeIn($this->workspace, axis(0));
+    $first = segmentIn($this->workspace, 'Parcel.', axis(0));
+    $named = segmentIn($this->workspace, 'Named.', axis(1));
+    inWorkspace($this->workspace, function () use ($first, $named) {
+        Segment::query()->whereKey($named)->update(['theme_checked_at' => now(), 'theme_checked_model_id' => Workspace::query()->whereKey($this->workspace->id)->value('embedding_model_id')]);
+        ThemeRule::query()->create(['kind' => 'must_link', 'groups' => [[$first, $named]]]);
+    });
+    $stub = stubAnalyst(fn () => grouped([[(string) $first, (string) $theme]]));
+    $stub->whileRunning = fn () => inWorkspace($this->workspace, fn () => ThemeAssignment::query()->create([
+        'segment_id' => $named, 'theme_id' => $theme, 'distance' => 0.0,
+        'analysis_run_id' => AnalysisRun::query()->create(['kind' => 'themes_group', 'status' => 'succeeded'])->id,
+    ]));
+    expect(groupIn($this->workspace)[1])->toBe(GroupingProcessor::CHANGED)
+        ->and(assignmentsIn($this->workspace))->toBe([[$named, $theme]]);
+});
+
+it('deduplicates stopped and running workers', function () {
+    config(['queue.default' => 'database']);
+    segmentIn($this->workspace, 'Parcel.', axis(0));
+    DB::table('jobs')->delete();
+    $schedule = app(ThemesSchedule::class);
+    expect($schedule->queue('assign'))->toBe(1);
+    $this->travel(2)->hours();
+    expect($schedule->queue('assign'))->toBe(0);
+    $running = Queue::pop();
+    expect($running)->not->toBeNull()->and($schedule->queue('assign'))->toBe(0);
+    inWorkspace($this->workspace, fn () => Bus::dispatch(new GroupWorkspaceJob($this->workspace->id)));
+    expect(DB::table('jobs')->count())->toBe(1)
+        ->and($schedule->queue('group'))->toBe(1);
+});
+
+it('resumes a queued pass after a committed batch', function (bool $crash) {
+    config(['queue.default' => 'database', 'themes.min_group_size' => 1, 'themes.job_seconds' => 1]);
+    $clock = new StillClock;
+    app()->instance(MaskingClock::class, $clock);
+    $ids = [];
+    for ($i = 0; $i < 10; $i++) {
+        $ids[] = segmentIn($this->workspace, str_repeat('界', 8192), axis($i));
+    }
+    $stub = stubAnalyst(fn ($input) => grouped(newThemes: [['id' => 'th_1', 'members' => array_column($input['segments'], 'id'), 'keywords' => []]]));
+    $stub->whileRunning = function () use ($clock) {
+        $clock->advance(2);
+    };
+    DB::table('jobs')->delete();
+    $schedule = app(ThemesSchedule::class);
+    expect($schedule->queue('group'))->toBe(1);
+    $job = Queue::pop();
+    if ($crash) {
+        $clock->onRead = function ($clock) {
+            if (DB::table('analysis_runs')->where('kind', 'themes_group')->exists()) {
+                throw new RuntimeException('worker stopped');
+            }
+        };
+        expect(fn () => inWorkspace($this->workspace, fn () => $job->fire()))->toThrow(RuntimeException::class, 'worker stopped');
+        $clock->onRead = null;
+        $job->release(0);
+    } else {
+        inWorkspace($this->workspace, fn () => $job->fire());
+        $job->delete();
+    }
+    expect(DB::table('jobs')->count())->toBe(1);
+    $late = segmentIn($this->workspace, 'New arrival.', axis(10));
+    $next = Queue::pop();
+    inWorkspace($this->workspace, fn () => $next->fire());
+    $next->delete();
+    expect(DB::table('jobs')->count())->toBe(0)
+        ->and(array_column(assignmentsIn($this->workspace), 0))->toBe($ids)
+        ->and(inWorkspace($this->workspace, fn () => Theme::query()->pluck('status')->all()))->toBe([Theme::ACTIVE, Theme::ACTIVE])
+        ->and(inWorkspace($this->workspace, fn () => Segment::query()->whereKey($late)->value('theme_checked_at')))->toBeNull()
+        ->and($stub->inputs)->toHaveCount(2);
+})->with(['continuation' => false, 'crash' => true]);
+
+it('rebuilds centres and reoffers segments on a model switch', function () {
+    $old = segmentIn($this->workspace, 'Parcel.', axis(0));
+    $left = segmentIn($this->workspace, 'Other.', axis(1));
+    $theme = themeIn($this->workspace, axis(0));
+    stubAnalyst(fn () => grouped([[(string) $old, (string) $theme]], [(string) $left]));
+    groupIn($this->workspace);
+    $bridge = stubBridge($transport);
+    $bridge->reportEmbedModel('stub-embed-model-b');
+    config(['embedding.model_manifest_dir' => embeddingManifest('2')]);
+    $stub = stubAnalyst(fn () => grouped(unassigned: [(string) $left]));
+    $stub->whileRunning = function () {
+        expect(Artisan::call('embeddings:rebuild', ['--workspace' => $this->workspace->id]))->toBe(0);
+    };
+    expect(groupIn($this->workspace, 'group')[1])->toBe(GroupingProcessor::CHANGED);
+    $model = inWorkspace($this->workspace, fn () => Workspace::query()->findOrFail($this->workspace->id)->embedding_model_id);
+    inWorkspace($this->workspace, function () use ($model, $theme, $left) {
+        expect(Theme::query()->findOrFail($theme)->centre_model_id)->toBe($model)
+            ->and(Segment::query()->whereKey($left)->value('theme_checked_model_id'))->not->toBe($model);
+    });
+    $request = inWorkspace($this->workspace, fn () => ThemeRequest::next('assign', $model));
+    expect($request?->segmentIds)->toBe([$left]);
+    Bus::fake([GroupWorkspaceJob::class]);
+    expect(app(ThemesSchedule::class)->queue('assign'))->toBe(1);
+    $comment = commentIn($this->workspace, sourceIn($this->workspace), 'Parcel.');
+    $new = inWorkspace($this->workspace, function () use ($comment, $model, $old) {
+        $segment = Segment::query()->create(['comment_id' => $comment->id, 'ordinal' => 0, 'start_offset' => 0, 'end_offset' => 7, 'masked_text' => 'Parcel.']);
+        Embedding::query()->create(['segment_id' => $segment->id, 'model_id' => $model, 'embedding' => Embedding::query()->where('segment_id', $old)->value('embedding')]);
+
+        return $segment->id;
+    });
+    $stub = stubAnalyst(fn () => grouped([[(string) $new, (string) $theme]], [(string) $left]));
+    groupIn($this->workspace);
+    expect(array_column($stub->inputs[0]['themes'], 'id'))->toBe([(string) $theme])
+        ->and(assignmentsIn($this->workspace))->toBe([[$old, $theme], [$new, $theme]]);
 });

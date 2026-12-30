@@ -25,7 +25,7 @@ it('reads and writes only its own workspace when the query scope stands alone', 
     $mine = segmentIn($this->workspace, 'Mine came late.', axis(0));
     // Another workspace's rule that names this workspace's segment must never reach its request.
     inWorkspace($theirs, fn () => ThemeRule::query()->create(['kind' => ThemeRule::MUST_LINK, 'groups' => [[$theirSegment, $mine]]]));
-    $stub = stubAnalyst(fn (array $input): array => grouped(newThemes: [['id' => 'th_1', 'members' => [(string) $mine], 'centre' => [], 'keywords' => []]]));
+    $stub = stubAnalyst(fn (array $input): array => grouped(newThemes: [['id' => 'th_1', 'members' => [(string) $mine], 'keywords' => []]]));
     config(['themes.min_group_size' => 1]);
 
     groupIn($this->workspace, GroupingProcessor::GROUP);

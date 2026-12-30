@@ -10,6 +10,7 @@ import binascii
 import math
 import re
 import struct
+from collections import Counter
 from typing import Final
 
 JsonObject = dict[str, object]
@@ -128,13 +129,22 @@ def _themes(value: object, dimensions: int) -> list[JsonObject]:
         raise _fail("themes")
     checked: list[JsonObject] = []
     for entry in value:
-        if not isinstance(entry, dict) or set(entry) != {"id", "status", "centre"}:
+        if not isinstance(entry, dict) or set(entry) - {"member_count"} != {
+            "id",
+            "status",
+            "centre",
+        }:
             raise _fail("a theme")
         _ids([entry["id"]], "a theme id", 1)
         if entry["status"] not in STATUSES:
             raise _fail("a theme status")
+        count = None
+        if "member_count" in entry:
+            count = _whole(entry["member_count"], 0, 2**63 - 1, "member count")
         if entry["centre"] is not None:
-            decode_vector(entry["centre"], dimensions)
+            vector = decode_vector(entry["centre"], dimensions, unit=count == 1)
+            if count == 0 or (count is not None and math.hypot(*vector) > 1 + UNIT_TOLERANCE):
+                raise _fail("member count")
         checked.append(dict(entry))
     if len({str(entry["id"]) for entry in checked}) != len(checked):
         raise _fail("theme ids")
@@ -162,8 +172,13 @@ def _rules(value: object, themes: set[str]) -> list[JsonObject]:
             for group in groups:
                 named += len(_ids(group, "a rule's items", MAX_RULE_ITEMS))
         else:
-            named += len(_ids(entry["items"], "a rule's items", MAX_RULE_ITEMS))
-        if kind == "items_in_theme" and entry["theme"] not in themes:
+            items = _ids(entry["items"], "a rule's items", MAX_RULE_ITEMS)
+            if kind == "must_link" and len(items) < 2:
+                raise _fail("a rule")
+            named += len(items)
+        if kind == "items_in_theme" and (
+            not isinstance(entry["theme"], str) or entry["theme"] not in themes
+        ):
             raise _fail("a rule's theme")
         if named > MAX_RULE_ITEMS:
             raise _fail("rules")
@@ -180,7 +195,8 @@ def _assignments(value: object, segments: set[str], themes: set[str]) -> list[li
     for pair in value:
         if not isinstance(pair, list) or len(pair) != 2:
             raise _fail("an assignment")
-        item, theme = _ids(pair, "an assignment", 2)
+        item = _ids([pair[0]], "an assignment", 1)[0]
+        theme = _ids([pair[1]], "an assignment", 1)[0]
         # An assigned item is kept as it is; one the run is asked to place has no theme yet.
         if item in segments or theme not in themes:
             raise _fail("an assignment")
@@ -201,13 +217,18 @@ def validate(payload: JsonObject) -> JsonObject:
     if isinstance(bound, bool) or not isinstance(bound, int | float):
         raise _fail("bound")
     # The comparison is false for NaN and the infinities too.
-    if not 0.0 < float(bound) < 2.0:
+    if not 0.0 < bound < 2.0:
         raise _fail("bound")
     dimensions = _whole(payload["dimensions"], 1, MAX_DIMENSIONS, "dimensions")
     segments = _segments(payload["segments"], dimensions, str(mode))
     themes = _themes(payload["themes"], dimensions)
     theme_ids = {str(entry["id"]) for entry in themes}
     segment_ids = {str(entry["id"]) for entry in segments}
+    assignments = _assignments(payload["assignments"], segment_ids, theme_ids)
+    counts = Counter(pair[1] for pair in assignments)
+    for entry in themes:
+        if "member_count" in entry and counts[str(entry["id"])] > int(str(entry["member_count"])):
+            raise _fail("member count")
     return {
         "mode": mode,
         "engine": engine,
@@ -219,6 +240,6 @@ def validate(payload: JsonObject) -> JsonObject:
         "dimensions": dimensions,
         "segments": segments,
         "themes": themes,
-        "assignments": _assignments(payload["assignments"], segment_ids, theme_ids),
+        "assignments": assignments,
         "rules": _rules(payload["rules"], theme_ids),
     }

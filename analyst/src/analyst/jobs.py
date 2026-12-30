@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import statistics
 import threading
@@ -14,7 +15,7 @@ from dataclasses import dataclass
 from analyst import tasks
 from analyst.log import JsonLog
 from analyst.metrics import Counters
-from analyst.protocol import HttpError, job_error
+from analyst.protocol import MAX_BODY_BYTES, HttpError, dump, job_error
 from analyst.settings import Settings
 
 RECENT_RUNS = 100
@@ -33,7 +34,7 @@ class Job:
     payload: tasks.JsonObject | None
     status: str = "queued"
     started: float | None = None
-    result: tasks.JsonObject | None = None
+    result: bytes | None = None
     error: dict[str, object] | None = None
     # Handed to a child that has not yet said it took the job.
     offered: bool = False
@@ -46,7 +47,7 @@ class Job:
             "task": self.task,
             "status": self.status,
             "timeout_ms": self.timeout_ms,
-            "result": self.result,
+            "result": json.loads(self.result) if self.result is not None else None,
             "error": self.error,
             "progress": None,
         }
@@ -249,8 +250,15 @@ class JobTable:
         del self._active[job.id]
         job.offered = False
         job.status = status
-        job.result = result
         job.error = error
+        if result is not None:
+            # Keep compact bytes and check the whole wire envelope, including Unicode escapes.
+            encoded = dump(result)
+            if len(encoded) + len(dump(job.snapshot())) - len(b"null") > MAX_BODY_BYTES:
+                job.status = status = "failed"
+                job.error = job_error("task_failed")
+            else:
+                job.result = encoded
         job.payload = None
         self._expiry.append((now + self._settings.retention_seconds, job.id))
         self.counters.finished[(job.task, status)] += 1

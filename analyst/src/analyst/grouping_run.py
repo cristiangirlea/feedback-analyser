@@ -6,6 +6,7 @@ Only a worker imports this module, so the service process never loads numpy or t
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 
 import numpy as np
 from stable_themes import (
@@ -33,8 +34,15 @@ from stable_themes import run as layer_run
 
 from analyst.grouping import KEYWORDS, GroupingInputError, JsonObject, decode_vector, validate
 
-# Stands in for the members of a theme that the request does not name; segment ids are digits.
-STAND_IN = "~member~"
+MAX_TERM_CHARS = 64
+
+
+class Plain(KMeansEngine):
+    """Limit the number of clusters to what the loose items can fill."""
+
+    def group(self, request: EngineRequest) -> EngineResult:
+        feasible = max(1, len(request.ids) // request.min_group_size)
+        return super().group(replace(request, groups=min(request.groups or 1, feasible)))
 
 
 class AssignOnly:
@@ -47,7 +55,7 @@ class AssignOnly:
 def make_engine(name: str) -> Engine:
     """The package's engine the request names; the standard one raises without its extra."""
     factories: dict[str, Callable[[], Engine]] = {
-        "plain": KMeansEngine,
+        "plain": Plain,
         "standard": BertopicEngine,
         "own": BoundEngine,
     }
@@ -80,22 +88,28 @@ def _rule(entry: JsonObject) -> Rule:
 def _theme(entry: JsonObject, known: list[str], dimensions: int) -> tuple[Theme, list[str]]:
     """A theme of the state, and the member ids it is given.
 
-    The layer reads a theme's sum only for its direction, so the unit centre stands for the
-    members the request does not name: one stand-in member when none is named. A theme with no
-    centre has a sum of zero, which one member cannot make, so a lone member gets a stand-in.
+    The centre is the mean of the current vectors. Older requests without counts
+    supply only a direction, so use the named members or one unit vector.
     """
     label = str(entry["id"])
     members = list(known)
     centre = entry["centre"]
     total = np.zeros(dimensions, dtype=np.float64)
+    count = int(str(entry.get("member_count", len(members))))
     if centre is not None:
-        unit = np.asarray(decode_vector(centre, dimensions), dtype=np.float64)
-        members = members or [f"{STAND_IN}{label}"]
-        total = unit / np.linalg.norm(unit) * len(members)
-    elif len(members) == 1:
-        members.append(f"{STAND_IN}{label}")
+        total = np.asarray(decode_vector(centre, dimensions), dtype=np.float64)
+        if "member_count" not in entry:
+            count = max(1, count)
+        # A packed unit vector can round just outside the package's sum tolerance.
+        length = np.linalg.norm(total)
+        if "member_count" not in entry or count == 1 or length > 1.0:
+            total = total / length
+        total = total * count
+    elif count == 1:
+        # A lone named member without a current vector has no direction.
+        count = 2
     state = ThemeState(str(entry["status"]))
-    return Theme(label, state, tuple(total.tolist()), len(members)), members
+    return Theme(label, state, tuple(total.tolist()), count), members
 
 
 def run(payload: JsonObject) -> JsonObject:
@@ -126,7 +140,12 @@ def run(payload: JsonObject) -> JsonObject:
             bound=float(str(checked["bound"])), min_group_size=int(str(checked["min_group_size"]))
         )
         result = layer_run(
-            state, Items(ids, vectors), engine, settings, groups=int(str(checked["groups"]))
+            state,
+            Items(ids, vectors),
+            engine,
+            settings,
+            groups=int(str(checked["groups"])),
+            partial=True,
         )
     except RuleConflictError as error:
         return {
@@ -147,8 +166,8 @@ def run(payload: JsonObject) -> JsonObject:
         {item: label for label, items in new_members.items() for item in items},
         {str(entry["id"]): str(entry.get("text", "")) for entry in segments},
         top=KEYWORDS,
+        max_length=MAX_TERM_CHARS,
     )
-    by_id = {made.id: made for made in result.state.themes}
     return {
         "outcome": "grouped",
         "assigned": [[item, label] for item, label in result.assigned if label not in created],
@@ -157,7 +176,6 @@ def run(payload: JsonObject) -> JsonObject:
             {
                 "id": label,
                 "members": new_members[label],
-                "centre": list(by_id[label].centre),
                 "keywords": [
                     {"term": keyword.term, "weight": keyword.weight}
                     for keyword in keywords.get(label, ())

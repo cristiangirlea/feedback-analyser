@@ -47,6 +47,10 @@ final class ThemeAnswer
             $assigned[] = [$item, (int) $pair[1]];
         }
 
+        if ($request->input['mode'] === GroupingProcessor::ASSIGN && ($result['new_themes'] ?? []) !== []) {
+            return null;
+        }
+
         $new = [];
 
         foreach (self::listOf($result['new_themes'] ?? null) ?? [null] as $theme) {
@@ -96,6 +100,7 @@ final class ThemeAnswer
             if ($item === null || isset($placed[$item])) {
                 return null;
             }
+            $placed[$item] = true;
         }
 
         $merges = [];
