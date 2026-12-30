@@ -12,7 +12,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from analyst import tasks
+from analyst import grouping, tasks
 from analyst.log import JsonLog
 from analyst.metrics import Counters
 from analyst.protocol import MAX_BODY_BYTES, HttpError, dump, job_error
@@ -21,6 +21,23 @@ from analyst.settings import Settings
 RECENT_RUNS = 100
 RETRY_MIN = 1
 RETRY_MAX = 300
+
+
+def _fit_grouping(result: tasks.JsonObject, excess: int) -> bytes:
+    """Drop the lightest terms, counting their escaped bytes and the commas they lose."""
+    themes = result.get("new_themes")
+    if not isinstance(themes, list):
+        return dump(result)
+    removals: list[tuple[float, list[object]]] = []
+    for theme in themes:
+        words = theme["keywords"]
+        for word in reversed(words):
+            removals.append((word["weight"], words))
+    for _, words in sorted(removals, key=lambda entry: entry[0]):
+        excess -= len(dump(words.pop())) + int(bool(words))
+        if excess <= 0:
+            break
+    return dump(result)
 
 
 @dataclass
@@ -254,7 +271,10 @@ class JobTable:
         if result is not None:
             # Keep compact bytes and check the whole wire envelope, including Unicode escapes.
             encoded = dump(result)
-            if len(encoded) + len(dump(job.snapshot())) - len(b"null") > MAX_BODY_BYTES:
+            limit = MAX_BODY_BYTES - len(dump(job.snapshot())) + len(b"null")
+            if len(encoded) > limit and job.task == grouping.TASK:
+                encoded = _fit_grouping(result, len(encoded) - limit)
+            if len(encoded) > limit:
                 job.status = status = "failed"
                 job.error = job_error("task_failed")
             else:

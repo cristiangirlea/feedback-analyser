@@ -229,12 +229,19 @@ own engine does this; the other two take the copy.
 
 ## The engines
 
-`KMeansEngine(seed=0, search_budget=1_000_000)` is the plain engine: k-means from
+`KMeansEngine(seed=0, search_budget=1_000_000, bounded=False)` is the plain engine: k-means from
 scikit-learn. The request must name the number of groups. Must-linked items are grouped as one
 point. Items a cannot-link names are placed in order of id, each in its nearest group that no
 rule closes; when an item has none left, the search steps back and tries the next group of the
 item before it. So a grouping that keeps every rule is found whenever one exists and the
 budget lasts.
+
+With `bounded=True`, the engine starts with the larger of `groups` and the number of blocks
+divided by `min_group_size` rounded down, capped at the number of blocks. It joins the closest
+pair of centres within the cosine bound that the rules allow, breaking ties by smallest id.
+It repeatedly drops whole blocks outside the bound of their group's new centre. It returns up
+to `groups` groups of at least `min_group_size` items, largest first, then by smallest id.
+The rest stay unassigned. By default the engine returns all items in the initial grouping.
 
 - `seed` is a whole number from 0 to 4,294,967,295 (2**32 - 1), the range scikit-learn
   accepts; anything else raises `InputError` when the engine is made. The standard engine's

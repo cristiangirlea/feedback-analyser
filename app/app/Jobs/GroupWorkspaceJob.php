@@ -31,6 +31,8 @@ final class GroupWorkspaceJob extends WorkspaceJob
 
     public int $timeout;
 
+    private ?float $deadline = null;
+
     public function __construct(?int $workspaceId, public readonly string $mode = GroupingProcessor::ASSIGN, public readonly int $after = 0, public readonly ?int $passStart = null)
     {
         parent::__construct($workspaceId);
@@ -46,7 +48,11 @@ final class GroupWorkspaceJob extends WorkspaceJob
         }
 
         return DB::transaction(function () use ($queue, $job) {
+            $deadline = $job->deadline ?? app(MaskingClock::class)->now() + $job->timeout;
+            $job->deadline = null;
+            GroupingProcessor::limit($deadline);
             app(WorkspaceLocks::class)->workspace();
+            GroupingProcessor::limit($deadline);
             $waiting = DB::table('jobs')
                 ->whereRaw("payload::jsonb ->> 'displayName' = ?", [self::class])
                 ->whereRaw("payload::jsonb ->> 'workspaceId' = ?", [(string) $job->workspaceId])
@@ -73,12 +79,15 @@ final class GroupWorkspaceJob extends WorkspaceJob
         }
 
         $started = app(MaskingClock::class)->now();
-        [$outcome, $reason] = $processor->run($this->workspaceId, $this->mode, $started + Config::integer('themes.job_seconds'), $started + max(1, $this->timeout - ThemesSettings::END_MARGIN_SECONDS), $this->after, $this->passStart, queued: true);
+        $deadline = $started + max(1, $this->timeout - ThemesSettings::END_MARGIN_SECONDS);
+        [$outcome, $reason] = $processor->run($this->workspaceId, $this->mode, $started + Config::integer('themes.job_seconds'), $deadline, $this->after, $this->passStart, queued: true);
 
         $retry = $outcome === GroupingProcessor::FAILED && in_array($reason, [AnalystCalls::BUSY, AnalystCalls::UNREACHABLE, AnalystCalls::SLOW, GroupingProcessor::CHANGED], true);
-        DB::transaction(function () use ($outcome, $retry) {
+        DB::transaction(function () use ($outcome, $retry, $deadline) {
+            GroupingProcessor::limit($deadline);
             app(WorkspaceLocks::class)->workspace();
-            if ($outcome === GroupingProcessor::DONE || ($outcome === GroupingProcessor::FAILED && ! $retry)) {
+            GroupingProcessor::limit($deadline);
+            if ($outcome === GroupingProcessor::DONE) {
                 $workspace = Workspace::query()->findOrFail($this->workspaceId);
                 $passes = $workspace->theme_passes ?? [];
                 unset($passes[$this->mode]);
@@ -88,13 +97,14 @@ final class GroupWorkspaceJob extends WorkspaceJob
                 return;
             }
 
-            if ($this->job instanceof SyncJob) {
+            if (($outcome === GroupingProcessor::FAILED && ! $retry) || $this->job instanceof SyncJob) {
                 return;
             }
 
             // Replace the reserved row atomically, starting the next job with fresh attempts.
             $this->job?->delete();
             $next = new self($this->workspaceId, $this->mode);
+            $next->deadline = $deadline;
             dispatch($retry ? $next->delay(self::RETRY_SECONDS) : $next);
         });
     }

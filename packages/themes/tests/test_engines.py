@@ -203,3 +203,48 @@ def test_the_seed_is_one_the_dependency_accepts() -> None:
     # The standard engine checks its seed before it looks for the extra.
     with pytest.raises(InputError, match="at most 4294967295"):
         BertopicEngine(seed=largest + 1)
+
+
+def test_bounded_plain_keeps_the_core() -> None:
+    ids = tuple(f"{n:03}" for n in range(100))
+    vectors = np.eye(11)[[0] * 90 + list(range(1, 11))]
+    result = KMeansEngine(bounded=True).group(EngineRequest(ids, vectors, 8, 0.3, min_group_size=3))
+    assert result == EngineResult((ids[:90],), ids[90:])
+
+
+def test_bounded_plain_limits_whole_topics_by_size_then_id() -> None:
+    ids = tuple("abcdefghijkl")
+    vectors = np.eye(3)[[0] * 3 + [1] * 3 + [2] * 6]
+    result = KMeansEngine(bounded=True).group(EngineRequest(ids, vectors, 2, 0.3, min_group_size=3))
+    assert result == EngineResult((ids[6:], ids[:3]), ids[3:6])
+
+
+def test_bounded_plain_respects_apart_sides() -> None:
+    ids = tuple("abcdef")
+    apart = CannotLinkConstraint("apart", (ids[:3], ids[3:]))
+    result = KMeansEngine(bounded=True).group(
+        EngineRequest(ids, np.ones((6, 1)), 2, 0.3, cannot_link=(apart,), min_group_size=3)
+    )
+    assert result.groups == (ids[:3], ids[3:])
+
+
+def test_bounded_plain_drops_a_whole_block_and_checks_again() -> None:
+    ids = tuple("abcdefg")
+    together = MustLinkConstraint(("together",), ("f", "g"))
+    vectors = np.array([[1.0, 0.0]] * 4 + [[0.6, 0.8], [0.0, 1.0], [0.0, 1.0]])
+    result = KMeansEngine(bounded=True).group(
+        EngineRequest(ids, vectors, 1, 0.2, must_link=(together,), min_group_size=4)
+    )
+    assert result == EngineResult((ids[:4],), ids[4:])
+
+
+def test_bounded_plain_uses_closest_pair_then_smallest_id() -> None:
+    # Each outer direction is near the middle, but the pair's centre is too far from the third.
+    ids = ("a", "b", "c")
+    vectors = np.array([[0.8, 0.6], [1.0, 0.0], [0.8, -0.6]])
+    engine = KMeansEngine(bounded=True)
+    expected = EngineResult((("a", "b"),), ("c",))
+    assert engine.group(EngineRequest(ids, vectors, 3, 0.2)) == expected
+    assert engine.group(EngineRequest(ids[::-1], vectors[::-1], 3, 0.2)) == expected
+    vectors[2] = [0.96, -0.28]
+    assert engine.group(EngineRequest(ids, vectors, 3, 0.2)) == EngineResult((("b", "c"),), ("a",))

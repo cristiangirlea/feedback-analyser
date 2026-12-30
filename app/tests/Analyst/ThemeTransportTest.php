@@ -16,9 +16,8 @@ it('reads 48 themes through the real bridge transport', function () {
     $workspace = actor(Role::Editor)->workspace;
     $ids = [];
     for ($i = 0; $i < 48; $i++) {
-        $vector = array_map(fn (int $n): float => sin(($i + 1) * ($n + 1)), range(0, 383));
-        $length = sqrt(array_sum(array_map(fn (float $x): float => $x * $x, $vector)));
-        $ids[] = segmentIn($workspace, str_repeat('é', 65).' '.str_repeat('界', 64), array_map(fn (float $x): float => $x / $length, $vector));
+        $vector = axis($i);
+        $ids[] = segmentIn($workspace, str_repeat('é', 65).' '.str_repeat('界', 64), $vector);
     }
     config(['themes.groups' => 48, 'themes.min_group_size' => 1, 'themes.task_timeout_ms' => 60000]);
     app()->instance(AnalystCalls::CLIENT, AnalystCalls::makeClient(getenv('ANALYST_URL'), getenv('ANALYST_TOKEN'), 5000));

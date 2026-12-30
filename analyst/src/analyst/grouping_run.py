@@ -6,7 +6,6 @@ Only a worker imports this module, so the service process never loads numpy or t
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
 
 import numpy as np
 from stable_themes import (
@@ -37,14 +36,6 @@ from analyst.grouping import KEYWORDS, GroupingInputError, JsonObject, decode_ve
 MAX_TERM_CHARS = 64
 
 
-class Plain(KMeansEngine):
-    """Limit the number of clusters to what the loose items can fill."""
-
-    def group(self, request: EngineRequest) -> EngineResult:
-        feasible = max(1, len(request.ids) // request.min_group_size)
-        return super().group(replace(request, groups=min(request.groups or 1, feasible)))
-
-
 class AssignOnly:
     """Groups nothing: the layer alone places items in existing themes."""
 
@@ -55,7 +46,7 @@ class AssignOnly:
 def make_engine(name: str) -> Engine:
     """The package's engine the request names; the standard one raises without its extra."""
     factories: dict[str, Callable[[], Engine]] = {
-        "plain": Plain,
+        "plain": lambda: KMeansEngine(bounded=True),
         "standard": BertopicEngine,
         "own": BoundEngine,
     }

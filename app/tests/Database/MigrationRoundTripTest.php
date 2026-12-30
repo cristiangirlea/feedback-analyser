@@ -465,3 +465,26 @@ it('rolls the embedding migration back with the vectors and runs it stored, keep
     expect($pending())->toHaveCount(1)
         ->and($counts())->toBe([0, ['themes'], 1]);
 });
+
+it('rolls grouping back with a null distance under forced row security', function () {
+    $options = ['--database' => 'round_trip'];
+    $this->artisan('migrate', $options)->assertSuccessful();
+    $database = DB::connection('round_trip');
+    $database->select("select set_config('app.workspace_id', '7', false)");
+    $database->insert("insert into workspaces (id, name, created_at, updated_at) values (7, 'W', now(), now())");
+    $database->insert("insert into sources (workspace_id, name) values (7, 'S')");
+    $database->insert("insert into comments (workspace_id, source_id, masked_text, dedup_key) values (7, (select id from sources), 'Box', 'one')");
+    $database->insert("insert into segments (workspace_id, comment_id, ordinal, start_offset, end_offset, masked_text) values (7, (select id from comments), 0, 0, 3, 'Box')");
+    $database->insert("insert into themes (workspace_id, name, status, named_by) values (7, 'Box', 'active', 'person')");
+    $database->insert("insert into analysis_runs (workspace_id, kind, status) values (7, 'themes_group', 'succeeded'), (7, 'themes_assign', 'failed'), (7, 'embed', 'succeeded')");
+    $database->insert("insert into theme_assignments (workspace_id, theme_id, segment_id, analysis_run_id) values (7, (select id from themes), (select id from segments), (select id from analysis_runs where kind = 'embed'))");
+    $database->select("select set_config('app.workspace_id', '', false)");
+    $this->artisan('migrate:rollback', $options + ['--path' => 'database/migrations/2026_12_22_000000_prepare_tables_for_grouping.php'])->assertSuccessful();
+    $database->select("select set_config('app.workspace_id', '7', false)");
+    expect($database->scalar('select distance from theme_assignments'))->toEqual(0)
+        ->and(array_column($database->select('select kind from analysis_runs'), 'kind'))->toBe(['embed']);
+    $this->artisan('migrate', $options)->assertSuccessful();
+    foreach (['theme_assignments', 'analysis_runs', 'themes'] as $table) {
+        expect($database->scalar('select relforcerowsecurity from pg_class where oid = ?::regclass', [$table]))->toBeTrue();
+    }
+});

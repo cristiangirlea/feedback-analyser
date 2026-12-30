@@ -51,7 +51,7 @@ final class StubAnalyst implements Transport
 
         if ($method === 'POST' && $path === '/v1/jobs') {
             $request = json_decode((string) $body, true, 64, JSON_THROW_ON_ERROR);
-            $answer = ($this->answer)($request['input']);
+            $answer = $this->validCounts($request['input']) ? ($this->answer)($request['input']) : 'refuse';
 
             if ($answer === 'busy') {
                 return new TransportResponse(429, 'application/json', '{"error":{"code":"capacity_exceeded","message":"The service is at capacity"}}', 1);
@@ -98,6 +98,30 @@ final class StubAnalyst implements Transport
         }
 
         return self::json(200, self::snapshot($job));
+    }
+
+    /** @param array<string, mixed> $input */
+    private function validCounts(array $input): bool
+    {
+        $named = array_count_values(array_column($input['assignments'] ?? [], 1));
+        foreach ($input['themes'] ?? [] as $theme) {
+            if (! array_key_exists('member_count', $theme)) {
+                continue;
+            }
+            $count = $theme['member_count'];
+            if (! is_int($count) || $count < 0 || $count < ($named[$theme['id']] ?? 0)) {
+                return false;
+            }
+            if ($theme['centre'] !== null) {
+                $vector = unpack('g*', base64_decode($theme['centre']));
+                $norm = sqrt(array_sum(array_map(fn ($value) => $value * $value, $vector)));
+                if ($count === 0 || $norm === 0.0 || ! is_finite($norm) || $norm > 1.001 || ($count === 1 && $norm < 0.999)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     /**

@@ -14,7 +14,7 @@ return [
     // The fewest segments of a new theme.
     'min_group_size' => (int) env('THEMES_MIN_GROUP_SIZE', 3),
 
-    // How many groups the plain engine makes of one request's unassigned segments.
+    // The most new themes the plain engine can make in one request.
     'groups' => (int) env('THEMES_GROUPS', 8),
 
     // When the scheduled run groups the unassigned segments of every workspace (cron, UTC).

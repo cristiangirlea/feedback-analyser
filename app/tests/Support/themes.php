@@ -59,7 +59,7 @@ function themeIn(Workspace $workspace, array $centre, string $status = Theme::AC
 {
     $modelId = embeddingModelOf($workspace);
 
-    return inWorkspace($workspace, fn (): int => Theme::query()->create(['name' => 'Delivery', 'keywords' => [], 'status' => $status, 'centre' => '['.implode(',', $centre).']', 'centre_model_id' => $modelId, 'named_by' => 'person'])->id);
+    return inWorkspace($workspace, fn (): int => Theme::query()->create(['name' => 'Delivery', 'keywords' => [], 'status' => $status, 'centre' => '['.implode(',', $centre).']', 'centre_model_id' => $modelId, 'member_count' => 1, 'named_by' => 'person'])->id);
 }
 
 // The analyst's client bound to a stub in this process, with short waits.
@@ -113,4 +113,15 @@ function withoutWorkspaceScope(array $models): void
 
     $scopes->setValue(null, $without);
     test()->beforeApplicationDestroyed(fn () => $scopes->setValue(null, $before));
+}
+
+function checkThemeMean(Workspace $workspace, int $id): void
+{
+    inWorkspace($workspace, function () use ($id) {
+        $theme = Theme::query()->findOrFail($id);
+        $mean = Embedding::query()->ofCurrentModel()->whereIn('segment_id', ThemeAssignment::query()->where('theme_id', $id)->select('segment_id'))
+            ->selectRaw('count(*) as total, avg(embedding) <-> ?::vector as difference', [$theme->centre])->first();
+        expect($theme->member_count)->toBe($mean->total)
+            ->and($mean->difference)->toEqualWithDelta(0.0, 1e-6);
+    });
 }

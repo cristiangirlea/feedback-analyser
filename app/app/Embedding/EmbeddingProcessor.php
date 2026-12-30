@@ -526,7 +526,7 @@ final readonly class EmbeddingProcessor
                 return self::OTHER_MODEL;
             }
 
-            ThemeCentres::refresh($target);
+            ThemeCentres::rebuild($target);
             Workspace::withoutTimestamps(fn (): int => Workspace::query()->whereKey($workspaceId)->update(['theme_passes' => null, 'embedding_model_id' => $target, 'embed_paused_until' => null, 'embed_cleanup_pending' => true]));
             Log::info('Embeddings rebuilt.', ['workspace' => $workspaceId, 'model' => $target]);
 

@@ -4,6 +4,9 @@ The Python service of the product: theme grouping, theme naming and the agent. T
 an HTTP service that speaks the job protocol, runs theme grouping and a test task in worker
 processes, and is checked and packaged. Version 0.1.0.
 
+Install the analyst through its image build. It builds `stable-themes` from this repository
+because the package is on no index.
+
 ## What is built
 
 - An HTTP service on the standard library only (sockets, threads and `multiprocessing`).
@@ -118,7 +121,7 @@ exactly these keys:
 |---|---|
 | `mode` | `assign`: new segments join the nearest existing theme within the bound, or stay unassigned; no engine runs. `group`: the same, then the engine groups what is left and new themes are proposed. |
 | `engine` | `plain`, `standard` or `own`: the package's engine for `group`. |
-| `bound`, `min_group_size`, `groups` | The layer's settings: the cosine distance bound (between 0 and 2), the smallest new theme (1 to 1000), and the number of groups asked of the plain engine (1 to 1000). |
+| `bound`, `min_group_size`, `groups` | The layer's settings: the cosine distance bound (between 0 and 2), the smallest new theme (1 to 1000), and the most new themes the plain engine can make (1 to 1000). |
 | `dimensions` | The width of every vector, 1 to 4096. |
 | `segments` | 1 to 2000 of `{"id", "vector"}`, plus `"text"` (masked, at most 8192 characters) in `group` mode. |
 | `themes` | Up to 2000 of `{"id", "status", "centre", "member_count"}`: status `proposed`, `active` or `archived`; centre a vector or null. |
@@ -134,7 +137,8 @@ so one request carries about a hundred vectors; the app sends its work in reques
 
 The centre is the mean of the current vectors. The layer uses the member count to recover
 their sum before adding new members. Older callers may omit the count and supply only a
-direction. The plain engine caps the number of groups at the number the loose items can fill.
+direction. The plain engine uses the package's bounded option, joining nearby groups and leaving
+out blocks beyond the bound of their centre.
 Terms longer than 64 letters after case folding are left out before ranking. The stable layer owns theme
 ids: an existing theme keeps the app's id, and a new one gets the package's id, derived from its
 members. The answer is one of:
@@ -146,7 +150,8 @@ members. The answer is one of:
 | `search_budget` | `rule`: the plain engine found no grouping within its budget. |
 | `engine_unavailable` | `extra`: the standard engine needs the `bertopic` extra, which the image does not install. |
 
-The full job response must fit 262,144 bytes. A larger result ends the job with `task_failed`.
+The full job response must fit 262,144 bytes. For grouping, the analyst drops the lowest-weight
+keywords first until the response fits. A result still too large ends the job with `task_failed`.
 The service retains compact JSON bytes. The worker ends at the job's `timeout_ms` deadline.
 numpy and the package are imported in a worker when it first runs the task,
 never in the service process.

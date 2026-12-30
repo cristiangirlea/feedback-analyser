@@ -21,6 +21,16 @@ return new class extends Migration
         // One theme per segment, so a retry can never store an assignment twice.
         DB::statement('create unique index theme_assignments_segment_unique on theme_assignments (workspace_id, segment_id)');
 
+        DB::statement('create index theme_assignments_run_index on theme_assignments (workspace_id, analysis_run_id)');
+        DB::statement('alter table themes add column member_count bigint not null default 0 check (member_count >= 0)');
+        DB::statement('alter table themes no force row level security');
+        DB::statement('alter table theme_assignments no force row level security');
+        DB::statement('alter table embeddings no force row level security');
+        DB::statement('update themes t set member_count = counts.total from (select a.workspace_id, a.theme_id, e.model_id, count(*) as total from theme_assignments a join embeddings e on e.workspace_id = a.workspace_id and e.segment_id = a.segment_id group by a.workspace_id, a.theme_id, e.model_id) counts where t.workspace_id = counts.workspace_id and t.id = counts.theme_id and t.centre_model_id = counts.model_id');
+        DB::statement('alter table embeddings force row level security');
+        DB::statement('alter table theme_assignments force row level security');
+        DB::statement('alter table themes force row level security');
+
         // The run that found the theme; a theme outlives its run.
         DB::statement('alter table themes add column analysis_run_id bigint, add constraint themes_analysis_run_foreign foreign key (workspace_id, analysis_run_id) references analysis_runs (workspace_id, id) on delete set null (analysis_run_id)');
 
@@ -66,6 +76,8 @@ return new class extends Migration
         DB::statement("alter table theme_suggestions add constraint theme_suggestions_shape_check check (case kind when 'merge' then other_theme_id is not null and distance is not null and parts is null else other_theme_id is null and distance is null and parts is not null end)");
         DB::statement('alter table theme_suggestions add constraint theme_suggestions_parts_check check (parts is null or (jsonb_typeof(parts) = \'array\' and not jsonb_path_exists(parts, \'strict $[*] ? (@.type() != "array")\') and not jsonb_path_exists(parts, \'strict $[*][*] ? (@.type() != "number" || @ < 1 || @.floor() != @)\')))');
 
+        DB::statement("create unique index theme_suggestions_pair_unique on theme_suggestions (workspace_id, least(theme_id, other_theme_id), greatest(theme_id, other_theme_id)) where kind = 'merge'");
+
         foreach (['theme_rules', 'theme_suggestions'] as $table) {
             RowSecurity::enable($table);
             RowSecurity::grant($table);
@@ -76,11 +88,18 @@ return new class extends Migration
     {
         DB::statement('alter table workspaces drop column theme_passes');
         DB::statement('alter table segments drop column theme_group_pass_id');
+        DB::statement('alter table theme_assignments no force row level security');
         DB::statement('update theme_assignments set distance = 0 where distance is null');
+        DB::statement('alter table theme_assignments force row level security');
         DB::statement('alter table theme_assignments alter column distance set not null');
         Schema::dropIfExists('theme_suggestions');
         Schema::dropIfExists('theme_rules');
         DB::statement('alter table themes drop constraint themes_analysis_run_foreign, drop column analysis_run_id');
+        DB::statement('alter table themes drop column member_count');
+        DB::statement('alter table analysis_runs no force row level security');
+        DB::statement("delete from analysis_runs where kind in ('themes_group', 'themes_assign')");
+        DB::statement('alter table analysis_runs force row level security');
+        DB::statement('drop index if exists theme_assignments_run_index');
         DB::statement('drop index if exists theme_assignments_segment_unique');
         DB::statement('drop index if exists segments_theme_unchecked_index');
         DB::statement('alter table segments drop column theme_checked_at, drop column theme_checked_model_id');

@@ -5,8 +5,6 @@ namespace App\Themes;
 use App\Jobs\GroupWorkspaceJob;
 use App\Models\AnalysisRun;
 use App\Models\Embedding;
-use App\Models\Segment;
-use App\Models\ThemeAssignment;
 use App\Support\WorkspaceContext;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
@@ -64,9 +62,8 @@ final class ThemesSchedule
             return false;
         }
 
-        $waiting = Segment::query()
+        $waiting = ThemeRequest::unassigned()
             ->whereIn('id', Embedding::query()->ofCurrentModel()->whereNotNull('segment_id')->select('segment_id'))
-            ->whereNotIn('id', ThemeAssignment::query()->select('segment_id'))
             ->when($mode === GroupingProcessor::ASSIGN, fn ($query) => $query->whereRaw('theme_checked_model_id is distinct from (select embedding_model_id from workspaces where id = ?)', [$workspaceId]))
             ->exists();
 

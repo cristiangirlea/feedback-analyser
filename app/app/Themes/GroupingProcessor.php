@@ -61,9 +61,6 @@ final readonly class GroupingProcessor
 
     public const string TASK = 'themes.group';
 
-    // The keywords that make a theme's name until it is named.
-    private const int NAME_KEYWORDS = 3;
-
     public function __construct(private AnalystCalls $calls, private MaskingClock $clock, private WorkspaceLocks $locks) {}
 
     /**
@@ -91,16 +88,15 @@ final readonly class GroupingProcessor
         }
         $upper = $saved['upper'] ?? (int) Segment::query()->max('id');
 
+        $retries = 0;
+        $retryBatch = null;
         while (true) {
             if ($this->clock->now() >= $until || ! $this->calls->fits($deadline, AnalystCalls::callMs($taskTimeout))) {
                 return [self::MORE, null, $after, $passStart];
             }
 
-            $request = DB::transaction(function () use ($mode, $modelId, $after, $upper, $passStart) {
-                $this->locks->workspace();
-
-                return ThemeRequest::next($mode, $modelId, $after, $upper, $passStart);
-            });
+            $request = $retryBatch ?? ThemeRequest::next($mode, $modelId, $after, $upper, $passStart);
+            $retryBatch = null;
 
             if ($request === null) {
                 return [self::DONE, null, $after, $passStart];
@@ -110,15 +106,24 @@ final readonly class GroupingProcessor
             $client = $this->calls->client();
             $answer = $client === null ? AnalystCalls::NOT_CONFIGURED : $this->ask($client, $workspaceId, $request, $taskTimeout, $deadline);
             [$runId, $failure] = is_string($answer)
-                ? [$this->failed($mode, $request, $modelId, $started, $answer), $answer]
-                : $this->store($workspaceId, $mode, $request, $modelId, $started, $answer, $passStart, $after, $upper, $queued);
+                ? [$this->failed($mode, $request, $modelId, $started, $answer, $deadline), $answer]
+                : $this->store($workspaceId, $mode, $request, $modelId, $started, $answer, $passStart, $after, $upper, $queued, $deadline);
 
+            if ($failure === self::CHANGED && $retries < 3 && $this->clock->now() < $until
+                && $this->calls->fits($deadline, AnalystCalls::callMs($taskTimeout))
+                && Workspace::query()->findOrFail($workspaceId)->embedding_model_id === $modelId) {
+                $retryBatch = ThemeRequest::recheck($mode, $modelId, $request->segmentIds, $passStart);
+                $retries++;
+
+                continue;
+            }
             if ($failure !== null) {
                 Log::warning('Grouping failed.', ['workspace' => $workspaceId, 'mode' => $mode, 'reason' => $failure]);
 
                 return [self::FAILED, $failure, $after, $passStart];
             }
 
+            $retries = 0;
             $passStart ??= $runId;
             $after = max($after, max($request->segmentIds));
         }
@@ -145,11 +150,22 @@ final readonly class GroupingProcessor
         };
     }
 
-    // The record of a run that stored nothing: its code, and how many segments it sent.
-    private function failed(string $mode, ThemeRequest $request, int $modelId, Carbon $started, string $reason, ?int $rule = null): int
+    public static function limit(float $deadline): void
     {
-        return DB::transaction(function () use ($mode, $request, $modelId, $started, $reason, $rule): int {
+        $remaining = (int) floor(($deadline - app(MaskingClock::class)->now()) * 1000);
+        if ($remaining < 1) {
+            throw new \RuntimeException('Grouping deadline reached.');
+        }
+        DB::select("select set_config('statement_timeout', ?, true), set_config('idle_in_transaction_session_timeout', ?, true)", [(string) $remaining, (string) $remaining]);
+    }
+
+    // The record of a run that stored nothing: its code, and how many segments it sent.
+    private function failed(string $mode, ThemeRequest $request, int $modelId, Carbon $started, string $reason, float $deadline, ?int $rule = null): int
+    {
+        return DB::transaction(function () use ($mode, $request, $modelId, $started, $reason, $deadline, $rule): int {
+            self::limit($deadline);
             $this->locks->workspace();
+            self::limit($deadline);
             $elsewhere = ThemeAssignment::query()->whereIn('segment_id', $request->segmentIds)->count();
 
             return AnalysisRun::query()->create([
@@ -172,24 +188,27 @@ final readonly class GroupingProcessor
      * @param  array<string, mixed>  $answer
      * @return array{int, string|null} the run, and a failure's code
      */
-    private function store(int $workspaceId, string $mode, ThemeRequest $request, int $modelId, Carbon $started, array $answer, ?int $passStart, int $after, int $upper, bool $queued): array
+    private function store(int $workspaceId, string $mode, ThemeRequest $request, int $modelId, Carbon $started, array $answer, ?int $passStart, int $after, int $upper, bool $queued, float $deadline): array
     {
         if ($answer['outcome'] !== 'grouped') {
             $rule = is_int($answer['rule'] ?? null) ? $answer['rule'] : null;
 
-            return [$this->failed($mode, $request, $modelId, $started, (string) $answer['outcome'], $rule), (string) $answer['outcome']];
+            return [$this->failed($mode, $request, $modelId, $started, (string) $answer['outcome'], $deadline, $rule), (string) $answer['outcome']];
         }
 
         /** @var array{assigned: list<array{int, int}>, new_themes: list<array{id: string, members: list<int>, keywords: list<array{term: string, weight: float}>}>, merges: list<array{string, string, float}>, splits: list<array{string, list<list<int>>}>, unassigned: int} $answer */
-        $stored = DB::transaction(function () use ($workspaceId, $mode, $request, $modelId, $started, $answer, $passStart, $after, $upper, $queued): ?array {
+        $stored = DB::transaction(function () use ($workspaceId, $mode, $request, $modelId, $started, $answer, $passStart, $after, $upper, $queued, $deadline): ?array {
+            self::limit($deadline);
             $this->locks->workspace();
+            self::limit($deadline);
 
             $workspace = Workspace::query()->findOrFail($workspaceId);
-            $current = ThemeRequest::next($mode, $modelId, $after, $upper, $passStart);
+            $current = ThemeRequest::recheck($mode, $modelId, $request->segmentIds, $passStart);
             if ($workspace->embedding_model_id !== $modelId || $current?->input !== $request->input || $current->rulesSeen !== $request->rulesSeen) {
                 return null;
             }
 
+            self::limit($deadline);
             $run = AnalysisRun::query()->create([
                 'kind' => self::KINDS[$mode],
                 'settings' => self::settings($mode),
@@ -197,14 +216,12 @@ final readonly class GroupingProcessor
                 'status' => 'succeeded',
                 'started_at' => $started,
             ]);
-            $open = array_flip(Theme::query()->whereIn('status', [Theme::PROPOSED, Theme::ACTIVE])->pluck('id')->all());
-            $touched = [];
+            $open = array_flip(Theme::query()->whereIn('id', array_column($request->input['themes'], 'id'))->whereIn('status', [Theme::PROPOSED, Theme::ACTIVE])->pluck('id')->all());
             $placed = 0;
 
             foreach ($answer['assigned'] as [$segment, $theme]) {
                 if (isset($open[$theme])) {
                     $this->assign($segment, $theme, $run->id);
-                    $touched[$theme] = true;
                     $placed++;
                 }
             }
@@ -222,14 +239,13 @@ final readonly class GroupingProcessor
                 }
 
                 $theme = Theme::query()->create([
-                    'name' => self::name($new['keywords']),
+                    'name' => Theme::nameFrom($new['keywords']),
                     'keywords' => $new['keywords'],
                     'status' => $status,
                     'named_by' => 'model',
                     'analysis_run_id' => $run->id,
                 ]);
                 $made[$new['id']] = $theme->id;
-                $touched[$theme->id] = true;
 
                 foreach ($members as $segment) {
                     $this->assign($segment, $theme->id, $run->id);
@@ -237,7 +253,9 @@ final readonly class GroupingProcessor
                 }
             }
 
-            ThemeCentres::refresh($modelId, array_keys($touched));
+            self::limit($deadline);
+            ThemeCentres::placed($modelId, $run->id);
+            self::limit($deadline);
             $suggested = $this->suggest($answer, $made, $open, $run->id);
             Segment::query()->whereIn('id', $request->segmentIds)->whereRaw('theme_checked_model_id is distinct from ?', [$modelId])->update(['theme_checked_model_id' => $modelId, 'theme_checked_at' => now()->utc()]);
 
@@ -266,7 +284,7 @@ final readonly class GroupingProcessor
         });
 
         if ($stored === null) {
-            return [$this->failed($mode, $request, $modelId, $started, self::CHANGED), self::CHANGED];
+            return [$this->failed($mode, $request, $modelId, $started, self::CHANGED, $deadline), self::CHANGED];
         }
 
         return [$stored[0], null];
@@ -291,7 +309,12 @@ final readonly class GroupingProcessor
 
         foreach ($answer['merges'] as [$one, $other, $distance]) {
             if ($theme($one) !== null && $theme($other) !== null) {
-                ThemeSuggestion::query()->create(['analysis_run_id' => $runId, 'kind' => 'merge', 'theme_id' => $theme($one), 'other_theme_id' => $theme($other), 'distance' => $distance]);
+                $first = min($theme($one), $theme($other));
+                $second = max($theme($one), $theme($other));
+                ThemeSuggestion::query()->updateOrCreate(
+                    ['kind' => 'merge', 'theme_id' => $first, 'other_theme_id' => $second],
+                    ['analysis_run_id' => $runId, 'distance' => $distance],
+                );
                 $count++;
             }
         }
@@ -304,16 +327,6 @@ final readonly class GroupingProcessor
         }
 
         return $count;
-    }
-
-    /**
-     * @param  list<array{term: string, weight: float}>  $keywords
-     */
-    private static function name(array $keywords): string
-    {
-        $terms = array_column(array_slice($keywords, 0, self::NAME_KEYWORDS), 'term');
-
-        return $terms === [] ? 'Unnamed theme' : Str::limit(implode(', ', $terms), 250, '');
     }
 
     /**

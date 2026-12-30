@@ -12,7 +12,9 @@ use App\Models\ThemeRule;
 final class ThemeAnswer
 {
     // A keyword is a run of letters; a longer one is no keyword of masked text.
-    private const int TERM_CHARS = 64;
+    private const int KEYWORDS = 10;
+
+    private const int MERGES = 1000;
 
     /**
      * The answer in the shape the store reads, or null when it does not fit the request. A list
@@ -77,7 +79,7 @@ final class ThemeAnswer
                 $term = is_array($keyword) ? ($keyword['term'] ?? null) : null;
                 $weight = is_array($keyword) ? ($keyword['weight'] ?? null) : null;
 
-                if (! is_string($term) || $term === '' || mb_strlen($term) > self::TERM_CHARS || ! self::finite($weight)) {
+                if (! is_string($term) || preg_match('/\A[\p{L}\p{M}]{2,64}\z/u', $term) !== 1 || count($keywords) >= self::KEYWORDS || ! self::finite($weight)) {
                     return null;
                 }
 
@@ -108,7 +110,7 @@ final class ThemeAnswer
         foreach (self::listOf($result['merge_suggestions'] ?? null) ?? [null] as $merge) {
             $pair = is_array($merge) ? self::listOf($merge['themes'] ?? null) : null;
 
-            if ($pair === null || count($pair) !== 2 || ! is_string($pair[0]) || ! is_string($pair[1]) || ! isset($themes[$pair[0]], $themes[$pair[1]]) || ! self::finite($merge['distance'] ?? null)) {
+            if (count($merges) >= self::MERGES || $pair === null || count($pair) !== 2 || ! is_string($pair[0]) || ! is_string($pair[1]) || ! isset($themes[$pair[0]], $themes[$pair[1]]) || ! self::finite($merge['distance'] ?? null)) {
                 return null;
             }
 

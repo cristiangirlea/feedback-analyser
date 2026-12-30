@@ -14,6 +14,7 @@ import stable_themes
 
 from analyst import grouping, grouping_run, tasks
 from analyst.server import Service
+from support import request as http_request
 from support import submit, wait_status
 
 pytestmark = pytest.mark.filterwarnings("error")
@@ -146,7 +147,7 @@ def test_archived_and_centreless_themes_take_no_items() -> None:
 
 @pytest.mark.parametrize(
     ("engine", "made"),
-    [("plain", "Plain"), ("own", "BoundEngine"), ("standard", "BertopicEngine")],
+    [("plain", "KMeansEngine"), ("own", "BoundEngine"), ("standard", "BertopicEngine")],
 )
 def test_each_engine_named_reaches_the_package(
     engine: str, made: str, monkeypatch: pytest.MonkeyPatch
@@ -154,6 +155,10 @@ def test_each_engine_named_reaches_the_package(
     seen: list[tuple[str, int, tuple[str, ...]]] = []
 
     class Spy:
+        def __init__(self, **options: object) -> None:
+            if engine == "plain":
+                assert options == {"bounded": True}
+
         def group(self, engine_request: stable_themes.EngineRequest) -> stable_themes.EngineResult:
             seen.append((made, engine_request.groups or 0, engine_request.ids))
             return stable_themes.EngineResult((), engine_request.ids)
@@ -165,10 +170,10 @@ def test_each_engine_named_reaches_the_package(
 
 
 def test_the_engines_differ_through_the_layer() -> None:
-    # Asked for one group, the plain engine joins both clusters; the own engine keeps the bound.
+    # The plain engine limits new themes to one, the own engine uses the bound alone.
     plain = run(request(engine="plain", groups=1))["new_themes"]
     own = run(request(engine="own", groups=1))["new_themes"]
-    assert [len(new["members"]) for new in plain] == [6]
+    assert [len(new["members"]) for new in plain] == [3]
     assert sorted(len(new["members"]) for new in own) == [3, 3]
 
 
@@ -214,7 +219,7 @@ def test_a_rule_naming_the_one_member_of_a_theme_without_a_centre_is_kept() -> N
 
 def test_must_linked_segments_end_together() -> None:
     rule = {"id": "rule-9", "kind": "must_link", "items": ["10", "20"]}
-    result = run(request(engine="plain", rules=[rule]))
+    result = run(request(engine="plain", rules=[rule], bound=0.4))
     placed = {item: new["id"] for new in result["new_themes"] for item in new["members"]}
     assert placed["10"] == placed["20"]
 
@@ -412,3 +417,40 @@ def test_rounded_member_centre() -> None:
         )
     )
     assert result["assigned"] == [["10", "1"]]
+
+
+def test_plain_keeps_a_topic_together() -> None:
+    segments = [segment(n, unit(1, n / 1000), "parcel") for n in range(1, 101)]
+    payload = request(engine="plain", groups=8, min_group_size=3, bound=0.3, segments=segments)
+    result = run(payload)
+    assert [len(t["members"]) for t in result["new_themes"]] == [100]
+    assert run({**payload, "segments": segments[::-1]}) == result
+
+
+def test_plain_leaves_orthogonal_items_out() -> None:
+    segments = [segment(n, v, "parcel") for n, v in enumerate([NORTH[0], EAST[0], FAR], 1)]
+    result = run(request(engine="plain", groups=8, min_group_size=3, bound=0.3, segments=segments))
+    assert result["new_themes"] == []
+    assert result["unassigned"] == ["1", "2", "3"]
+
+
+def test_large_result_loses_only_the_lightest_keywords(service: Service) -> None:
+    segments = []
+    for n in range(70):
+        vector = [float(i == n) for i in range(70)]
+        terms = [chr(0x4E00 + 10 * n + k) * 64 for k in range(10)]
+        segments.append(segment(n + 1, vector, " ".join([terms[0], *terms])))
+    payload = request(engine="plain", groups=70, min_group_size=1, dimensions=70, segments=segments)
+    body = json.dumps(
+        {"task": grouping.TASK, "input": payload, "timeout_ms": 60000}, ensure_ascii=False
+    )
+    accepted = http_request(service.port, "POST", "/v1/jobs", body.encode())
+    assert accepted.status == 202
+    done = wait_status(service.port, accepted.json()["id"], {"succeeded", "failed"}, timeout=60)
+    assert done["status"] == "succeeded"
+    themes = done["result"]["new_themes"]
+    assert len(themes) == 70
+    heavy = {chr(0x4E00 + 10 * n) * 64 for n in range(70)}
+    assert {t["keywords"][0]["term"] for t in themes} == heavy
+    assert sum(len(t["keywords"]) for t in themes) < 700
+    assert len(json.dumps(done, separators=(",", ":")).encode()) <= 262144

@@ -6,7 +6,7 @@ use App\Models\Concerns\BelongsToWorkspace;
 use Illuminate\Database\Eloquent\Model;
 
 /**
- * A segment in a theme: one per segment, with its distance from the theme's centre and the run
+ * A segment in a theme: one per segment, with its distance from the theme's centre at placement and the run
  * that made it.
  *
  * @property int $id

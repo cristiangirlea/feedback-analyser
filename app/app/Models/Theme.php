@@ -17,6 +17,7 @@ use Illuminate\Database\Eloquent\Model;
  * @property string $status
  * @property string|null $centre
  * @property int|null $centre_model_id
+ * @property int $member_count
  * @property string $named_by
  * @property int|null $analysis_run_id
  */
@@ -30,7 +31,15 @@ class Theme extends Model
 
     public const string ARCHIVED = 'archived';
 
-    protected $fillable = ['name', 'keywords', 'description', 'status', 'centre', 'centre_model_id', 'named_by', 'analysis_run_id'];
+    protected $fillable = ['name', 'keywords', 'description', 'status', 'centre', 'centre_model_id', 'member_count', 'named_by', 'analysis_run_id'];
+
+    /** @param list<array{term: string, weight: float}> $keywords */
+    public static function nameFrom(array $keywords): string
+    {
+        $terms = array_column(array_slice($keywords, 0, 3), 'term');
+
+        return $terms === [] ? 'Unnamed theme' : implode(', ', $terms);
+    }
 
     /**
      * @return array<string, string>

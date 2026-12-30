@@ -455,8 +455,8 @@ policy. Timestamps without a time zone hold UTC.
 | `embeddings` | A segment or a comment (one of the two), window ordinal, model, `vector(384)` | One per segment and model; one per comment, window and model. Indexed by workspace and model. Read through `Embedding::ofCurrentModel()` (see "Embedding") |
 | `sentiments` | A segment or a comment (one of the two), label (positive, neutral, negative), score, model | One per target and model |
 | `analysis_runs` | Kind, settings and model versions (JSON), counts (JSON), status, the code a run paused with, started and finished | No text, by constraint: the counts are an object of numbers under keys shaped like codes, and the code is one (`bridge_busy`) |
-| `themes` | Name, keywords (JSON), description, status (proposed, active, merged, archived), centre `vector(384)` with its model, named by (model, person), the grouping run that made it | |
-| `theme_assignments` | Segment, theme, distance, analysis run | One per segment |
+| `themes` | Name, keywords (JSON), description, status (proposed, active, merged, archived), centre `vector(384)` with its model and the count of vectors in its mean, named by (model, person), the grouping run that made it | |
+| `theme_assignments` | Segment, theme, distance to the centre at placement, analysis run | One per segment. A model switch resets distances to the rebuilt centres |
 | `theme_rules` | A person's edit as a rule of the themes package: kind (`must_link`, `cannot_link`, `items_in_theme`), the theme for `items_in_theme`, the segment ids in groups (JSON) | Ids only, by constraint: a list of non-empty lists of whole numbers, two or more lists for `cannot_link` and one otherwise. Removed with its theme |
 | `theme_suggestions` | A merge (two themes, their distance) or a split (a theme, its parts as lists of segment ids) a grouping run suggested, and the run | Never applied by the stage. Ids and a number only, by constraint |
 | `alerts` | Theme, week, the figures behind it (JSON) | |
@@ -698,7 +698,11 @@ in one container that has the upload volume. Without the scheduler nothing is sw
 **Deleting a source** is for an owner. It goes through `App\Imports\SourceDeletion`, which names
 every table that points at a source. `tests/Feature/SourceTest.php` reads the catalogue, so a
 table added later with such a reference fails until it is named there, and what hangs from those
-tables must go with them by a cascading foreign key.
+tables must go with them by a cascading foreign key. In the same transaction the app subtracts
+the removed vectors from affected centres and removes their suggestions. It deletes empty themes
+named by the model. An empty theme named by a person keeps its name and loses its keywords.
+For a theme with members left, only keywords still found in their masked segment text survive.
+The app makes model names again from those words.
 
 **The audit log** gets `source.created`, `source.updated`, `source.deleted`, `import.created`,
 `import.replaced`, `import.started`, `import.parsed`, `import.finished`, `import.failed` and
@@ -1158,7 +1162,8 @@ answers with ids, numbers and keywords.
   stays unassigned and is marked offered (`segments.theme_checked_at`), so it is not offered again
   until the next grouping. `group` takes every segment that has no theme, assigns what joins an
   existing theme, and makes new themes of the rest with the engine `THEMES_ENGINE` names (`plain`,
-  the default, is k-means into at most `THEMES_GROUPS` groups; `standard` needs the analyst's
+  the default, joins nearby k-means groups and leaves out blocks beyond the bound of their
+  centre. It makes at most `THEMES_GROUPS` new themes per request. `standard` needs the analyst's
   optional BERTopic extra and is reported as `engine_unavailable` without it; `own` is the
   package's bounded grouping). A new theme needs `THEMES_MIN_GROUP_SIZE` segments; its name is its
   first three keywords until the naming stage comes, and its centre is the mean of its members'
@@ -1178,16 +1183,19 @@ answers with ids, numbers and keywords.
 - **Requests.** The protocol takes at most 262,144 bytes, so a request carries about a hundred
   segments with their 4 nearest open themes, centres and counts, filled to 240,000 bytes.
   Grouping starts with the earliest waiting segment and takes its nearest neighbours across
-  the pass. Keywords use the first 8,192 characters of masked text and terms up to 64 letters.
+  the pass. A topic smaller than a request can be cut at a request's edge and stays unassigned
+  until more of it arrives.
+  Keywords use the first 8,192 characters of masked text and terms up to 64 letters.
   A run sends requests until the pass ends or `THEMES_JOB_SECONDS` is over, then queues the next run.
 - **Stored** for each request in one transaction under the workspace's lock: the
   `analysis_runs` row (kind `themes_assign` or `themes_group`, the settings, the model, counts
   `segments_sent`, `assigned`, `unassigned`, `new_themes`, `suggestions`), the assignments, the new
   themes and the suggestions. The store checks the model, rules, assignments and candidates
-  again under the lock. A change retries the whole batch and counts segments placed elsewhere
-  as `assigned_elsewhere`. A zero mean leaves the centre, its model and distances null.
-  A rebuild refreshes centres and makes checks for the old model expire. Source deletion refreshes affected
-  centres and removes their suggestions.
+  again under the lock for the ids sent. A change retries the batch up to three times immediately
+  and counts segments placed elsewhere as `assigned_elsewhere`. A zero mean leaves the centre,
+  its model and the new distances null.
+  A rebuild refreshes centres, removes merge suggestions and makes checks for the old model expire.
+  A fresh merge suggestion replaces the one for the same pair in either order.
 - **Failures** end the run with a code in a failed `analysis_runs` row and nothing else stored:
   `analyst_busy`, `analyst_unreachable`, `analyst_slow` and `changed_meanwhile` queue the job
   again after a minute; `analyst_failed`, `analyst_invalid_answer` and `no_embedding_model` wait
@@ -1198,7 +1206,7 @@ answers with ids, numbers and keywords.
 - **Jobs.** `App\Jobs\GroupWorkspaceJob` is a workspace job whose payload is the workspace id, the
   mode and two ids. The database queue admits one waiting or running job per workspace and mode.
   Each batch saves the cursor, first run, model and upper segment id with the assignments.
-  A worker retry resumes the pass. A job has three attempts. `php artisan
+  A worker retry or the next schedule resumes an unfinished pass. A job has three attempts. `php artisan
   themes:queue assign` runs every five minutes and `php artisan themes:queue group` on
   `THEMES_GROUP_CRON`; each lists the workspaces through `app_workspace_ids()` and queues a job
   where segments wait.
@@ -1405,9 +1413,9 @@ Everything comes from the environment. No value below is a real one.
 | `ANALYST_URL`, `ANALYST_TOKEN` | none | The analyst's address (an HTTP(S) origin) and its service token. Without them grouping fails with `analyst_not_configured` |
 | `ANALYST_REQUEST_TIMEOUT_MS` | `2000` | The longest one HTTP call to the analyst may take |
 | `THEMES_ENGINE` | `plain` | The themes package's engine for new groups: `plain`, `standard` or `own`; sent with each request |
-| `THEMES_BOUND` | `0.3` | The cosine distance within which a segment joins a theme, and new groups are bounded |
+| `THEMES_BOUND` | `0.3` | The maximum cosine distance for joining a theme and for a block from its new plain group's centre |
 | `THEMES_MIN_GROUP_SIZE` | `3` | The fewest segments of a new theme |
-| `THEMES_GROUPS` | `8` | How many groups the plain engine makes of one request's unassigned segments |
+| `THEMES_GROUPS` | `8` | The most new themes the plain engine can make in one request |
 | `THEMES_GROUP_CRON` | `30 2 * * *` | When the scheduled grouping runs (UTC) |
 | `THEMES_TASK_TIMEOUT_MS` | `30000` | The analyst's deadline for one request, its queue time included; 100 to 298000 |
 | `THEMES_JOB_SECONDS`, `THEMES_JOB_TIMEOUT` | `40`, `85` | How long one run of the grouping job starts new requests, and when the worker ends it |
@@ -1519,6 +1527,11 @@ queue worker, and shows the comments stored masked, with the model revisions and
 the fetch's manifests in the registry (`vendor/bin/pest tests/Bridge`, a folder `phpunit.xml` does
 not list, so the ordinary run leaves it out). `bash scripts/check.sh` runs it too when
 `CHECK_BRIDGE=1` is set. It is not part of the ordinary check because of that download.
+
+`CHECK_ANALYST=1` builds the analyst image with this repository's themes package, starts it
+on the check network and runs `tests/Analyst/ThemeTransportTest.php` through the real transport.
+The test groups 48 orthogonal vectors into 48 themes and checks their names. The check removes
+the container and image when it ends.
 
 The tests drop every table, so they refuse to run unless the database is named `*_test`.
 `migrate:fresh` drops tables but not functions, and the retrieval package refuses to take over a
