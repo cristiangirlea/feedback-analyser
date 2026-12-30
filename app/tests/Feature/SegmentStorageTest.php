@@ -31,11 +31,16 @@ beforeEach(function () {
     }
 
     // Set here, so a different setting in the environment cannot change what is expected.
-    config(['segments.clauses' => true, 'segments.default_language' => 'en']);
+    // The batch settings too: the tests below count on an import's rows going to the bridge in one job.
+    config([
+        'segments.clauses' => true, 'segments.default_language' => 'en',
+        'masking.texts_per_job' => 32, 'masking.batch_rows' => 100, 'masking.max_text_chars' => 8192,
+    ]);
     $this->editor = actor(Role::Editor);
     $this->workspace = $this->editor->workspace->id;
     $this->source = sourceIn($this->editor->workspace);
     $this->bridge = stubBridge($transport);
+    $this->transport = $transport;
     $this->import = fn (string $csv): int => importFile($this->editor, $this->source, $csv, ['text' => 'comment', 'language' => 'lang']);
     $this->run = fn (int $import, bool $last = false): array => app(WorkspaceContext::class)->run($this->workspace, fn (): array => app(MaskingProcessor::class)->run($import, microtime(true) + 30, microtime(true) + 50, $last));
     // Each comment's stored segments, as [ordinal, start, end, text], by comment id.
@@ -64,7 +69,11 @@ it('stores with each comment of an import the segmenter\'s segments of its maske
     $comments = everywhere('comments')->orderBy('id')->get();
     $stored = ($this->stored)();
 
-    expect($comments)->toHaveCount(3)
+    // The three comments went to the bridge in one job, so each row's segments come from the shared job's answer.
+    expect($this->bridge->submissions())->toBe(1)
+        ->and($this->bridge->made())->toBe(1)
+        ->and(array_sum($this->bridge->jobsPerText()))->toBe(3)
+        ->and($comments)->toHaveCount(3)
         ->and($comments->pluck('language')->all())->toBe(['en', 'xx', null])
         ->and(count($stored[$comments[0]->id]))->toBeGreaterThan(count($stored[$comments[1]->id]));
 
@@ -78,8 +87,9 @@ it('stores with each comment of an import the segmenter\'s segments of its maske
 
 it('stores no segments for quarantined, held and duplicate rows', function () {
     config(['masking.retries' => 0]);
-    // A quarantined row, a stored one, and a row whose key a comment has already.
-    $this->bridge->script(['failed', 'ok']);
+    // A quarantined row, a stored one, and a row whose key a comment has already. The three go in one job, which
+    // fails for the first row's text; each row's text then goes alone, and only the first row's fails again.
+    $this->bridge->byText(['one, but' => 'failed']);
     $import = ($this->import)("comment,lang\n\"Ada Lovelace one, but late.\",en\n\"Grace Hopper two, but late.\",en\n\"Alan Turing three, but late.\",en\n");
     $key = everywhere('import_rows')->where('import_id', $import)->where('line_number', 4)->value('dedup_key');
     $earlier = app(WorkspaceContext::class)->run($this->workspace, fn (): Comment => Comment::query()->create(['source_id' => $this->source->id, 'masked_text' => '[PER] three, but late.', 'dedup_key' => $key, 'labels' => '{}']));
@@ -96,7 +106,7 @@ it('stores no segments for quarantined, held and duplicate rows', function () {
     expect(rowsOf($import))->toBe([2 => ['quarantined', 'mask_failed'], 3 => ['stored', null], 4 => ['duplicate', null]])
         ->and(rowsOf($held))->toBe([2 => ['pending', null]])
         ->and(importOf($this->editor, $held)->mask_held_line)->toBe(2)
-        ->and(array_keys(($this->stored)()))->toBe([$storedComment])
+        ->and(($this->stored)())->toBe([$storedComment => ($this->expected)('[PER] two, but late.', 'en')])
         ->and(everywhere('segments')->where('comment_id', $earlier->id)->count())->toBe(0);
 });
 
@@ -110,6 +120,104 @@ it('stores no comment whose segments cannot be written: the transaction rolls ba
         ->and(everywhere('segments')->count())->toBe(0)
         ->and(DB::table('models')->count())->toBe(0)
         ->and(rowsOf($import))->toBe([2 => ['pending', null]]);
+});
+
+/*
+ * The database refuses, once, to insert a segment that meets the condition (SQL on `new`): a
+ * trigger of the owning role, made before the test writes a segment and dropped once its
+ * transaction has ended. "Once" is a sequence, which a rollback does not undo.
+ */
+function refuseSegmentOnce(string $condition): void
+{
+    $drop = function (): void {
+        asOwner()->statement('drop trigger if exists test_refuse_segment on segments');
+        asOwner()->statement('drop function if exists test_refuse_segment()');
+        asOwner()->statement('drop sequence if exists test_refuse_segment_once');
+    };
+    test()->beforeApplicationDestroyed($drop);
+    $drop();
+
+    asOwner()->statement('create sequence test_refuse_segment_once');
+    asOwner()->statement("create function test_refuse_segment() returns trigger language plpgsql security definer set search_path from current as \$\$ begin if {$condition} then if nextval('test_refuse_segment_once') = 1 then raise exception 'refused for the test'; end if; end if; return new; end \$\$");
+    asOwner()->statement('create trigger test_refuse_segment before insert on segments for each row execute function test_refuse_segment()');
+}
+
+it('keeps the earlier rows of a shared job when the database refuses a later row\'s segments, and stores that row once from the saved answer', function (string $second, string $refused, array $failedInserts, array $retriedInserts) {
+    refuseSegmentOnce($refused);
+    $import = ($this->import)("comment,lang\n\"Ada Lovelace one, but late.\",en\n\"Grace Hopper {$second}\",en\n\"Alan Turing three, but late.\",en\n");
+    $keys = everywhere('import_rows')->where('import_id', $import)->orderBy('line_number')->pluck('dedup_key', 'line_number')->all();
+    $commentsOf = fn (int $line): array => everywhere('comments')->where('dedup_key', $keys[$line])->pluck('id')->all();
+    $segmentIdsOf = fn (int $comment): array => everywhere('segments')->where('comment_id', $comment)->orderBy('ordinal')->pluck('id')->all();
+    // The rows each segment insert carried, six values to a row; a statement that failed raises no event.
+    $inserts = [];
+    DB::listen(function (QueryExecuted $query) use (&$inserts): void {
+        if (str_starts_with($query->sql, 'insert into "segments"')) {
+            $inserts[] = intdiv(count($query->bindings), 6);
+        }
+    });
+
+    expect(fn () => ($this->run)($import))->toThrow(QueryException::class, 'refused for the test')
+        ->and($inserts)->toBe($failedInserts)
+        ->and($this->bridge->submissions())->toBe(1)
+        ->and(array_sum($this->bridge->jobsPerText()))->toBe(3)
+        ->and(rowsOf($import))->toBe([2 => ['stored', null], 3 => ['pending', null], 4 => ['pending', null]])
+        ->and($commentsOf(2))->toHaveCount(1)
+        ->and($commentsOf(3))->toBe([])
+        ->and(everywhere('mask_spans')->distinct()->pluck('comment_id')->all())->toBe($commentsOf(2))
+        ->and(($this->stored)())->toBe([$commentsOf(2)[0] => ($this->expected)('[PER] one, but late.', 'en')]);
+
+    $earlier = $commentsOf(2)[0];
+    $earlierSegments = $segmentIdsOf($earlier);
+    // The bridge no longer knows the job: a second read of it, or a new submission, would show.
+    $this->bridge->forget();
+    $inserts = [];
+
+    expect(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
+        ->and($inserts)->toBe($retriedInserts)
+        ->and($this->bridge->submissions())->toBe(1)
+        ->and($this->bridge->made())->toBe(1)
+        ->and(rowsOf($import))->toBe([2 => ['stored', null], 3 => ['stored', null], 4 => ['stored', null]])
+        ->and(array_map(fn (int $line): int => count($commentsOf($line)), [2, 3, 4]))->toBe([1, 1, 1])
+        ->and($commentsOf(2))->toBe([$earlier])
+        ->and($segmentIdsOf($earlier))->toBe($earlierSegments);
+
+    $stored = ($this->stored)();
+
+    expect(array_keys($stored))->toBe([$commentsOf(2)[0], $commentsOf(3)[0], $commentsOf(4)[0]]);
+
+    foreach ([2 => '[PER] one, but late.', 3 => "[PER] {$second}", 4 => '[PER] three, but late.'] as $line => $text) {
+        expect($stored[$commentsOf($line)[0]])->toBe(($this->expected)($text, 'en'));
+    }
+})->with([
+    // Its first insert, of its two segments.
+    'on the row\'s first insert' => ['two, but late.', "new.masked_text like '[PER] two%'", [2], [2, 2]],
+    // 501 segments, written 500 to an insert: the second insert fails, and the first is rolled back with the comment.
+    'on the second insert of a row of 501 segments' => ['two; '.str_repeat('ok; ', 499).'ok.', 'new.ordinal = 500', [2, 500], [500, 1, 2]],
+]);
+
+it('marks a row a duplicate, with no comment or segments of its own, when another import stores its key while its shared job is in flight', function () {
+    $import = ($this->import)("comment,lang\n\"Ada Lovelace one, but late.\",en\n\"Grace Hopper two, but late.\",en\n\"Alan Turing three, but late.\",en\n");
+    $keys = everywhere('import_rows')->where('import_id', $import)->orderBy('line_number')->pluck('dedup_key', 'line_number')->all();
+    $other = null;
+    // Once the bridge has made the job of all three rows, before its answer is read, a comment of the second row's key is stored.
+    $this->transport->afterFirstSubmission(function () use (&$other, $keys): void {
+        $other = app(WorkspaceContext::class)->run($this->workspace, fn (): int => Comment::query()->create(['source_id' => $this->source->id, 'masked_text' => '[PER] two, but late.', 'dedup_key' => $keys[3], 'labels' => '{}'])->id);
+    });
+
+    expect(($this->run)($import)[0])->toBe(MaskingProcessor::DONE)
+        ->and($other)->toBeInt()
+        ->and($this->bridge->submissions())->toBe(1)
+        ->and(array_sum($this->bridge->jobsPerText()))->toBe(3)
+        ->and(rowsOf($import))->toBe([2 => ['stored', null], 3 => ['duplicate', null], 4 => ['stored', null]])
+        ->and(everywhere('comments')->where('dedup_key', $keys[3])->pluck('id')->all())->toBe([$other]);
+
+    $first = everywhere('comments')->where('dedup_key', $keys[2])->value('id');
+    $third = everywhere('comments')->where('dedup_key', $keys[4])->value('id');
+
+    expect(($this->stored)())->toBe([
+        $first => ($this->expected)('[PER] one, but late.', 'en'),
+        $third => ($this->expected)('[PER] three, but late.', 'en'),
+    ]);
 });
 
 it('fails the import as job_failed when a segment write fails on the last attempt, and names no text in the log or the failure record', function () {

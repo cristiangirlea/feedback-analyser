@@ -243,28 +243,31 @@ it('finds the marker where it is meant to be, so the searches below prove someth
 });
 
 it('keeps the marker out of every table, every payload pushed, and the worker\'s and the bridge\'s output, whichever way the bridge fails', function () {
+    // Two texts to a job, each row's comment and id: every job is one row's. A row's first failed job sends its
+    // comment again alone, and every later try of that row sends its texts alone.
+    $this->settings = ['MASK_TEXTS_PER_JOB' => '2'];
     ($this->startBridge)();
     $this->bridge->script([
         // The first run.
         'busy', 'draining', 'ok',   // line 2: stored after two refusals
         'lost_answer', 'ok',        // line 3: stored, sent again under its next number after the lost answer
-        'timed_out',                // line 4: left pending, its first ending without an answer
-        'failed',                   // line 5: quarantined
-        'unmasked',                 // line 6: the original text given back as if masked, quarantined
-        'refuse',                   // line 7: quarantined
+        'timed_out', 'timed_out',   // line 4: left pending, its first ending without an answer
+        'failed', 'failed',         // line 5: quarantined
+        'unmasked', 'unmasked',     // line 6: the original text given back as if masked, quarantined
+        'refuse', 'refuse',         // line 7: quarantined
         'error',                    // line 8: the import pauses
         // The second run, a second later: the rows not yet tried, then line 4.
         'ok',                       // line 8: stored
-        'crashed',                  // line 9: left pending
-        'bad_span',                 // line 10: quarantined
-        'crashed',                  // line 11: left pending
+        'crashed', 'crashed',       // line 9: left pending
+        'bad_span', 'bad_span',     // line 10: quarantined
+        'crashed', 'crashed',       // line 11: left pending
         'timed_out',                // line 4: its second ending
         // The third run, at once since rows were stored; the rows that ended so, the least recently tried first.
-        'ok',                       // line 9: stored under a new key
+        'ok', 'ok',                 // line 9: stored under a new key
         'crashed',                  // line 11: its second ending
         'timed_out',                // line 4: its third
         // The fourth run.
-        'ok',                       // line 11: stored
+        'ok', 'ok',                 // line 11: stored
         'timed_out',                // line 4: past the retries, it holds the import
         // A person skips line 4, and the fifth run, queued by the skip, ends the import.
     ]);
@@ -291,7 +294,7 @@ it('keeps the marker out of every table, every payload pushed, and the worker\'s
         // The first run, the delayed one after the pause, the two queued at once after it, and the one the skip queued.
         ->and(asOwner()->table('test_pushed_jobs')->where('payload', 'like', '%MaskImportJob%')->count())->toBe(5)
         // A key of its own for every submission: refusals made no job, and the lost answer's retry made a second.
-        ->and($this->bridge->made())->toBe(16)
+        ->and($this->bridge->made())->toBe(24)
         ->and(array_unique($this->bridge->sentKeys()))->toBe($this->bridge->sentKeys())
         // The stub printed its request lines, which the search below reads.
         ->and(($this->bridgeOutput)())->toContain('/v1/jobs');

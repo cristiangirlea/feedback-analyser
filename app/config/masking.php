@@ -16,6 +16,9 @@ return [
     // The bridge's deadline for one text, queue time included.
     'task_timeout_ms' => (int) env('MASK_TASK_TIMEOUT_MS', 20000),
 
+    // Texts sent to the bridge in one job, from one row or several in row order: 1 to 32, the client's limit.
+    'texts_per_job' => (int) env('MASK_TEXTS_PER_JOB', 32),
+
     // Pending rows read from the upload in one pass, per run of the job.
     'batch_rows' => (int) env('MASK_BATCH_ROWS', 100),
 
