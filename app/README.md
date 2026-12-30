@@ -1440,7 +1440,8 @@ the folder `CHECK_BRIDGE_MODELS` names by its absolute path, so they are fetched
 bridge's published ONNX image on the run's network (pulled if it is missing, and then removed with
 the run), imports a small CSV file with planted fake names, emails and phone numbers through a
 queue worker, and shows the comments stored masked, with the model revisions and file hashes from
-the fetch's manifests in the registry (`vendor/bin/pest tests/Bridge`, a folder `phpunit.xml` does
+the fetch's manifests in the registry. It also reranks 100 comments and prints the time that took
+(`vendor/bin/pest tests/Bridge`, a folder `phpunit.xml` does
 not list, so the ordinary run leaves it out). `bash scripts/check.sh` runs it too when
 `CHECK_BRIDGE=1` is set. It is not part of the ordinary check because of that download.
 
