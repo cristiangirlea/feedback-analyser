@@ -71,6 +71,7 @@ function plantRows(int $workspaceId, int $userId, int $modelId): void
     $run = $insert('analysis_runs', ['kind' => 'group', 'status' => 'done']);
     $theme = $insert('themes', ['name' => 'Delivery delays', 'status' => 'active', 'named_by' => 'model']);
     $insert('theme_assignments', ['segment_id' => $segment, 'theme_id' => $theme, 'distance' => 0.2, 'analysis_run_id' => $run]);
+    $insert('theme_exemplars', ['segment_id' => $segment, 'theme_id' => $theme]);
     $insert('theme_rules', ['kind' => 'items_in_theme', 'theme_id' => $theme, 'groups' => json_encode([[$segment]])]);
     $insert('theme_suggestions', ['analysis_run_id' => $run, 'kind' => 'split', 'theme_id' => $theme, 'parts' => json_encode([[$segment]])]);
     $alert = $insert('alerts', ['theme_id' => $theme, 'week_start' => '2026-11-30', 'figures' => '{"mentions": 24}']);

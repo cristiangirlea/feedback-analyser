@@ -104,12 +104,12 @@ final readonly class BridgeCalls
     // The text without the white space the bridge strips at its start, or at its end.
     public static function trimStart(string $text): string
     {
-        return (string) preg_replace('/^'.self::BLANK.'+/u', '', $text);
+        return (string) preg_replace('/^['.self::WHITESPACE.']+/u', '', $text);
     }
 
     public static function trimEnd(string $text): string
     {
-        return (string) preg_replace('/'.self::BLANK.'+$/u', '', $text);
+        return (string) preg_replace('/['.self::WHITESPACE.']+$/u', '', $text);
     }
 
     // White space alone holds nothing for a model, and neither the client nor the bridge takes it.

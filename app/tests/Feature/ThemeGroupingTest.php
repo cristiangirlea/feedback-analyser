@@ -580,7 +580,8 @@ it('resumes a queued pass after a committed batch', function (bool $crash) {
     $next = Queue::pop();
     inWorkspace($this->workspace, fn () => $next->fire());
     $next->delete();
-    expect(DB::table('jobs')->count())->toBe(0)
+    expect(DB::table('jobs')->count())->toBe(1)
+        ->and(DB::table('jobs')->value('payload'))->toContain('NameWorkspaceJob')
         ->and(array_column(assignmentsIn($this->workspace), 0))->toBe($ids)
         ->and(inWorkspace($this->workspace, fn () => Theme::query()->pluck('status')->all()))->toBe([Theme::ACTIVE, Theme::ACTIVE])
         ->and(inWorkspace($this->workspace, fn () => Segment::query()->whereKey($late)->value('theme_checked_at')))->toBeNull()
@@ -711,7 +712,10 @@ it('resumes the first pass after a failed second request', function () {
         $job = Queue::pop();
         inWorkspace($this->workspace, fn () => $job->fire());
         $job->delete();
-        expect(DB::table('jobs')->count())->toBe(0);
+        expect(DB::table('jobs')->count())->toBe(1);
+        expect(DB::table('jobs')->value('payload'))->toContain('NameWorkspaceJob');
+        // This stub only speaks grouping.
+        Queue::pop()->delete();
     }
     $sent = array_map(fn ($input) => array_column($input['segments'], 'id'), $stub->inputs);
     expect($sent)->toHaveCount(3)

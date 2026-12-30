@@ -229,7 +229,7 @@ final readonly class GroupingProcessor
 
             $workspace = Workspace::query()->findOrFail($workspaceId);
             $current = ThemeRequest::recheck($mode, $modelId, $request->segmentIds, $passStart);
-            if ($workspace->embedding_model_id !== $modelId || $current?->input !== $request->input || $current->rulesSeen !== $request->rulesSeen) {
+            if ($workspace->embedding_model_id !== $modelId || $current?->input !== $request->input || $current->rulesSeen !== $request->rulesSeen || $current->versions !== $request->versions) {
                 return null;
             }
 

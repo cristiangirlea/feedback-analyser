@@ -10,14 +10,15 @@ import time
 from pathlib import Path
 from typing import Final
 
-from analyst import grouping
+from analyst import grouping, naming
+from analyst.settings import ModelServer
 
 JsonObject = dict[str, object]
 
 MAX_DELAY_MS: Final = 5000
 MAX_HOLD_SECONDS: Final = 60.0
 HOLD_POLL_SECONDS: Final = 0.01
-PUBLIC_TASKS: Final = ("test.delay", grouping.TASK)
+PUBLIC_TASKS: Final = ("test.delay", grouping.TASK, naming.TASK)
 FAULT_TASKS: Final = ("test.hold", "test.die", "test.env")
 
 _HOLD_NAME = re.compile(r"[a-z0-9]{1,32}")
@@ -64,6 +65,11 @@ def validate(task: str, payload: JsonObject, test_tasks: bool) -> JsonObject:
         raise InvalidInputError
     if task == "test.delay":
         return {"delay_ms": _bounded(payload, "delay_ms", 0, MAX_DELAY_MS)}
+    if task == naming.TASK:
+        try:
+            return naming.validate(payload)
+        except ValueError:
+            raise InvalidInputError from None
     if task == grouping.TASK:
         try:
             return grouping.validate(payload)
@@ -86,13 +92,21 @@ def _wait_for_release(name: str) -> bool:
     return True
 
 
-def run(task: str, payload: JsonObject, test_tasks: bool) -> JsonObject:
+def run(
+    task: str,
+    payload: JsonObject,
+    test_tasks: bool,
+    server: ModelServer | None = None,
+    deadline: float = float("inf"),
+) -> JsonObject:
     """Run a validated task; called in a worker process only."""
     checked = validate(task, payload, test_tasks)
     if task == "test.delay":
         delay = int(str(checked["delay_ms"]))
         time.sleep(delay / 1000)
         return {"slept_ms": delay}
+    if task == naming.TASK:
+        return naming.run(checked, server or ModelServer(), deadline)
     if task == grouping.TASK:
         # Imported here, in a worker, so the service process never loads numpy or the package.
         from analyst import grouping_run  # noqa: PLC0415

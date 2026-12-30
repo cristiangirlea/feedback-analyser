@@ -9,6 +9,7 @@ import re
 import stat
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 TOKEN_MIN_LENGTH = 32
 # A quarter of the header block limit, so the Authorization header always fits with room left.
@@ -32,6 +33,39 @@ class SettingsError(ValueError):
     """A setting is missing or invalid; the message names the variable, never a value."""
 
 
+@dataclass(frozen=True, repr=False)
+class ModelServer:
+    base: str = ""
+    bearer: str = ""
+    model: str = "default"
+
+
+def _server(env: Mapping[str, str]) -> ModelServer:
+    base = _text(env, "LLM_BASE_URL") or ""
+    bearer = _text(env, "LLM_API_KEY") or ""
+    model = _text(env, "LLM_MODEL") or "default"
+    if base:
+        try:
+            url = urlsplit(base)
+            if (
+                not re.fullmatch(r"[!-~]{1,2048}", base)
+                or url.scheme not in ("http", "https")
+                or not url.hostname
+                or url.username is not None
+                or url.port == 0
+                or "?" in base
+                or "#" in base
+            ):
+                raise ValueError
+        except ValueError:
+            raise SettingsError("LLM_BASE_URL must be an HTTP(S) base URL") from None
+    if bearer and (len(bearer) > TOKEN_MAX_LENGTH or not _TOKEN_CHARS.fullmatch(bearer)):
+        raise SettingsError("Invalid LLM_API_KEY")
+    if not re.fullmatch(r"[A-Za-z0-9._:/+-]{1,255}", model):
+        raise SettingsError("Invalid LLM_MODEL")
+    return ModelServer(base, bearer, model)
+
+
 @dataclass(frozen=True)
 class Settings:
     token: str = field(repr=False)
@@ -45,6 +79,7 @@ class Settings:
     max_connections: int = 32
     test_tasks: bool = False
     log_json: bool = True
+    model_server: ModelServer = field(default_factory=ModelServer, repr=False)
 
 
 def _text(env: Mapping[str, str], name: str) -> str | None:
@@ -164,6 +199,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         raise SettingsError("ANALYST_LOG must be json or off")
     return Settings(
         token=token,
+        model_server=_server(env),
         host=host,
         port=_integer(env, "ANALYST_PORT", 8080, 1, 65535),
         concurrency=_integer(env, "ANALYST_CONCURRENCY", 2, 1, 32),

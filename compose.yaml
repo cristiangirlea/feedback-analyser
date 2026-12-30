@@ -47,6 +47,9 @@ x-app-env: &app-env
   REGISTRATION_OPEN: ${REGISTRATION_OPEN:-false}
   # Ask reranks its candidates through the bridge, as the app's own default says; "false" keeps the fused list's best.
   ASK_RERANK: "true"
+  THEMES_NAME_TASK_TIMEOUT_MS: ${THEMES_NAME_TASK_TIMEOUT_MS:-60000}
+  THEMES_NAME_JOB_SECONDS: ${THEMES_NAME_JOB_SECONDS:-5}
+  THEMES_NAME_JOB_TIMEOUT: ${THEMES_NAME_JOB_TIMEOUT:-75}
 
 # Only the services that call the bridge, the analyst or a model server hold their addresses and tokens.
 x-model-env: &model-env
@@ -425,6 +428,7 @@ services:
       ANALYST_TOKEN: ${ANALYST_TOKEN:-}
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
     read_only: true
     ipc: none
     tmpfs:

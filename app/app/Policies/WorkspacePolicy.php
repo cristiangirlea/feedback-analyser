@@ -27,6 +27,11 @@ final class WorkspacePolicy
         return $this->isCurrent($workspace) && $user->hasRole(Role::Owner);
     }
 
+    public function editThemes(User $user, Workspace $workspace): bool
+    {
+        return $this->isCurrent($workspace) && $user->hasRole(Role::Editor);
+    }
+
     // Sources and their imports: an editor's work, which a viewer only reads.
     public function manageSources(User $user, Workspace $workspace): bool
     {

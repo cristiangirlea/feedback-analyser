@@ -8,7 +8,7 @@ stages of the pipeline: sources, uploads of CSV and JSON files, the import job (
 and masking through the bridge, which stores the comments (see "Masking"), and the comment
 browser: stored comments listed by a filter, counted by the same filter, and searched through the
 retrieval package (see "Comments"), embedding, and the grouping of segments into themes through
-the analyst (see "Themes"). The other stages, their endpoints, the tool layer and the MCP server
+the analyst, naming and theme edits (see "Themes"). The other stages, their endpoints, the tool layer and the MCP server
 come later.
 
 Laravel 13 on PHP 8.4, PostgreSQL with the pgvector extension (also in tests; the check runs
@@ -61,12 +61,22 @@ Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <
 | `GET /workspaces/{workspace}/imports/{import}/rows` | viewer | The rows behind a count as line, status, reason code and whether a person skipped it: `show` is `rejected` (the default), `read`, `new` or `duplicate`, and `reason` narrows it. `meta.total` comes from the same filter and the same statement as the list |
 | `GET /workspaces/{workspace}/comments` | viewer | The comments of a filter, with `meta.total` from the same filter; with `q`, the best matches of a keyword search inside it (see "Comments") |
 | `GET /workspaces/{workspace}/comments/{comment}` | viewer | One comment: masked text, its spans, source, import, date, rating, language and labels |
+| `GET /workspaces/{workspace}/themes` | viewer | Themes by id, optionally filtered by `status` |
+| `GET /workspaces/{workspace}/themes/{theme}` | viewer | One theme with its masked exemplars and suggestions |
+| `GET /workspaces/{workspace}/themes/{theme}/segments` | viewer | Members by id with `comment_id` and `masked_text` |
+| `GET /workspaces/{workspace}/themes/{theme}/split` | viewer | Suggested groups of ids and the theme version. Set `groups` to 2 through 5, default 2 |
+| `POST /workspaces/{workspace}/themes/{theme}/accept` | editor | Make a proposed theme active |
+| `POST /workspaces/{workspace}/themes/{theme}/archive` | editor | Close a theme to new members |
+| `POST /workspaces/{workspace}/themes/{theme}/rename` | editor | Mask and save `name` |
+| `POST /workspaces/{workspace}/themes/{theme}/merge` | editor | Merge into `into`, with `into_version` |
+| `POST /workspaces/{workspace}/themes/{theme}/move` | editor | Move `segments` into `into`, with `into_version` |
+| `POST /workspaces/{workspace}/themes/{theme}/split` | editor | Make active themes from the selected `groups` of segment ids |
 
 - A workspace always keeps one owner: removing or demoting the last one answers 409.
 - Lists are paged: `per_page` (default 50, at most 200) and `cursor`; the answer carries
   `meta.next_cursor`. Rows come in the order of a stable key.
 - Passwords, secrets and every other field are read from the request body, never the query string.
-- An error is `{"message": ...}` and nothing more, whatever `APP_DEBUG` says.
+- Theme edits return a `code` for a refused edit. Other errors use `message`, whatever `APP_DEBUG` says.
 - Two writes that collide in the database answer 503 with `Retry-After`; the client sends the
   request again.
 
@@ -455,8 +465,9 @@ policy. Timestamps without a time zone hold UTC.
 | `embeddings` | A segment or a comment (one of the two), window ordinal, model, `vector(384)` | One per segment and model; one per comment, window and model. Indexed by workspace and model. Read through `Embedding::ofCurrentModel()` (see "Embedding") |
 | `sentiments` | A segment or a comment (one of the two), label (positive, neutral, negative), score, model and whether it was derived from segments | One per target and model. Indexed by workspace and model. Read through `Sentiment::ofCurrentModel()` |
 | `analysis_runs` | Kind, settings and model versions (JSON), counts (JSON), status, the code a run paused with, started and finished | No text, by constraint: the counts are an object of numbers under keys shaped like codes, and the code is one (`bridge_busy`) |
-| `themes` | Name, keywords (JSON), description, status (proposed, active, merged, archived), centre `vector(384)` with its model and the count of vectors in its mean, named by (model, person), the grouping run that made it | |
+| `themes` | Name, keywords (JSON), description, status (proposed, active, merged, archived), centre `vector(384)` with its model and the count of vectors in its mean, named by (model, person), the grouping run that made it, version, naming state and the id merged into | |
 | `theme_assignments` | Segment, theme, distance to the centre at placement, analysis run | One per segment. A model switch resets distances to the rebuilt centres |
+| `theme_exemplars` | Selected segment ids | A foreign key to the workspace, theme and segment of the assignment removes the exemplar when the assignment moves or goes |
 | `theme_rules` | A person's edit as a rule of the themes package: kind (`must_link`, `cannot_link`, `items_in_theme`), the theme for `items_in_theme`, the segment ids in groups (JSON) | Ids only, by constraint: a list of non-empty lists of whole numbers, two or more lists for `cannot_link` and one otherwise. Removed with its theme |
 | `theme_suggestions` | A merge (two themes, their distance) or a split (a theme, its parts as lists of segment ids) a grouping run suggested, and the run | Never applied by the stage. Ids and a number only, by constraint |
 | `alerts` | Theme, week, the figures behind it (JSON) | |
@@ -702,7 +713,7 @@ tables must go with them by a cascading foreign key. In the same transaction the
 affected centres again from the vectors that stay and removes their suggestions. It deletes empty
 themes named by the model, unless a rule names them. An empty theme named by a person keeps its
 name and loses its keywords. For a theme with members left, only keywords still found in their
-masked segment text survive. The app makes model names again from those words.
+masked segment text survive. The app restores keyword names, clears model descriptions and exemplars, and offers the remaining members for naming again.
 
 **The audit log** gets `source.created`, `source.updated`, `source.deleted`, `import.created`,
 `import.replaced`, `import.started`, `import.parsed`, `import.finished`, `import.failed` and
@@ -1217,7 +1228,7 @@ answers with ids, numbers and keywords.
   centre. It makes at most `THEMES_GROUPS` new themes per request. `standard` needs the analyst's
   optional BERTopic extra and is reported as `engine_unavailable` without it; `own` is the
   package's bounded grouping). A new theme needs `THEMES_MIN_GROUP_SIZE` segments; its name is its
-  first three keywords until the naming stage comes, and its centre is the mean of its members'
+  first three keywords until the model or a person names it, and its centre is the mean of its members'
   vectors.
 - **First and later groupings.** The themes of a workspace's first grouping are `active`; those
   of later groupings are `proposed`, for a person to accept. A pass that needs several requests
@@ -1263,11 +1274,44 @@ answers with ids, numbers and keywords.
   where segments wait.
 - **Not built.** Grouping every segment afresh (the package's re-grouping) needs every assigned
   vector in one request, which the protocol's size limit does not allow; it waits for the analyst
-  to read vectors from the database. Naming by a model, the board and trends come later.
+  to read vectors from the database. The board and trends come later.
 - **Settings refused at boot.** An unknown engine, a bound outside 0 to 2, a group size or number
   of groups outside 1 to 1,000, a schedule that is not a cron expression, `THEMES_TASK_TIMEOUT_MS`
   outside 100 to 298,000, a `THEMES_JOB_TIMEOUT` too short to wait out one request started at the
   end of `THEMES_JOB_SECONDS`, or a `QUEUE_RETRY_AFTER` not above it.
+
+### Naming and edits
+
+A grouping job that made themes queues `NameWorkspaceJob`. The schedule also runs
+`themes:queue name` every five minutes. The database queue admits one waiting or running
+naming job per workspace. Each request sends the keywords and up to eight masked segments
+of an open theme awaiting a model name. The closest vectors of the current model come first,
+with ties by segment id. Without a direction the order is by id. Text is cut at 500 characters.
+The call runs outside the lock. The store checks the version, status, author and membership
+again under the workspace lock before saving the name, description and exemplars together.
+
+Each attempt records a `themes_name` run with counts, a failure code if any and a short
+model identifier when safe. A missing or refusing server holds the workspace for an hour.
+A busy or unreachable server retries after a minute. Three invalid answers leave the
+keywords in place until grouping adds a member or a person names the theme. A person's
+name takes precedence, including when a request is already in flight.
+
+Theme lists and details return `id`, `name`, `keywords`, `description`, `named_by`, `status`,
+`member_count`, `version` and `merged_into_id`. The count uses the same assignments as the
+segment list. Each edit takes the current `version` and returns the updated theme and
+`destinations` (ids). A stale version gives 409 `stale_theme`. Missing or foreign ids give
+404. An optional `suggestion_id` on a merge or split must belong to that edit. A rename
+takes one line of 1 to 80 characters without controls, bidirectional or zero-width characters.
+The bridge masks it before the write. A masking failure gives 503 `masking_failed`.
+
+The workspace lock covers the edit, its rules and a single audit entry with the person's
+id, theme id and action. A rule conflict gives 409 `rule_conflict` with the earlier `rule`
+id and rolls everything back. Archive keeps the members. Merge keeps the destination and
+holds the combined members together. Later segments near the merged theme's old centre
+may be proposed again as a new theme. Move and split pin their members to their new themes.
+A split also keeps its parts apart. The unpicked members stay. A single picked group leaves at least one member behind. All groups may be picked together.
+The app computes deterministic k-means over the current vectors because a whole theme can
+exceed the analyst's request limit. Edits recompute the affected means from the members.
 
 ## Queue and console
 
@@ -1476,6 +1520,8 @@ Everything comes from the environment. No value below is a real one.
 | `THEMES_GROUPS` | `8` | The most new themes the plain engine can make in one request |
 | `THEMES_GROUP_CRON` | `30 2 * * *` | When the scheduled grouping runs (UTC) |
 | `THEMES_TASK_TIMEOUT_MS` | `30000` | The analyst's deadline for one request, its queue time included; 100 to 298000 |
+| `THEMES_NAME_TASK_TIMEOUT_MS` | `60000` | Naming deadline including queue time, 100 to 298000 milliseconds |
+| `THEMES_NAME_JOB_SECONDS`, `THEMES_NAME_JOB_TIMEOUT` | `5`, `75` | Seconds to start requests and to finish the job. The latter must fit a full call after the former and be below `QUEUE_RETRY_AFTER` |
 | `THEMES_JOB_SECONDS`, `THEMES_JOB_TIMEOUT` | `40`, `85` | How long one run of the grouping job starts new requests, and when the worker ends it |
 | `MIGRATE_ON_START` | `0` | `1` on one container or a one-off run: it runs the migrations at start, as the owning role |
 

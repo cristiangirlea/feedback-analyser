@@ -1,14 +1,12 @@
 <?php
 
-namespace Tests\Support;
+namespace App\Masking;
 
-use App\Masking\Submissions;
 use Closure;
 
 /**
- * A row's submissions kept in memory, for the Masker called alone: the numbers count up from one,
- * and the accepted jobs and the saved answers stay until the Masker replaces them or the test
- * forgets them.
+ * A row's submissions kept in memory, for a single request: the numbers count up from one,
+ * and the accepted jobs and the saved answers stay until the Masker replaces them.
  *
  * @phpstan-import-type Checkpoint from Submissions
  * @phpstan-import-type Flight from Submissions
@@ -28,7 +26,7 @@ final class MemorySubmissions implements Submissions
     // Runs before each number is given, as a wait for a lock would.
     public function __construct(private readonly ?Closure $beforeNext = null) {}
 
-    public function next(): ?int
+    public function next(): int
     {
         if ($this->beforeNext !== null) {
             ($this->beforeNext)();
@@ -81,6 +79,6 @@ final class MemorySubmissions implements Submissions
         $this->answers = array_intersect_key($this->answers, array_flip($batches));
     }
 
-    // Kept: these stand for the row's column, which a later run reads again.
+    // A caller can read the saved submissions again in the same request.
     public function settled(): void {}
 }

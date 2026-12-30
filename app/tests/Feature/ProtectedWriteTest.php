@@ -7,6 +7,8 @@ use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
+require_once __DIR__.'/../Support/themes.php';
+
 /**
  * Every protected write of one workspace, by name, for an owner, a member to act on, a token
  * of that member and a pending invitation. The role matrix proves this list has every route.
@@ -49,7 +51,9 @@ function writeFixture(): array
     $source = sourceIn($owner->workspace);
     $import = upload($owner, $source, "comment\nAlready here\n")->assertCreated()->json('data.id');
 
-    return [$owner, protectedWrites($owner, $target, $pending['invitation']->id, $forOwner['plainText'], $source->id, $import)];
+    stubBridge();
+
+    return [$owner, themeWriteCases($owner) + protectedWrites($owner, $target, $pending['invitation']->id, $forOwner['plainText'], $source->id, $import)];
 }
 
 /**
@@ -99,6 +103,7 @@ it('writes nothing when the bearer token was revoked after the request was authe
     'remove a member', 'revoke an invitation', 'create a token', 'revoke a token',
     'create a source', 'rename a source', 'delete a source', 'upload a file', 'start an import',
     'skip a held row', 'resume a held import',
+    'accept theme', 'archive theme', 'rename theme', 'move segments', 'merge themes', 'split theme',
 ])->with(['revoked', 'expired']);
 
 it('has a case above for every route that writes with a token', function () {
@@ -152,6 +157,7 @@ it('takes its locks in one order: memberships in a single query by id, then toke
     'remove a member', 'revoke an invitation', 'create a token', 'revoke a token',
     'create a source', 'rename a source', 'delete a source', 'upload a file', 'start an import',
     'skip a held row', 'resume a held import',
+    'accept theme', 'archive theme', 'rename theme', 'move segments', 'merge themes', 'split theme',
 ]);
 
 it('keeps the same lock order when signing in, which only issues a token', function () {

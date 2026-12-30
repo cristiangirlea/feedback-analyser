@@ -3,6 +3,7 @@
 // What the grouping tests share: segments with vectors, themes, and the analyst stub bound in this process.
 
 use App\Analyst\AnalystCalls;
+use App\Models\AnalysisRun;
 use App\Models\Embedding;
 use App\Models\RegisteredModel;
 use App\Models\Scopes\WorkspaceScope;
@@ -12,6 +13,7 @@ use App\Models\ThemeAssignment;
 use App\Models\Workspace;
 use App\Support\WorkspaceContext;
 use App\Themes\GroupingProcessor;
+use App\Themes\ThemeCentres;
 use Illuminate\Database\Eloquent\Model;
 use PhpAiBridge\Client;
 use Tests\Support\StubAnalyst;
@@ -124,4 +126,45 @@ function checkThemeMean(Workspace $workspace, int $id): void
         expect($theme->member_count)->toBe($mean->total)
             ->and($mean->difference)->toEqualWithDelta(0.0, 1e-6);
     });
+}
+
+function themeFrom(Workspace $workspace, array $members, string $status = Theme::ACTIVE): Theme
+{
+    $model = embeddingModelOf($workspace);
+
+    return inWorkspace($workspace, function () use ($model, $members, $status): Theme {
+        $run = AnalysisRun::query()->create(['kind' => 'themes_group', 'status' => 'succeeded']);
+        $theme = Theme::query()->create(['name' => 'parcel', 'keywords' => [['term' => 'parcel', 'weight' => 1]], 'status' => $status, 'named_by' => 'model', 'analysis_run_id' => $run->id]);
+        foreach ($members as $id) {
+            ThemeAssignment::query()->create(['theme_id' => $theme->id, 'segment_id' => $id, 'analysis_run_id' => $run->id]);
+        }
+        ThemeCentres::placed($model, $run->id);
+
+        return $theme->refresh();
+    });
+}
+
+function themeUrl(object $actor, ?int $theme = null): string
+{
+    return "api/v1/workspaces/{$actor->workspace->id}/themes".($theme === null ? '' : "/{$theme}");
+}
+
+function themeWriteCases(object $owner): array
+{
+    $workspace = $owner->workspace;
+    $member = segmentIn($workspace, 'Parcel', axis(0));
+    $theme = themeFrom($workspace, [$member, segmentIn($workspace, 'Late', axis(0))], Theme::PROPOSED);
+    $other = themeFrom($workspace, [segmentIn($workspace, 'Desk', axis(1))]);
+    $url = themeUrl($owner, $theme->id);
+    $version = ['version' => $theme->version];
+    $into = ['into' => $other->id, 'into_version' => $other->version];
+
+    return [
+        'accept theme' => ['POST', $url.'/accept', $version],
+        'archive theme' => ['POST', $url.'/archive', $version],
+        'rename theme' => ['POST', $url.'/rename', $version + ['name' => 'Deliveries']],
+        'move segments' => ['POST', $url.'/move', $version + $into + ['segments' => [$member]]],
+        'merge themes' => ['POST', $url.'/merge', $version + $into],
+        'split theme' => ['POST', $url.'/split', $version + ['groups' => [[$member]]]],
+    ];
 }

@@ -8,6 +8,7 @@ use App\Models\Segment;
 use App\Models\Source;
 use App\Models\Theme;
 use App\Models\ThemeAssignment;
+use App\Models\ThemeExemplar;
 use App\Models\ThemeRule;
 use App\Models\ThemeSuggestion;
 use App\Models\Workspace;
@@ -70,7 +71,8 @@ final readonly class SourceDeletion
     private function retainWords(Theme $theme): void
     {
         $members = Segment::query()->whereIn('id', ThemeAssignment::query()->where('theme_id', $theme->id)->select('segment_id'));
-        if (! $members->exists() && $theme->named_by === 'model' && ! ThemeRule::query()->where('theme_id', $theme->id)->exists()) {
+        if (! $members->exists() && $theme->named_by === 'model' && ! ThemeRule::query()->where('theme_id', $theme->id)->exists()
+            && ! Theme::query()->where('merged_into_id', $theme->id)->exists()) {
             $theme->delete();
 
             return;
@@ -95,6 +97,9 @@ final readonly class SourceDeletion
         $theme->keywords = array_values(array_filter($theme->keywords, fn ($keyword) => isset($kept[$keyword['term']])));
         if ($theme->named_by === 'model') {
             $theme->name = Theme::nameFrom($theme->keywords);
+            $theme->description = null;
+            $theme->model_named = false;
+            ThemeExemplar::query()->where('theme_id', $theme->id)->delete();
         }
         $theme->save();
     }

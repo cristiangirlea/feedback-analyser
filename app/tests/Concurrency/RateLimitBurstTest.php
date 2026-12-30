@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\Theme;
 use App\Support\DatabaseRateLimiter;
 use App\Support\RateBudget;
 use Database\Factories\UserFactory;
@@ -9,6 +10,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Exceptions;
 
 require_once __DIR__.'/server.php';
+require_once __DIR__.'/../Support/themes.php';
 
 /*
  * Every limit is exact when requests arrive together. Each burst is many more separate
@@ -531,4 +533,14 @@ it('ends every worker of a burst when it fails while they wait on a held lock, s
 
     expect($seen)->toHaveCount(4)
         ->and(microtime(true) - $started)->toBeLessThan($bound);
+});
+
+it('lets only one of two simultaneous theme edits commit', function () {
+    $workspace = $this->person->workspace;
+    $theme = themeFrom($workspace, [segmentIn($workspace, 'Parcel', axis(0))], Theme::PROPOSED);
+    $uri = '/'.themeUrl($this->person, $theme->id).'/accept';
+    $statuses = ($this->burst)([], 'POST', $uri, ['version' => $theme->version], [$this->person->token], ['127.0.0.1'], 2);
+    expect(($this->tally)($statuses))->toBe([200 => 1, 409 => 1])
+        ->and(everywhere('audit_log')->where('subject_type', 'theme')->count())->toBe(1)
+        ->and(everywhere('themes')->value('version'))->toBe($theme->version + 1);
 });

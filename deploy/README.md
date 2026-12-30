@@ -388,8 +388,8 @@ Limits:
 - `llm_net` is internal, which keeps containers apart but not the host from them: on a native Linux
   host a process on the host can reach the server's address on that network (see "What Compose
   cannot close"); the key is what stands in the way, so keep it secret and the host trusted.
-- Nothing in the app, web front end or analyst calls a model server yet, so what the check proves is
-  the server and the request above, not theme naming.
+- The analyst calls the server for theme naming. The deployment check exercises the server
+  directly. The analyst tests exercise naming with a stub server.
 - A change of model changes the pins in `compose.yaml`; the old file stays in the volume until it
   is removed.
 

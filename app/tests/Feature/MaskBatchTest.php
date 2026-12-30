@@ -8,6 +8,7 @@ use App\Masking\MaskingLease;
 use App\Masking\MaskingProcessor;
 use App\Masking\MaskOutcome;
 use App\Masking\MaskRow;
+use App\Masking\MemorySubmissions;
 use App\Masking\RowSubmissions;
 use App\Masking\SentenceSplitter;
 use App\Models\Comment;
@@ -20,7 +21,6 @@ use PhpAiBridge\Client;
 use PhpAiBridge\Transport;
 use PhpAiBridge\TransportResponse;
 use Tests\Support\FakeClock;
-use Tests\Support\MemorySubmissions;
 use Tests\Support\StubBridge;
 use Tests\Support\StubTransport;
 

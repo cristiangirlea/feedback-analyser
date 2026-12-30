@@ -7,6 +7,7 @@ use App\Masking\MaskingClock;
 use App\Models\Workspace;
 use App\Support\WorkspaceLocks;
 use App\Themes\GroupingProcessor;
+use App\Themes\NamingProcessor;
 use App\Themes\ThemesSettings;
 use Illuminate\Contracts\Queue\Queue;
 use Illuminate\Queue\DatabaseQueue;
@@ -88,6 +89,10 @@ final class GroupWorkspaceJob extends WorkspaceJob
             GroupingProcessor::limit($deadline);
             app(WorkspaceLocks::class)->workspace();
             GroupingProcessor::limit($deadline);
+            if ($this->mode === GroupingProcessor::GROUP && $outcome !== GroupingProcessor::MORE
+                && ! $this->job instanceof SyncJob && NamingProcessor::waiting()->exists()) {
+                dispatch(new NameWorkspaceJob($this->workspaceId));
+            }
             if ($outcome === GroupingProcessor::DONE) {
                 $workspace = Workspace::query()->findOrFail($this->workspaceId);
                 $passes = $workspace->theme_passes ?? [];

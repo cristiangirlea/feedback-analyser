@@ -14,6 +14,23 @@ final class ThemesSettings
 {
     public const int END_MARGIN_SECONDS = 3;
 
+    /** @return list<string> */
+    public static function namingProblems(int $task, int $seconds, int $timeout, int $request, int $retryAfter): array
+    {
+        $problems = [];
+        if ($task < 100 || $task > 298000) {
+            $problems[] = 'THEMES_NAME_TASK_TIMEOUT_MS must be between 100 and 298000.';
+        }
+        if ($seconds < 1 || $timeout <= $seconds || ($timeout - $seconds - self::END_MARGIN_SECONDS - BridgeCalls::MARGIN) * 1000 < $request + $task + AnalystCalls::POLL_MARGIN_MS + 100) {
+            $problems[] = 'THEMES_NAME_JOB_SECONDS must be positive and THEMES_NAME_JOB_TIMEOUT must leave time for a full request.';
+        }
+        if ($timeout >= $retryAfter) {
+            $problems[] = 'QUEUE_RETRY_AFTER must be more than THEMES_NAME_JOB_TIMEOUT.';
+        }
+
+        return $problems;
+    }
+
     public const array ENGINES = ['plain', 'standard', 'own'];
 
     /**

@@ -9,6 +9,10 @@ use Illuminate\Database\Eloquent\Model;
  * A theme: its name (its keywords until it is named), keywords, status, and the centre of its
  * members' vectors with the model they came from. A run that found it is kept beside it.
  *
+ * @property int $version
+ * @property int $naming_failures
+ * @property bool $model_named
+ * @property int|null $merged_into_id
  * @property int $id
  * @property int $workspace_id
  * @property string $name
@@ -31,7 +35,11 @@ class Theme extends Model
 
     public const string ARCHIVED = 'archived';
 
-    protected $fillable = ['name', 'keywords', 'description', 'status', 'centre', 'centre_model_id', 'member_count', 'named_by', 'analysis_run_id'];
+    public const string MERGED = 'merged';
+
+    public const array OPEN = [self::ACTIVE, self::PROPOSED];
+
+    protected $fillable = ['name', 'keywords', 'description', 'status', 'centre', 'centre_model_id', 'member_count', 'named_by', 'analysis_run_id', 'model_named', 'naming_failures', 'merged_into_id'];
 
     /** @param list<array{term: string, weight: float}> $keywords */
     public static function nameFrom(array $keywords): string

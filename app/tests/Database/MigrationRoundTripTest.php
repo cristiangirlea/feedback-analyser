@@ -112,8 +112,8 @@ it('migrates up, down to empty and up again to the same schema', function () {
     // The run really happened here, and not in the schema the other tests use.
     expect(count($first['row security']))->toBeGreaterThanOrEqual(20)
         ->and($first['policies'])->not->toBe([])
-        // The four lookups, the trigger that fills the comments' search vector, the package's guard on its records, and the check of each masking checkpoint.
-        ->and($first['functions'])->toHaveCount(7)
+        // The four lookups, the trigger that fills the comments' search vector, the package's guard on its records, the check of each masking checkpoint and the theme version trigger.
+        ->and($first['functions'])->toHaveCount(8)
         ->and(implode("\n", $first['functions']))->toContain('"'.ROUND_TRIP_SCHEMA.'".api_tokens')->not->toContain('public');
 
     $this->artisan('migrate:reset', ['--database' => 'round_trip'])->assertSuccessful();
@@ -520,4 +520,27 @@ it('keeps sentiment rows and forced policies across rollback and reapplication',
     $this->artisan('migrate', ['--database' => 'round_trip', '--path' => $path])->assertSuccessful();
     expect($database->scalar('select label from sentiments'))->toBe('positive')
         ->and($database->scalar("select bool_and(relforcerowsecurity) from pg_class where oid in ('sentiments'::regclass, 'workspaces'::regclass)"))->toBeTrue();
+});
+
+it('rolls naming back with a named theme and its assignments in place', function () {
+    $options = ['--database' => 'round_trip'];
+    $path = 'database/migrations/2026_12_31_000000_name_and_edit_themes.php';
+    $this->artisan('migrate', $options)->assertSuccessful();
+    $database = DB::connection('round_trip');
+    $database->select("select set_config('app.workspace_id', '7', false)");
+    $database->insert("insert into workspaces (id, name) values (7, 'W')");
+    $database->insert("insert into sources (workspace_id, name) values (7, 'S')");
+    $database->insert("insert into comments (workspace_id, source_id, masked_text, dedup_key) values (7, (select id from sources), 'Box', 'one')");
+    $database->insert("insert into segments (workspace_id, comment_id, ordinal, start_offset, end_offset, masked_text) values (7, (select id from comments), 0, 0, 3, 'Box')");
+    $database->insert("insert into analysis_runs (workspace_id, kind, status) values (7, 'themes_name', 'succeeded')");
+    $database->insert("insert into themes (workspace_id, name, status, named_by, model_named) values (7, 'Parcel', 'active', 'model', true)");
+    $database->insert('insert into theme_assignments (workspace_id, theme_id, segment_id, analysis_run_id) select 7, t.id, s.id, r.id from themes t, segments s, analysis_runs r');
+    $database->insert('insert into theme_exemplars (workspace_id, theme_id, segment_id) select workspace_id, theme_id, segment_id from theme_assignments');
+    $this->artisan('migrate:rollback', $options + ['--path' => $path])->assertSuccessful();
+    expect($database->scalar('select name from themes'))->toBe('Parcel')
+        ->and($database->scalar('select count(*) from theme_assignments'))->toBe(1)
+        ->and($database->scalar("select to_regclass('migration_round_trip.theme_exemplars')"))->toBeNull();
+    $this->artisan('migrate', $options)->assertSuccessful();
+    expect($database->scalar('select version from themes'))->toBe(1)
+        ->and($database->scalar("select relforcerowsecurity from pg_class where oid = 'theme_exemplars'::regclass"))->toBeTrue();
 });

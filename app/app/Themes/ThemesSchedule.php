@@ -3,6 +3,7 @@
 namespace App\Themes;
 
 use App\Jobs\GroupWorkspaceJob;
+use App\Jobs\NameWorkspaceJob;
 use App\Models\AnalysisRun;
 use App\Models\Embedding;
 use App\Support\WorkspaceContext;
@@ -55,6 +56,10 @@ final class ThemesSchedule
 
     private function consider(int $workspaceId, string $mode): bool
     {
+        if ($mode === 'name') {
+            return ! NamingProcessor::held() && NamingProcessor::waiting()->exists() && Bus::dispatch(new NameWorkspaceJob($workspaceId)) !== false;
+        }
+
         $last = AnalysisRun::query()->where('kind', GroupingProcessor::KINDS[$mode])->orderByDesc('id')->first(['status', 'reason', 'finished_at']);
 
         if ($last !== null && $last->status === 'failed' && in_array($last->reason, GroupingProcessor::FOR_A_PERSON, true)

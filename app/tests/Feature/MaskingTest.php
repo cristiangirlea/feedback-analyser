@@ -13,6 +13,7 @@ use App\Masking\MaskingLease;
 use App\Masking\MaskingProcessor;
 use App\Masking\MaskingSettings;
 use App\Masking\MaskOutcome;
+use App\Masking\MemorySubmissions;
 use App\Masking\ModelProvenance;
 use App\Masking\SentenceSplitter;
 use App\Models\Comment;
@@ -33,7 +34,6 @@ use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use PhpAiBridge\Client;
 use Tests\Support\FakeClock;
-use Tests\Support\MemorySubmissions;
 use Tests\Support\StubBridge;
 
 /*
