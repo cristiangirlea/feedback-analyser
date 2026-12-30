@@ -1013,8 +1013,8 @@ it('plans only the next job, reading its texts and one past it, and sends the sa
         ->and(array_count_values($kinds))->toBe([MaskOutcome::MASKED => 100])
         ->and(count($sent))->toBeGreaterThan(150)
         ->and($greedy)->toBeTrue()
-        // Every text of a job, and the one after it that did not fit, once per job; planning them all reads thousands of times more.
-        ->and($masker->planned)->toBeLessThanOrEqual(count($texts) + count($sent))
+        // Every text of a job, and for every job but the last the one after it that did not fit, read once; planning them all reads thousands of times more.
+        ->and($masker->planned)->toBe(count($texts) + count($sent) - 1)
         // Each text sent once, and for every job but the last the one after it that did not fit; neither a list built whole nor one built again per job gives this.
         ->and($masker->handed)->toBe(count($texts) + count($sent) - 1)
         // The same jobs in the same order, the last included.
@@ -1065,7 +1065,6 @@ it('sends a window one character past the limit alone, and groups the texts befo
 
     expect($stop)->toBeNull()
         ->and($kinds)->toBe(array_fill(0, 3, MaskOutcome::MASKED))
-        ->and(mb_strlen($sent[1][0], 'UTF-8'))->toBe(511 + 1)
         ->and($sent)->toBe([
             ['Before.', 'T-1', str_repeat('a', 255).' '],
             // The window around the first cut, alone.
@@ -1075,6 +1074,7 @@ it('sends a window one character past the limit alone, and groups the texts befo
             // The window around the second cut, the last piece, and the texts of the next row.
             [str_repeat('b', 345), str_repeat('b', 89), 'T-2', 'After.', 'T-3'],
         ])
+        ->and(mb_strlen($sent[1][0], 'UTF-8'))->toBe(511 + 1)
         ->and($masker->handed)->toBe(10 + 4 - 1);
 });
 
