@@ -546,3 +546,21 @@ it('rolls naming back with a named theme and its assignments in place', function
         ->and($database->scalar('select departed_source_ids from themes'))->toBe('[]')
         ->and($database->scalar("select relforcerowsecurity from pg_class where oid = 'theme_exemplars'::regclass"))->toBeTrue();
 });
+
+it('rolls trend settings back with alert snapshots in place', function () {
+    $options = ['--database' => 'round_trip'];
+    $path = 'database/migrations/2027_01_01_000000_set_trend_rules.php';
+    $this->artisan('migrate', $options)->assertSuccessful();
+    $database = DB::connection('round_trip');
+    $database->select("select set_config('app.workspace_id', '7', false)");
+    $database->insert("insert into workspaces (id, name) values (7, 'W')");
+    $database->insert("insert into themes (workspace_id, name, status, named_by) values (7, 'Parcel', 'active', 'person')");
+    $database->insert("insert into alerts (workspace_id, theme_id, week_start, figures) select 7, id, '2027-01-04', '{\"mentions\":20}' from themes");
+    $this->artisan('migrate:rollback', $options + ['--path' => $path])->assertSuccessful();
+    expect($database->scalar("select figures->>'mentions' from alerts"))->toBe('20');
+    $this->artisan('migrate', $options)->assertSuccessful();
+    expect($database->scalar('select trend_minimum from workspaces'))->toBe(20)
+        ->and($database->scalar("select figures->>'mentions' from alerts"))->toBe('20')
+        ->and($database->scalar("select relforcerowsecurity from pg_class where oid = 'alerts'::regclass"))->toBeTrue();
+    expect(fn () => $database->insert('insert into alerts (workspace_id, theme_id, week_start, figures) select workspace_id, theme_id, week_start, figures from alerts'))->toThrow(QueryException::class);
+});

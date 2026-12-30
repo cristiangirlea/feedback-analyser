@@ -4,9 +4,11 @@ namespace App\Http\Controllers;
 
 use App\Enums\Role;
 use App\Http\Present;
+use App\Jobs\TrendWorkspaceJob;
 use App\Models\Membership;
 use App\Models\Workspace;
 use App\Rules\NoSecret;
+use App\Support\Audit;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -52,14 +54,25 @@ final class WorkspaceController extends Controller
 
     public function update(Request $request): JsonResponse
     {
-        $data = $this->validateBody($request, ['name' => ['required', 'string', 'max:120', new NoSecret]]);
+        $data = $this->validateBody($request, [
+            'name' => ['required_without_all:trend_factor,trend_minimum', 'string', 'max:120', new NoSecret],
+            'trend_factor' => ['sometimes', 'required', 'numeric', 'between:1.1,100', 'decimal:0,2'],
+            'trend_minimum' => ['sometimes', 'required', 'integer', 'between:1,1000000'],
+        ]);
 
         $workspace = DB::transaction(function () use ($request, $data): Workspace {
             $this->lockForWrite($request);
             $workspace = $this->currentWorkspace();
             Gate::authorize('update', $workspace);
 
-            $workspace->update(['name' => $data['name']]);
+            $workspace->fill($data);
+            $changed = $workspace->isDirty(['trend_factor', 'trend_minimum']);
+            $workspace->save();
+            if ($changed) {
+                Audit::record('workspace.trend_updated', 'workspace', $workspace->id, $this->user($request)->id);
+                TrendWorkspaceJob::afterChange($workspace->id);
+            }
+            $workspace->refresh();
 
             return $workspace;
         });
@@ -68,10 +81,13 @@ final class WorkspaceController extends Controller
     }
 
     /**
-     * @return array{id: int, name: string, role: string}
+     * @return array{id: int, name: string, role: string, trend_factor: float, trend_minimum: int}
      */
     private function present(Request $request, Workspace $workspace): array
     {
-        return Present::workspace($workspace, $this->user($request)->roleInCurrentWorkspace() ?? Role::Viewer);
+        return Present::workspace($workspace, $this->user($request)->roleInCurrentWorkspace() ?? Role::Viewer) + [
+            'trend_factor' => (float) $workspace->trend_factor,
+            'trend_minimum' => $workspace->trend_minimum,
+        ];
     }
 }

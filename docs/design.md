@@ -362,7 +362,7 @@ the same filter and lists the rows. A test asserts that the count and the list a
 
 ## 8. The analysis pipeline (release 0.1)
 
-Each stage is a queued job per batch, safe to retry, and records an `analysis_runs` row.
+Each stage runs in queued jobs safe to retry. The trend stage records an `analysis_runs` row when a check stores alerts or fails.
 
 | Stage | Where | What happens | Bridge task |
 | --- | --- | --- | --- |
@@ -401,8 +401,8 @@ Design notes:
   themselves. A person splits a theme by picking from sub-groups the app offers (deterministic k-means over that
   theme's segments, two to five groups in the app because a theme can exceed the job body limit); the picked groups become themes of their own, and later
   runs match to them by centre like any other. A scheduled run assigns only new and unassigned
-  segments, so the count for a past week changes only when a person merges, splits or moves
-  something, and that is in the audit log. Re-grouping everything is an explicit action that
+  segments, so an earlier week can change with a late import, a new assignment, a source deletion
+  or a person's merge, split or move. The edits are in the audit log. Re-grouping everything is an explicit action that
   makes a new analysis run.
 - **Clauses.** Sentence rules alone leave "Great product, terrible support" as one segment. A rule
   list in one data file per language splits a sentence further: at contrast words (but, however,
@@ -412,12 +412,15 @@ Design notes:
   the better setting ships; the rules are tuned on E3's development split only.
 - **What the board counts.** A mention of a theme is a comment with at least one segment in it:
   three segments of one comment in a theme count once. A comment is negative for a theme when its
-  segments in that theme are negative, and mixed when they disagree; "Negative" is the negative
+  labelled segments in that theme are all negative, and mixed when their labels disagree; "Negative" is the negative
   share of mentions, and mixed comments are listed separately in the drill-down. Segments in no
   theme show as an "Unassigned" row and stay in every denominator. A theme's share is its mentions
   in a week divided by all comments that week, in the same filters. The trend figure ("up 2.1x")
   is this week's share over the mean share of the four weeks before. The alert fires at 1.5 or
-  more with at least 20 mentions in the week; both are workspace settings.
+  more with at least 20 mentions in the week; both are workspace settings. Weeks run from Monday
+  to Sunday in UTC. The mean omits weeks without comments. With no shares there is no trend.
+  A positive share after a zero mean gives `new` and meets the factor. The app checks only
+  finished weeks and keeps the original figures of each alert.
 - **Sentiment of a whole comment.** The classifier also labels each comment as one text, in the
   same batches. That label serves the sentiment filter in the browser and in Ask, and E2's
   per-review figures. A comment longer than the configured limit takes the label with the highest

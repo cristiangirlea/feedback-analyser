@@ -8,6 +8,7 @@ use App\Http\Controllers\MemberController;
 use App\Http\Controllers\SourceController;
 use App\Http\Controllers\ThemeController;
 use App\Http\Controllers\TokenController;
+use App\Http\Controllers\TrendController;
 use App\Http\Controllers\WorkspaceController;
 use Illuminate\Support\Facades\Route;
 
@@ -67,6 +68,8 @@ Route::middleware(['auth.token', 'throttle:api'])->group(function (): void {
             Route::post('/imports/{import}/resume', [ImportController::class, 'resume'])->name('imports.resume');
             Route::get('/imports/{import}/rows', [ImportController::class, 'rows'])->name('imports.rows');
 
+            Route::get('/alerts', [TrendController::class, 'index'])->name('alerts.index');
+            Route::get('/themes/{theme}/trend', [TrendController::class, 'show'])->name('themes.trend');
             Route::get('/themes', [ThemeController::class, 'index'])->name('themes.index');
             Route::get('/themes/{theme}', [ThemeController::class, 'show'])->name('themes.show');
             Route::get('/themes/{theme}/segments', [ThemeController::class, 'segments'])->name('themes.segments');

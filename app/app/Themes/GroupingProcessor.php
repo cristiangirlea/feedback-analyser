@@ -3,6 +3,7 @@
 namespace App\Themes;
 
 use App\Analyst\AnalystCalls;
+use App\Jobs\TrendWorkspaceJob;
 use App\Masking\MaskingClock;
 use App\Models\AnalysisRun;
 use App\Models\Segment;
@@ -305,6 +306,10 @@ final readonly class GroupingProcessor
                 ],
                 'finished_at' => now()->utc(),
             ]);
+
+            if ($placed > 0) {
+                TrendWorkspaceJob::afterChange($workspaceId);
+            }
 
             return [$run->id];
         });
