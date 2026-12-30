@@ -1,11 +1,11 @@
 import Link from 'next/link';
-import { Alert, LINK } from '@/components/Notice';
+import { Alert, Info, LINK } from '@/components/Notice';
 import { HEADING, ThemeRow } from '@/components/Theme';
 import { formProblem, OTHER_WORKSPACE_TEXT } from '@/lib/messages';
 import { first, pageCaller, unavailableText, type Params } from '@/lib/page';
 import { PROBLEMS } from '@/lib/theme-edits';
 import { STATUSES } from '@/lib/theme-shapes';
-import { listThemes } from '@/lib/themes';
+import { board } from '@/lib/themes';
 
 const LABELS = { active: 'Active', proposed: 'Proposed', archived: 'Archived', merged: 'Merged' };
 
@@ -19,13 +19,12 @@ export default async function ThemesPage({ searchParams }: { searchParams: Promi
   if (query.workspace && query.workspace !== workspace) {
     return <>{heading}<Alert>{OTHER_WORKSPACE_TEXT}</Alert><Link href="/themes" className={LINK}>Themes in this workspace</Link></>;
   }
-  const lists = await Promise.all(STATUSES.map(async (status) => ({
-    status, list: await listThemes(page.caller, status, first(query[status])),
-  })));
+  const lists = await board(page.caller, Object.fromEntries(STATUSES.map((status) => [status, first(query[status])])));
 
   return (
     <>
       {heading}
+      {query.notice === 'accept' ? <Info>The theme is now active.</Info> : null}
       {problem ? <Alert>{problem}</Alert> : null}
       {lists.every(({ list }) => list.kind === 'ok' && list.value.total === 0) ? (
         <p className="mt-4">There are no themes yet. Import comments and run grouping to bring related segments together.</p>

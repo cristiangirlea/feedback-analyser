@@ -1,17 +1,14 @@
 import Link from 'next/link';
 import { MaskedText } from '@/components/MaskedText';
-import { Alert, FIELD, LINK } from '@/components/Notice';
-import { unavailableText } from '@/lib/page';
-import type { Caller } from '@/lib/imports';
-import { displayText, type Segment, type Theme } from '@/lib/theme-shapes';
-import { excerpts } from '@/lib/themes';
+import { FIELD, LINK } from '@/components/Notice';
+import { type Segment, type Target, type Theme } from '@/lib/theme-shapes';
 
 export const HEADING = 'mt-6 text-lg font-semibold';
 export const NAME = 'break-words [overflow-wrap:anywhere]';
 export const MISSING = 'This theme does not exist.';
 export const open = (theme: Theme) => theme.status === 'active' || theme.status === 'proposed';
 
-export function Count({ theme }: { theme: Theme }) {
+export function Count({ theme }: { theme: Target }) {
   return (
     <Link href={`/themes/${theme.id}#segments`} prefetch={false} className={LINK}>
       {theme.count} {theme.count === 1 ? 'segment' : 'segments'}
@@ -42,7 +39,7 @@ export function Version({ theme, suggestion }: { theme: Theme; suggestion?: numb
 }
 
 export function Destination({ choices, selected, next, address }: {
-  choices: Theme[]; selected?: number; next: { status: string; cursor: string }[]; address: string;
+  choices: Target[]; selected?: number; next: { status: string; cursor: string }[]; address: string;
 }) {
   const choice = choices.find((t) => t.id === selected);
   return (
@@ -65,15 +62,11 @@ export function Destination({ choices, selected, next, address }: {
   );
 }
 
-export async function SegmentRows({ caller, rows, move = false, examples = false, error }: { caller: Caller; rows: Segment[]; move?: boolean; examples?: boolean; error?: boolean }) {
-  const withSpans = examples || rows.length <= 5;
-  const texts = await excerpts(caller, withSpans ? rows : []);
-  if (texts.kind !== 'ok') return <Alert>{unavailableText(texts, 'A comment is no longer available.')}</Alert>;
+export function SegmentRows({ rows, move = false, error }: { rows: Segment[]; move?: boolean; error?: boolean }) {
   return (
     <ul className="mt-2 divide-y divide-slate-300 border-y border-slate-300">
       {rows.map((row, index) => {
-        const part = texts.value.get(row.id);
-        const text = <bdi className={NAME}>{part ? <MaskedText {...part} /> : withSpans ? 'Read the full comment' : displayText(row.text)}</bdi>;
+        const text = <bdi className={NAME}><MaskedText text={row.text} spans={row.spans} /></bdi>;
         return (
           <li key={row.id} data-segment={row.id} className="py-3">
             {move ? (

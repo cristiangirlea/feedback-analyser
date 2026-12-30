@@ -110,7 +110,10 @@ it('gives each role exactly what it may do', function (Role $role, string $route
         default => $value,
     }, $body);
 
-    call($actor->token, $method, $uri, $body)->assertStatus($expected);
+    $response = call($actor->token, $method, $uri, $body)->assertStatus($expected);
+    if ($method === 'GET' && str_ends_with($template, '/split')) {
+        $response->assertJsonPath('data.part_count', 2);
+    }
 })->with($cases);
 
 it('has a case for every protected route', function () {

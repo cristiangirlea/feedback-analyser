@@ -294,7 +294,7 @@ run_app() {
   --env DB_PASSWORD="$db_password" \
   --env LIMIT_AUTH_PER_ADDRESS="$auth_per_address" --env LIMIT_AUTH_PER_EMAIL_AND_ADDRESS=60 \
   --env TOKEN_SIGN_IN_TTL_MINUTES="$token_ttl_minutes" \
-  --env LIST_DEFAULT_PAGE_SIZE="$list_page_size" --env LIST_MAX_PAGE_SIZE="$list_page_size" \
+  --env LIST_DEFAULT_PAGE_SIZE="$list_page_size" --env LIST_MAX_PAGE_SIZE=50 \
   --env LIMIT_API_FAILED_AUTH_PER_ADDRESS=10000 \
   --env IMPORT_DEDUP_KEY="$dedup_key" \
   --env IMPORT_FAILED_UPLOAD_HOURS="$failed_upload_hours" \
@@ -379,6 +379,7 @@ run_web "$web_down" "http://127.0.0.1:9" "http://$web_down:3000"
 created_containers+=("$runner")
 docker run --detach --name "$runner" --label "$label" --network "container:$web" --ipc=host --init \
   --env WEB_ORIGIN="$site_origin" \
+  --env THEME_FIXTURE_ORIGIN="http://$app:8091" \
   --env API_ORIGIN="http://$front:8080" \
   --env UNREACHABLE_WEB_ORIGIN="http://$web_down:3000" \
   --env TOKEN_TTL_MINUTES="$token_ttl_minutes" \
@@ -430,8 +431,17 @@ seed() {
 
 echo "-- web: themes for the stored comments"
 for ids in "$seed_args" "$bulk_args"; do
-  timeout --kill-after=5 "$SEED_SECONDS" docker exec --interactive "$app" php -- "${ids%% *}" < web/e2e/seed_themes.php
+  timeout --kill-after=5 "$SEED_SECONDS" docker exec --interactive "$app" php -- "${ids%% *}" < web/e2e/seed_themes.php || {
+    echo "the themes for workspace ${ids%% *} could not be stored" >&2
+    dump_logs
+    exit 1
+  }
 done
+
+# The app adds members between a browser's read and its post, only in the seeded workspace.
+docker exec -i "$app" sh -c 'cat > /tmp/fa-join-theme.php' < app/tests/E2e/join_theme.php
+docker exec --detach --env FIXTURE_WORKSPACE="${seed_args%% *}" "$app" php -S 0.0.0.0:8091 -t public /tmp/fa-join-theme.php
+wait_for "the theme fixture" docker exec "$app" php -r 'exit(@fsockopen("127.0.0.1", 8091) === false ? 1 : 0);'
 
 echo "-- web: end-to-end tests"
 docker exec "$runner" npx playwright test --project=chromium || {

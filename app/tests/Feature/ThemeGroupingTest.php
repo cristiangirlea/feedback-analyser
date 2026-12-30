@@ -1138,3 +1138,26 @@ it('resends only the original batch when a rule and the waiting list change', fu
         ->and($stub->inputs[1]['rules'])->toHaveCount(1)
         ->and(array_column($stub->inputs[2]['segments'], 'id'))->toBe([(string) $three]);
 });
+
+it('replaces a split suggestion with the one from the newest run', function () {
+    $theme = themeIn($this->workspace, axis(0));
+    $url = themeUrl($this->editor, $theme);
+    $suggest = function (string $text) use ($theme): ThemeSuggestion {
+        $ids = [segmentIn($this->workspace, $text, axis(0)), segmentIn($this->workspace, 'Box', axis(1))];
+        stubAnalyst(fn () => grouped(
+            array_map(fn ($id) => [(string) $id, (string) $theme], $ids),
+            splits: [['theme' => (string) $theme, 'parts' => [[(string) $ids[0]], [(string) $ids[1]]]]],
+        ));
+        expect(groupIn($this->workspace, 'group')[0])->toBe(GroupingProcessor::DONE);
+
+        return inWorkspace($this->workspace, fn () => ThemeSuggestion::query()->sole());
+    };
+
+    $old = $suggest('Parcel');
+    $new = $suggest('Late');
+    expect($new->analysis_run_id)->toBe(inWorkspace($this->workspace, fn () => AnalysisRun::query()->max('id')))
+        ->and($new->id)->not->toBe($old->id);
+    call($this->editor->token, 'GET', $url)->assertOk()->assertJsonCount(1, 'data.suggestions')
+        ->assertJsonPath('data.suggestions.0.id', $new->id);
+    call($this->editor->token, 'GET', $url.'/split?suggestion_id='.$old->id)->assertStatus(409);
+});

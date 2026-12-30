@@ -351,6 +351,7 @@ final readonly class GroupingProcessor
 
         foreach ($answer['splits'] as [$one, $parts]) {
             if ($theme($one) !== null) {
+                ThemeSuggestion::query()->where('kind', 'split')->where('theme_id', $theme($one))->delete();
                 ThemeSuggestion::query()->create(['analysis_run_id' => $runId, 'kind' => 'split', 'theme_id' => $theme($one), 'parts' => $parts]);
                 $count++;
             }

@@ -189,7 +189,7 @@ the variable, never its value. An empty variable counts as unset.
 | `ANALYST_TOKEN_FILE` | none | A regular file of at most 65536 bytes, mode 0600 or stricter | The token, read from a file instead; the same 32 to 4096 characters. Set exactly one of the two. The file is opened without blocking and without following a link, and judged by what was opened: a symbolic link, directory, FIFO or device is refused by its kind, and so is a file that holds more than the limit when it is read. |
 | `LLM_BASE_URL` | none | HTTP(S) base URL, at most 2048 characters | Model server for names. Without it grouping still runs |
 | `LLM_API_KEY` | none | Up to 4096 printable ASCII characters without spaces | Optional bearer credential for that server |
-| `LLM_MODEL` | `default` | Up to 255 letters, digits or `._:/+-` in ASCII | Model identifier sent in the request |
+| `LLM_MODEL` | `default` | Up to 255 letters, digits or `._:/+-` in ASCII | Model identifier sent in the request. The Compose stack does not pass this setting yet |
 | `ANALYST_HOST` | `127.0.0.1` | An IPv4 or IPv6 address | Bind address; the socket takes the address's family, and `::` listens on IPv6 only. An IPv4-mapped IPv6 address is refused: give the IPv4 address. The image sets `0.0.0.0`. |
 | `ANALYST_PORT` | `8080` | 1 to 65535 | Port. |
 | `ANALYST_CONCURRENCY` | `2` | 1 to 32 | Worker processes. |

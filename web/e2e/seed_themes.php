@@ -29,42 +29,69 @@ app(WorkspaceContext::class)->run($workspace, function () use ($workspace): void
         $run = AnalysisRun::query()->create(['kind' => 'themes_group', 'status' => 'succeeded']);
         $themes = [];
         $bulk = Comment::query()->count() > 6;
-        $names = $bulk ? array_map(fn ($n) => 'Umbrellas '.$n, range(1, 48)) : ['Delivery', 'Shop', 'Depot', 'Refund'];
+        $names = $bulk ? array_map(fn ($n) => 'Umbrellas '.$n, range(1, 48)) : [
+            'Delivery', 'Shop', 'Depot', 'Refund', 'Returns', 'Exchange', 'Packing', 'Postage',
+            'Bags', 'Baskets', 'Tracking', 'Labels', 'Dispatch',
+        ];
         foreach ($names as $index => $name) {
             $themes[] = Theme::query()->create([
                 'name' => $name, 'keywords' => [['term' => strtolower($name), 'weight' => 1]],
                 'description' => $name === 'Delivery' ? "Late \u{202e}<b>parcels</b>" : null,
-                'status' => $name === 'Delivery' || $index >= 43 ? Theme::PROPOSED : Theme::ACTIVE,
+                'status' => $name === 'Delivery' || ($bulk && $index >= 43) ? Theme::PROPOSED : Theme::ACTIVE,
                 'named_by' => $name === 'Shop' ? 'person' : 'model', 'analysis_run_id' => $run->id,
             ]);
         }
 
-        // Two equal vectors and a third direction give a repeatable split with a multi-member group.
         $members = [];
         $comments = Comment::query()->orderBy('id')->get();
         foreach ($comments as $index => $comment) {
             $text = $comment->masked_text;
-            $segment = Segment::query()->create([
-                'comment_id' => $comment->id, 'ordinal' => 0, 'start_offset' => 0, 'end_offset' => mb_strlen($text), 'masked_text' => $text,
-            ]);
-            $vector = array_fill(0, 384, 0);
-            $axis = $bulk ? (int) ($index === $comments->count() - 1) : max(0, $index - 1);
-            $vector[$axis] = 1;
-            Embedding::query()->create(['segment_id' => $segment->id, 'model_id' => $model->id, 'embedding' => '['.implode(',', $vector).']']);
-            $theme = $themes[$bulk ? 0 : max(0, $index - 2)];
-            ThemeAssignment::query()->create(['theme_id' => $theme->id, 'segment_id' => $segment->id, 'analysis_run_id' => $run->id]);
-            $members[] = $segment->id;
+            $pieces = $bulk || $index < 3 ? [$text] : explode(' ', $text);
+            if (! $bulk && $index === 1) {
+                $pieces = [mb_substr($text, 0, -11), '##', '########', '.'];
+            }
+            if (! $bulk && $index === 5) {
+                $pieces = [...array_slice($pieces, 0, 4), 'sad', 'ly', '.'];
+            }
+            $offset = 0;
+            foreach ($pieces as $ordinal => $piece) {
+                $end = $offset + mb_strlen($piece);
+                $segment = Segment::query()->create([
+                    'comment_id' => $comment->id, 'ordinal' => $ordinal, 'start_offset' => $offset, 'end_offset' => $end, 'masked_text' => $piece,
+                ]);
+                $offset = $end + (int) (mb_substr($text, $end, 1) === ' ');
+                $vector = array_fill(0, 384, 0);
+                $axis = $bulk ? (int) ($index === $comments->count() - 1) : (int) (count($members) % 2);
+                $vector[$axis] = 1;
+                Embedding::query()->create(['segment_id' => $segment->id, 'model_id' => $model->id, 'embedding' => '['.implode(',', $vector).']']);
+                $members[] = $segment->id;
+            }
+        }
+        $groups = $bulk ? [$members] : [
+            [0, 1, 2, 3, 4, 5], [6], [7], [8], [9, 10], [11], [12], [13],
+            [14, 15, 16], [17, 18, 19], [20, 21], [22], [23],
+        ];
+        foreach ($groups as $index => $ids) {
+            foreach ($ids as $id) {
+                ThemeAssignment::query()->create(['theme_id' => $themes[$index]->id, 'segment_id' => $bulk ? $id : $members[$id], 'analysis_run_id' => $run->id]);
+            }
         }
         ThemeCentres::placed($model->id, $run->id);
         if ($bulk) {
+            ThemeSuggestion::query()->create([
+                'kind' => 'split', 'theme_id' => $themes[0]->id, 'parts' => array_chunk(array_slice($members, 0, 7), 1), 'analysis_run_id' => $run->id,
+            ]);
+
             return;
         }
         ThemeExemplar::query()->create(['theme_id' => $themes[0]->id, 'segment_id' => $members[1]]);
         ThemeSuggestion::query()->create([
-            'kind' => 'split', 'theme_id' => $themes[0]->id, 'parts' => [[$members[0], $members[1]], [$members[2]]], 'analysis_run_id' => $run->id,
+            'kind' => 'split', 'theme_id' => $themes[8]->id, 'parts' => [[$members[14]], [$members[15]]], 'analysis_run_id' => $run->id,
         ]);
-        ThemeSuggestion::query()->create([
-            'kind' => 'merge', 'theme_id' => $themes[1]->id, 'other_theme_id' => $themes[2]->id, 'distance' => 0.1, 'analysis_run_id' => $run->id,
-        ]);
+        foreach ([7, 8, 9, 10, 11, 12] as $index) {
+            ThemeSuggestion::query()->create([
+                'kind' => 'merge', 'theme_id' => $themes[6]->id, 'other_theme_id' => $themes[$index]->id, 'distance' => 0.1, 'analysis_run_id' => $run->id,
+            ]);
+        }
     });
 });

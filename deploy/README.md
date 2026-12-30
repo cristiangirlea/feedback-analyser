@@ -281,8 +281,14 @@ from the environment that is not there; the check fails if it does.
   `app`, `worker` and `analyst` map `host.docker.internal` to the host
   (`extra_hosts: ["host.docker.internal:host-gateway"]`), but reaching a server on the host needs a
   network with a route out, which the stack does not give by default.
-- `LLM_MODEL` selects the model identifier the analyst sends for theme naming. It defaults
-  to `default`. Use up to 255 ASCII letters, digits or characters from `._:/+-`.
+- The Compose stack does not pass `LLM_MODEL` yet. The analyst sends `default` for theme naming.
+  The bundled server loads a single model from the file named at startup and uses it for chat
+  requests. Another server has to accept the name `default` until the stack passes this setting;
+  one that refuses it leaves the themes with their keyword names. Outside the stack, `LLM_MODEL`
+  takes up to 255 ASCII letters, digits or characters from `._:/+-`.
+- The stack does not pass `THEMES_NAME_TASK_TIMEOUT_MS`, `THEMES_NAME_JOB_SECONDS` or
+  `THEMES_NAME_JOB_TIMEOUT` yet. The app uses 60000 milliseconds for a naming request,
+  5 seconds to start requests and 75 seconds to finish the job.
 - `LLM_API_KEY` is the bearer key of the `llm` profile's server. `llm`, `app`, `worker` and
   `analyst` hold it and no other service does; the server refuses to start while it is empty,
   `change-me`, shorter than 32 characters or holds a comma, and `generate-secrets.sh` fills it (and
