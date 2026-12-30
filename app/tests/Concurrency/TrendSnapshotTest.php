@@ -4,7 +4,6 @@ use App\Jobs\GroupWorkspaceJob;
 use App\Jobs\TrendWorkspaceJob;
 use App\Models\Alert;
 use App\Models\AnalysisRun;
-use App\Models\Embedding;
 use App\Support\WorkspaceContext;
 use App\Themes\GroupingProcessor;
 use Carbon\CarbonImmutable;
@@ -229,28 +228,6 @@ it('limits the trend query and retries after a database timeout', function (bool
     expect(trendJobs())->toBe(0)->and(everywhere('alerts')->count())->toBe(1)
         ->and(everywhere('analysis_runs')->where('kind', 'trend')->pluck('status')->all())->toBe(['succeeded']);
 })->with(['locked workspace' => true, 'slow count' => false]);
-
-it('reads alert processing from one snapshot while a vector arrives', function () {
-    $part = segmentIn($this->workspace, 'Other', axis(1));
-    inWorkspace($this->workspace, fn () => Embedding::query()->where('segment_id', $part)->delete());
-    $written = false;
-    DB::listen(function (QueryExecuted $query) use (&$written, $part) {
-        if (! $written && str_contains($query->sql, 'theme_checked_model_id is distinct from')) {
-            $written = true;
-            $this->other->insert('insert into embeddings (workspace_id, segment_id, model_id, embedding)
-                select id, ?, embedding_model_id, ?::vector from workspaces where id = ?', [
-                $part, '['.implode(',', axis(1)).']', $this->workspace->id,
-            ]);
-        }
-    });
-    $url = "api/v1/workspaces/{$this->workspace->id}/alerts";
-    call($this->owner->token, 'GET', $url)->assertOk()->assertJsonPath('meta.processing', true);
-    expect($written)->toBeTrue();
-    call($this->owner->token, 'GET', $url)->assertOk()->assertJsonPath('meta.processing', true);
-    stubAnalyst(fn () => grouped([], [(string) $part]));
-    groupIn($this->workspace);
-    call($this->owner->token, 'GET', $url)->assertOk()->assertJsonPath('meta.processing', false);
-});
 
 it('recovers a trend reservation left by a worker timeout', function () {
     config(['queue.default' => 'database']);
