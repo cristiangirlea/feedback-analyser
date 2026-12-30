@@ -2,6 +2,7 @@
 
 use App\Enums\Role;
 use App\Models\AnalysisRun;
+use App\Models\Segment;
 use App\Models\Theme;
 use App\Models\ThemeAssignment;
 use App\Models\ThemeExemplar;
@@ -30,11 +31,18 @@ function plantWorkspace(string $tag): object
 
     $segment = segmentIn($owner->workspace, $masked, axis(0));
     $theme = themeIn($owner->workspace, axis(0));
-    $suggestion = inWorkspace($owner->workspace, function () use ($tag, $theme, $segment) {
+    $other = themeIn($owner->workspace, axis(1));
+    $second = segmentIn($owner->workspace, "Second {$tag}", axis(1));
+    $suggestion = inWorkspace($owner->workspace, function () use ($tag, $theme, $segment, $other, $second, $comment) {
+        Segment::query()->whereKey($segment)->update(['comment_id' => $comment->id]);
+        Theme::query()->whereKey($other)->update(['name' => "Other Theme {$tag}"]);
         Theme::query()->whereKey($theme)->update(['name' => "Theme Of {$tag}"]);
         $run = AnalysisRun::query()->create(['kind' => 'themes_group', 'status' => 'succeeded']);
         ThemeAssignment::query()->create(['theme_id' => $theme, 'segment_id' => $segment, 'analysis_run_id' => $run->id]);
         ThemeExemplar::query()->create(['theme_id' => $theme, 'segment_id' => $segment]);
+
+        ThemeAssignment::query()->create(['theme_id' => $theme, 'segment_id' => $second, 'analysis_run_id' => $run->id]);
+        ThemeSuggestion::query()->create(['theme_id' => $theme, 'other_theme_id' => $other, 'kind' => 'merge', 'distance' => 0.1, 'analysis_run_id' => $run->id]);
 
         return ThemeSuggestion::query()->create(['theme_id' => $theme, 'kind' => 'split', 'parts' => [[$segment]], 'analysis_run_id' => $run->id])->id;
     });
@@ -44,7 +52,7 @@ function plantWorkspace(string $tag): object
         'member' => $member,
         'invitation' => $invitation,
         'values' => [
-            "Theme Of {$tag}", "Workspace {$tag} Holdings", "Owner Of {$tag}", "owner.{$tag}@example.test", "Member Of {$tag}", "member.{$tag}@example.test",
+            "Theme Of {$tag}", "Other Theme {$tag}", "Second {$tag}", "Workspace {$tag} Holdings", "Owner Of {$tag}", "owner.{$tag}@example.test", "Member Of {$tag}", "member.{$tag}@example.test",
             "owner-token-{$tag}", "member-token-{$tag}", $owner->prefix, $member->prefix,
             "invited.{$tag}@example.test", $invitation['invitation']->prefix,
             "Source Of {$tag}", "comment_{$tag}", "Masked words of {$tag}", "channel_{$tag}",
@@ -236,9 +244,9 @@ it('returns only the caller\'s workspace from every list and show route', functi
         'GET api/v1/workspaces/{workspace}/imports/{import}/preview' => ['comment_Alpha'],
         'GET api/v1/workspaces/{workspace}/imports/{import}/rows' => ['missing_text'],
         'GET api/v1/workspaces/{workspace}/themes' => ['Theme Of Alpha'],
-        'GET api/v1/workspaces/{workspace}/themes/{theme}' => ['Theme Of Alpha', 'Masked words of Alpha', '"suggestions"'],
-        'GET api/v1/workspaces/{workspace}/themes/{theme}/segments' => ['Masked words of Alpha'],
-        'GET api/v1/workspaces/{workspace}/themes/{theme}/split' => ['"groups"'],
+        'GET api/v1/workspaces/{workspace}/themes/{theme}' => ['Theme Of Alpha', 'Masked words of Alpha', '"suggestions"', 'Other Theme Alpha', '"label":"PERSON"'],
+        'GET api/v1/workspaces/{workspace}/themes/{theme}/segments' => ['Masked words of Alpha', '"label":"PERSON"'],
+        'GET api/v1/workspaces/{workspace}/themes/{theme}/split' => ['"groups"', '"label":"PERSON"', 'Second Alpha'],
         'GET api/v1/workspaces/{workspace}/comments' => ['Masked words of Alpha', 'channel_Alpha', '"label":"PERSON"'],
         'GET api/v1/workspaces/{workspace}/comments/{comment}' => ['Masked words of Alpha', 'channel_Alpha', '"label":"PERSON"'],
     ];

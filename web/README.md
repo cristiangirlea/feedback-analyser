@@ -50,7 +50,7 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   | `/actions/upload/{id}` | a multipart form post with one file | a redirect to the column chooser, to the earlier import of the same file, or back with `?error=...` |
   | `/actions/imports/{id}/start` | a form post that names each column by its place in the preview, or asks for the columns saved on the source | a redirect to the report, or back to the chooser with `?error=...` |
   | `/actions/imports/{id}/skip`, `/actions/imports/{id}/resume` | a form post from the report of a held import | a redirect to the report with a notice, or with `?error=not-held` when the hold had already ended, `changed` when another hold holds the import now, `expired` when the hold ran out and the import failed, `forbidden` or `unreachable`. The form carries the id of the hold the page showed |
-  | `/actions/themes/{id}/{action}` | A form for `accept`, `archive`, `rename`, `merge`, `move` or `split` with the version shown | A redirect to the current theme with a notice or an error. A stale version changes nothing and needs a fresh choice |
+  | `/actions/themes/{id}/{action}` | A form for `accept`, `archive`, `rename`, `merge`, `move` or `split` with the version shown | A successful acceptance returns to the list. Other edits return to the theme. A stale choice changes nothing and needs a fresh choice |
 
   Each one refuses a request whose `Origin` header is not exactly `SITE_ORIGIN` (403), a content
   type it does not take (415), a body over 8 KB (413) and a body that cannot be read (400), which
@@ -181,20 +181,30 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
 
 ## Theme edits
 
-The forms work without script. Merge and move send the versions of both themes. A suggestion
-carries its id into the edit. The split page asks the API for groups and ticks a suggested
-split when its groups match the same members. If they differ, the page asks for a fresh choice.
-The form sends the requested number of groups and the ticks, so the handler can read the
-groups again, check the version and send only the selected groups of ids. The API checks the
-version again at the write.
+The forms work without script. Merge and move send the versions of both themes. A merge
+includes any members that join before confirmation. A move returns to the same member page.
+After a failed rename the required field is empty and asks for the name again. The form
+posts the name in the body. The limit includes the labels that replace personal details.
 
-The segment list gives masked text and a comment id. For examples the page reads the comment for its spans
-and places them on the segment by code point. When the same text occurs more than once, the
-link opens the full comment. Control and direction marks in theme text are shown as spaces.
-On longer member pages the list shows the API's masked segment text and links to the full
-comment for its labels. The destination chooser offers more themes by status. A split group
-count opens its members. The page follows at most 20 member pages at a time to find examples.
-For a group further on, it shows the segment ids and a link to continue to the text.
+A suggested split ticks the surviving parts of the run's suggestion, up to five. A manual
+split offers groups computed from the current members. Each tick carries the SHA-256 digest
+of the numerically sorted segment ids joined by commas. The handler reads the same preview
+again and matches every tick before sending the selected ids. A changed version or a missing
+match stops the whole edit. The API checks the version and membership at the write.
+The group count opens a page of those members with the same digest in the address.
+
+Examples and member rows always mark masked parts from the segment's own spans. A repeated
+cut of the same comment has its own offsets. Control and direction marks in theme text are
+shown as spaces. The API supplies the name and count for every suggested merge. The
+destination chooser reads one page per open status and links to further pages.
+
+Each signed-in page uses three calls for the session, including the proxy's check. The list
+adds one call for all four statuses. A theme adds one call for its detail and one for the
+member page, plus up to two for destinations when editing or one for the destination of a
+merged theme. Archive uses four calls. The merge chooser uses six and confirmation uses five.
+Split and its group pages use five each. A post uses one identity check and one write.
+Split also reads the preview. The redirect loads its page at the costs above. Opening an
+editable proposal, accepting it and returning to the list takes at most 13 calls.
 
 ## A held import
 
@@ -249,7 +259,9 @@ speaks FastCGI, so a front proxy has to give this server an HTTP address for it.
    with two sources, and the check stores synthetic, already-masked comments there through the
    app's own models (`app/tests/E2e/seed_comments.php`, run inside the app's production image).
    Both workspaces supply themes. The check stores segments, vectors, themes, an example
-   and suggestions through the app's models (`e2e/seed_themes.php`). The API uses the stub bridge
+   and suggestions through the app's models (`e2e/seed_themes.php`). A fixture inside the app
+   adds a member between reading and submitting a split or merge, in the seeded workspace
+   only. The API uses the stub bridge
    to mask a rename. The browser checks the edits and the lists with script disabled;
 5. reads the front proxy's log: every call from this server carries the connection's address, and
    an address a test wrote into its own `X-Forwarded-For` appears nowhere;

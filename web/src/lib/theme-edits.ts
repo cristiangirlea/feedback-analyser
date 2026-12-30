@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { ApiResult } from './api.ts';
 import { positiveInteger } from './shape.ts';
 import type { Preview } from './theme-shapes.ts';
@@ -10,16 +11,14 @@ export const PROBLEMS: Record<string, string> = {
   not_proposed: 'Only a proposed theme can be accepted.',
   invalid_status: 'Choose a status from the list.',
   invalid_id: 'The theme, version or selection could not be read. Open the theme again.',
-  invalid_name: 'Enter a name of 1 to 80 characters on one line, without control or invisible characters.',
-  masking_failed: 'The name could not be masked. Nothing was saved. Try again.',
+  invalid_name: 'Enter a name of 1 to 80 characters on one line, without control or invisible characters. The limit includes the labels that replace personal details.',
+  masking_failed: 'The name could not be masked. Nothing was saved. Enter the name again.',
   invalid_groups: 'Choose at least one of the offered groups or select segments to move.',
   duplicate_segment: 'A segment was chosen twice. Choose it only once.',
   no_embedding_model: 'This workspace has no embedding model for changing theme membership.',
   same_theme: 'Choose a different destination theme.',
   empty_merge: 'Neither theme has any segments to merge.',
-  segment_moved: 'A selected segment has moved. Check the current members before trying again.',
   empty_remainder: 'Leave at least one segment behind when splitting off a single group.',
-  rule_conflict: 'This change conflicts with an earlier edit. Nothing was changed.',
   missing: 'The theme, segment or suggestion could no longer be found.',
   forbidden: 'Your role in this workspace does not allow this.',
   unreachable: 'The service could not confirm the change. Check the current theme before trying again.',
@@ -27,7 +26,7 @@ export const PROBLEMS: Record<string, string> = {
 };
 
 export function editProblem(result: Extract<ApiResult, { kind: 'rejected' }>): string {
-  if (result.status === 404) return 'missing';
+  if (result.status === 404 || result.body.code === 'segment_moved') return 'stale_theme';
   const code = result.body.code;
   return typeof code === 'string' && Object.hasOwn(PROBLEMS, code) ? code : 'unreachable';
 }
@@ -41,10 +40,16 @@ export function groupCount(value: unknown): number | null {
   return count && count >= 2 && count <= 5 ? count : null;
 }
 
+export function fingerprint(ids: number[]) {
+  return createHash('sha256').update([...ids].sort((a, b) => a - b).join(',')).digest('hex');
+}
+
 export function selectedGroups(preview: Preview, version: number, values: Record<string, unknown>) {
   if (preview.version !== version) return 'stale_theme';
-  const chosen = preview.groups.filter((_, index) => values[`group${index}`] === 'yes');
-  return chosen.length ? chosen : 'invalid_groups';
+  const ticks = Object.keys(values).filter((key) => key.startsWith('group-'));
+  if (!ticks.length || ticks.some((key) => values[key] !== 'yes')) return 'invalid_groups';
+  const chosen = preview.groups.filter(({ ids }) => ticks.includes('group-' + fingerprint(ids)));
+  return chosen.length === ticks.length ? chosen.map(({ ids }) => ids) : 'stale_theme';
 }
 
 export function destination(value: unknown) {

@@ -1,4 +1,5 @@
-import type { Comment } from './comment-shapes.ts';
+import { publicSpans } from './comment-shapes.ts';
+import type { Span } from './masked.ts';
 import { listOf } from './import-shapes.ts';
 import { positiveInteger, record } from './shape.ts';
 
@@ -15,10 +16,12 @@ export type Theme = {
   count: number;
   mergedInto: number | null;
 };
-export type Segment = { id: number; commentId: number; text: string };
-export type Suggestion = { id: number; kind: 'merge'; other: number } | { id: number; kind: 'split'; parts: number[][] };
+export type Segment = { id: number; commentId: number; text: string; spans: Span[] };
+export type Target = Pick<Theme, 'id' | 'name' | 'count' | 'status' | 'version'>;
+export type Suggestion = { id: number; kind: 'merge'; other: Target } | { id: number; kind: 'split' };
 export type Detail = Theme & { exemplars: Segment[]; suggestions: Suggestion[] };
-export type Preview = { version: number; groups: number[][] };
+export type Group = { ids: number[]; count: number; examples: Segment[] };
+export type Preview = { version: number; groups: Group[]; members?: Listing<Segment> };
 export type Listing<T> = { rows: T[]; total: number; next: string | null };
 
 export function displayText(text: string): string {
@@ -55,30 +58,27 @@ export function publicSegment(value: unknown): Segment | null {
   const raw = record(value);
   const id = positiveInteger(raw?.id);
   const commentId = positiveInteger(raw?.comment_id);
-  return id && commentId && typeof raw?.masked_text === 'string' ? { id, commentId, text: raw.masked_text } : null;
-}
-
-function groups(value: unknown): number[][] | null {
-  const parts = listOf(value, (item) => listOf(item, positiveInteger));
-  if (!parts || parts.some((part) => !part.length)) return null;
-  const ids = parts.flat();
-  return new Set(ids).size === ids.length ? parts : null;
+  const spans = publicSpans(raw?.spans);
+  if (!id || !commentId || !spans || typeof raw?.masked_text !== 'string') return null;
+  const text = displayText(raw.masked_text);
+  const length = Array.from(text).length;
+  if (spans.some(({ start, end }) => start >= end || end > length)) return null;
+  return { id, commentId, text, spans };
 }
 
 function suggestion(value: unknown, theme: number): Suggestion | null {
   const raw = record(value);
   const id = positiveInteger(raw?.id);
-  const source = positiveInteger(raw?.theme_id);
-  const target = positiveInteger(raw?.other_theme_id);
-  if (!raw || !id || !source) return null;
-  if (raw.kind === 'merge' && target && target !== source && (source === theme || target === theme)) {
-    return { id, kind: 'merge', other: source === theme ? target : source };
-  }
-  if (raw.kind === 'split' && source === theme && raw.other_theme_id === null) {
-    const parts = groups(raw.parts);
-    if (parts?.length) return { id, kind: 'split', parts };
-  }
-  return null;
+  if (!raw || !id) return null;
+  if (raw.kind === 'split') return { id, kind: 'split' };
+  const target = record(raw.other);
+  const other = positiveInteger(target?.id);
+  const version = positiveInteger(target?.version);
+  const members = count(target?.member_count);
+  const status = target?.status;
+  if (raw.kind !== 'merge' || !other || other === theme || !version || members === null ||
+      (status !== 'active' && status !== 'proposed') || typeof target?.name !== 'string') return null;
+  return { id, kind: 'merge', other: { id: other, version, status, count: members, name: displayText(target.name) } };
 }
 
 export function publicDetail(value: unknown): Detail | null {
@@ -90,11 +90,25 @@ export function publicDetail(value: unknown): Detail | null {
   return exemplars && suggestions ? { ...theme, exemplars, suggestions } : null;
 }
 
+function group(value: unknown): Group | null {
+  const raw = record(value);
+  const ids = listOf(raw?.ids, positiveInteger);
+  const examples = listOf(raw?.examples, publicSegment);
+  if (!ids?.length || raw?.count !== ids.length || !examples || examples.length !== Math.min(3, ids.length) ||
+      examples.some((item, index) => item.id !== ids[index])) return null;
+  return { ids, count: ids.length, examples };
+}
+
 export function publicPreview(value: unknown): Preview | null {
   const raw = record(value);
   const version = positiveInteger(raw?.version);
-  const offered = groups(raw?.groups);
-  return version && offered && offered.length <= 5 ? { version, groups: offered } : null;
+  const groups = listOf(raw?.groups, group);
+  if (!version || !groups || groups.length > 5) return null;
+  const ids = groups.flatMap((item) => item.ids);
+  if (new Set(ids).size !== ids.length) return null;
+  if (raw?.members === undefined) return { version, groups };
+  const members = listing(raw.members, publicSegment);
+  return members ? { version, groups, members } : null;
 }
 
 export function listing<T>(value: unknown, rebuild: (item: unknown) => T | null): Listing<T> | null {
@@ -105,15 +119,4 @@ export function listing<T>(value: unknown, rebuild: (item: unknown) => T | null)
   const next = meta?.next_cursor;
   if (!rows || total === null || total < rows.length || (next !== null && (typeof next !== 'string' || !next))) return null;
   return { rows, total, next };
-}
-
-// Only a unique cut of the comment has a known offset for its spans.
-export function excerpt(segment: Segment, comment: Comment) {
-  const at = comment.maskedText.indexOf(segment.text);
-  if (segment.commentId !== comment.id || at < 0 || comment.maskedText.indexOf(segment.text, at + 1) >= 0) return null;
-  const offset = Array.from(comment.maskedText.slice(0, at)).length;
-  return {
-    text: displayText(segment.text),
-    spans: comment.spans.map(({ start, end, label }) => ({ start: start - offset, end: end - offset, label })),
-  };
 }

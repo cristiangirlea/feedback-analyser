@@ -5,12 +5,14 @@ use App\Models\Comment;
 use App\Models\Embedding;
 use App\Models\Segment;
 use App\Models\Theme;
+use App\Models\ThemeAssignment;
 use App\Models\ThemeExemplar;
 use App\Models\ThemeRule;
 use App\Models\ThemeSuggestion;
 use App\Support\WorkspaceContext;
 use App\Themes\NamingProcessor;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 
 require_once __DIR__.'/../Support/themes.php';
 
@@ -76,7 +78,7 @@ it('masks a rename before storing and refuses failure or an invalid name', funct
 });
 
 it('offers deterministic groups and rejects an invalid split atomically', function () {
-    $preview = fn () => call($this->editor->token, 'GET', $this->url.'/split')->assertOk()->json('data.groups');
+    $preview = fn () => call($this->editor->token, 'GET', $this->url.'/split')->assertOk()->json('data.groups.*.ids');
     expect($preview())->toBe([[$this->a, $this->b], [$this->c]])
         ->and($preview())->toBe($preview());
     foreach ([[[]], [[$this->a], [$this->a]], [[$this->a, $this->a]]] as $groups) {
@@ -324,7 +326,7 @@ it('reads plain rows in the split preview', function () {
     Embedding::retrieved(function () use (&$hydrated) {
         $hydrated++;
     });
-    call($this->editor->token, 'GET', $this->url.'/split')->assertOk()->assertJsonPath('data.groups', [[$this->a, $this->b], [$this->c]]);
+    call($this->editor->token, 'GET', $this->url.'/split')->assertOk()->assertJsonPath('data.groups.0.ids', [$this->a, $this->b])->assertJsonPath('data.groups.1.ids', [$this->c]);
     expect($hydrated)->toBe(0);
 });
 
@@ -460,4 +462,75 @@ it('keeps the remaining members apart after a partial merge', function () {
     expect([$suggestion->theme_id, $suggestion->other_theme_id])->toBe([$this->target->id, $second]);
     $rule = everywhere('theme_rules')->where('kind', 'cannot_link')->get()->sole();
     expect(json_decode($rule->groups, true))->toBe([[$this->a, $this->c], [$this->b], [$fourth]]);
+});
+
+it('clips repeated segment masks to their own code points for a viewer', function () {
+    $viewer = actor(Role::Viewer, $this->workspace);
+    $comment = commentIn($this->workspace, sourceIn($this->workspace), '😀## 😀##', [[1, 3, 'NAME'], [5, 7, 'EMAIL']]);
+    $id = inWorkspace($this->workspace, function () use ($comment) {
+        $segment = Segment::query()->create(['comment_id' => $comment->id, 'ordinal' => 1, 'start_offset' => 4, 'end_offset' => 6, 'masked_text' => '😀#']);
+        ThemeAssignment::query()->create(['theme_id' => $this->source->id, 'segment_id' => $segment->id, 'analysis_run_id' => $this->source->analysis_run_id]);
+        ThemeExemplar::query()->create(['theme_id' => $this->source->id, 'segment_id' => $segment->id]);
+
+        return $segment->id;
+    });
+    $expected = ['id' => $id, 'comment_id' => $comment->id, 'masked_text' => '😀#', 'spans' => [['start' => 1, 'end' => 2, 'label' => 'EMAIL']]];
+    call($viewer->token, 'GET', $this->url)->assertOk()->assertJsonPath('data.exemplars.0', $expected);
+    call($viewer->token, 'GET', $this->url.'/segments')->assertOk()->assertJsonPath('data.3', $expected);
+});
+
+it('offers only the first five surviving suggestion parts', function () {
+    $ids = [$this->a, $this->b, $this->c];
+    for ($i = 0; $i < 4; $i++) {
+        $ids[] = segmentIn($this->workspace, 'Parcel '.$i, axis(0));
+    }
+    $suggestion = inWorkspace($this->workspace, function () use ($ids) {
+        foreach (array_slice($ids, 3) as $id) {
+            ThemeAssignment::query()->create(['theme_id' => $this->source->id, 'segment_id' => $id, 'analysis_run_id' => $this->source->analysis_run_id]);
+        }
+
+        return ThemeSuggestion::query()->create(['theme_id' => $this->source->id, 'kind' => 'split', 'parts' => [[$this->targetMember], ...array_chunk($ids, 1)], 'analysis_run_id' => $this->source->analysis_run_id]);
+    });
+    $answer = call($this->editor->token, 'GET', $this->url.'/split?suggestion_id='.$suggestion->id)->assertOk();
+    expect($answer->json('data.groups.*.ids'))->toBe(array_chunk(array_slice($ids, 0, 5), 1));
+    $answer->assertJsonPath('data.groups.0.count', 1)->assertJsonPath('data.groups.0.examples.0.id', $this->a);
+    call($this->editor->token, 'GET', themeUrl($this->editor, $this->target->id).'/split?suggestion_id='.$suggestion->id)->assertStatus(409);
+});
+
+it('keeps theme read queries bounded as rows grow', function () {
+    $viewer = actor(Role::Viewer, $this->workspace);
+    $read = function () use ($viewer) {
+        $counts = [];
+        foreach (['', '/segments', '/split', '/split?group=1'] as $path) {
+            DB::flushQueryLog();
+            DB::enableQueryLog();
+            $response = call($viewer->token, 'GET', $this->url.$path)->assertOk();
+            $counts[] = count(DB::getQueryLog());
+            DB::disableQueryLog();
+            if ($path === '') {
+                $response->assertJsonPath('data.suggestions.0.other.name', $this->target->name)
+                    ->assertJsonPath('data.suggestions.0.other.member_count', 1);
+            }
+        }
+
+        return $counts;
+    };
+    foreach (range(0, 6) as $i) {
+        $other = $i === 0 ? $this->target : themeFrom($this->workspace, [segmentIn($this->workspace, 'Other '.$i, axis(1))]);
+        $id = $i === 0 ? $this->a : segmentIn($this->workspace, 'Parcel '.$i, axis(0));
+        inWorkspace($this->workspace, function () use ($i, $other, $id) {
+            if ($i !== 0) {
+                ThemeAssignment::query()->create(['theme_id' => $this->source->id, 'segment_id' => $id, 'analysis_run_id' => $this->source->analysis_run_id]);
+            }
+            ThemeExemplar::query()->create(['theme_id' => $this->source->id, 'segment_id' => $id]);
+            ThemeSuggestion::query()->create(['theme_id' => $this->source->id, 'other_theme_id' => $other->id, 'kind' => 'merge', 'distance' => 0.1, 'analysis_run_id' => $this->source->analysis_run_id]);
+        });
+        if ($i === 0) {
+            $read();
+            $small = $read();
+        }
+    }
+    $large = $read();
+    expect($large)->toBe($small);
+    expect($large)->toBe([15, 13, 22, 24]);
 });

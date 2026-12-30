@@ -63,8 +63,8 @@ Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <
 | `GET /workspaces/{workspace}/comments/{comment}` | viewer | One comment: masked text, its spans, source, import, date, rating, language and labels |
 | `GET /workspaces/{workspace}/themes` | viewer | Themes by id, optionally filtered by `status` |
 | `GET /workspaces/{workspace}/themes/{theme}` | viewer | One theme with its masked exemplars and suggestions |
-| `GET /workspaces/{workspace}/themes/{theme}/segments` | viewer | Members by id with `comment_id` and `masked_text` |
-| `GET /workspaces/{workspace}/themes/{theme}/split` | viewer | Suggested groups of ids and the theme version. Set `groups` to 2 through 5, default 2 |
+| `GET /workspaces/{workspace}/themes/{theme}/segments` | viewer | Members by id with `comment_id`, `masked_text` and `spans` |
+| `GET /workspaces/{workspace}/themes/{theme}/split` | viewer | Groups with ids, counts and examples, and the theme version. Set `groups` to 2 through 5, default 2, or supply `suggestion_id` |
 | `POST /workspaces/{workspace}/themes/{theme}/accept` | editor | Make a proposed theme active |
 | `POST /workspaces/{workspace}/themes/{theme}/archive` | editor | Close a theme to new members |
 | `POST /workspaces/{workspace}/themes/{theme}/rename` | editor | Mask and save `name` |
@@ -1306,21 +1306,34 @@ including when a request is already in flight.
 
 Theme lists and details return `id`, `name`, `keywords`, `description`, `named_by`, `status`,
 `member_count`, `version` and `merged_into_id`. The count uses the same assignments as the
-segment list. Each edit takes the current `version` and returns the updated theme and
+segment list. With `board=1` the list returns one page for each status under `data`, with
+independent cursors named by status. Each exemplar, example and member has `spans` clipped to
+its own masked text. Each span gives only `start`, `end` (exclusive) and `label`. The offsets count
+Unicode code points from the start of the segment. The app reads spans for the whole batch
+together. A merge suggestion gives the other theme's id, name, status, version and member count.
+A split suggestion gives its id for the preview.
+
+A preview reads one snapshot. Each group has `ids`, `count` and up to three `examples`.
+With `suggestion_id` the preview takes the run's own parts in order, drops members no longer
+in the theme and skips empty parts. It returns at most five parts. With `group` (numbered from
+one) it also gives a page of that group's `members`, with the usual cursor and total.
+The app reads the examples for all groups together.
+
+Each edit takes the current `version` and returns the updated theme and
 `destinations` (ids). A stale version gives 409 `stale_theme`. Missing or foreign ids give
 404. Each edit advances the version of every theme it changes. Saving a model name also
 advances it. Assigning members, updating counts or centres and rebuilding vectors leave
 it alone. An optional `suggestion_id` on a merge or split must belong to that edit. A rename
 takes one line of 1 to 80 characters without controls, bidirectional or zero-width characters.
 The bridge masks it before the write. A masking failure gives 503 `masking_failed`.
-A masked name over 80 characters gives 422 `invalid_name`.
+The limit includes the labels that replace personal details. A masked name over 80 characters gives 422 `invalid_name`.
 
 The workspace lock covers the edit, its rules and a single audit entry with the person's
 id, theme id and action. The newest edit wins. The app removes moved members from earlier
 rules they would break and drops empty groups and rules that no longer constrain anything.
 A merge carries pins to the destination and combines joined groups in the rule that kept
 them apart. The combined group stays separate from every other group in that rule.
-Archive keeps the members. Merge keeps the destination and holds the combined members
+Archive keeps the members. Merge includes members that joined before the write, keeps the destination and holds the combined members
 together. Later segments near the merged theme's old centre
 may be proposed again as a new theme. Move and split pin their members to their new themes.
 A split also keeps its parts apart. The unpicked members stay. A single picked group leaves at least one member behind. All groups may be picked together.

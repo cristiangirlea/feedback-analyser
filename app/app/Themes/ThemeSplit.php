@@ -15,6 +15,35 @@ final class ThemeSplit
         return Embedding::query()->ofCurrentModel()->whereIn('segment_id', ThemeAssignment::query()->where('theme_id', $theme)->select('segment_id'));
     }
 
+    /**
+     * @param  list<list<int>>  $parts
+     * @return list<list<int>>
+     */
+    public static function suggested(int $theme, array $parts): array
+    {
+        $ids = array_merge(...$parts);
+        $present = ThemeAssignment::query()->where('theme_id', $theme)->whereIntegerInRaw('segment_id', $ids)->pluck('segment_id')->all();
+        $remaining = array_flip($present);
+        $offered = [];
+        foreach ($parts as $part) {
+            $group = [];
+            foreach ($part as $id) {
+                if (isset($remaining[$id])) {
+                    $group[] = $id;
+                    unset($remaining[$id]);
+                }
+            }
+            if ($group !== []) {
+                $offered[] = $group;
+                if (count($offered) === 5) {
+                    break;
+                }
+            }
+        }
+
+        return $offered;
+    }
+
     /** @return list<list<int>> */
     public static function preview(int $theme, int $groups): array
     {
