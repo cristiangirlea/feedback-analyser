@@ -19,6 +19,7 @@ use App\Models\ThemeAssignment;
 use App\Models\Workspace;
 use App\Themes\GroupingProcessor;
 use App\Themes\ThemeRequest;
+use App\Themes\ThemesSchedule;
 use App\Trends\WeeklyCounts;
 use Carbon\CarbonImmutable;
 use Illuminate\Queue\WorkerOptions;
@@ -136,15 +137,11 @@ it('distinguishes a new theme from a missing baseline and enforces the minimum',
         ->and(everywhere('analysis_runs')->where('kind', 'trend')->count())->toBe(1);
 });
 
-it('starts the trend window at the first week of year one', function () {
-    trendWeek($this->workspace, '0001-01-01', 1, 0, $this->theme);
-    trendWeek($this->workspace, '0001-01-08', 20, 20, $this->theme);
+it('returns no weeks for dates in year one', function () {
+    trendWeek($this->workspace, '0001-01-01', 1, 1, $this->theme);
 
     judgeTrends($this->workspace);
-    $data = ($this->read)();
-    expect(array_column($data['weeks'], 'week_start'))->toBe(['0001-01-01', '0001-01-08'])
-        ->and(array_column($data['weeks'], 'ratio'))->toBe([null, 'new'])
-        ->and(array_column($data['alerts'], 'week_start'))->toBe(['0001-01-08']);
+    expect(($this->read)()['weeks'])->toBe([]);
 });
 
 it('judges old and late comments but excludes unfinished and future weeks', function () {
@@ -437,38 +434,9 @@ it('waits only for segments that can still receive a first offer', function (str
     'offered' => ['offered', false],
     'old offer' => ['old offer', true],
     'blank' => ['blank', false],
-    'long' => ['long', true],
+    'long' => ['long', false],
     'unsplittable' => ['unsplittable', false],
 ]);
-
-it('reads long segments in bounded batches and skips them in an undated check', function () {
-    $comment = commentIn($this->workspace, sourceIn($this->workspace), 'Parcel');
-    $long = 'a'.str_repeat("\u{0301}", Client::MAX_TEXT_CHARACTERS);
-    inWorkspace($this->workspace, function () use ($comment, $long) {
-        $segments = [];
-        for ($i = 0; $i < 33; $i++) {
-            $segments[] = new Segment([
-                'comment_id' => $comment->id, 'ordinal' => $i, 'start_offset' => 0,
-                'end_offset' => mb_strlen($long), 'masked_text' => $long,
-            ]);
-        }
-        Segment::insertNew($segments);
-    });
-    $reads = [];
-    DB::listen(function ($query) use (&$reads) {
-        if (str_contains($query->sql, 'select "id", "masked_text" from "segments"')) {
-            $reads[] = $query->sql;
-        }
-    });
-    judgeTrends($this->workspace);
-    expect($reads)->toBe([]);
-    expect(($this->read)()['processing'])->toBeFalse();
-    expect($reads)->toHaveCount(2)->and($reads[0])->toContain('limit 32');
-    inWorkspace($this->workspace, fn () => Segment::query()->where('ordinal', 32)->update([
-        'masked_text' => str_repeat('a', mb_strlen($long)),
-    ]));
-    expect(($this->read)()['processing'])->toBeTrue();
-});
 
 it('does not wait for offers in a workspace without open themes', function (bool $archived, bool $import) {
     $owner = actor();
@@ -485,34 +453,39 @@ it('does not wait for offers in a workspace without open themes', function (bool
         ->assertJsonPath('meta.processing', $import)->assertJsonCount(0, 'data');
 })->with(['none' => [false, false], 'archived' => [true, false], 'queued import' => [false, true]]);
 
-it('queues trends only at the end of a pass that placed an earlier batch', function (bool $busy) {
+it('queues trends only at the end of a pass with several batches', function (bool $busy) {
     config(['queue.default' => 'database', 'themes.job_seconds' => 1, 'masking.retries' => 0]);
     $clock = new StillClock;
     app()->instance(MaskingClock::class, $clock);
-    $first = segmentIn($this->workspace, 'Parcel', axis(0));
-    for ($i = 1; $i <= 10; $i++) {
-        segmentIn($this->workspace, str_repeat('界', 8192), axis($i));
+    for ($i = 0; $i < 10; $i++) {
+        $last = segmentIn($this->workspace, str_repeat('界', 8192), axis($i));
     }
-    inWorkspace($this->workspace, fn () => Comment::query()->update(['commented_at' => '2027-02-01']));
+    inWorkspace($this->workspace, function () use ($last) {
+        $this->workspace->update(['trend_minimum' => 1]);
+        Segment::query()->update(['theme_checked_model_id' => embeddingModelOf($this->workspace), 'theme_checked_at' => now()]);
+        Comment::query()->update(['commented_at' => '2027-02-01']);
+        Comment::query()->whereKey(Segment::query()->findOrFail($last)->comment_id)->update(['commented_at' => '2027-01-25']);
+    });
     DB::table('jobs')->delete();
-    $stub = stubAnalyst(function ($input) use ($first, &$busy) {
+    $stub = stubAnalyst(function ($input) use (&$busy, $last) {
         $ids = array_column($input['segments'], 'id');
-        if (in_array((string) $first, $ids, true)) {
-            return grouped([[(string) $first, (string) $this->theme]], array_values(array_diff($ids, [(string) $first])));
-        }
-        if ($busy) {
+        if ($busy && in_array((string) $last, $ids, true)) {
             $busy = false;
 
             return 'busy';
         }
 
-        return grouped([], $ids);
+        return grouped(array_map(fn ($id) => [$id, (string) $this->theme], $ids));
     });
     $stub->whileRunning = fn () => $clock->advance(2);
     inWorkspace($this->workspace, fn () => Bus::dispatch(new GroupWorkspaceJob($this->workspace->id, GroupingProcessor::GROUP)));
     $work = fn () => app('queue.worker')->process('database', Queue::pop(), new WorkerOptions);
     $work();
-    expect(trendJobs())->toBe(0)->and(assignmentsIn($this->workspace))->toBe([[$first, $this->theme]]);
+    expect(trendJobs())->toBe(0)->and(array_column(assignmentsIn($this->workspace), 0))->not->toContain($last);
+    judgeTrends($this->workspace);
+    expect(everywhere('alerts')->count())->toBe(0)
+        ->and(($this->read)()['processing'])->toBeTrue();
+    call($this->owner->token, 'GET', $this->base.'/alerts')->assertOk()->assertJsonPath('meta.processing', true);
     $work();
     if (count($stub->inputs) === 1) {
         expect(trendJobs())->toBe(0);
@@ -522,9 +495,45 @@ it('queues trends only at the end of a pass that placed an earlier batch', funct
     expect($stub->inputs)->toHaveCount(2);
     expect(trendJobs())->toBe(1);
     $work();
-    $third = segmentIn($this->workspace, 'More', axis(2));
-    stubAnalyst(fn () => grouped([], [(string) $third]));
-    inWorkspace($this->workspace, fn () => Bus::dispatch(new GroupWorkspaceJob($this->workspace->id)));
-    $work();
-    expect(trendJobs())->toBe(0);
+    $data = ($this->read)();
+    expect($data['processing'])->toBeFalse()
+        ->and(collect($data['weeks'])->firstWhere('week_start', '2027-02-01')['ratio'])->toBe(1)
+        ->and(everywhere('alerts')->count())->toBe(0);
 })->with(['continuation' => false, 'retry' => true]);
+
+it('resumes a marked group pass with no segments left', function () {
+    config(['queue.default' => 'database', 'themes.job_seconds' => 1]);
+    $clock = new StillClock;
+    app()->instance(MaskingClock::class, $clock);
+    $part = segmentIn($this->workspace, 'Parcel', axis(0));
+    $stub = stubAnalyst(fn () => grouped([[(string) $part, (string) $this->theme]]));
+    $stub->whileRunning = fn () => $clock->advance(2);
+    DB::table('jobs')->delete();
+    $schedule = app(ThemesSchedule::class);
+    $schedule->queue('group');
+    app('queue.worker')->process('database', Queue::pop(), new WorkerOptions);
+    Queue::pop()->delete();
+    expect(($this->read)()['processing'])->toBeTrue()
+        ->and($schedule->queue('group'))->toBe(1);
+    app('queue.worker')->process('database', Queue::pop(), new WorkerOptions);
+    expect(($this->read)()['processing'])->toBeFalse()
+        ->and($stub->inputs)->toHaveCount(1)
+        ->and(trendJobs())->toBe(1);
+});
+
+it('checks a held rise after an assignment pass places nothing', function () {
+    trendWeek($this->workspace, '2027-01-25', 1, 0, $this->theme);
+    trendWeek($this->workspace, '2027-02-01', 20, 20, $this->theme);
+    $part = segmentIn($this->workspace, 'Other', axis(1));
+    judgeTrends($this->workspace);
+    expect(everywhere('alerts')->count())->toBe(0);
+
+    config(['queue.default' => 'database']);
+    DB::table('jobs')->delete();
+    stubAnalyst(fn () => grouped([], [(string) $part]));
+    inWorkspace($this->workspace, fn () => Bus::dispatch(new GroupWorkspaceJob($this->workspace->id)));
+    app('queue.worker')->process('database', Queue::pop(), new WorkerOptions);
+    expect(trendJobs())->toBe(1);
+    app('queue.worker')->process('database', Queue::pop(), new WorkerOptions);
+    expect(everywhere('alerts')->count())->toBe(1);
+});

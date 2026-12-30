@@ -30,7 +30,7 @@ use Illuminate\Support\Carbon;
  * @property string|null $sentiment_paused_until
  * @property int $sentiment_idle_runs
  * @property string|null $sentiment_queued_until
- * @property array<string, array{after: int, first: int, upper: int, model: int, placed?: bool}>|null $theme_passes
+ * @property array<string, array{after: int, first: int, upper: int, model: int}>|null $theme_passes
  * @property bool $demo set by the demo seed alone; no request can set it
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at

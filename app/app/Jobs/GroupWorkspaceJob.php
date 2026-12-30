@@ -96,13 +96,10 @@ final class GroupWorkspaceJob extends WorkspaceJob
             if ($outcome === GroupingProcessor::DONE) {
                 $workspace = Workspace::query()->findOrFail($this->workspaceId);
                 $passes = $workspace->theme_passes ?? [];
-                $placed = $passes[$this->mode]['placed'] ?? false;
                 unset($passes[$this->mode]);
                 $workspace->theme_passes = $passes ?: null;
                 $workspace->save();
-                if ($placed) {
-                    TrendWorkspaceJob::dispatchAfterCommit($workspace->id);
-                }
+                TrendWorkspaceJob::dispatchAfterCommit($workspace->id);
 
                 return;
             }

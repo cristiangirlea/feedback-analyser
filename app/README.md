@@ -1345,13 +1345,12 @@ share after a zero mean gives `new`. Two zero shares give a null ratio. The app 
 exact fractions from the counts.
 
 The trend answer gives `theme` (id, name and status), `weeks` in date order and `alerts`
-in that range, newest first. The last week is the one containing the latest comment dated
-at or before now. Future dates are excluded from the counts. If no such comment exists,
-both lists are empty. Each week gives `week_start`, `finished`, `mentions`, `negative`,
+in that range, newest first. The latest comment dated from 1 January 1970 to now sets
+the last week. Without one both lists are empty. Counts exclude future dates.
+Each week gives `week_start`, `finished`, `mentions`, `negative`,
 `mixed`, `comments`, `share`, `baseline_share` and `ratio`.
 The app reads the four earlier weeks even for a request for one week. Only the requested
-weeks set the period, so the count ignores dates in a comment filter. The earliest
-week starts on 1 January of year one. An unfinished
+weeks set the period, so the count ignores dates in a comment filter. An unfinished
 week can show a rise but raises no alert.
 
 An owner can set `trend_factor` from 1.1 to 100 with up to two decimal places (default
@@ -1368,11 +1367,12 @@ then id, both descending. It includes active and proposed themes by default. Set
 The trend answer gives `data.processing` and the alert list gives `meta.processing`.
 When true, counts can still change and the app waits before raising alerts. A queued,
 running or parsed import holds the check, including one held for a person. An upload
-awaiting a mapping, a finished import and a failed import leave it free. With an open
-theme, the check also waits for unassigned segments that can still get a vector or
-await their first offer under the current model. A segment that fitted no theme has
-already had its offer. White space alone and a grapheme too long to split for embedding
-need no offer. Without open themes there are no offers to wait for.
+awaiting a mapping, a finished import and a failed import leave it free. A saved group
+pass holds alerts until it ends, even when it needs a person or a maintainer to act.
+The schedule resumes it even if the last batch left no segments to group.
+With an open theme, the check also waits for unassigned segments with a current vector
+and no offer under that model, or without a current vector if the text fits the bridge
+and contains more than white space. An offer that finds no match counts.
 
 ## Queue and console
 
@@ -1385,15 +1385,14 @@ need no offer. Without open themes there are no offers to wait for.
   A check with no dated comments returns at once. The queue records a final failure
   in `failed_jobs`.
 
-  A grouping or assignment pass queues one check when it ends if any batch placed a
-  segment. Each merge, split, move or change to a trend setting also queues one check.
+  Every completed grouping or assignment pass queues one check, even with no placements.
+  Each merge, split, move or change to a trend setting also queues one check.
   The app dispatches these jobs after the transaction commits. On the synchronous
   queue a failed check leaves the committed change in place and the request succeeds.
 
   `php artisan trends:queue` runs daily at midnight UTC and queues one check for each
   workspace. It tries again after a failure or a dispatch lost between the commit and
-  the queue. It also covers other ways processing can end, including an import ending
-  last or a pass that placed nothing.
+  the queue. It also covers an import ending last.
 
 - The queue is the database driver on the application's own connection, so a job dispatched
   inside a transaction is queued only if that transaction commits.

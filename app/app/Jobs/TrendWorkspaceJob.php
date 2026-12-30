@@ -78,7 +78,7 @@ final class TrendWorkspaceJob extends WorkspaceJob
         if ($last->addWeek()->gt($now)) {
             $last = $last->subWeek();
         }
-        $first = WeeklyCounts::firstWeek($last->subWeeks(self::WEEKS - 1));
+        $first = $last->subWeeks(self::WEEKS - 1);
         $counts = WeeklyCounts::read($first->subWeeks(Trend::BASELINE), $last);
         $existing = Alert::query()->whereBetween('week_start', [$first->toDateString(), $last->toDateString()])
             ->get(['theme_id', 'week_start'])->groupBy('theme_id')->map(fn ($rows) => $rows->keyBy('week_start'));

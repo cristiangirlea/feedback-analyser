@@ -126,7 +126,7 @@ class PendingTexts
     }
 
     // The model reads a segment's start only; one longer than the bridge takes is sent as its first piece.
-    public static function segmentText(string $text): ?string
+    private static function segmentText(string $text): ?string
     {
         if (BridgeCalls::blank($text)) {
             return null;

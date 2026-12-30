@@ -50,7 +50,7 @@ final class TrendController extends Controller
                 return response()->json(['data' => $data]);
             }
 
-            $first = WeeklyCounts::firstWeek($last->subWeeks($length - 1));
+            $first = $last->subWeeks($length - 1);
             $counts = WeeklyCounts::read($first->subWeeks(Trend::BASELINE), $last, [$found->id], asOf: $now);
             for ($week = $first; $week->lte($last); $week = $week->addWeek()) {
                 $data['weeks'][] = [

@@ -424,10 +424,11 @@ Design notes:
   finished weeks and keeps the original figures of each alert. The requested weeks set the
   period for the count, including the four weeks before the first week shown. Other filters
   still apply. The trend and alert answers tell the reader when processing is still under way.
-  Alerts wait for started imports to end, including those held for a person. Where there are
-  open themes, they also wait for embeddable segments without a theme to get their first offer
-  under the current model. An offer that finds no match counts. A pass that placed segments
-  queues one check on completion. Each merge, split, move or change to a trend setting
+  The latest comment dated from 1 January 1970 to now sets the last week. Alerts wait for
+  started imports and saved group passes to finish, including those held for a person.
+  With open themes they also wait for unassigned segments with a current vector to get their
+  first offer under that model, and for non-blank segments that fit the bridge to get a vector.
+  An offer that finds no match counts. Every completed pass queues one check. Each merge, split, move or change to a trend setting
   also queues one check. The app dispatches these checks after commit. The workspace lock
   lets checks take turns, and each skips weeks with an alert for that theme. The daily run
   checks every workspace after failures, missed dispatches and other ways processing can end.

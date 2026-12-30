@@ -21,15 +21,9 @@ final class WeeklyCounts
 
     public static function latest(CarbonImmutable $now): ?CarbonImmutable
     {
-        $date = Comment::query()->where('commented_at', '<=', $now)->max('commented_at');
+        $date = Comment::query()->where('commented_at', '>=', '1970-01-01')->where('commented_at', '<=', $now)->max('commented_at');
 
         return is_string($date) ? CarbonImmutable::parse($date, 'UTC')->startOfWeek(CarbonImmutable::MONDAY) : null;
-    }
-
-    public static function firstWeek(CarbonImmutable $first): CarbonImmutable
-    {
-        // The earliest supported date is a Monday and PostgreSQL has no year zero.
-        return $first->max(CarbonImmutable::parse('0001-01-01', 'UTC'));
     }
 
     /** @param list<int>|null $themes */
@@ -50,7 +44,7 @@ final class WeeklyCounts
             $comments->where('commented_at', '<=', $asOf);
         }
         // Keep comments without a matching segment for the weekly denominator.
-        $mentions = $comments->where('commented_at', '>=', self::firstWeek($first))->where('commented_at', '<', $last->addWeek())
+        $mentions = $comments->where('commented_at', '>=', $first)->where('commented_at', '<', $last->addWeek())
             ->leftJoinSub(Segment::query()->select('id', 'comment_id'), 'parts', 'parts.comment_id', '=', 'comments.id')
             ->leftJoinSub($assignments, 'placed', 'placed.segment_id', '=', 'parts.id')
             ->leftJoinSub($labels, 'labels', 'labels.segment_id', '=', 'parts.id')

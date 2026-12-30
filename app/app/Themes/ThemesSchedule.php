@@ -6,6 +6,7 @@ use App\Jobs\GroupWorkspaceJob;
 use App\Jobs\NameWorkspaceJob;
 use App\Models\AnalysisRun;
 use App\Models\Embedding;
+use App\Models\Workspace;
 use App\Support\WorkspaceContext;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
@@ -72,7 +73,7 @@ final class ThemesSchedule
             ->when($mode === GroupingProcessor::ASSIGN, fn ($query) => $query->whereRaw('theme_checked_model_id is distinct from (select embedding_model_id from workspaces where id = ?)', [$workspaceId]))
             ->exists();
 
-        if (! $waiting) {
+        if (! $waiting && ($mode !== GroupingProcessor::GROUP || ! isset(Workspace::query()->findOrFail($workspaceId)->theme_passes[$mode]))) {
             return false;
         }
 

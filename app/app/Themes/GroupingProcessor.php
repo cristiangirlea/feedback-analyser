@@ -290,7 +290,7 @@ final readonly class GroupingProcessor
             }
             if ($queued) {
                 $passes = $workspace->theme_passes ?? [];
-                $passes[$mode] = ['after' => max($after, max($request->segmentIds)), 'first' => $passStart ?? $run->id, 'upper' => $upper, 'model' => $modelId, 'placed' => $placed > 0 || ($passes[$mode]['placed'] ?? false)];
+                $passes[$mode] = ['after' => max($after, max($request->segmentIds)), 'first' => $passStart ?? $run->id, 'upper' => $upper, 'model' => $modelId];
                 $workspace->theme_passes = $passes;
                 $workspace->save();
             }
