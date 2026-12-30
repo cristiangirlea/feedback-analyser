@@ -10,8 +10,8 @@ use JsonSerializable;
 final readonly class Hit implements JsonSerializable
 {
     /**
-     * @param  float  $score  the keyword score, the vector similarity, or the fused score, by mode
-     * @param  array<string, ListRank>  $lists  in the fused mode, the list ("keyword", "vector") to the hit's rank and score there; empty otherwise
+     * @param  float  $score  the keyword score, the vector similarity, the fused score, or the reranker's score, by mode
+     * @param  array<string, ListRank>  $lists  in the fused modes, the list ("keyword", "vector", and "fused" with rerank) to the hit's rank and score there; empty otherwise
      */
     public function __construct(
         public int|string $key,
@@ -21,7 +21,7 @@ final readonly class Hit implements JsonSerializable
     ) {}
 
     /**
-     * Key, score and excerpt; the list ranks only on a fused hit, which always has them.
+     * Key, score and excerpt; the list ranks only on a hit of a fused mode, which always has them.
      *
      * @return array{key: int|string, score: float, excerpt: string, lists?: array<string, ListRank>}
      */

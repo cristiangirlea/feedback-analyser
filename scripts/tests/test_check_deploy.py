@@ -461,8 +461,8 @@ def docker_compose_renders():
 
 def render(profile, development=False):
     """The real compose.yaml as Compose renders it, with the caller's settings out of the way: no
-    inherited LLM_ or COMPOSE_ variable, and an empty settings file in place of the checkout's own."""
-    env = {name: value for name, value in os.environ.items() if not name.startswith(("LLM_", "COMPOSE_"))}
+    inherited LLM_, ASK_ or COMPOSE_ variable, and an empty settings file in place of the checkout's own."""
+    env = {name: value for name, value in os.environ.items() if not name.startswith(("LLM_", "ASK_", "COMPOSE_"))}
     with tempfile.TemporaryDirectory(prefix="render-test-") as folder:
         empty = os.path.join(folder, "empty.vars")
         open(empty, "w", encoding="utf-8").close()
@@ -505,6 +505,14 @@ class RealRenderTest(unittest.TestCase):
     def test_both_renders_keep_every_rule(self):
         self.assertEqual(rules.findings(copy.deepcopy(self.off), True), [])
         self.assertEqual(rules.findings(copy.deepcopy(self.on), True), [])
+
+    def test_every_service_of_the_apps_image_gets_the_ask_rerank_setting_with_the_apps_default(self):
+        for config in (self.off, self.on):
+            users = [n for n, s in config["services"].items() if "APP_KEY" in (s.get("environment") or {})]
+            self.assertIn("app", users)
+            self.assertIn("worker", users)
+            for name in users:
+                self.assertEqual(config["services"][name]["environment"].get("ASK_RERANK"), "true", name)
 
     def test_the_profile_adds_the_server_and_its_fetch_and_nothing_else(self):
         self.assertEqual(set(self.on["services"]) - set(self.off["services"]), {"llm", "llm-model"})

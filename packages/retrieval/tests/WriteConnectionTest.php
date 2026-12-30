@@ -6,6 +6,8 @@ namespace Citable\Retrieval\Tests;
 
 use Citable\Retrieval\Mode;
 use Citable\Retrieval\QueryVector;
+use Citable\Retrieval\Rerank\Reranker;
+use Citable\Retrieval\Rerank\ScriptedReranker;
 use Citable\Retrieval\Scope;
 use Citable\Retrieval\SearchRequest;
 use Citable\Retrieval\SearchResult;
@@ -33,6 +35,8 @@ final class WriteConnectionTest extends VectorTestCase
             'write' => [],
             'sticky' => false,
         ]);
+        // The fused mode with rerank reads its candidates' text through the same connection.
+        $this->app->instance(Reranker::class, new ScriptedReranker);
         $this->retrieverWith(new Settings(connection: 'split'));
     }
 
@@ -52,7 +56,7 @@ final class WriteConnectionTest extends VectorTestCase
             ranking: match ($mode) {
                 Mode::Keyword => self::KEYWORD,
                 Mode::Vector => self::VECTOR,
-                Mode::Fused => self::FUSED,
+                Mode::Fused, Mode::FusedRerank => self::FUSED,
             },
             vector: $mode === Mode::Keyword ? null : new QueryVector([1, 0, 0], self::MODEL),
         ));
@@ -72,7 +76,7 @@ final class WriteConnectionTest extends VectorTestCase
         foreach (Mode::cases() as $mode) {
             self::assertSame([1], $this->searchIn($mode)->keys(), $mode->value);
         }
-        self::assertSame(3, $this->recordCount());
+        self::assertSame(4, $this->recordCount());
     }
 
     public function test_a_search_in_a_transaction_opened_on_the_write_handle_stays_in_it(): void
@@ -97,7 +101,7 @@ final class WriteConnectionTest extends VectorTestCase
             }
             $records = $pdo->query('SELECT count(*) FROM retrieval_searches');
             self::assertNotFalse($records);
-            self::assertSame(4, (int) $records->fetchColumn());
+            self::assertSame(5, (int) $records->fetchColumn());
             self::assertSame(0, DB::connection('split')->transactionLevel());
         } finally {
             if ($pdo->inTransaction()) {

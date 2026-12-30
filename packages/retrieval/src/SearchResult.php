@@ -8,7 +8,8 @@ namespace Citable\Retrieval;
 final readonly class SearchResult
 {
     /**
-     * @param  list<Hit>  $hits  ordered by score, highest first, then by key
+     * @param  list<Hit>  $hits  ordered by score, highest first, then by key; with rerank, by the reranker's score, then by fused rank
+     * @param  string|null  $reranker  the reranker's name and version when it ran; null in the other modes and when there was nothing to rerank
      */
     public function __construct(
         public string $recordId,
@@ -17,6 +18,7 @@ final readonly class SearchResult
         public Mode $mode,
         public string $rankingVersion,
         public int $limit,
+        public ?string $reranker = null,
     ) {}
 
     public function isEmpty(): bool

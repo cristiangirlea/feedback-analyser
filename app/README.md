@@ -1409,6 +1409,8 @@ Everything comes from the environment. No value below is a real one.
 | `EMBED_JOB_SECONDS`, `EMBED_JOB_TIMEOUT` | `MASK_JOB_SECONDS`, `MASK_JOB_TIMEOUT` | How long one run of the embedding job starts new batches, and when the worker ends it; the masking job's unless set, since one worker runs both. Refused at boot as those are |
 | `EMBED_MODEL_MANIFEST_DIR` | `MASK_MODEL_MANIFEST_DIR` | The folder whose `embed/manifest.json` names the embedding model's files; the bridge's model fetch writes it beside the masking models' manifests, so the default is the same folder. Empty pauses embedding |
 | `RETRIEVAL_TIMEOUT_MS` | `5000` | The time budget of one search; a search over it answers 503 and writes no record |
+| `RETRIEVAL_RERANK_TIMEOUT_MS` | `5000` | The time budget of the bridge's rerank step in Ask, 1 to 300000; every request of the step ends inside it and takes at most `BRIDGE_REQUEST_TIMEOUT_MS`, the job's own deadline is what is left less one request timeout, a job no longer waited for is cancelled while time is left, and a later answer fails the search, which writes no record |
+| `ASK_RERANK` | `true` | Ask reranks the fused candidates through the bridge's `rerank` task and keeps the best 10 by its score; `false` keeps the best 10 of the fused list. A value other than true or false is refused when a search is built |
 | `RETRIEVAL_QUERY_DIGEST`, `RETRIEVAL_QUERY_DIGEST_KEY` | `false`, none | With the digest on, each search record keeps an HMAC-SHA-256 of the words, keyed with the secret (at least 32 bytes), so equal searches can be told apart without reading them; with it on and no key, every search is refused |
 | `ANALYST_URL`, `ANALYST_TOKEN` | none | The analyst's address (an HTTP(S) origin) and its service token. Without them grouping fails with `analyst_not_configured` |
 | `ANALYST_REQUEST_TIMEOUT_MS` | `2000` | The longest one HTTP call to the analyst may take |
@@ -1524,7 +1526,8 @@ the folder `CHECK_BRIDGE_MODELS` names by its absolute path, so they are fetched
 bridge's published ONNX image on the run's network (pulled if it is missing, and then removed with
 the run), imports a small CSV file with planted fake names, emails and phone numbers through a
 queue worker, and shows the comments stored masked, with the model revisions and file hashes from
-the fetch's manifests in the registry (`vendor/bin/pest tests/Bridge`, a folder `phpunit.xml` does
+the fetch's manifests in the registry. It also reranks 100 comments and prints the time that took
+(`vendor/bin/pest tests/Bridge`, a folder `phpunit.xml` does
 not list, so the ordinary run leaves it out). `bash scripts/check.sh` runs it too when
 `CHECK_BRIDGE=1` is set. It is not part of the ordinary check because of that download.
 

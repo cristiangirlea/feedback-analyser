@@ -35,9 +35,9 @@ final class VectorRegistryTest extends TestCase
         self::assertSame(['keyword-en-v1'], RankingRegistry::withShippedVersions()->names());
     }
 
-    public function test_a_mode_enum_has_the_three_modes(): void
+    public function test_a_mode_enum_has_the_four_modes(): void
     {
-        self::assertSame(['keyword', 'vector', 'fused'], array_map(static fn (Mode $mode): string => $mode->value, Mode::cases()));
+        self::assertSame(['keyword', 'vector', 'fused', 'fused_rerank'], array_map(static fn (Mode $mode): string => $mode->value, Mode::cases()));
     }
 
     public function test_a_vector_version_cannot_be_redefined(): void

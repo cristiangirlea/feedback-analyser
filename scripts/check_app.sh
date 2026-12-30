@@ -5,7 +5,7 @@
 # as a queue worker. The database has the two roles of app/database/roles.sql: the tests
 # and the booted containers connect as the application's role and migrate as the owning one.
 # Called by scripts/check.sh. CHECK_REQUIRE_DOCKER=1 makes a missing docker a failure.
-# CHECK_BRIDGE=1 adds masking against the real bridge worker, which downloads its models.
+# CHECK_BRIDGE=1 adds masking and reranking against the real bridge worker, which downloads its models.
 # CHECK_ANALYST=1 adds grouping against the analyst built from this checkout.
 set -euo pipefail
 
@@ -344,7 +344,7 @@ if ! docker exec "$worker" sh docker/healthcheck.sh; then
 fi
 echo "queue worker: ran a job in its workspace, a job without one read no rows, health check passes"
 
-# Opt-in: masking against the real bridge worker, which needs its model files (about 742 MiB).
+# Opt-in: masking and reranking against the real bridge worker, which needs its model files (about 742 MiB).
 # CHECK_BRIDGE_MODELS names a host folder, by its absolute path, to keep them in between runs;
 # without it they go into a volume of this run, removed with it, as is the image if it was pulled.
 if [ "${CHECK_BRIDGE:-0}" = "1" ]; then
@@ -403,7 +403,7 @@ if [ "${CHECK_BRIDGE:-0}" = "1" ]; then
   fi
   echo "bridge ready in $(( $(date +%s) - ready_started )) s"
 
-  step "masking against the real bridge" \
+  step "masking and reranking against the real bridge" \
     --env DB_HOST="$database" \
     --env DB_PORT=5432 \
     --env DB_DATABASE="$db_name" \
