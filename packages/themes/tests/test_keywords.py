@@ -64,3 +64,9 @@ def test_stop_words_and_empty_classes() -> None:
 def test_top_must_be_positive() -> None:
     with pytest.raises(InputError):
         class_keywords({"one": ["text"]}, top=0)
+
+
+def test_optional_length_before_ranking() -> None:
+    texts = {"one": [("ß" * 33 + " ") * 2 + "parcel"]}
+    assert class_keywords(texts, top=1)["one"][0].term == "ss" * 33
+    assert class_keywords(texts, top=1, max_length=64)["one"][0].term == "parcel"

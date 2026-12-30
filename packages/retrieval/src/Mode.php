@@ -15,4 +15,7 @@ enum Mode: string
 
     /** The keyword and vector lists merged by reciprocal rank fusion, under a fusion version. */
     case Fused = 'fused';
+
+    /** The fused list's candidates scored by the host's reranker, and the best kept by that score. */
+    case FusedRerank = 'fused_rerank';
 }

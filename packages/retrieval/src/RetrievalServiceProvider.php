@@ -7,6 +7,7 @@ namespace Citable\Retrieval;
 use Citable\Retrieval\Ranking\RankingRegistry;
 use Citable\Retrieval\Record\DatabaseSearchRecorder;
 use Citable\Retrieval\Record\SearchRecorder;
+use Citable\Retrieval\Rerank\Reranker;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\ConnectionResolverInterface;
@@ -36,6 +37,8 @@ final class RetrievalServiceProvider extends ServiceProvider
             $app->make(RankingRegistry::class),
             $app->make(SearchRecorder::class),
             $app->make(Settings::class),
+            // Optional: only the fused mode with rerank needs one, and it is refused without.
+            $app->bound(Reranker::class) ? $app->make(Reranker::class) : null,
         ));
     }
 

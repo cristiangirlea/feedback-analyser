@@ -1,11 +1,20 @@
 """The plain engine: k-means from scikit-learn, made repeatable."""
 
+import warnings
 from typing import Any
 
 import numpy as np
 
 from ._checks import MAX_SEED, whole
-from ._numeric import Indices, Matrix, single_thread, unit_rows
+from ._numeric import (
+    DISTANCE_TOLERANCE,
+    Indices,
+    Matrix,
+    cosine_distances,
+    single_thread,
+    unit_rows,
+    within,
+)
 from .engine import EngineRequest, EngineResult
 from .errors import InputError, RuleConflictError, SearchBudgetError
 
@@ -16,14 +25,22 @@ SEARCH_BUDGET = 1_000_000
 class KMeansEngine:
     """k-means over the items, with must-linked items grouped as one point.
 
-    The request must name the number of groups. Nothing is left out. Where the nearest
-    group would break a cannot-link, a search finds a grouping that keeps every rule
+    The request must name the number of groups. By default nothing is left out.
+    With bounded=True the number is a ceiling. Nearby groups join, then blocks
+    outside the bound of their group's centre and undersized groups stay loose.
+    Where the nearest group would break a cannot-link, a search keeps every rule
     whenever one exists within `search_budget` placements.
     """
 
     def __init__(
-        self, *, seed: int = 0, max_iterations: int = 300, search_budget: int = SEARCH_BUDGET
+        self,
+        *,
+        seed: int = 0,
+        max_iterations: int = 300,
+        search_budget: int = SEARCH_BUDGET,
+        bounded: bool = False,
     ) -> None:
+        self._bounded = bounded
         self._seed = whole(seed, "the seed", minimum=0, maximum=MAX_SEED)
         self._max_iterations = whole(max_iterations, "the iteration limit", minimum=1)
         self._budget = whole(search_budget, "the search budget", minimum=1)
@@ -49,6 +66,8 @@ class KMeansEngine:
         points = unit_rows(np.asarray(sums, dtype=np.float64))
         weights = np.asarray([len(block) for block in blocks], dtype=np.float64)
         count = min(wanted, len(blocks))
+        if self._bounded:
+            count = min(len(blocks), max(wanted, len(blocks) // request.min_group_size))
         model = k_means(
             n_clusters=count,
             init=_spread_start(points, count),
@@ -57,17 +76,89 @@ class KMeansEngine:
             algorithm="lloyd",
             random_state=self._seed,
         )
-        model.fit(points, sample_weight=weights)
+        from sklearn.exceptions import ConvergenceWarning
+
+        if self._bounded:
+            # Coincident blocks can fill fewer centres than the initial cut asks for.
+            with warnings.catch_warnings():
+                warnings.filterwarnings(
+                    "ignore", message="Number of distinct clusters", category=ConvergenceWarning
+                )
+                model.fit(points, sample_weight=weights)
+        else:
+            model.fit(points, sample_weight=weights)
         centres = np.asarray(model.cluster_centers_, dtype=np.float64)
         distances = np.asarray(
             np.einsum("ij,ij->i", centres, centres)[None, :] - 2.0 * (points @ centres.T),
             dtype=np.float64,
         )
         labels = _labels(request, blocks, distances, self._budget)
+        if self._bounded:
+            return _bounded(request, blocks, np.asarray(sums, dtype=np.float64), labels, wanted)
         groups: dict[int, list[str]] = {}
         for block, label in zip(blocks, labels, strict=True):
             groups.setdefault(label, []).extend(block)
         return EngineResult(tuple(sorted(tuple(sorted(group)) for group in groups.values())))
+
+
+def _bounded(
+    request: EngineRequest,
+    blocks: list[tuple[str, ...]],
+    sums: Matrix,
+    labels: list[int],
+    wanted: int,
+) -> EngineResult:
+    """Join the nearest permitted pair, then trim each group to a stable centre."""
+    initial: dict[int, list[int]] = {}
+    for index, label in enumerate(labels):
+        initial.setdefault(label, []).append(index)
+    groups = sorted(initial.values())
+    centres = np.asarray([sums[group].sum(axis=0) for group in groups])
+    distances = cosine_distances(centres, centres)
+    distances[np.tril_indices(len(groups))] = np.inf
+    sides: dict[str, list[tuple[int, int]]] = {}
+    for number, rule in enumerate(request.cannot_link):
+        for side, part in enumerate(rule.groups):
+            for item in part:
+                sides.setdefault(item, []).append((number, side))
+    held = [
+        {number: side for i in group for item in blocks[i] for number, side in sides.get(item, [])}
+        for group in groups
+    ]
+    while True:
+        first, second = divmod(int(distances.argmin()), len(groups))
+        if distances[first, second] > request.bound + DISTANCE_TOLERANCE:
+            break
+        if any(held[second].get(rule, side) != side for rule, side in held[first].items()):
+            distances[first, second] = np.inf
+            continue
+        groups[first].extend(groups[second])
+        groups[second] = []
+        held[first].update(held[second])
+        centres[first] = sums[sorted(groups[first])].sum(axis=0)
+        row = cosine_distances(centres, centres[first : first + 1])[:, 0]
+        distances[:first, first] = row[:first]
+        distances[first, first + 1 :] = row[first + 1 :]
+        distances[:, second] = distances[second, :] = np.inf
+        empty = [index for index, group in enumerate(groups) if not group]
+        distances[empty, first] = distances[first, empty] = np.inf
+
+    kept: list[tuple[str, ...]] = []
+    for group in groups:
+        while group:
+            centre = sums[group].sum(axis=0, keepdims=True)
+            if not np.any(centre):
+                break
+            fits = within(cosine_distances(sums[group], centre)[:, 0], request.bound)
+            if fits.all():
+                members = tuple(sorted(item for i in group for item in blocks[i]))
+                if len(members) >= request.min_group_size:
+                    kept.append(members)
+                break
+            group = [i for i, good in zip(group, fits, strict=True) if good]
+    chosen = sorted(kept, key=lambda group: (-len(group), group[0]))[:wanted]
+    placed = {item for group in chosen for item in group}
+    return EngineResult(tuple(chosen), tuple(sorted(set(request.ids) - placed)))
 
 
 def _blocks(request: EngineRequest) -> list[tuple[str, ...]]:
@@ -89,7 +180,7 @@ def _blocks(request: EngineRequest) -> list[tuple[str, ...]]:
     members: dict[str, list[str]] = {}
     for item in request.ids:
         members.setdefault(root(item), []).append(item)
-    return sorted(tuple(block) for block in members.values())
+    return sorted(tuple(sorted(block)) for block in members.values())
 
 
 def _spread_start(points: Matrix, count: int) -> Matrix:

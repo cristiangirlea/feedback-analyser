@@ -5,7 +5,8 @@
 # as a queue worker. The database has the two roles of app/database/roles.sql: the tests
 # and the booted containers connect as the application's role and migrate as the owning one.
 # Called by scripts/check.sh. CHECK_REQUIRE_DOCKER=1 makes a missing docker a failure.
-# CHECK_BRIDGE=1 adds masking against the real bridge worker, which downloads its models.
+# CHECK_BRIDGE=1 adds masking and reranking against the real bridge worker, which downloads its models.
+# CHECK_ANALYST=1 adds grouping against the analyst built from this checkout.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -343,7 +344,7 @@ if ! docker exec "$worker" sh docker/healthcheck.sh; then
 fi
 echo "queue worker: ran a job in its workspace, a job without one read no rows, health check passes"
 
-# Opt-in: masking against the real bridge worker, which needs its model files (about 742 MiB).
+# Opt-in: masking and reranking against the real bridge worker, which needs its model files (about 742 MiB).
 # CHECK_BRIDGE_MODELS names a host folder, by its absolute path, to keep them in between runs;
 # without it they go into a volume of this run, removed with it, as is the image if it was pulled.
 if [ "${CHECK_BRIDGE:-0}" = "1" ]; then
@@ -402,7 +403,7 @@ if [ "${CHECK_BRIDGE:-0}" = "1" ]; then
   fi
   echo "bridge ready in $(( $(date +%s) - ready_started )) s"
 
-  step "masking against the real bridge" \
+  step "masking and reranking against the real bridge" \
     --env DB_HOST="$database" \
     --env DB_PORT=5432 \
     --env DB_DATABASE="$db_name" \
@@ -416,6 +417,35 @@ if [ "${CHECK_BRIDGE:-0}" = "1" ]; then
     --env MASK_MODEL_MANIFEST_DIR=/bridge-models/models \
     --volume "$models:/bridge-models:ro" \
     "$check_image" vendor/bin/pest --colors=never tests/Bridge \
+    --fail-on-skipped --fail-on-incomplete --fail-on-risky --fail-on-warning
+fi
+
+if [ "${CHECK_ANALYST:-0}" = "1" ]; then
+  echo "-- app: grouping through the real analyst (CHECK_ANALYST=1)"
+  analyst_image="$run:analyst"
+  analyst="$run-analyst"
+  analyst_token="check-only-analyst-$suffix-0123456789abcdef"
+  created_images+=("$analyst_image")
+  docker build --quiet --label "$label" --build-context themes=packages/themes --tag "$analyst_image" analyst >/dev/null
+  created_containers+=("$analyst")
+  docker run --detach --name "$analyst" --label "$label" --network "$network" \
+    --env ANALYST_TOKEN="$analyst_token" --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --memory 512m --pids-limit 128 --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m \
+    "$analyst_image" >/dev/null
+  ready_deadline=$((SECONDS + WAIT_SECONDS))
+  until docker exec "$analyst" python -m analyst.healthcheck >/dev/null 2>&1; do
+    if [ "$SECONDS" -ge "$ready_deadline" ]; then
+      echo "the analyst did not become ready" >&2
+      exit 1
+    fi
+    sleep 15
+  done
+  step "grouping against the real analyst" \
+    --env DB_HOST="$database" --env DB_PORT=5432 --env DB_DATABASE="$db_name" \
+    --env DB_USERNAME="$db_app" --env DB_PASSWORD="$db_password" \
+    --env DB_MIGRATION_USERNAME="$db_owner" --env DB_MIGRATION_PASSWORD="$db_owner_password" \
+    --env ANALYST_URL="http://$analyst:8080" --env ANALYST_TOKEN="$analyst_token" \
+    "$check_image" vendor/bin/pest --colors=never tests/Analyst/ThemeTransportTest.php \
     --fail-on-skipped --fail-on-incomplete --fail-on-risky --fail-on-warning
 fi
 

@@ -14,11 +14,15 @@ final readonly class Settings
 
     public const int MAX_TIMEOUT_MILLISECONDS = 600_000;
 
+    // Within the longest job deadline the reranking services in use accept.
+    public const int MAX_RERANK_TIMEOUT_MILLISECONDS = 300_000;
+
     /**
      * @param  bool  $storeQueryText  keep the query text itself in the record
      * @param  bool  $queryDigest  keep a keyed digest of the query in the record
      * @param  string|null  $queryDigestKey  the secret the digest is keyed with
      * @param  int  $timeoutMilliseconds  the time budget of one search, for its statements together
+     * @param  int  $rerankTimeoutMilliseconds  the time budget of the rerank step, apart from the statements' budget
      */
     public function __construct(
         public string $ranking = 'keyword-en-v1',
@@ -30,6 +34,7 @@ final readonly class Settings
         public ?string $queryDigestKey = null,
         public ?string $connection = null,
         public int $timeoutMilliseconds = 5000,
+        public int $rerankTimeoutMilliseconds = 5000,
     ) {
         if ($ranking === '') {
             throw new InvalidConfiguration('retrieval.ranking must name a ranking version.');
@@ -39,6 +44,9 @@ final readonly class Settings
         }
         if ($timeoutMilliseconds < 1 || $timeoutMilliseconds > self::MAX_TIMEOUT_MILLISECONDS) {
             throw new InvalidConfiguration('retrieval.timeout_ms must be between 1 and '.self::MAX_TIMEOUT_MILLISECONDS.'.');
+        }
+        if ($rerankTimeoutMilliseconds < 1 || $rerankTimeoutMilliseconds > self::MAX_RERANK_TIMEOUT_MILLISECONDS) {
+            throw new InvalidConfiguration('retrieval.rerank_timeout_ms must be between 1 and '.self::MAX_RERANK_TIMEOUT_MILLISECONDS.'.');
         }
         if ($maxQueryLength < 1) {
             throw new InvalidConfiguration('retrieval.max_query_length must be at least 1.');
@@ -58,8 +66,10 @@ final readonly class Settings
         $queryDigestKey = $config['query_digest_key'] ?? null;
         $connection = $config['connection'] ?? null;
         $timeout = $config['timeout_ms'] ?? null;
+        // A config published before reranking existed has no such key, and gets the default.
+        $rerankTimeout = $config['rerank_timeout_ms'] ?? 5000;
 
-        if (! is_string($ranking) || ! is_int($defaultLimit) || ! is_int($maxQueryLength) || ! is_bool($storeQueryText) || ! is_bool($queryDigest) || ! is_int($timeout)) {
+        if (! is_string($ranking) || ! is_int($defaultLimit) || ! is_int($maxQueryLength) || ! is_bool($storeQueryText) || ! is_bool($queryDigest) || ! is_int($timeout) || ! is_int($rerankTimeout)) {
             throw new InvalidConfiguration('The retrieval configuration is incomplete or has a value of the wrong type.');
         }
         if ($queryDigestKey !== null && ! is_string($queryDigestKey)) {
@@ -69,7 +79,7 @@ final readonly class Settings
             throw new InvalidConfiguration('retrieval.connection must be a connection name or null.');
         }
 
-        return new self($ranking, $defaultLimit, $maxQueryLength, $storeQueryText, $queryDigest, $queryDigestKey, $connection, $timeout);
+        return new self($ranking, $defaultLimit, $maxQueryLength, $storeQueryText, $queryDigest, $queryDigestKey, $connection, $timeout, $rerankTimeout);
     }
 
     /**

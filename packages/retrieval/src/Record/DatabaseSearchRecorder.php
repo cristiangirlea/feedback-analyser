@@ -16,7 +16,7 @@ final readonly class DatabaseSearchRecorder implements SearchRecorder
 
     public function record(SearchRecord $record): void
     {
-        $this->connections->connection($this->connection)->table(RecordSchema::TABLE)->insert([
+        $row = [
             'id' => $record->id,
             'searched_at' => $record->searchedAt->format('Y-m-d\TH:i:s.uP'),
             'corpus' => $record->corpus,
@@ -32,7 +32,13 @@ final readonly class DatabaseSearchRecorder implements SearchRecorder
             'result_count' => count($record->hits),
             'floor_refused' => $record->floorRefused ? 'true' : 'false',
             'duration_us' => $record->durationMicroseconds,
-        ]);
+        ];
+        // Only when a reranker ran, so a table not yet migrated for it still takes the other modes.
+        if ($record->reranker !== null) {
+            $row['reranker'] = $record->reranker;
+        }
+
+        $this->connections->connection($this->connection)->table(RecordSchema::TABLE)->insert($row);
     }
 
     /**

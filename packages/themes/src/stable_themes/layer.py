@@ -101,15 +101,19 @@ def run(
     settings: Settings,
     *,
     groups: int | None = None,
+    partial: bool = False,
 ) -> RunResult:
     """A scheduled run: place the items that have no theme yet, and move nothing else.
 
     Items that already have a theme keep it and are not looked at. `groups` is the number
     of groups asked of the engine for the items no existing theme takes.
+    With partial=True, only assignments needed by rules need be named. The caller holds
+    the complete membership and supplies the full sums and counts. The returned state
+    is also partial and cannot replace a complete saved state.
     """
     _check_call(state, items, settings, groups)
     with single_thread():
-        return _Run(state, items, settings, full=False).go(engine, groups)
+        return _Run(state, items, settings, full=False, partial=partial).go(engine, groups)
 
 
 def regroup(
@@ -143,8 +147,10 @@ def _check_call(state: object, items: object, settings: object, groups: object) 
 
 
 class _Run:
-    def __init__(self, state: State, items: Items, settings: Settings, *, full: bool) -> None:
-        state.validate()
+    def __init__(
+        self, state: State, items: Items, settings: Settings, *, full: bool, partial: bool = False
+    ) -> None:
+        state.validate(partial=partial)
         if state.themes and len(items) and len(state.themes[0].vector_sum) != items.dimensions:
             raise InputError("the vectors and the theme centres differ in dimension")
         if full:

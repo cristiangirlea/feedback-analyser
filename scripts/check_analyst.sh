@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Checks analyst/ inside containers: a check image holds that folder and nothing else of the
-# repository and runs lint, types and tests with no network; then the production image is built
-# and started once with its hardening flags to run one job.
+# Checks analyst/ inside containers: a check image holds that folder and packages/themes, which
+# the service imports, and nothing else of the repository, and runs lint, types and tests with no
+# network; then the production image is built and started once with its hardening flags to run
+# a test job and two grouping jobs.
 # The script first tests its own clean-up against a stand-in for docker, so that runs everywhere.
 # CHECK_REQUIRE_DOCKER=1 makes a missing docker a failure instead of a skip.
 set -euo pipefail
@@ -233,17 +234,17 @@ if [ "${#suffix}" -ne 12 ]; then
   echo "could not read a random suffix for the resource names" >&2
   exit 1
 fi
-project="analyst-check-$(date +%s)-$$-${suffix}"
-check_image="analyst-check:${project}"
-run_image="analyst-run:${project}"
+project="fa-analyst-check-$(date +%s)-$$-${suffix}"
+check_image="fa-analyst-check:${project}"
+run_image="fa-analyst-run:${project}"
 runner="${project}-run"
 service="${project}-svc"
 # Not a secret: it protects a throwaway container that lives for this run on loopback.
 token="check-${suffix}-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
 
-echo "-- build the check image from analyst/"
+echo "-- build the check image from analyst/ and packages/themes/"
 tried_check_image=1
-docker build --quiet --target check --tag "$check_image" analyst >/dev/null
+docker build --quiet --target check --build-context themes=packages/themes --tag "$check_image" analyst >/dev/null
 
 step() {
   echo "-- $1"
@@ -260,7 +261,7 @@ step "pytest" python -m pytest --maxfail=5
 
 echo "-- build the production image"
 tried_run_image=1
-docker build --quiet --tag "$run_image" analyst >/dev/null
+docker build --quiet --build-context themes=packages/themes --tag "$run_image" analyst >/dev/null
 
 # The README's flags; --ipc none and the mqueue mount leave /tmp as the only writable place.
 hardening=(
@@ -409,6 +410,87 @@ if [ "$finished" -ne 1 ]; then
   docker logs "$service" >&2 || true
   exit 1
 fi
+
+echo "-- overlap two grouping workers and retain large results under the memory limit"
+docker exec -i "$service" python - <<'GROUPING'
+import base64
+import json
+import os
+import struct
+import time
+import urllib.request
+
+base = "http://127.0.0.1:8080"
+headers = {"Authorization": "Bearer " + os.environ["ANALYST_TOKEN"], "Content-Type": "application/json"}
+
+
+def call(path, body=None):
+    request = urllib.request.Request(base + path, data=body, headers=headers)
+    with urllib.request.urlopen(request, timeout=5) as response:
+        return response.read()
+
+
+# Distinct directions, with ten 64-letter terms apiece. JSON escapes each letter to six bytes.
+segments = []
+for n in range(52):
+    vector = [0.0] * 384
+    vector[n] = 1.0
+    text = " ".join(chr(0x4e00 + n * 10 + k) * 64 for k in range(10))
+    segments.append({"id": str(n + 1), "vector": base64.b64encode(struct.pack("<384f", *vector)).decode(), "text": text})
+payload = json.dumps({"task": "themes.group", "timeout_ms": 60000, "input": {
+    "mode": "group", "engine": "plain", "bound": 0.2, "min_group_size": 1, "groups": 52,
+    "dimensions": 384, "segments": segments, "themes": [], "assignments": [], "rules": [],
+}}, ensure_ascii=False).encode()
+
+
+def submit():
+    return json.loads(call("/v1/jobs", payload))["id"]
+
+
+def check(job):
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        body = call("/v1/jobs/" + job)
+        snapshot = json.loads(body)
+        if snapshot["status"] in ("running", "queued"):
+            time.sleep(0.05)
+            continue
+        assert snapshot["status"] == "succeeded", snapshot["status"]
+        assert 200000 <= len(body) <= 262144, len(body)
+        result = snapshot["result"]
+        assert result["outcome"] == "grouped"
+        assert sorted(int(item) for theme in result["new_themes"] for item in theme["members"]) == list(range(1, 53))
+        assert all(len(theme["members"]) == 1 and "centre" not in theme for theme in result["new_themes"])
+        return len(body)
+    raise AssertionError("grouping did not finish")
+
+
+jobs = [submit(), submit()]
+deadline = time.monotonic() + 10
+while time.monotonic() < deadline:
+    # Each worker holds at most one running job. No other tasks are in flight.
+    if b"analyst_jobs_running 2\n" in call("/metrics"):
+        break
+    if len(jobs) < 16:
+        jobs.append(submit())
+    else:
+        time.sleep(0.02)
+else:
+    raise AssertionError("two grouping workers did not overlap")
+
+while len(jobs) < 16:
+    jobs.append(submit())
+sizes = [check(job) for job in jobs]
+for job in jobs:
+    assert json.loads(call("/v1/jobs/" + job))["status"] == "succeeded"
+print(f"   two workers overlapped, {len(jobs)} retained groupings, {min(sizes)} to {max(sizes)} bytes each")
+GROUPING
+peak="$(docker exec "$service" cat /sys/fs/cgroup/memory.peak)"
+if [[ ! "$peak" =~ ^[1-9][0-9]*$ ]] || [ "$peak" -gt 536870912 ]; then
+  echo "missing or excessive memory peak" >&2
+  exit 1
+fi
+echo "   peak memory of the container: ${peak} bytes (limit 536870912)"
 
 echo "-- stop it"
 docker stop --time 15 "$service" >/dev/null

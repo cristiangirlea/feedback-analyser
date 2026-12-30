@@ -192,7 +192,7 @@ class State:
         """The theme an id stands for now, following merges."""
         return resolve_theme({theme.id: theme for theme in self.themes}, theme_id)
 
-    def validate(self) -> None:
+    def validate(self, *, partial: bool = False) -> None:
         """Raise StateFormatError unless the state is consistent with itself.
 
         Whatever passes here and is written by `to_json` is read back by `from_json`.
@@ -215,7 +215,8 @@ class State:
             if (theme.state is ThemeState.MERGED) != (theme.merged_into is not None):
                 raise StateFormatError(f"theme {theme.id!r}: merged state and target disagree")
             resolve_theme(themes, theme.id)
-            if theme.member_count != counts.get(theme.id, 0):
+            known = counts.get(theme.id, 0)
+            if theme.member_count < known or (not partial and theme.member_count != known):
                 raise StateFormatError(
                     f"theme {theme.id!r} says {theme.member_count} members, "
                     f"the assignments hold {counts.get(theme.id, 0)}"

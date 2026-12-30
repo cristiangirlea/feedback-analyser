@@ -9,6 +9,7 @@ use App\Models\Embedding;
 use App\Models\Segment;
 use App\Models\Workspace;
 use App\Support\WorkspaceLocks;
+use App\Themes\ThemeCentres;
 
 /**
  * The work of the embedding stage in one workspace. A run takes the workspace's lease, sends the
@@ -68,7 +69,8 @@ final readonly class EmbeddingProcessor
 
     private function promote(int $workspaceId, int $target): bool
     {
-        Workspace::withoutTimestamps(fn (): int => Workspace::query()->whereKey($workspaceId)->update(['embedding_model_id' => $target, 'embed_paused_until' => null, 'embed_cleanup_pending' => true]));
+        ThemeCentres::rebuild($target);
+        Workspace::withoutTimestamps(fn (): int => Workspace::query()->whereKey($workspaceId)->update(['theme_passes' => null, 'embedding_model_id' => $target, 'embed_paused_until' => null, 'embed_cleanup_pending' => true]));
 
         return true;
     }

@@ -3,11 +3,14 @@
 namespace App\Bridge;
 
 use App\Masking\MaskingClock;
+use Closure;
+use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Facades\Config;
 use InvalidArgumentException;
 use PhpAiBridge\BridgeException;
 use PhpAiBridge\Client;
+use PhpAiBridge\Transport;
 use Throwable;
 
 /**
@@ -24,6 +27,9 @@ final readonly class BridgeCalls
     public const string BUSY = 'bridge_busy';
 
     public const string UNREACHABLE = 'bridge_unreachable';
+
+    // The longest request timeout the client takes.
+    public const int MAX_REQUEST_TIMEOUT_MS = 300_000;
 
     // White space as the bridge strips it (Unicode spaces, separators and the C0 and C1 ones), which PHP's trim() does not.
     public const string WHITESPACE = " \t\n\r\v\f\x1C\x1D\x1E\x1F\u{85}\u{A0}\u{1680}\u{180E}"
@@ -46,12 +52,64 @@ final readonly class BridgeCalls
         }
     }
 
+    /**
+     * A client of the same bridge for a step whose requests must end inside a budget: each request
+     * may take the configured request timeout, or what `$left` gives when that is less. `$left` is
+     * read once the settings and the transport are resolved, just before the client is made. It
+     * sends through the bound Transport when there is one, and otherwise as the shared client does.
+     * Null as client() is, and when nothing is left.
+     *
+     * @param  Closure(): int  $left  milliseconds left of the budget
+     * @return array{Client, int, int}|null the client, the milliseconds left and each request's timeout
+     */
+    public function clientWithin(Closure $left): ?array
+    {
+        if ($this->client() === null) {
+            return null;
+        }
+
+        $config = $this->container->make(Repository::class);
+        $url = $config->get('ai_bridge.url');
+        $token = $config->get('ai_bridge.token');
+
+        if (! is_string($url) || ! is_string($token)) {
+            return null;
+        }
+
+        $transport = $this->container->bound(Transport::class) ? $this->container->make(Transport::class) : null;
+        $configured = self::requestTimeout();
+        $remaining = $left();
+
+        if ($remaining < 1) {
+            return null;
+        }
+
+        $timeout = max(1, min(self::MAX_REQUEST_TIMEOUT_MS, $configured, $remaining));
+
+        try {
+            return [new Client($url, $token, $timeout, $transport instanceof Transport ? $transport : null), $remaining, $timeout];
+        } catch (InvalidArgumentException) {
+            return null;
+        }
+    }
+
     // Milliseconds one request to the bridge may take.
     public static function requestTimeout(): int
     {
         $timeout = Config::get('ai_bridge.request_timeout_ms');
 
         return is_numeric($timeout) ? (int) $timeout : 2000;
+    }
+
+    // The text without the white space the bridge strips at its start, or at its end.
+    public static function trimStart(string $text): string
+    {
+        return (string) preg_replace('/^'.self::BLANK.'+/u', '', $text);
+    }
+
+    public static function trimEnd(string $text): string
+    {
+        return (string) preg_replace('/'.self::BLANK.'+$/u', '', $text);
     }
 
     // White space alone holds nothing for a model, and neither the client nor the bridge takes it.

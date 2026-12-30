@@ -39,6 +39,16 @@ use RuntimeException;
  * text. Besides the steps above that fit it, an embed submission can meet: fewer_vectors,
  * more_vectors, wrong_dimensions, non_finite, zero_vector, not_unit and bad_model, each a
  * succeeded job whose answer is wrong in that way.
+ *
+ * The `rerank` task has a script of its own too (rerankScript()). Its answer ranks the documents
+ * in reverse of the order they were sent, the last one first, with the score (index + 1) / count.
+ * Besides the steps above that fit it, a rerank submission can meet: fewer_rankings, bad_model
+ * and address_model (a model named like an email address), each a succeeded job whose answer is
+ * wrong in that way. A document over 8,192 characters, or a query and documents over 200,000
+ * bytes together, is refused (400), as the bridge does.
+ *
+ * A cancel request (POST /v1/jobs/{id}/cancel) is recorded (cancels()) and ends a job that is
+ * still queued or running as `cancelled`.
  */
 final class StubBridge
 {
@@ -51,6 +61,13 @@ final class StubBridge
     public const string CLASSIFY_MODEL = 'stub-classify-not-a-model';
 
     public const string EMBED_MODEL = 'stub-embed-not-a-model';
+
+    public const string RERANK_MODEL = 'stub-rerank-not-a-model';
+
+    // The pinned bridge's limits on one text and on a request's texts together.
+    public const int MAX_TEXT_CHARACTERS = 8192;
+
+    public const int MAX_TOTAL_BYTES = 200_000;
 
     // Stands in a vector until the answer is written out, where it becomes a number JSON reads as infinite.
     private const string NON_FINITE = 'stub-non-finite';
@@ -169,6 +186,42 @@ final class StubBridge
 
             return $state;
         });
+    }
+
+    /**
+     * What the next rerank submissions meet, one step each (`ok` when it runs out).
+     *
+     * @param  list<string>  $steps
+     */
+    public function rerankScript(array $steps): void
+    {
+        $this->change(function (array $state) use ($steps): array {
+            $state['rerank_script'] = $steps;
+
+            return $state;
+        });
+    }
+
+    /**
+     * The id of every job a cancel request named, in order, whatever the answer.
+     *
+     * @return list<string>
+     */
+    public function cancels(): array
+    {
+        return $this->read()['cancels'] ?? [];
+    }
+
+    // The status of a job as the bridge holds it, or null when it has none of that id.
+    public function statusOf(string $id): ?string
+    {
+        return $this->read()['jobs'][$id]['status'] ?? null;
+    }
+
+    // Rerank submissions answered, whatever the outcome.
+    public function rerankSubmissions(): int
+    {
+        return $this->read()['rerank_submissions'] ?? 0;
     }
 
     // Embed submissions answered, whatever the outcome.
@@ -317,7 +370,7 @@ final class StubBridge
     {
         $task = $method === 'POST' && $path === '/v1/jobs' ? (json_decode((string) $body, true)['task'] ?? null) : null;
 
-        if (in_array($task, ['embed', 'classify'], true)) {
+        if (in_array($task, ['embed', 'classify', 'rerank'], true)) {
             $state[$task.'_script'] ??= [];
             $step = array_shift($state[$task.'_script']) ?? 'ok';
 
@@ -366,6 +419,22 @@ final class StubBridge
             return self::reply(200, self::snapshot($job));
         }
 
+        if ($method === 'POST' && preg_match('#^/v1/jobs/([a-f0-9]{32})/cancel$#', $path, $m) === 1) {
+            $state['cancels'][] = $m[1];
+
+            if (! isset($state['jobs'][$m[1]])) {
+                return self::error(404, 'not_found');
+            }
+
+            $job = &$state['jobs'][$m[1]];
+
+            if (in_array($job['status'], ['queued', 'running'], true)) {
+                [$job['status'], $job['ending'], $job['result']] = ['cancelled', 'cancelled', null];
+            }
+
+            return self::reply(200, self::snapshot($job));
+        }
+
         if ($method !== 'POST' || $path !== '/v1/jobs') {
             return self::error(404, 'not_found');
         }
@@ -378,7 +447,11 @@ final class StubBridge
             'header' => self::error(431, 'headers_too_large'),
             'not_found' => self::error(404, 'not_found'),
             'html' => ['status' => 200, 'headers' => ['Content-Type' => 'text/html'], 'body' => '<html><body>Welcome</body></html>', 'fault' => null],
-            default => in_array($task, ['embed', 'classify'], true) ? $this->submitTexts($state, $step, $body, $task) : $this->submit($state, $step, $body),
+            default => match ($task) {
+                'embed', 'classify' => $this->submitTexts($state, $step, $body, $task),
+                'rerank' => $this->submitRerank($state, $step, $body),
+                default => $this->submit($state, $step, $body),
+            },
         };
     }
 
@@ -542,6 +615,70 @@ final class StubBridge
         }
 
         return self::reply(202, self::snapshot($job), $step === 'lost_answer' ? 'timeout' : null);
+    }
+
+    /**
+     * A rerank job: the documents ranked last first, or an answer wrong in the step's way.
+     *
+     * @param  array<string, mixed>  $state
+     * @return array{status: int, headers: array<string, string>, body: string, fault: string|null}
+     */
+    private function submitRerank(array &$state, string $step, ?string $body): array
+    {
+        $request = json_decode((string) $body, true, 16, JSON_THROW_ON_ERROR);
+        $query = $request['input']['query'] ?? null;
+        $documents = $request['input']['documents'] ?? null;
+
+        if (! is_string($query) || self::blank($query) || ! is_array($documents) || $documents === [] || count($documents) > 512) {
+            return self::error(400, 'invalid_request');
+        }
+
+        $bytes = strlen($query);
+
+        foreach ($documents as $document) {
+            if (! is_string($document) || self::blank($document) || mb_strlen($document, 'UTF-8') > self::MAX_TEXT_CHARACTERS) {
+                return self::error(400, 'invalid_request');
+            }
+
+            $bytes += strlen($document);
+        }
+
+        if ($bytes > self::MAX_TOTAL_BYTES) {
+            return self::error(400, 'invalid_request');
+        }
+
+        $count = count($documents);
+        $rankings = [];
+
+        for ($index = $count - 1; $index >= 0; $index--) {
+            $rankings[] = ['index' => $index, 'score' => ($index + 1) / $count];
+        }
+
+        $model = self::RERANK_MODEL;
+
+        match ($step) {
+            'fewer_rankings' => array_pop($rankings),
+            'bad_model' => $model = "stub\nmodel",
+            'address_model' => $model = 'reranker@example.invalid',
+            default => null,
+        };
+
+        $job = ['id' => bin2hex(random_bytes(16)), 'task' => 'rerank', 'status' => 'queued', 'timeout_ms' => $request['timeout_ms'], 'result' => ['model' => $model, 'rankings' => $rankings], 'error' => null, 'ending' => 'succeeded'];
+
+        match ($step) {
+            'timed_out' => [$job['ending'], $job['error']] = ['timed_out', ['code' => 'deadline_exceeded', 'message' => 'Deadline exceeded']],
+            'failed' => [$job['ending'], $job['error']] = ['failed', ['code' => 'task_failed', 'message' => 'Task failed']],
+            'slow' => $job['ending'] = 'slow',
+            default => null,
+        };
+
+        if (! in_array($job['ending'], ['succeeded', 'slow'], true)) {
+            $job['result'] = null;
+        }
+
+        $state['jobs'][$job['id']] = $job;
+
+        return self::reply(202, self::snapshot($job));
     }
 
     /**

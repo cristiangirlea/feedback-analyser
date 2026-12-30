@@ -249,3 +249,13 @@ def test_a_sum_its_members_cannot_make_is_refused() -> None:
     State((Theme("A", ThemeState.ACTIVE, (0.6, 0.8), 1),), {"a": "A"}).validate()
     State((Theme("A", ThemeState.ACTIVE, (0.0, -0.0), 0),)).validate()
     State((Theme("A", ThemeState.ACTIVE, (0.0, 0.0), 2),), {"a": "A", "b": "A"}).validate()
+
+
+def test_partial_counts_require_explicit_opt_in() -> None:
+    theme = Theme("t", ThemeState.ACTIVE, (2.0, 0.0), 2)
+    state = State((theme,), {"x": "t"})
+    with pytest.raises(StateFormatError):
+        state.validate()
+    state.validate(partial=True)
+    with pytest.raises(StateFormatError):
+        State((theme,), {"x": "t", "y": "t", "z": "t"}).validate(partial=True)

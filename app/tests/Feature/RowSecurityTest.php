@@ -71,6 +71,8 @@ function plantRows(int $workspaceId, int $userId, int $modelId): void
     $run = $insert('analysis_runs', ['kind' => 'group', 'status' => 'done']);
     $theme = $insert('themes', ['name' => 'Delivery delays', 'status' => 'active', 'named_by' => 'model']);
     $insert('theme_assignments', ['segment_id' => $segment, 'theme_id' => $theme, 'distance' => 0.2, 'analysis_run_id' => $run]);
+    $insert('theme_rules', ['kind' => 'items_in_theme', 'theme_id' => $theme, 'groups' => json_encode([[$segment]])]);
+    $insert('theme_suggestions', ['analysis_run_id' => $run, 'kind' => 'split', 'theme_id' => $theme, 'parts' => json_encode([[$segment]])]);
     $alert = $insert('alerts', ['theme_id' => $theme, 'week_start' => '2026-11-30', 'figures' => '{"mentions": 24}']);
     $insert('questions', ['masked_question' => 'Why late?', 'retrieval_mode' => 'keyword']);
     $agentRun = $insert('agent_runs', ['theme_id' => $theme, 'alert_id' => $alert, 'started_by' => $userId, 'status' => 'awaiting_approval']);
@@ -327,7 +329,8 @@ it('gives the application nothing of the structure', function () {
 it('refuses a sentence in the columns that must hold no content', function (string $sql, array $values) {
     $this->context->set($this->idA);
     $import = DB::scalar('select id from imports limit 1');
-    $bindings = array_map(fn (mixed $value): mixed => $value === ':workspace' ? $this->idA : ($value === ':import' ? $import : $value), $values);
+    $planted = [':workspace' => $this->idA, ':import' => $import, ':theme' => DB::scalar('select id from themes limit 1'), ':run' => DB::scalar('select id from analysis_runs limit 1')];
+    $bindings = array_map(fn (mixed $value): mixed => is_string($value) && array_key_exists($value, $planted) ? $planted[$value] : $value, $values);
 
     // A check constraint, not the length: each of these fits the column.
     expect(attempt($sql, $bindings))->toStartWith('23514');
@@ -348,6 +351,13 @@ it('refuses a sentence in the columns that must hold no content', function (stri
     'import_rows.mask_jobs, a span labelled with a word of the text' => ['insert into import_rows (workspace_id, import_id, line_number, mask_jobs) values (?, ?, 9, ?)', [':workspace', ':import', '{0:0123456789abcdef:0:0:3:Ada:rule:email:0.9}']],
     'import_rows.mask_jobs, a span with text for its source' => ['insert into import_rows (workspace_id, import_id, line_number, mask_jobs) values (?, ?, 9, ?)', [':workspace', ':import', '{"0:0123456789abcdef:0:0:3:PER:rule:ada lovelace:0.9"}']],
     'import_rows.mask_jobs, a span with text for its score' => ['insert into import_rows (workspace_id, import_id, line_number, mask_jobs) values (?, ?, 9, ?)', [':workspace', ':import', '{0:0123456789abcdef:0:0:3:PER:model:PER:late}']],
+    'theme_rules.groups' => ['insert into theme_rules (workspace_id, kind, groups) values (?, ?, ?)', [':workspace', 'must_link', '[["my parcel was late, says Ada"]]']],
+    'theme_rules.groups, a fraction' => ['insert into theme_rules (workspace_id, kind, groups) values (?, ?, ?)', [':workspace', 'must_link', '[[1.5]]']],
+    'theme_rules.groups, an object' => ['insert into theme_rules (workspace_id, kind, groups) values (?, ?, ?)', [':workspace', 'must_link', '[{"Ada": 1}]']],
+    'theme_rules.groups, one list kept apart' => ['insert into theme_rules (workspace_id, kind, groups) values (?, ?, ?)', [':workspace', 'cannot_link', '[[1, 2]]']],
+    'theme_rules.theme_id, missing' => ['insert into theme_rules (workspace_id, kind, groups) values (?, ?, ?)', [':workspace', 'items_in_theme', '[[1]]']],
+    'theme_suggestions.parts' => ['insert into theme_suggestions (workspace_id, analysis_run_id, kind, theme_id, parts) values (?, ?, ?, ?, ?)', [':workspace', ':run', 'split', ':theme', '[["late again, says Ada"]]']],
+    'theme_suggestions.parts, on a merge' => ['insert into theme_suggestions (workspace_id, analysis_run_id, kind, theme_id, other_theme_id, distance, parts) values (?, ?, ?, ?, ?, 0.1, ?)', [':workspace', ':run', 'merge', ':theme', ':theme', '[[1]]']],
 ]);
 
 it('takes the codes those columns are for', function () {
@@ -358,6 +368,8 @@ it('takes the codes those columns are for', function () {
         // Four segments at most, and a digit after a segment's first letter.
         ->and(attempt('insert into audit_log (workspace_id, action) values (?, ?)', [$this->idA, 'agent.v2.tool_call']))->toBe(1)
         ->and(attempt('insert into import_rows (workspace_id, import_id, line_number, status, reason) values (?, ?, 7, ?, ?)', [$this->idA, $import, 'quarantined', 'invalid_date']))->toBe(1)
+        ->and(attempt('insert into theme_rules (workspace_id, kind, groups) values (?, ?, ?)', [$this->idA, 'cannot_link', '[[1, 2], [3]]']))->toBe(1)
+        ->and(attempt('insert into theme_suggestions (workspace_id, analysis_run_id, kind, theme_id, parts) values (?, ?, ?, ?, ?)', [$this->idA, DB::scalar('select id from analysis_runs limit 1'), 'split', DB::scalar('select id from themes limit 1'), '[[1, 2], [3]]']))->toBe(1)
         ->and(attempt('insert into import_rows (workspace_id, import_id, line_number, mask_jobs) values (?, ?, 9, ?)', [$this->idA, $import, '{0:0123456789abcdef:'.str_repeat('a', 32).',2:fedcba9876543210:r-'.str_repeat('b', 32).'}']))->toBe(1)
         // A batch done: its count of texts and model, and each span by text, offsets, label, source and score.
         ->and(attempt('insert into import_rows (workspace_id, import_id, line_number, mask_jobs) values (?, ?, 10, ?)', [$this->idA, $import, '{1:0123456789abcdef:done:2:Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8,1:0123456789abcdef:0:0:12:PER:model:PER:0.97,1:0123456789abcdef:1:4:20:EMAIL:rule:email:1.0e-5}']))->toBe(1);

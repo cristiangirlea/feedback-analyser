@@ -1,6 +1,7 @@
 <?php
 
 use App\Console\Commands\CleanUploadsCommand;
+use App\Console\Commands\GroupThemesCommand;
 use App\Console\Commands\ResumeEmbeddingCommand;
 use App\Console\Commands\ResumeMaskingCommand;
 use App\Console\Commands\ResumeSentimentCommand;
@@ -15,6 +16,7 @@ use App\Logging\SecretRedactor;
 use App\Masking\MaskingResume;
 use App\Sentiment\SentimentResume;
 use App\Support\DatabaseRateLimiter;
+use App\Themes\ThemesSchedule;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Database\DeadlockException;
@@ -23,6 +25,7 @@ use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Routing\Middleware\ThrottleRequests;
+use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Validation\ValidationException;
@@ -59,6 +62,9 @@ return Application::configure(basePath: dirname(__DIR__))
         // Embedding that no queued run carries on: comments stored before an upgrade, segments, the synchronous queue, a pause's end.
         $schedule->command(ResumeEmbeddingCommand::class)->cron('*/'.EmbeddingResume::MINUTES.' * * * *')->withoutOverlapping();
         $schedule->command(ResumeSentimentCommand::class)->cron('*/'.SentimentResume::MINUTES.' * * * *')->withoutOverlapping();
+        // New segments offered to the existing themes, and the scheduled grouping of the unassigned ones (THEMES_GROUP_CRON).
+        $schedule->command(GroupThemesCommand::class, ['assign'])->cron('*/'.ThemesSchedule::ASSIGN_MINUTES.' * * * *')->withoutOverlapping();
+        $schedule->command(GroupThemesCommand::class, ['group'])->cron(Config::string('themes.schedule'))->withoutOverlapping();
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         // The application has no pages: every error is JSON.

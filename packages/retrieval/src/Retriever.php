@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Citable\Retrieval;
 
+use Citable\Retrieval\Exceptions\InvalidBudget;
 use Citable\Retrieval\Exceptions\InvalidConfiguration;
 use Citable\Retrieval\Exceptions\InvalidCorpus;
 use Citable\Retrieval\Exceptions\InvalidQuery;
@@ -14,6 +15,8 @@ use Citable\Retrieval\Exceptions\UnknownRanking;
 use Citable\Retrieval\Internal\CorpusShape;
 use Citable\Retrieval\Internal\FusedSearch;
 use Citable\Retrieval\Internal\KeywordSearch;
+use Citable\Retrieval\Internal\RerankedSearch;
+use Citable\Retrieval\Internal\RerankRead;
 use Citable\Retrieval\Internal\ScopeClause;
 use Citable\Retrieval\Internal\Text;
 use Citable\Retrieval\Internal\VectorQuery;
@@ -24,6 +27,7 @@ use Citable\Retrieval\Ranking\RankingVersion;
 use Citable\Retrieval\Ranking\VectorRankingVersion;
 use Citable\Retrieval\Record\SearchRecord;
 use Citable\Retrieval\Record\SearchRecorder;
+use Citable\Retrieval\Rerank\Reranker;
 use Closure;
 use DateTimeImmutable;
 use DateTimeZone;
@@ -46,6 +50,7 @@ final readonly class Retriever
         private RankingRegistry $rankings,
         private SearchRecorder $recorder,
         private Settings $settings = new Settings,
+        private ?Reranker $reranker = null,
     ) {}
 
     /**
@@ -67,6 +72,15 @@ final readonly class Retriever
      * also running out of the budget, is rethrown as SearchFailed, which is built from the
      * SQLSTATE code alone.
      *
+     * In the fused mode with rerank the candidates are read in one transaction, the reranker runs
+     * with none open, and the record is written in a second one; inside a caller's transaction all
+     * three run under the package's savepoint, so the reranker runs inside the caller's
+     * transaction. The reranker has a budget of its own (rerank_timeout_ms, or the request's): its
+     * time is not taken from timeout_ms, and a search whose statements left nothing of timeout_ms
+     * fails before the reranker is called. A reranker that fails, answers late or answers wrongly
+     * ends the search with RerankFailed, and no record is written; the package never falls back to
+     * the fused list by itself.
+     *
      * @throws Exceptions\RetrievalException
      */
     public function search(Corpus $corpus, #[\SensitiveParameter] SearchRequest $request): SearchResult
@@ -84,6 +98,7 @@ final readonly class Retriever
         if ($fusion !== null && $limit > $fusion->maxLimit) {
             throw new LimitOutOfBounds("Fusion {$fusion->name} returns at most {$fusion->maxLimit} rows.");
         }
+        [$reranker, $rerankBudget] = $this->rerankStep($request, $query);
         $queryVector = $vector === null ? null : VectorQuery::of($request->vector, $vector, $shape);
         if ($request->mode === Mode::Vector && $query !== '') {
             throw new InvalidQuery('A vector search takes no words: the query vector is the query.');
@@ -104,17 +119,10 @@ final readonly class Retriever
             ? $connection->getPdo()->inTransaction()
             : $connection->transactionLevel() > 0;
 
-        $work = function () use ($connection, $nested, $shape, $scope, $limit, $query, $words, $versionName, $keyword, $vector, $fusion, $queryVector, $digestKey, $request, $started): SearchResult {
-            $budgetStarted = hrtime(true);
-            $outerTimeout = $this->timeout($connection, $this->settings->timeoutMilliseconds, $nested);
-
-            [$hits, $outcome] = match (true) {
-                $fusion !== null && $keyword !== null && $vector !== null && $queryVector !== null => (new FusedSearch)->run($connection, $shape, $scope, $fusion, $keyword, $vector, $query, $queryVector, $limit),
-                $vector !== null && $queryVector !== null => (new VectorSearch)->run($connection, $shape, $scope, $vector, $queryVector, $limit),
-                $keyword !== null => (new KeywordSearch)->run($connection, $shape, $scope, $keyword, $query, $limit),
-                default => throw new UnexpectedValueException('A search resolved no ranking version.'),
-            };
-
+        // Writes the record with what the statements ($spent nanoseconds so far) left of the budget; the reranker's time is not counted.
+        $write = function (Outcome $outcome, ?string $rerankerName, int $spent, ?string $outerTimeout, Hit ...$hits) use ($connection, $shape, $scope, $limit, $words, $versionName, $digestKey, $request, $started): SearchResult {
+            $writeStarted = hrtime(true);
+            $hits = array_values($hits);
             $record = new SearchRecord(
                 id: self::uuid(),
                 searchedAt: new DateTimeImmutable('now', new DateTimeZone('UTC')),
@@ -130,13 +138,10 @@ final readonly class Retriever
                 hits: $hits,
                 floorRefused: $outcome === Outcome::BelowFloor,
                 durationMicroseconds: intdiv(hrtime(true) - $started, 1000),
+                reranker: $rerankerName,
             );
 
-            // The insert may use what the search left of the budget, and nothing when none is left.
-            $remaining = $this->settings->timeoutMilliseconds - intdiv(hrtime(true) - $budgetStarted, 1_000_000);
-            if ($remaining < 1) {
-                throw new SearchFailed(SearchFailed::TIMED_OUT);
-            }
+            $remaining = $this->remaining($spent + hrtime(true) - $writeStarted);
             $this->timeout($connection, $remaining, false);
             $this->recorder->record($record);
 
@@ -145,11 +150,50 @@ final readonly class Retriever
                 $connection->select("SELECT set_config('statement_timeout', CAST(? AS text), true)", [$outerTimeout], false);
             }
 
-            return new SearchResult($record->id, $hits, $outcome, $request->mode, $versionName, $limit);
+            return new SearchResult($record->id, $hits, $outcome, $request->mode, $versionName, $limit, $rerankerName);
         };
 
         $sqlState = null;
         try {
+            if ($reranker !== null && $fusion !== null && $keyword !== null && $vector !== null && $queryVector !== null) {
+                $read = function () use ($connection, $nested, $shape, $scope, $fusion, $keyword, $vector, $query, $queryVector): RerankRead {
+                    $readStarted = hrtime(true);
+                    $outerTimeout = $this->timeout($connection, $this->settings->timeoutMilliseconds, $nested);
+                    [$outcome, $ranked, $candidates] = (new RerankedSearch)->candidates($connection, $shape, $scope, $fusion, $keyword, $vector, $query, $queryVector);
+
+                    return new RerankRead($outcome, $ranked, $candidates, $outerTimeout, hrtime(true) - $readStarted);
+                };
+
+                if ($nested) {
+                    // The caller's transaction stays open around the reranker; the package cannot end it.
+                    return $this->underSavepoint($connection, function () use ($read, $write, $query, $limit, $reranker, $rerankBudget): SearchResult {
+                        $done = $read();
+                        [$hits, $rerankerName] = $this->rerank($done, $query, $limit, $reranker, $rerankBudget);
+
+                        return $write($done->outcome, $rerankerName, $done->spentNanoseconds, $done->outerTimeout, ...$hits);
+                    });
+                }
+
+                // The reranker runs between two transactions, so no transaction is open while it waits.
+                $done = $this->inTransaction($connection, $read);
+                [$hits, $rerankerName] = $this->rerank($done, $query, $limit, $reranker, $rerankBudget);
+
+                return $this->inTransaction($connection, static fn (): SearchResult => $write($done->outcome, $rerankerName, $done->spentNanoseconds, null, ...$hits));
+            }
+
+            $work = function () use ($connection, $nested, $shape, $scope, $limit, $query, $keyword, $vector, $fusion, $queryVector, $write): SearchResult {
+                $budgetStarted = hrtime(true);
+                $outerTimeout = $this->timeout($connection, $this->settings->timeoutMilliseconds, $nested);
+                [$hits, $outcome] = match (true) {
+                    $fusion !== null && $keyword !== null && $vector !== null && $queryVector !== null => (new FusedSearch)->run($connection, $shape, $scope, $fusion, $keyword, $vector, $query, $queryVector, $limit),
+                    $vector !== null && $queryVector !== null => (new VectorSearch)->run($connection, $shape, $scope, $vector, $queryVector, $limit),
+                    $keyword !== null => (new KeywordSearch)->run($connection, $shape, $scope, $keyword, $query, $limit),
+                    default => throw new UnexpectedValueException('A search resolved no ranking version.'),
+                };
+
+                return $write($outcome, null, hrtime(true) - $budgetStarted, $outerTimeout, ...$hits);
+            };
+
             return $nested ? $this->underSavepoint($connection, $work) : $this->inTransaction($connection, $work);
         } catch (QueryException|PDOException $e) {
             // Only the code leaves this block: the driver's message and trace can hold the bound words.
@@ -158,6 +202,32 @@ final readonly class Retriever
         }
 
         throw new SearchFailed($sqlState);
+    }
+
+    /**
+     * The reranked hits of what the read found; a search with no budget left for its record fails
+     * before the reranker is called.
+     *
+     * @return array{list<Hit>, string|null} the hits and the reranker's name when it ran
+     */
+    private function rerank(RerankRead $read, #[\SensitiveParameter] string $query, int $limit, Reranker $reranker, int $budget): array
+    {
+        if ($read->candidates !== []) {
+            $this->remaining($read->spentNanoseconds);
+        }
+
+        return (new RerankedSearch)->rank($query, $read->ranked, $read->candidates, $limit, $reranker, $budget);
+    }
+
+    // What the statements left of the budget, in milliseconds; none left fails the search.
+    private function remaining(int $spentNanoseconds): int
+    {
+        $remaining = $this->settings->timeoutMilliseconds - intdiv($spentNanoseconds, 1_000_000);
+        if ($remaining < 1) {
+            throw new SearchFailed(SearchFailed::TIMED_OUT);
+        }
+
+        return $remaining;
     }
 
     /**
@@ -193,9 +263,12 @@ final readonly class Retriever
      * Outside a caller's transaction: one transaction, and no open one left behind whatever is
      * thrown, also by a host's listener on the begin or the commit.
      *
-     * @param  Closure(): SearchResult  $work
+     * @template T
+     *
+     * @param  Closure(): T  $work
+     * @return T
      */
-    private function inTransaction(ConnectionInterface $connection, #[\SensitiveParameter] Closure $work): SearchResult
+    private function inTransaction(ConnectionInterface $connection, #[\SensitiveParameter] Closure $work): mixed
     {
         $committed = false;
         try {
@@ -280,6 +353,33 @@ final readonly class Retriever
         $fusion = $this->rankings->fusion($request->ranking);
 
         return [$fusion->name, $this->rankings->get($fusion->keywordVersion), $this->rankings->vector($fusion->vectorVersion), $fusion];
+    }
+
+    /**
+     * The reranker and its budget for the fused mode with rerank, refused before any query when
+     * either is missing or the query has no words to rerank by; nothing for the other modes.
+     *
+     * @return array{?Reranker, int}
+     */
+    private function rerankStep(SearchRequest $request, #[\SensitiveParameter] string $query): array
+    {
+        if ($request->mode !== Mode::FusedRerank) {
+            if ($request->rerankBudgetMilliseconds !== null) {
+                throw new InvalidBudget('Only a search in the fused mode with rerank takes a rerank budget.');
+            }
+
+            return [null, 0];
+        }
+        $reranker = $this->reranker ?? throw new InvalidConfiguration('The fused mode with rerank needs a reranker bound as '.Reranker::class.'.');
+        $budget = $request->rerankBudgetMilliseconds ?? $this->settings->rerankTimeoutMilliseconds;
+        if ($budget < 1 || $budget > Settings::MAX_RERANK_TIMEOUT_MILLISECONDS) {
+            throw new InvalidBudget('A rerank budget is between 1 and '.Settings::MAX_RERANK_TIMEOUT_MILLISECONDS.' milliseconds.');
+        }
+        if (preg_match('/\A[\s\p{Z}\p{Cc}]*\z/u', $query) === 1) {
+            throw new InvalidQuery('A search in the fused mode with rerank needs words to rerank by.');
+        }
+
+        return [$reranker, $budget];
     }
 
     private function limit(?int $limit): int

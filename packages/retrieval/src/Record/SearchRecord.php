@@ -21,6 +21,7 @@ final readonly class SearchRecord
      * @param  string|null  $queryText  null when the host does not store query text or the search had no words
      * @param  list<Hit>  $hits  the returned rows in order
      * @param  bool  $floorRefused  true when rows matched and the floor refused them all
+     * @param  string|null  $reranker  the reranker's name and version when it ran, null otherwise
      */
     public function __construct(
         public string $id,
@@ -37,10 +38,11 @@ final readonly class SearchRecord
         public array $hits,
         public bool $floorRefused,
         public int $durationMicroseconds,
+        public ?string $reranker = null,
     ) {}
 
     /**
-     * Each key and its score; a fused hit adds its rank and score in each list it came from.
+     * Each key and its score; a hit of a fused mode adds its rank and score in each list it came from, and with rerank its fused rank and score.
      *
      * @return list<array{key: int|string, score: float, lists?: array<string, array{rank: int, score: float}>}>
      */
