@@ -13,7 +13,7 @@ from analyst.settings import ModelServer
 
 TASK: Final = "themes.name"
 MAX_BYTES: Final = 65536
-MAX_SECONDS: Final = 55.0
+ANSWER_MARGIN: Final = 0.25
 ID = re.compile(r"[1-9][0-9]{0,18}")
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,127}")
 SYSTEM = (
@@ -62,7 +62,7 @@ def validate(payload: dict[str, object]) -> dict[str, object]:
 
 def prompt(payload: dict[str, object], ids: list[str], model: str) -> bytes:
     # Escaping the markers keeps even a closing tag inside the JSON string.
-    data = json.dumps(payload, ensure_ascii=True).replace("<", r"\u003c").replace(">", r"\u003e")
+    data = json.dumps(payload, ensure_ascii=False).replace("<", r"\u003c").replace(">", r"\u003e")
     schema = {
         "type": "object",
         "properties": {
@@ -92,7 +92,8 @@ def prompt(payload: dict[str, object], ids: list[str], model: str) -> bytes:
                 "type": "json_schema",
                 "json_schema": {"name": "theme", "strict": True, "schema": schema},
             },
-        }
+        },
+        ensure_ascii=False,
     ).encode()
 
 
@@ -127,6 +128,7 @@ def _answer(body: bytes, ids: list[str], server: ModelServer) -> dict[str, objec
         raise ValueError
     result = parse_object(message["content"].encode())
     name, description, examples = result["name"], result["description"], result["exemplars"]
+    key = server.bearer if len(server.bearer) >= 16 else ""
     if (
         set(result) != {"name", "description", "exemplars"}
         or not isinstance(name, str)
@@ -137,18 +139,12 @@ def _answer(body: bytes, ids: list[str], server: ModelServer) -> dict[str, objec
         or not 1 <= len(examples) <= len(ids)
         or not all(item in ids for item in examples)
         or len(set(examples)) != len(examples)
-        or any(
-            secret and secret in name + str(description) for secret in (server.base, server.bearer)
-        )
+        or any(secret and secret in name + str(description) for secret in (server.base, key))
     ):
         raise ValueError
     result["name"] = name.strip()
     model = outer.get("model")
-    if (
-        isinstance(model, str)
-        and MODEL.fullmatch(model)
-        and not (server.bearer and server.bearer in model)
-    ):
+    if isinstance(model, str) and MODEL.fullmatch(model) and not (key and key in model):
         result["model"] = model
     return result
 
@@ -171,27 +167,41 @@ def run(payload: dict[str, object], server: ModelServer, deadline: float) -> dic
     if server.bearer:
         headers["Authorization"] = "Bearer " + server.bearer
     data = prompt(payload, ids, server.model)
-    seconds = min(MAX_SECONDS, deadline - time.monotonic() - 0.25)
+    seconds = deadline - time.monotonic() - ANSWER_MARGIN
+    if deadline == float("inf"):
+        seconds = 30.0
     if seconds <= 0:
-        return {"error": "model_unreachable"}
+        return {"error": "model_slow"}
     connect = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
     conn = connect(url.hostname or "", url.port, timeout=seconds)
     # A peer trickling bytes must still finish inside the worker's deadline.
     previous = signal.signal(signal.SIGALRM, _expired)
     signal.setitimer(signal.ITIMER_REAL, seconds)
     try:
+        try:
+            conn.connect()
+        except TimeoutError:
+            return {"error": "model_unreachable"}
         conn.request("POST", url.path.rstrip("/") + "/chat/completions", data, headers)
         with conn.getresponse() as response:
+            if response.status in (502, 504):
+                return {"error": "model_unreachable"}
             if response.status in (429, 503):
                 return {"error": "model_busy"}
-            if response.status >= 500 or response.status == 408:
-                return {"error": "model_unreachable"}
-            if response.status != 200:
+            if response.status in (401, 403, 404) or 300 <= response.status < 400:
+                return {"error": "model_unavailable"}
+            if response.status in (400, 413, 422):
                 return {"error": "model_refused"}
+            if response.status == 408:
+                return {"error": "model_slow"}
+            if response.status != 200:
+                return {"error": "model_failed"}
             body = response.read(MAX_BYTES + 1)
             if len(body) > MAX_BYTES or response.length:
                 raise ValueError
             return _answer(body, ids, server)
+    except TimeoutError:
+        return {"error": "model_slow"}
     except (OSError, http.client.HTTPException):
         return {"error": "model_unreachable"}
     except (HttpError, ValueError, TypeError, KeyError, AttributeError, RecursionError):

@@ -54,8 +54,12 @@ final readonly class SourceDeletion
 
         $source->delete();
         ThemeSuggestion::query()->where(fn ($query) => $query->whereIn('theme_id', $affected)->orWhereIn('other_theme_id', $affected))->delete();
-        foreach (Theme::query()->whereIn('id', $affected)->get() as $theme) {
-            $this->retainWords($theme);
+        // An edit can leave words behind after the last member of a source moves away.
+        $themes = Theme::query()->where(fn ($query) => $query->whereIn('id', $affected)
+            ->orWhereJsonContains('departed_source_ids', [$source->id]));
+        foreach ($themes->lazyById() as $theme) {
+            $theme->departed_source_ids = array_values(array_diff($theme->departed_source_ids, [$source->id]));
+            $this->retainWords($theme, in_array($theme->id, $affected, true));
         }
 
         // The audit row has no foreign key to the source, so it outlives it.
@@ -68,10 +72,10 @@ final readonly class SourceDeletion
         });
     }
 
-    private function retainWords(Theme $theme): void
+    private function retainWords(Theme $theme, bool $affected): void
     {
         $members = Segment::query()->whereIn('id', ThemeAssignment::query()->where('theme_id', $theme->id)->select('segment_id'));
-        if (! $members->exists() && $theme->named_by === 'model' && ! ThemeRule::query()->where('theme_id', $theme->id)->exists()
+        if ($affected && ! $members->exists() && $theme->named_by === 'model' && ! ThemeRule::query()->where('theme_id', $theme->id)->exists()
             && ! Theme::query()->where('merged_into_id', $theme->id)->exists()) {
             $theme->delete();
 
@@ -95,12 +99,12 @@ final readonly class SourceDeletion
             }
         }
         $theme->keywords = array_values(array_filter($theme->keywords, fn ($keyword) => isset($kept[$keyword['term']])));
-        if ($theme->named_by === 'model') {
+        if ($theme->named_by === 'model' && ($affected || $theme->model_named || $wanted !== [] || $theme->description !== null)) {
             $theme->name = Theme::nameFrom($theme->keywords);
-            $theme->description = null;
-            $theme->model_named = false;
-            ThemeExemplar::query()->where('theme_id', $theme->id)->delete();
         }
+        $theme->description = null;
+        $theme->model_named = false;
+        ThemeExemplar::query()->where('theme_id', $theme->id)->delete();
         $theme->save();
     }
 }

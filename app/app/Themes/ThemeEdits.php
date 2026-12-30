@@ -2,6 +2,7 @@
 
 namespace App\Themes;
 
+use App\Models\Comment;
 use App\Models\Segment;
 use App\Models\Theme;
 use App\Models\ThemeAssignment;
@@ -14,9 +15,9 @@ use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 final class ThemeEdits
 {
-    public static function refuse(string $code, int $status = 422, ?int $rule = null): never
+    public static function refuse(string $code, int $status = 422): never
     {
-        throw new HttpResponseException(response()->json(['code' => $code] + ($rule === null ? [] : ['rule' => $rule]), $status));
+        throw new HttpResponseException(response()->json(['code' => $code], $status));
     }
 
     public static function open(int $id, int $version): Theme
@@ -64,6 +65,13 @@ final class ThemeEdits
         if ($action === 'split' && count($parts) === 1 && ThemeAssignment::query()->where('theme_id', $source->id)->count() === count($ids)) {
             self::refuse('empty_remainder');
         }
+        // A merge also lists the destination's members, so only count the source theme's assignments.
+        $leaving = ThemeAssignment::query()->where('theme_id', $source->id)->whereIntegerInRaw('segment_id', $ids)->select('segment_id');
+        $comments = Segment::query()->whereIn('id', $leaving)->select('comment_id');
+        $departing = Comment::query()->whereIn('id', $comments)->distinct()->pluck('source_id')->all();
+        $source->departed_source_ids = array_values(array_unique([...$source->departed_source_ids, ...$departing]));
+        $source->save();
+
         $changed = [$source->id];
         $keywords = $target === null ? ThemeSplit::keywords($parts) : [];
         foreach ($parts as $index => $part) {
@@ -79,13 +87,15 @@ final class ThemeEdits
                 ->whereIntegerInRaw('segment_id', $part)->update(['theme_id' => $to->id]);
         }
 
-        self::checkRules($ids);
+        self::reviseRules($ids, $action === 'merge' ? $target : null);
         if ($action === 'merge' && $target !== null) {
+            Theme::query()->whereKey($target->id)->increment('version');
             $source->update(['status' => Theme::MERGED, 'merged_into_id' => $target->id]);
             if (count($ids) > 1) {
                 ThemeRule::query()->create(['kind' => ThemeRule::MUST_LINK, 'groups' => [$ids]]);
             }
         } else {
+            Theme::query()->whereIn('id', $changed)->increment('version');
             foreach ($parts as $index => $part) {
                 ThemeRule::query()->create(['kind' => ThemeRule::ITEMS_IN_THEME, 'theme_id' => $changed[$index + 1], 'groups' => [$part]]);
             }
@@ -107,7 +117,7 @@ final class ThemeEdits
     }
 
     /** @param list<int> $changed */
-    private static function checkRules(array $changed): void
+    private static function reviseRules(array $changed, ?Theme $mergedInto): void
     {
         $moved = array_flip($changed);
         foreach (ThemeRule::query()->orderBy('id')->cursor() as $rule) {
@@ -117,18 +127,75 @@ final class ThemeEdits
             }
 
             $assignments = ThemeAssignment::query()->whereIntegerInRaw('segment_id', $ids)->pluck('theme_id', 'segment_id')->all();
-            $seen = [];
-            foreach ($rule->groups as $group) {
-                $labels = array_unique(array_intersect_key($assignments, array_flip($group)));
-                if ($rule->kind === ThemeRule::CANNOT_LINK) {
-                    if (array_intersect($seen, $labels) !== []) {
-                        self::refuse('rule_conflict', 409, $rule->id);
-                    }
-                    $seen = [...$seen, ...$labels];
-                } elseif (count($labels) > 1 || ($rule->kind === ThemeRule::ITEMS_IN_THEME && $labels !== [] && reset($labels) !== $rule->theme_id)) {
-                    self::refuse('rule_conflict', 409, $rule->id);
+            $groups = $rule->groups;
+            if ($rule->kind === ThemeRule::ITEMS_IN_THEME) {
+                if ($mergedInto !== null) {
+                    $rule->theme_id = $mergedInto->id;
+                }
+                $groups = [array_values(array_filter($groups[0], fn (int $id) => ($assignments[$id] ?? null) === $rule->theme_id))];
+            } elseif ($rule->kind === ThemeRule::MUST_LINK) {
+                if (count(array_unique($assignments)) > 1) {
+                    $groups = [array_values(array_diff($groups[0], $changed))];
+                }
+            } else {
+                $groups = self::separate($groups, $assignments, $moved, $mergedInto !== null);
+            }
+
+            if ($groups === [] || $groups[0] === [] || ($rule->kind === ThemeRule::MUST_LINK && count($groups[0]) < 2)
+                || ($rule->kind === ThemeRule::CANNOT_LINK && count($groups) < 2)) {
+                $rule->delete();
+            } else {
+                $rule->groups = $groups;
+                $rule->save();
+            }
+        }
+    }
+
+    /**
+     * @param  list<list<int>>  $groups
+     * @param  array<int, int>  $assignments
+     * @param  array<int, int>  $moved
+     * @return list<list<int>>
+     */
+    private static function separate(array $groups, array $assignments, array $moved, bool $merge): array
+    {
+        $owners = [];
+        foreach ($groups as $index => $group) {
+            foreach ($group as $id) {
+                if (isset($assignments[$id])) {
+                    $owners[$assignments[$id]][$index] = true;
                 }
             }
         }
+
+        $kept = [];
+        $joined = [];
+        foreach ($groups as $group) {
+            $remaining = [];
+            foreach ($group as $id) {
+                if (! isset($assignments[$id])) {
+                    continue;
+                }
+                $theme = $assignments[$id];
+                if (count($owners[$theme]) > 1) {
+                    if ($merge) {
+                        // Only the joined members cross the separation when a group has since split.
+                        $joined[$theme] ??= count($kept);
+                        $kept[$joined[$theme]][] = $id;
+
+                        continue;
+                    }
+                    if (isset($moved[$id])) {
+                        continue;
+                    }
+                }
+                $remaining[] = $id;
+            }
+            if ($remaining !== []) {
+                $kept[] = $remaining;
+            }
+        }
+
+        return $kept;
     }
 }

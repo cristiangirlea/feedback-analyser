@@ -148,7 +148,7 @@ final class ThemeController extends Controller
                 ThemeEdits::clearSuggestions([$source->id]);
             } elseif ($action === 'rename') {
                 // A repeated name still consumes the version of the edit that supplied it.
-                Theme::query()->whereKey($source->id)->update(['name' => $name, 'named_by' => 'person', 'naming_failures' => 0]);
+                Theme::query()->whereKey($source->id)->increment('version', 1, ['name' => $name, 'named_by' => 'person', 'naming_failures' => 0]);
             } else {
                 $destinations = ThemeEdits::move($source, $into, $parts, $action);
             }
@@ -214,6 +214,9 @@ final class ThemeController extends Controller
             $outcome = app(Masker::class)->mask($name, [], 'fa-rename-'.Str::random(24), 'theme', new MemorySubmissions, app(MaskingClock::class)->now() + 30);
         } catch (\Throwable) {
             ThemeEdits::refuse('masking_failed', 503);
+        }
+        if ($outcome->kind === MaskOutcome::MASKED && mb_strlen($outcome->maskedText, 'UTF-8') > 80) {
+            ThemeEdits::refuse('invalid_name');
         }
         if ($outcome->kind !== MaskOutcome::MASKED || ! ThemeName::valid($outcome->maskedText)) {
             ThemeEdits::refuse('masking_failed', 503);

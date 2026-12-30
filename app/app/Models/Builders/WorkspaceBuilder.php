@@ -7,6 +7,7 @@ use App\Support\WorkspaceContext;
 use Illuminate\Contracts\Database\Query\Expression;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\LazyCollection;
 
 /**
  * The query builder of every workspace-scoped model. Every write it can run is confined to the
@@ -19,6 +20,12 @@ use Illuminate\Database\Eloquent\Model;
  */
 class WorkspaceBuilder extends Builder
 {
+    /** @return LazyCollection<int, \stdClass> */
+    public function plainRows(): LazyCollection
+    {
+        return $this->toBase()->cursor();
+    }
+
     /**
      * @param  array<array-key, mixed>  $values
      */

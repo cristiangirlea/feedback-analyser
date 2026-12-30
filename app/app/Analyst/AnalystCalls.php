@@ -37,6 +37,8 @@ final readonly class AnalystCalls
 
     public const string REFUSED = 'analyst_refused';
 
+    public const string UNAVAILABLE = 'analyst_unavailable';
+
     public const string FAILED = 'analyst_failed';
 
     public const string SLOW = 'analyst_slow';
@@ -110,6 +112,14 @@ final readonly class AnalystCalls
             try {
                 $job = $client->submit($task, $input, $taskTimeoutMs, $key);
             } catch (BridgeException $e) {
+                if ($task === 'themes.name' && $e->errorCode === 'http_error') {
+                    if (in_array($e->httpStatus, [401, 403, 404], true) || ($e->httpStatus >= 300 && $e->httpStatus < 400)) {
+                        return self::UNAVAILABLE;
+                    }
+                    if ($e->httpStatus === 422) {
+                        return self::REFUSED;
+                    }
+                }
                 $kind = BridgeCalls::kindOf($e, submitting: true);
 
                 if ($kind === 'refused') {

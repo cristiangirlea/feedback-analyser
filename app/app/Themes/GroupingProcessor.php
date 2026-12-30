@@ -8,6 +8,7 @@ use App\Models\AnalysisRun;
 use App\Models\Segment;
 use App\Models\Theme;
 use App\Models\ThemeAssignment;
+use App\Models\ThemeRule;
 use App\Models\ThemeSuggestion;
 use App\Models\Workspace;
 use App\Support\WorkspaceLocks;
@@ -332,10 +333,14 @@ final readonly class GroupingProcessor
         $theme = fn (string $id): ?int => $made[$id] ?? (ctype_digit($id) && isset($open[(int) $id]) ? (int) $id : null);
         $count = 0;
 
+        $apart = $answer['merges'] === [] ? [] : self::separatedThemes();
         foreach ($answer['merges'] as [$one, $other, $distance]) {
             if ($theme($one) !== null && $theme($other) !== null) {
                 $first = min($theme($one), $theme($other));
                 $second = max($theme($one), $theme($other));
+                if (isset($apart[$first][$second])) {
+                    continue;
+                }
                 ThemeSuggestion::query()->updateOrCreate(
                     ['kind' => 'merge', 'theme_id' => $first, 'other_theme_id' => $second],
                     ['analysis_run_id' => $runId, 'distance' => $distance],
@@ -352,6 +357,27 @@ final readonly class GroupingProcessor
         }
 
         return $count;
+    }
+
+    /** @return array<int, array<int, true>> */
+    private static function separatedThemes(): array
+    {
+        $apart = [];
+        foreach (ThemeRule::query()->where('kind', ThemeRule::CANNOT_LINK)->cursor() as $rule) {
+            $assignments = ThemeAssignment::query()->whereIntegerInRaw('segment_id', $rule->segmentIds())->pluck('theme_id', 'segment_id')->all();
+            $seen = [];
+            foreach ($rule->groups as $group) {
+                $themes = array_unique(array_intersect_key($assignments, array_flip($group)));
+                foreach ($themes as $theme) {
+                    foreach ($seen as $other) {
+                        $apart[min($theme, $other)][max($theme, $other)] = true;
+                    }
+                }
+                $seen = [...$seen, ...$themes];
+            }
+        }
+
+        return $apart;
     }
 
     /**
