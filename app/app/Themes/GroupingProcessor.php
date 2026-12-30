@@ -72,10 +72,13 @@ final readonly class GroupingProcessor
      * @param  int|null  $passStart  the first run of this pass, once there is one
      * @return array{string, string|null, int, int|null} the outcome, a failure's code, the last segment offered, and the pass's first run
      */
-    public function run(int $workspaceId, string $mode, float $until, float $deadline, int $after = 0, ?int $passStart = null, bool $queued = false): array
+    public function run(int $workspaceId, string $mode, float $until, float $deadline, int $after = 0, ?int $passStart = null, bool $queued = false, bool $scheduled = false): array
     {
         $taskTimeout = Config::integer('themes.task_timeout_ms');
         $workspace = Workspace::query()->findOrFail($workspaceId);
+        if ($queued && $scheduled && isset($workspace->theme_passes[$mode])) {
+            $workspace = $this->extendPass($workspaceId, $mode, $deadline);
+        }
         $modelId = $workspace->embedding_model_id;
         if ($modelId === null) {
             return [self::DONE, null, $after, $passStart];
@@ -127,6 +130,28 @@ final readonly class GroupingProcessor
             $passStart ??= $runId;
             $after = max($after, max($request->segmentIds));
         }
+    }
+
+    // A retry needs the new bound even if the first batch stores nothing.
+    private function extendPass(int $workspaceId, string $mode, float $deadline): Workspace
+    {
+        return DB::transaction(function () use ($workspaceId, $mode, $deadline): Workspace {
+            self::limit($deadline);
+            $this->locks->workspace();
+            self::limit($deadline);
+            $workspace = Workspace::query()->findOrFail($workspaceId);
+            $passes = $workspace->theme_passes;
+            if (isset($passes[$mode])) {
+                $highest = (int) Segment::query()->max('id');
+                if ($highest > $passes[$mode]['upper']) {
+                    $passes[$mode]['upper'] = $highest;
+                    $workspace->theme_passes = $passes;
+                    $workspace->save();
+                }
+            }
+
+            return $workspace;
+        });
     }
 
     /**

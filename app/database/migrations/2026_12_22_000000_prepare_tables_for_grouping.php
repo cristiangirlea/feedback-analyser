@@ -27,6 +27,7 @@ return new class extends Migration
         DB::statement('alter table theme_assignments no force row level security');
         DB::statement('alter table embeddings no force row level security');
         DB::statement('update themes t set member_count = counts.total from (select a.workspace_id, a.theme_id, e.model_id, count(*) as total from theme_assignments a join embeddings e on e.workspace_id = a.workspace_id and e.segment_id = a.segment_id group by a.workspace_id, a.theme_id, e.model_id) counts where t.workspace_id = counts.workspace_id and t.id = counts.theme_id and t.centre_model_id = counts.model_id');
+        DB::statement('update themes set centre = null, centre_model_id = null where member_count = 0 and centre is not null');
         DB::statement('alter table embeddings force row level security');
         DB::statement('alter table theme_assignments force row level security');
         DB::statement('alter table themes force row level security');
@@ -90,15 +91,25 @@ return new class extends Migration
         DB::statement('alter table segments drop column theme_group_pass_id');
         DB::statement('alter table theme_assignments no force row level security');
         DB::statement('update theme_assignments set distance = 0 where distance is null');
-        DB::statement('alter table theme_assignments force row level security');
         DB::statement('alter table theme_assignments alter column distance set not null');
         Schema::dropIfExists('theme_suggestions');
         Schema::dropIfExists('theme_rules');
+        DB::statement('alter table analysis_runs no force row level security');
+        DB::statement('alter table themes no force row level security');
+        // Keep the run link until the themes with no surviving assignment have been identified.
+        DB::statement("delete from themes t using analysis_runs r
+            where t.workspace_id = r.workspace_id and t.analysis_run_id = r.id and r.kind in ('themes_group', 'themes_assign')
+            and not exists (
+                select 1 from theme_assignments a
+                join analysis_runs kept on kept.workspace_id = a.workspace_id and kept.id = a.analysis_run_id
+                where a.workspace_id = t.workspace_id and a.theme_id = t.id and kept.kind not in ('themes_group', 'themes_assign')
+            )");
+        DB::statement('alter table themes force row level security');
         DB::statement('alter table themes drop constraint themes_analysis_run_foreign, drop column analysis_run_id');
         DB::statement('alter table themes drop column member_count');
-        DB::statement('alter table analysis_runs no force row level security');
         DB::statement("delete from analysis_runs where kind in ('themes_group', 'themes_assign')");
         DB::statement('alter table analysis_runs force row level security');
+        DB::statement('alter table theme_assignments force row level security');
         DB::statement('drop index if exists theme_assignments_run_index');
         DB::statement('drop index if exists theme_assignments_segment_unique');
         DB::statement('drop index if exists segments_theme_unchecked_index');

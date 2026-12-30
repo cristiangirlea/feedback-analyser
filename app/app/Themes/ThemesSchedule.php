@@ -71,6 +71,6 @@ final class ThemesSchedule
             return false;
         }
 
-        return Bus::dispatch(new GroupWorkspaceJob($workspaceId, $mode)) !== false;
+        return Bus::dispatch(new GroupWorkspaceJob($workspaceId, $mode, scheduled: true)) !== false;
     }
 }

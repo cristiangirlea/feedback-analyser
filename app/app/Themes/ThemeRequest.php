@@ -47,6 +47,26 @@ final class ThemeRequest
      */
     public static function next(string $mode, int $modelId, int $after = 0, int $upper = PHP_INT_MAX, ?int $passStart = null): ?self
     {
+        return self::snapshot(fn () => self::readBatch($mode, $modelId, $after, $upper, $passStart));
+    }
+
+    /** @param  \Closure(): ?self  $read */
+    private static function snapshot(\Closure $read): ?self
+    {
+        $connection = (new Segment)->getConnection();
+        $outermost = $connection->transactionLevel() === 0;
+
+        return $connection->transaction(function () use ($connection, $outermost, $read): ?self {
+            if ($outermost) {
+                $connection->statement('set transaction isolation level repeatable read, read only');
+            }
+
+            return $read();
+        });
+    }
+
+    private static function readBatch(string $mode, int $modelId, int $after, int $upper, ?int $passStart): ?self
+    {
         $query = self::pending($mode, $modelId, $after, $upper, $passStart);
         if ($mode === GroupingProcessor::GROUP) {
             // Keep nearby items together even when their ids span several requests.
@@ -62,9 +82,11 @@ final class ThemeRequest
     /** @param list<int> $ids */
     public static function recheck(string $mode, int $modelId, array $ids, ?int $passStart): ?self
     {
-        $available = self::pending($mode, $modelId, 0, PHP_INT_MAX, $passStart)->whereIn('segments.id', $ids)->pluck('segments.id')->all();
+        return self::snapshot(function () use ($mode, $modelId, $ids, $passStart): ?self {
+            $available = self::pending($mode, $modelId, 0, PHP_INT_MAX, $passStart)->whereIn('segments.id', $ids)->pluck('segments.id')->all();
 
-        return self::build($mode, $modelId, array_values(array_intersect($ids, $available)));
+            return self::build($mode, $modelId, array_values(array_intersect($ids, $available)));
+        });
     }
 
     /** @param list<int> $ids */
@@ -176,7 +198,7 @@ final class ThemeRequest
     {
         return Segment::query()->whereNotExists(ThemeAssignment::query()
             ->whereColumn('theme_assignments.workspace_id', 'segments.workspace_id')
-            ->whereColumn('theme_assignments.segment_id', 'segments.id')->toBase());
+            ->whereColumn('theme_assignments.segment_id', 'segments.id'));
     }
 
     /** @return Builder<Segment> */

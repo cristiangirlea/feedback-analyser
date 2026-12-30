@@ -22,34 +22,37 @@ final class ThemeCentres
     private static function change(int $modelId, int $id, bool $removing): void
     {
         $workspace = app(WorkspaceContext::class)->id();
-        $selection = $removing
+        $joins = $removing
             ? 'join segments s on s.workspace_id = a.workspace_id and s.id = a.segment_id
-               join comments c on c.workspace_id = s.workspace_id and c.id = s.comment_id and c.source_id = ?'
-            : 'and a.analysis_run_id = ?';
+               join comments c on c.workspace_id = s.workspace_id and c.id = s.comment_id'
+            : '';
+        $filter = $removing ? 'c.source_id = ?' : 'a.analysis_run_id = ?';
         $sign = $removing ? '-' : '+';
+        // Subtracting most of a sum can leave its rounding error larger than the remaining vectors allow.
+        $recalculate = $removing ? '(t.centre is null or d.n >= t.member_count - d.n)' : 't.centre is null';
         $exclude = $removing ? 'and not exists (select 1 from changed x where x.segment_id = a.segment_id)' : '';
         DB::update("
             with changed as (
                 select a.theme_id, a.segment_id, e.embedding
                 from theme_assignments a
                 left join embeddings e on e.workspace_id = a.workspace_id and e.segment_id = a.segment_id and e.model_id = ?
-                $selection
-                where a.workspace_id = ?
+                $joins
+                where a.workspace_id = ? and $filter
             ), delta as (
                 select theme_id, count(embedding) as n, sum(embedding) as total
                 from changed group by theme_id
             ), missing as (
                 select a.theme_id, count(e.embedding) as n, avg(e.embedding) as mean
                 from delta d
-                join themes t on t.workspace_id = ? and t.id = d.theme_id and t.centre is null
+                join themes t on t.workspace_id = ? and t.id = d.theme_id and $recalculate
                 join theme_assignments a on a.workspace_id = t.workspace_id and a.theme_id = t.id
                 join embeddings e on e.workspace_id = a.workspace_id and e.segment_id = a.segment_id and e.model_id = ?
                 where true $exclude
                 group by a.theme_id
             ), totals as (
                 select t.id,
-                    case when t.centre is null then coalesce(m.n, 0) else t.member_count $sign d.n end as n,
-                    case when t.centre is null then m.mean
+                    case when $recalculate then coalesce(m.n, 0) else t.member_count $sign d.n end as n,
+                    case when $recalculate then m.mean
                          when d.n = 0 then t.centre
                          when t.member_count $sign d.n > 0 then
                             (t.centre * array_fill(t.member_count::real, array[384])::vector $sign d.total)
@@ -63,7 +66,7 @@ final class ThemeCentres
                 centre = case when vector_norm(totals.mean) > 0 then totals.mean end,
                 centre_model_id = case when vector_norm(totals.mean) > 0 then ?::bigint end
             from totals where t.workspace_id = ? and t.id = totals.id
-        ", [$modelId, $id, $workspace, $workspace, $modelId, $workspace, $modelId, $workspace]);
+        ", [$modelId, $workspace, $id, $workspace, $modelId, $workspace, $modelId, $workspace]);
     }
 
     public static function rebuild(int $modelId): void

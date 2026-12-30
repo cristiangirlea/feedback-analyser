@@ -17,10 +17,13 @@ use App\Models\ThemeSuggestion;
 use App\Models\Workspace;
 use App\Support\WorkspaceLocks;
 use App\Themes\GroupingProcessor;
+use App\Themes\ThemeCentres;
 use App\Themes\ThemeRequest;
 use App\Themes\ThemesSchedule;
 use App\Themes\ThemesSettings;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Queue\WorkerOptions;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
@@ -702,6 +705,9 @@ it('resumes the first pass after a failed second request', function () {
     $schedule = app(ThemesSchedule::class);
     foreach ([1, 2] as $run) {
         expect($schedule->queue('group'))->toBe(1);
+        if ($run === 2) {
+            $late = segmentIn($this->workspace, 'New arrival.', axis(10));
+        }
         $job = Queue::pop();
         inWorkspace($this->workspace, fn () => $job->fire());
         $job->delete();
@@ -709,11 +715,44 @@ it('resumes the first pass after a failed second request', function () {
     }
     $sent = array_map(fn ($input) => array_column($input['segments'], 'id'), $stub->inputs);
     expect($sent)->toHaveCount(3)
-        ->and($sent[1])->toBe($sent[2])
+        ->and($sent[2])->toBe([...$sent[1], (string) $late])
         ->and(array_intersect($sent[0], $sent[2]))->toBe([])
         ->and(inWorkspace($this->workspace, fn () => Theme::query()->pluck('status')->all()))->toBe([Theme::ACTIVE, Theme::ACTIVE])
-        ->and(assignmentsIn($this->workspace))->toHaveCount(10);
+        ->and(assignmentsIn($this->workspace))->toHaveCount(11);
 });
+
+it('keeps the expanded bound when the first batch of a resumed pass fails', function (bool $busy) {
+    config(['queue.default' => 'database', 'masking.retries' => 0]);
+    $first = segmentIn($this->workspace, 'Parcel', axis(0));
+    stubAnalyst(fn () => grouped(unassigned: [(string) $first]));
+    inWorkspace($this->workspace, fn () => app(GroupingProcessor::class)->run($this->workspace->id, 'group', microtime(true) + 20, microtime(true) + 30, queued: true));
+    $pending = segmentIn($this->workspace, 'Box', axis(1));
+    $stub = stubAnalyst(fn () => $busy ? 'busy' : grouped(unassigned: [(string) $pending]));
+    if (! $busy) {
+        $stub->whileRunning = fn () => throw new RuntimeException('worker stopped');
+    }
+    DB::table('jobs')->delete();
+    expect(app(ThemesSchedule::class)->queue('group'))->toBe(1);
+    $job = Queue::pop();
+    inWorkspace($this->workspace, function () use ($busy, $job, $pending) {
+        if ($busy) {
+            $job->fire();
+            $job->delete();
+            $this->travel(GroupWorkspaceJob::RETRY_SECONDS + 1)->seconds();
+        } else {
+            expect(fn () => $job->fire())->toThrow(RuntimeException::class, 'worker stopped');
+            $job->release(0);
+        }
+        expect(Workspace::query()->findOrFail($this->workspace->id)->theme_passes['group']['upper'])->toBe($pending);
+    });
+    $later = segmentIn($this->workspace, 'Delivery', axis(2));
+    $retry = stubAnalyst(fn () => grouped(unassigned: [(string) $pending]));
+    $next = Queue::pop();
+    inWorkspace($this->workspace, fn () => $next->fire());
+    $next->delete();
+    expect(array_column($retry->inputs[0]['segments'], 'id'))->toBe([(string) $pending])
+        ->and(inWorkspace($this->workspace, fn () => Segment::query()->findOrFail($later)->theme_group_pass_id))->toBeNull();
+})->with(['delayed continuation' => true, 'worker retry' => false]);
 
 it('rejects malformed keywords and excessive suggestions in grouping', function (array $keywords, int $merges) {
     $id = segmentIn($this->workspace, 'Parcel', axis(0));
@@ -761,6 +800,88 @@ it('uses an anti-join for both pending queries with little work memory', functio
     });
 });
 
+it('reads a batch inside the open transaction without changing its settings', function () {
+    $id = segmentIn($this->workspace, 'Parcel', axis(0));
+    $model = embeddingModelOf($this->workspace);
+    inWorkspace($this->workspace, function () use ($model, $id) {
+        $level = DB::transactionLevel();
+        $isolation = DB::scalar("select current_setting('transaction_isolation')");
+        $readLevel = null;
+        DB::listen(function ($query) use (&$readLevel) {
+            if (str_contains($query->sql, 'from "segments"')) {
+                $readLevel = DB::transactionLevel();
+            }
+        });
+        expect(ThemeRequest::next('assign', $model)?->segmentIds)->toBe([$id])
+            ->and($readLevel)->toBe($level + 1)
+            ->and(DB::transactionLevel())->toBe($level)
+            ->and(DB::scalar("select current_setting('transaction_isolation')"))->toBe($isolation)
+            ->and(DB::scalar("select current_setting('transaction_read_only')"))->toBe('off');
+    });
+});
+
+it('only rewrites themes placed in this run', function () {
+    config(['themes.min_group_size' => 1]);
+    $ids = [];
+    foreach ([0, 1, 2, 2] as $i => $axis) {
+        $ids[] = (string) segmentIn($this->workspace, 'Parcel', axis($axis, $i === 3 ? -2.0 : 0.0, 2));
+    }
+    stubAnalyst(fn () => grouped(newThemes: [
+        ['id' => 'th_1', 'members' => [$ids[0]], 'keywords' => []],
+        ['id' => 'th_2', 'members' => [$ids[1]], 'keywords' => []],
+        ['id' => 'th_3', 'members' => [$ids[2], $ids[3]], 'keywords' => []],
+    ]));
+    expect(groupIn($this->workspace, 'group')[0])->toBe(GroupingProcessor::DONE);
+
+    inWorkspace($this->workspace, function () {
+        $themes = Theme::query()->orderBy('id')->get();
+        expect($themes->pluck('member_count')->all())->toBe([1, 1, 2])
+            ->and($themes[1]->centre)->not->toBeNull()
+            ->and($themes[2]->centre)->toBeNull();
+        $versions = fn () => DB::select('select ctid::text, xmin::text from themes where workspace_id = ? and id in (?, ?) order by id', [$this->workspace->id, $themes[1]->id, $themes[2]->id]);
+        $before = $versions();
+        $new = segmentIn($this->workspace, 'Box', axis(0));
+        stubAnalyst(fn () => grouped([[(string) $new, (string) $themes[0]->id]]));
+        expect(groupIn($this->workspace)[0])->toBe(GroupingProcessor::DONE)
+            ->and($versions())->toEqual($before)
+            ->and($themes[0]->refresh()->member_count)->toBe(2);
+    });
+});
+
+it('recovers the last vector after deleting most of a theme built in batches', function () {
+    $last = segmentIn($this->workspace, 'Box', axis(0));
+    $removed = segmentIn($this->workspace, 'Parcel', axis(0, 0.2));
+    inWorkspace($this->workspace, function () use ($last, $removed) {
+        $workspace = $this->workspace->id;
+        $model = embeddingModelOf($this->workspace);
+        $theme = themeIn($this->workspace, axis(0));
+        $source = Source::query()->findOrFail(Comment::query()->whereKey(Segment::query()->findOrFail($removed)->comment_id)->value('source_id'));
+        DB::insert('insert into segments (workspace_id, comment_id, ordinal, start_offset, end_offset, masked_text)
+            select workspace_id, comment_id, n, 0, 6, masked_text from segments cross join generate_series(1, 4095) n where workspace_id = ? and id = ?', [$workspace, $removed]);
+        DB::insert('insert into embeddings (workspace_id, segment_id, model_id, embedding)
+            select s.workspace_id, s.id, e.model_id, e.embedding from segments s join embeddings e on e.workspace_id = s.workspace_id where s.workspace_id = ? and e.segment_id = ? and s.id not in (?, ?)', [$workspace, $removed, $last, $removed]);
+        $first = AnalysisRun::query()->create(['kind' => 'themes_group', 'status' => 'succeeded']);
+        ThemeAssignment::query()->create(['theme_id' => $theme, 'segment_id' => $last, 'analysis_run_id' => $first->id]);
+        for ($batch = 0; $batch < 64; $batch++) {
+            $run = AnalysisRun::query()->create(['kind' => 'themes_assign', 'status' => 'succeeded']);
+            DB::insert('insert into theme_assignments (workspace_id, theme_id, segment_id, analysis_run_id)
+                select workspace_id, ?, id, ? from segments where workspace_id = ? and id <> ? and ordinal between ? and ?', [$theme, $run->id, $workspace, $last, $batch * 64, $batch * 64 + 63]);
+            ThemeCentres::placed($model, $run->id);
+        }
+        expect(Theme::query()->findOrFail($theme)->member_count)->toBe(4097);
+        DB::transaction(function () use ($source) {
+            app(WorkspaceLocks::class)->workspace();
+            app(SourceDeletion::class)->delete($source, null);
+        });
+        $kept = Theme::query()->findOrFail($theme);
+        expect($kept->member_count)->toBe(1)
+            ->and(DB::scalar('select embedding <-> ?::vector from embeddings where workspace_id = ? and segment_id = ?', [$kept->centre, $workspace, $last]))->toEqualWithDelta(0.0, 0.001);
+    });
+    segmentIn($this->workspace, 'Delivery', axis(0));
+    stubAnalyst(fn () => grouped());
+    expect(groupIn($this->workspace)[0])->toBe(GroupingProcessor::DONE);
+});
+
 it('updates only the new distance and keeps the mean across placements and deletion', function () {
     $ids = [];
     for ($i = 0; $i < 25; $i++) {
@@ -796,7 +917,7 @@ it('updates only the new distance and keeps the mean across placements and delet
 
 it('removes words from all three kinds of affected theme on source deletion', function () {
     $ids = [];
-    foreach ([0, 1, 2, 2] as $i => $axis) {
+    foreach ([0, 1, 2, 2, 3] as $i => $axis) {
         $ids[] = segmentIn($this->workspace, $i === 3 ? 'PARCELS and Box [NAME]' : 'Orchid Box', axis($axis));
     }
     $keywords = [['term' => 'orchid', 'weight' => 1.0], ['term' => 'box', 'weight' => 0.5], ['term' => 'parcel', 'weight' => 0.4], ['term' => 'name', 'weight' => 0.2]];
@@ -805,12 +926,14 @@ it('removes words from all three kinds of affected theme on source deletion', fu
         ['id' => 'th_1', 'members' => [(string) $ids[0]], 'keywords' => $keywords],
         ['id' => 'th_2', 'members' => [(string) $ids[1]], 'keywords' => $keywords],
         ['id' => 'th_3', 'members' => [(string) $ids[2], (string) $ids[3]], 'keywords' => $keywords],
+        ['id' => 'th_4', 'members' => [(string) $ids[4]], 'keywords' => $keywords],
     ]));
     groupIn($this->workspace, 'group');
     inWorkspace($this->workspace, function () use ($ids, $keywords) {
         $themes = Theme::query()->orderBy('id')->get();
         $themes[1]->update(['named_by' => 'person', 'name' => 'Delivery']);
-        $sources = Comment::query()->whereIn('id', Segment::query()->whereKey(array_slice($ids, 0, 3))->select('comment_id'))->pluck('source_id');
+        $rule = ThemeRule::query()->create(['kind' => ThemeRule::ITEMS_IN_THEME, 'theme_id' => $themes[3]->id, 'groups' => [[$ids[3]]]]);
+        $sources = Comment::query()->whereIn('id', Segment::query()->whereKey([$ids[0], $ids[1], $ids[2], $ids[4]])->select('comment_id'))->pluck('source_id');
         $source = Source::query()->findOrFail($sources[0]);
         Comment::query()->whereIn('source_id', $sources)->update(['source_id' => $source->id]);
         DB::transaction(function () use ($source) {
@@ -820,6 +943,9 @@ it('removes words from all three kinds of affected theme on source deletion', fu
         expect(Theme::query()->find($themes[0]->id))->toBeNull();
         $person = $themes[1]->refresh();
         expect([$person->name, $person->keywords, $person->centre, $person->centre_model_id, $person->member_count])->toBe(['Delivery', [], null, null, 0]);
+        $named = $themes[3]->refresh();
+        expect([$named->name, $named->keywords, $named->centre, $named->centre_model_id, $named->member_count])->toBe([Theme::nameFrom([]), [], null, null, 0])
+            ->and($rule->refresh()->theme_id)->toBe($named->id);
         $kept = $themes[2]->refresh();
         expect([$kept->name, $kept->keywords])->toBe(['box', [$keywords[1]]])
             ->and(Theme::query()->get()->toJson())->not->toContain('orchid');
@@ -850,6 +976,74 @@ it('limits the time spent under the workspace lock and reads the batch without i
     expect($locks)->toHaveCount(1)
         ->and($timeouts)->not->toBeEmpty()
         ->and(max($timeouts))->toBeLessThanOrEqual(20000);
+});
+
+it('limits both sides of the workspace lock when queuing and finishing a job', function (bool $queuing) {
+    config(['queue.default' => 'database', 'themes.job_timeout' => 20]);
+    $clock = new StillClock;
+    app()->instance(MaskingClock::class, $clock);
+    $limits = [];
+    DB::listen(function ($query) use ($clock, &$limits) {
+        if (str_contains($query->sql, 'for update') && str_contains($query->sql, '"workspaces"')) {
+            $limits[] = DB::scalar("select current_setting('statement_timeout')");
+            $clock->advance(5);
+        }
+        if (str_contains($query->sql, "set_config('statement_timeout'")) {
+            $limits[] = (int) $query->bindings[0];
+        }
+    });
+    inWorkspace($this->workspace, function () use ($queuing) {
+        $job = new GroupWorkspaceJob($this->workspace->id);
+        if ($queuing) {
+            Bus::dispatch($job);
+        } else {
+            $job->handle(app(GroupingProcessor::class));
+        }
+    });
+    $seconds = $queuing ? 20 : 17;
+    expect($limits)->toBe([$seconds * 1000, $seconds.'s', ($seconds - 5) * 1000]);
+})->with(['queue' => true, 'handle' => false]);
+
+it('rolls back a store cancelled by PostgreSQL and lets the worker retry', function () {
+    config(['queue.default' => 'database', 'themes.job_timeout' => 20]);
+    $clock = new StillClock;
+    app()->instance(MaskingClock::class, $clock);
+    $theme = themeIn($this->workspace, axis(0));
+    $id = segmentIn($this->workspace, 'Parcel', axis(0));
+    stubAnalyst(fn () => grouped([[(string) $id, (string) $theme]]));
+    DB::table('jobs')->delete();
+    app(ThemesSchedule::class)->queue('assign');
+    $job = Queue::pop();
+    $slow = true;
+    DB::listen(function ($query) use ($clock, &$slow) {
+        if ($slow && str_starts_with($query->sql, 'insert into "theme_assignments"')) {
+            $clock->advance(16.8);
+        }
+        if ($slow && str_contains($query->sql, 'with changed as')) {
+            $slow = false;
+            DB::select('select pg_sleep(0.5)');
+        }
+    });
+    $worker = app('queue.worker');
+    $options = new WorkerOptions;
+    inWorkspace($this->workspace, function () use ($job, $theme, $worker, $options) {
+        try {
+            $worker->process('database', $job, $options);
+            $this->fail('The statement ran past the deadline.');
+        } catch (QueryException $e) {
+            expect((string) $e->getCode())->toBe('57014')
+                ->and($e->getMessage())->toContain('statement timeout');
+        }
+        expect(AnalysisRun::query()->count())->toBe(0)
+            ->and(ThemeAssignment::query()->count())->toBe(0)
+            ->and(Theme::query()->findOrFail($theme)->member_count)->toBe(1)
+            ->and(Workspace::query()->findOrFail($this->workspace->id)->theme_passes)->toBeNull();
+        expect($job->isReleased())->toBeTrue();
+        $retry = Queue::pop();
+        $worker->process('database', $retry, $options);
+        expect(AnalysisRun::query()->sole()->status)->toBe('succeeded')
+            ->and(ThemeAssignment::query()->count())->toBe(1);
+    });
 });
 
 it('delays the job after three immediate retries of a stale batch', function () {

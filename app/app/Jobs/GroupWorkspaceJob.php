@@ -33,7 +33,7 @@ final class GroupWorkspaceJob extends WorkspaceJob
 
     private ?float $deadline = null;
 
-    public function __construct(?int $workspaceId, public readonly string $mode = GroupingProcessor::ASSIGN, public readonly int $after = 0, public readonly ?int $passStart = null)
+    public function __construct(?int $workspaceId, public readonly string $mode = GroupingProcessor::ASSIGN, public readonly int $after = 0, public readonly ?int $passStart = null, public readonly bool $scheduled = false)
     {
         parent::__construct($workspaceId);
 
@@ -80,7 +80,8 @@ final class GroupWorkspaceJob extends WorkspaceJob
 
         $started = app(MaskingClock::class)->now();
         $deadline = $started + max(1, $this->timeout - ThemesSettings::END_MARGIN_SECONDS);
-        [$outcome, $reason] = $processor->run($this->workspaceId, $this->mode, $started + Config::integer('themes.job_seconds'), $deadline, $this->after, $this->passStart, queued: true);
+        $fresh = $this->scheduled && $this->attempts() === 1;
+        [$outcome, $reason] = $processor->run($this->workspaceId, $this->mode, $started + Config::integer('themes.job_seconds'), $deadline, $this->after, $this->passStart, queued: true, scheduled: $fresh);
 
         $retry = $outcome === GroupingProcessor::FAILED && in_array($reason, [AnalystCalls::BUSY, AnalystCalls::UNREACHABLE, AnalystCalls::SLOW, GroupingProcessor::CHANGED], true);
         DB::transaction(function () use ($outcome, $retry, $deadline) {
