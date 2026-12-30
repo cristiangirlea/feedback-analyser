@@ -33,7 +33,7 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   | `/themes/{id}` | The name and who chose it, description, keywords, examples, suggestions and paged segments. An editor or owner can accept a proposal, rename a theme or move selected segments to another open theme |
   | `/themes/{id}/archive` | The question before closing a theme to new members |
   | `/themes/{id}/merge` | The choice of destination, then both names and counts before confirmation |
-  | `/themes/{id}/split` | A choice of two to five groups, examples from each and the boxes to tick before confirmation |
+  | `/themes/{id}/split` | A choice of two to five groups or a suggested split, with examples and boxes to tick before confirmation |
 
   The source page also shows how many comments are stored from the source, and the number opens
   them.
@@ -182,12 +182,15 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
 ## Theme edits
 
 The forms work without script. Merge and move send the versions of both themes. A merge
-includes any members that join before confirmation. A move returns to the same member page.
+includes any members that join before confirmation. A move returns to the same member page with a notice
+under the Segments heading. If the page is now empty, it links to the first page.
 After a failed rename the required field is empty and asks for the name again. The form
 posts the name in the body. The limit includes the labels that replace personal details.
 
-A suggested split ticks the surviving parts of the run's suggestion, up to five. A manual
-split offers groups computed from the current members. Each tick carries the SHA-256 digest
+A suggested split ticks the first five surviving parts at most. When there are more, the page
+says how many the run found and that it shows only the first five. Using the suggestion clears
+it. A manual split offers groups computed from the current members. Each tick carries the
+SHA-256 digest
 of the numerically sorted segment ids joined by commas. The handler reads the same preview
 again and matches every tick before sending the selected ids. A changed version or a missing
 match stops the whole edit. The API checks the version and membership at the write.
@@ -262,7 +265,8 @@ speaks FastCGI, so a front proxy has to give this server an HTTP address for it.
    and suggestions through the app's models (`e2e/seed_themes.php`). A fixture inside the app
    adds a member between reading and submitting a split or merge, in the seeded workspace
    only. The API uses the stub bridge
-   to mask a rename. The browser checks the edits and the lists with script disabled;
+   to mask a rename. The browser checks the edits and the lists with script disabled.
+   One test also opens the theme pages with script enabled;
 5. reads the front proxy's log: every call from this server carries the connection's address, and
    an address a test wrote into its own `X-Forwarded-For` appears nowhere;
 6. stops the API and runs the tests that need it stopped.

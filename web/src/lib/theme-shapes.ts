@@ -21,7 +21,7 @@ export type Target = Pick<Theme, 'id' | 'name' | 'count' | 'status' | 'version'>
 export type Suggestion = { id: number; kind: 'merge'; other: Target } | { id: number; kind: 'split' };
 export type Detail = Theme & { exemplars: Segment[]; suggestions: Suggestion[] };
 export type Group = { ids: number[]; count: number; examples: Segment[] };
-export type Preview = { version: number; groups: Group[]; members?: Listing<Segment> };
+export type Preview = { version: number; partCount: number; groups: Group[]; members?: Listing<Segment> };
 export type Listing<T> = { rows: T[]; total: number; next: string | null };
 
 export function displayText(text: string): string {
@@ -103,12 +103,13 @@ export function publicPreview(value: unknown): Preview | null {
   const raw = record(value);
   const version = positiveInteger(raw?.version);
   const groups = listOf(raw?.groups, group);
-  if (!version || !groups || groups.length > 5) return null;
+  const partCount = count(raw?.part_count);
+  if (!version || !groups || partCount === null || groups.length !== Math.min(partCount, 5)) return null;
   const ids = groups.flatMap((item) => item.ids);
   if (new Set(ids).size !== ids.length) return null;
-  if (raw?.members === undefined) return { version, groups };
+  if (raw?.members === undefined) return { version, partCount, groups };
   const members = listing(raw.members, publicSegment);
-  return members ? { version, groups, members } : null;
+  return members ? { version, partCount, groups, members } : null;
 }
 
 export function listing<T>(value: unknown, rebuild: (item: unknown) => T | null): Listing<T> | null {

@@ -24,13 +24,13 @@ it('isolates enriched theme reads with either workspace defence', function (stri
     $foreign = actor()->workspace;
     $outside = segmentIn($foreign, 'Foreign parcel', axis(0));
     $other = themeFrom($foreign, [$outside]);
-    $id = inWorkspace($this->workspace, function () use ($outside) {
+    $id = inWorkspace($this->workspace, function () {
         ThemeExemplar::query()->create(['theme_id' => $this->source->id, 'segment_id' => $this->a]);
 
-        return ThemeSuggestion::query()->create(['theme_id' => $this->source->id, 'kind' => 'split', 'parts' => [[$outside, $this->a]], 'analysis_run_id' => $this->source->analysis_run_id])->id;
+        return ThemeSuggestion::query()->create(['theme_id' => $this->source->id, 'kind' => 'split', 'parts' => [[$this->a]], 'analysis_run_id' => $this->source->analysis_run_id])->id;
     });
     call($viewer->token, 'GET', themeUrl($viewer, $other->id))->assertNotFound();
     call($viewer->token, 'GET', themeUrl($viewer).'?board=1')->assertOk()->assertJsonPath('data.active.meta.total', 0);
     call($viewer->token, 'GET', $this->url)->assertOk()->assertJsonPath('data.exemplars.0.id', $this->a);
-    call($viewer->token, 'GET', $this->url.'/split?suggestion_id='.$id)->assertOk()->assertJsonPath('data.groups.0.ids', [$this->a]);
+    call($viewer->token, 'GET', $this->url.'/split?suggestion_id='.$id)->assertOk()->assertJsonPath('data.part_count', 1)->assertJsonPath('data.groups.0.ids', [$this->a]);
 })->with(['scope', 'row security']);

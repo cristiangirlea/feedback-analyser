@@ -1,4 +1,4 @@
-"""The web check script's comment seed, run against a stand-in docker that records every call."""
+"""The web check script's seeds, run against a stand-in docker that records every call."""
 import os
 import shutil
 import signal
@@ -24,16 +24,25 @@ case "$1" in
     esac
     exit 0 ;;
   logs)
+    echo "log from ${!#}"
     echo "SITE_ORIGIN is not set; SITE_ORIGIN must be written; TRUSTED_PROXY_HOPS"
     exit 0 ;;
   exec)
     case "$*" in
       *readyz*) echo '{"status":"ok"}' ;;
+      *"node -e"*s.bulk*) printf '4 5' ;;
       *"node -e"*) printf '1 2 3' ;;
       *" php -- "*)
-        which=first
-        case "$*" in *" php -- bulk "*) which=bulk ;; esac
-        echo "seed $which read $(wc -c | tr -d ' ') bytes" >> "$STUB_LOG"
+        case "$*" in
+          *" php -- 1 2 3") which=first ;;
+          *" php -- bulk 4 5") which=bulk ;;
+          *" php -- 1") which=themes-first ;;
+          *" php -- 4") which=themes-bulk ;;
+          *) exit 1 ;;
+        esac
+        cat > "$STUB_LOG.$which"
+        echo "seed $which" >> "$STUB_LOG"
+        if [ "${STUB_SEED_FAILS:-}" = "$which" ]; then exit 1; fi
         # The stand-in becomes the sleep, so the bound's signal reaches what holds the output open.
         [ "${STUB_SEED_HANGS:-}" = "$which" ] && exec sleep 600 ;;
       *"--project=chromium"*) exit 1 ;;
@@ -124,10 +133,20 @@ class CheckWebSeedTest(unittest.TestCase):
         self.assertIn("the end-to-end tests failed", done.stderr)
         self.assertNotIn("could not be stored", done.stderr)
         seeds = [call for call in calls if call.startswith("seed ")]
-        self.assertEqual(len(seeds), 2, calls)
-        for which, call in zip(("first", "bulk"), seeds):
-            self.assertTrue(call.startswith(f"seed {which} read "), call)
-            self.assertNotEqual(call, f"seed {which} read 0 bytes")
+        self.assertEqual(seeds, ["seed first", "seed bulk", "seed themes-first", "seed themes-bulk"])
+        for which in ("first", "bulk", "themes-first", "themes-bulk"):
+            path = "web/e2e/seed_themes.php" if which.startswith("themes-") else "app/tests/E2e/seed_comments.php"
+            with open(os.path.join(ROOT, path), "rb") as expected, open(f"{self.log}.{which}", "rb") as received:
+                self.assertEqual(received.read(), expected.read(), which)
+
+    def test_a_failed_theme_seed_stops_the_run_and_dumps_the_logs(self):
+        done, calls, _ = self.run_script(STUB_SEED_FAILS="themes-first")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("the themes for workspace 1 could not be stored", done.stderr)
+        self.assertNotIn("seed themes-bulk", calls)
+        self.assertNotIn("-- web: end-to-end tests", done.stdout)
+        for service in ("front", "app", "worker", "bridge", "web"):
+            self.assertRegex(done.stderr, rf"(?m)^log from fa-web-check-[a-f0-9]+-{service}$")
 
     def test_a_seed_that_never_answers_fails_the_run_within_its_bound(self):
         for which in ("first", "bulk"):

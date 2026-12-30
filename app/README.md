@@ -1311,11 +1311,14 @@ independent cursors named by status. Each exemplar, example and member has `span
 its own masked text. Each span gives only `start`, `end` (exclusive) and `label`. The offsets count
 Unicode code points from the start of the segment. The app reads spans for the whole batch
 together. A merge suggestion gives the other theme's id, name, status, version and member count.
-A split suggestion gives its id for the preview.
+A split suggestion gives its id for the preview. A new split suggestion replaces the previous
+one for the same theme. The old id then gives 409 `stale_theme`.
 
 A preview reads one snapshot. Each group has `ids`, `count` and up to three `examples`.
 With `suggestion_id` the preview takes the run's own parts in order, drops members no longer
-in the theme and skips empty parts. It returns at most five parts. With `group` (numbered from
+in the theme and skips empty parts. The preview gives `part_count` before limiting the groups
+to the first five. For a manual split it counts the computed groups. Using a suggestion clears
+it, including any parts beyond the first five. With `group` (numbered from
 one) it also gives a page of that group's `members`, with the usual cursor and total.
 The app reads the examples for all groups together.
 
@@ -1547,8 +1550,8 @@ Everything comes from the environment. No value below is a real one.
 | `THEMES_GROUPS` | `8` | The most new themes the plain engine can make in one request |
 | `THEMES_GROUP_CRON` | `30 2 * * *` | When the scheduled grouping runs (UTC) |
 | `THEMES_TASK_TIMEOUT_MS` | `30000` | The analyst's deadline for one request, its queue time included; 100 to 298000 |
-| `THEMES_NAME_TASK_TIMEOUT_MS` | `60000` | Naming deadline including queue time, 100 to 298000 milliseconds |
-| `THEMES_NAME_JOB_SECONDS`, `THEMES_NAME_JOB_TIMEOUT` | `5`, `75` | Seconds to start requests and to finish the job. The latter must fit a full call after the former and be below `QUEUE_RETRY_AFTER` |
+| `THEMES_NAME_TASK_TIMEOUT_MS` | `60000` | Naming deadline including queue time, 100 to 298000 milliseconds. The Compose stack does not pass this setting yet |
+| `THEMES_NAME_JOB_SECONDS`, `THEMES_NAME_JOB_TIMEOUT` | `5`, `75` | Seconds to start requests and to finish the job. The latter must fit a full call after the former and be below `QUEUE_RETRY_AFTER`. The Compose stack does not pass either setting yet |
 | `THEMES_JOB_SECONDS`, `THEMES_JOB_TIMEOUT` | `40`, `85` | How long one run of the grouping job starts new requests, and when the worker ends it |
 | `MIGRATE_ON_START` | `0` | `1` on one container or a one-off run: it runs the migrations at start, as the owning role |
 

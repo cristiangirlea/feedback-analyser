@@ -246,7 +246,7 @@ it('returns only the caller\'s workspace from every list and show route', functi
         'GET api/v1/workspaces/{workspace}/themes' => ['Theme Of Alpha'],
         'GET api/v1/workspaces/{workspace}/themes/{theme}' => ['Theme Of Alpha', 'Masked words of Alpha', '"suggestions"', 'Other Theme Alpha', '"label":"PERSON"'],
         'GET api/v1/workspaces/{workspace}/themes/{theme}/segments' => ['Masked words of Alpha', '"label":"PERSON"'],
-        'GET api/v1/workspaces/{workspace}/themes/{theme}/split' => ['"groups"', '"label":"PERSON"', 'Second Alpha'],
+        'GET api/v1/workspaces/{workspace}/themes/{theme}/split' => ['"part_count":2', '"groups"', '"label":"PERSON"', 'Second Alpha'],
         'GET api/v1/workspaces/{workspace}/comments' => ['Masked words of Alpha', 'channel_Alpha', '"label":"PERSON"'],
         'GET api/v1/workspaces/{workspace}/comments/{comment}' => ['Masked words of Alpha', 'channel_Alpha', '"label":"PERSON"'],
     ];

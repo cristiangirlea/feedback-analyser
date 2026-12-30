@@ -296,6 +296,35 @@ test('group counts open a paged list of only the offered members', async ({ page
   await r.api.dispose();
 });
 
+test('a long suggestion shows the number of surviving parts and offers five', async ({ page }) => {
+  const r = await review(page, 'editor', true);
+  await r.show('Umbrellas 1');
+  await r.link('Split this theme').click();
+  await expect(page.getByText('The run found 7 parts. Only the first five are shown.')).toBeVisible();
+  await expect(page.locator('[data-group] input:checked')).toHaveCount(5);
+  await r.api.dispose();
+});
+
+test('moving the last segment on a page offers the first page', async ({ page }) => {
+  const r = await review(page, 'editor', true);
+  const source = await r.theme('Umbrellas 1');
+  await page.goto(`/themes/${source.id}?per_page=50#segments`);
+  const rows = page.locator('#segments ~ form [data-segment]');
+  const first = await rows.first().getAttribute('data-segment');
+  await r.link('Next segments').click();
+  await r.link('Next segments').click();
+  await expect(rows).toHaveCount(1);
+  await rows.getByRole('checkbox').check();
+  await page.getByLabel('Destination theme').selectOption({ index: 1 });
+  await r.button('Move selected segments').click();
+  await expect(page.getByText('The selected segments were moved.')).toBeInViewport();
+  await expect(page.getByText('No more segments on this page.')).toBeVisible();
+  await r.link('First page of segments').click();
+  await expect(rows).toHaveCount(50);
+  await expect(rows.first()).toHaveAttribute('data-segment', first!);
+  await r.api.dispose();
+});
+
 test('move preserves the member page and offers further destinations', async ({ page }) => {
   const r = await review(page, 'editor', true);
   const large = await r.show('Umbrellas 1');
@@ -313,6 +342,7 @@ test('move preserves the member page and offers further destinations', async ({ 
   await rows.first().getByRole('checkbox').check();
   await page.getByLabel('Destination theme').selectOption({ index: 1 });
   await r.button('Move selected segments').click();
+  await expect(page.getByText('The selected segments were moved.')).toBeInViewport();
   await expect(rows.first()).toHaveAttribute('data-segment', second!);
   expect(await r.members(large.id)).not.toContain(Number(first));
   await r.api.dispose();
@@ -348,17 +378,21 @@ test('theme handler clears a refused session on 401', async ({ page }) => {
   await r.api.dispose();
 });
 
-test('theme handler preserves the wait on 429', async ({ page }) => {
-  const r = await review(page);
-  const current = await r.theme('Refund');
-  const remaining = await r.remaining();
-  for (let i = 0; i < remaining; i++) {
-    await r.api.get('/api/v1/me', { headers: { Authorization: `Bearer ${r.token}` } });
-  }
-  const reply = await r.post(current.id, 'archive', { version: current.version, confirm: 'yes' });
-  expect(reply.headers().location).toMatch(/error=rate&wait=[1-9][0-9]*$/);
-  await r.api.dispose();
-});
+for (const action of ['archive', 'split']) {
+  test(`the ${action} handler names the wait after the session check`, async ({ page }) => {
+    const r = await review(page);
+    const current = await r.theme('Refund');
+    const remaining = await r.remaining();
+    for (let i = 2; i < remaining; i++) {
+      await r.api.get('/api/v1/me', { headers: { Authorization: `Bearer ${r.token}` } });
+    }
+    expect(await r.remaining()).toBe(1);
+    const form = { version: current.version, confirm: 'yes', groups: 2 };
+    const reply = await r.post(current.id, action, form);
+    expect(reply.headers().location).toMatch(/error=rate&wait=[1-9][0-9]*$/);
+    await r.api.dispose();
+  });
+}
 
 test('theme handler reports an unreachable service', async ({ page }) => {
   const r = await review(page);

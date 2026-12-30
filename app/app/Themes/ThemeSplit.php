@@ -35,9 +35,6 @@ final class ThemeSplit
             }
             if ($group !== []) {
                 $offered[] = $group;
-                if (count($offered) === 5) {
-                    break;
-                }
             }
         }
 

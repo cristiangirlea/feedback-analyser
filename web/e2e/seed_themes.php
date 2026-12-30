@@ -78,6 +78,10 @@ app(WorkspaceContext::class)->run($workspace, function () use ($workspace): void
         }
         ThemeCentres::placed($model->id, $run->id);
         if ($bulk) {
+            ThemeSuggestion::query()->create([
+                'kind' => 'split', 'theme_id' => $themes[0]->id, 'parts' => array_chunk(array_slice($members, 0, 7), 1), 'analysis_run_id' => $run->id,
+            ]);
+
             return;
         }
         ThemeExemplar::query()->create(['theme_id' => $themes[0]->id, 'segment_id' => $members[1]]);

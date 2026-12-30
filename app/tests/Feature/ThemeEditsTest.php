@@ -493,7 +493,7 @@ it('offers only the first five surviving suggestion parts', function () {
     });
     $answer = call($this->editor->token, 'GET', $this->url.'/split?suggestion_id='.$suggestion->id)->assertOk();
     expect($answer->json('data.groups.*.ids'))->toBe(array_chunk(array_slice($ids, 0, 5), 1));
-    $answer->assertJsonPath('data.groups.0.count', 1)->assertJsonPath('data.groups.0.examples.0.id', $this->a);
+    $answer->assertJsonPath('data.part_count', 7)->assertJsonPath('data.groups.0.count', 1)->assertJsonPath('data.groups.0.examples.0.id', $this->a);
     call($this->editor->token, 'GET', themeUrl($this->editor, $this->target->id).'/split?suggestion_id='.$suggestion->id)->assertStatus(409);
 });
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { callApi } from './api.ts';
-import { destination, editProblem, fingerprint, groupCount, PROBLEMS, selectedGroups } from './theme-edits.ts';
+import { destination, editProblem, fingerprint, groupCount, hasDestinations, PROBLEMS, selectedGroups } from './theme-edits.ts';
 import { listing, publicSegment, publicDetail, publicPreview, publicTheme } from './theme-shapes.ts';
 
 const raw = {
@@ -41,7 +41,7 @@ function group(ids: number[]) {
 }
 
 test('split ticks follow the same members when the version stays put', () => {
-  const preview = publicPreview({ version: 3, groups: [group([1, 2]), group([4]), group([10, 5])] })!;
+  const preview = publicPreview({ version: 3, part_count: 3, groups: [group([1, 2]), group([4]), group([10, 5])] })!;
   const tick = { ['group-' + fingerprint([5, 10])]: 'yes' };
   assert.equal(fingerprint([10, 5]), fingerprint([5, 10]));
   assert.deepEqual(selectedGroups(preview, 3, tick), [[10, 5]]);
@@ -51,11 +51,25 @@ test('split ticks follow the same members when the version stays put', () => {
   assert.equal(selectedGroups(preview, 3, {}), 'invalid_groups');
 });
 
+test('an empty destination page keeps the form when there is a next page', () => {
+  assert.equal(hasDestinations([], [{ status: 'active', cursor: 'next' }]), true);
+  assert.equal(hasDestinations([], []), false);
+});
+
+test('split previews require a count consistent with the first five parts', () => {
+  const groups = [1, 2, 3, 4, 5].map((id) => group([id]));
+  assert.equal(publicPreview({ version: 3, part_count: 7, groups })?.partCount, 7);
+  for (const part_count of [undefined, '7', 4, 5.5]) {
+    assert.equal(publicPreview({ version: 3, part_count, groups }), null);
+  }
+  assert.equal(publicPreview({ version: 3, part_count: 7, groups: groups.slice(0, 4) }), null);
+});
+
 test('split responses require distinct members and matching examples', () => {
-  assert.equal(publicPreview({ version: 3, groups: [group([1]), group([1])] }), null);
-  assert.equal(publicPreview({ version: 3, groups: [group([])] }), null);
-  assert.equal(publicPreview({ version: 3, groups: [{ ...group([1]), count: 2 }] }), null);
-  assert.equal(publicPreview({ version: 3, groups: [{ ...group([1]), examples: group([2]).examples }] }), null);
+  assert.equal(publicPreview({ version: 3, part_count: 2, groups: [group([1]), group([1])] }), null);
+  assert.equal(publicPreview({ version: 3, part_count: 1, groups: [group([])] }), null);
+  assert.equal(publicPreview({ version: 3, part_count: 1, groups: [{ ...group([1]), count: 2 }] }), null);
+  assert.equal(publicPreview({ version: 3, part_count: 1, groups: [{ ...group([1]), examples: group([2]).examples }] }), null);
   assert.equal(groupCount('5'), 5);
   assert.equal(groupCount('6'), null);
   assert.deepEqual(destination('2:3'), { into: 2, into_version: 3 });

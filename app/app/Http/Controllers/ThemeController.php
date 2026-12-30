@@ -163,6 +163,8 @@ final class ThemeController extends Controller
             $parts = ThemeSplit::preview($found->id, (int) $groups);
         }
 
+        $partCount = count($parts);
+        $parts = array_slice($parts, 0, 5);
         $samples = array_merge(...array_map(fn (array $part) => array_slice($part, 0, 3), $parts));
         $rows = (clone $members)->whereIntegerInRaw('id', $samples)->get()->keyBy('id');
         $offered = [];
@@ -178,7 +180,7 @@ final class ThemeController extends Controller
             $offered[] = ['ids' => $part, 'count' => count($part), 'examples' => $examples];
         }
 
-        $data = ['version' => $found->version, 'groups' => $offered];
+        $data = ['version' => $found->version, 'part_count' => $partCount, 'groups' => $offered];
         if ($request->query->has('group')) {
             $index = self::id($request->query('group')) - 1;
             if (! isset($parts[$index])) {

@@ -4,7 +4,7 @@ import { Count, Destination, HEADING, MISSING, NAME, SegmentRows, Version, open 
 import { type Caller } from '@/lib/imports';
 import { FORBIDDEN_TEXT } from '@/lib/messages';
 import { first, idOf, pageCaller, unavailableText, type Params } from '@/lib/page';
-import { PROBLEMS, destination, fingerprint, formId, groupCount } from '@/lib/theme-edits';
+import { PROBLEMS, destination, fingerprint, formId, groupCount, hasDestinations } from '@/lib/theme-edits';
 import type { Detail, Suggestion, Theme } from '@/lib/theme-shapes';
 import { preview, readTheme, targets } from '@/lib/themes';
 
@@ -53,7 +53,7 @@ async function Merge({ caller, theme, query, suggestion }: Edit) {
   if (choices.kind !== 'ok') return <Alert>{unavailableText(choices, MISSING)}</Alert>;
   const options = suggested && !choices.value.some((item) => item.id === suggested.id)
     ? [suggested, ...choices.value] : choices.value;
-  if (!options.length && !choices.next.length) return <p>There is no other open theme to merge into.</p>;
+  if (!hasDestinations(options, choices.next)) return <p>There is no other open theme to merge into.</p>;
   return (
     <form method="get" action={`/themes/${theme.id}/merge`} className="mt-4 space-y-3">
       <Version theme={theme} suggestion={suggestion?.id} />
@@ -72,7 +72,7 @@ async function Split({ caller, theme, query, suggestion }: Edit) {
   if (result.kind === 'error') return <Alert>{PROBLEMS[result.code]}</Alert>;
   if (result.kind === 'unauthorised') return <Alert>{unavailableText({ kind: 'expired' }, MISSING)}</Alert>;
   if (result.kind !== 'ok') return <Alert>{unavailableText(result, MISSING)}</Alert>;
-  const { groups, version, members } = result.value;
+  const { groups, partCount, version, members } = result.value;
   if (version !== theme.version) return <Alert>{PROBLEMS.stale_theme}</Alert>;
   const address = `/themes/${theme.id}/split?version=${version}&groups=${count}${suggestion ? '&suggestion_id=' + suggestion.id : ''}`;
   if (index) {
@@ -107,6 +107,7 @@ async function Split({ caller, theme, query, suggestion }: Edit) {
         </label>
         <button type="submit" className={BUTTON}>Show groups</button>
       </form> : null}
+      {partCount > 5 ? <p className="mt-4">The run found {partCount} parts. Only the first five are shown.</p> : null}
       {!groups.length ? <p className="mt-4">There are no groups to split off yet.</p> : (
         <form method="post" action={`/actions/themes/${theme.id}/split`}>
           <Version theme={theme} suggestion={suggestion?.id} />

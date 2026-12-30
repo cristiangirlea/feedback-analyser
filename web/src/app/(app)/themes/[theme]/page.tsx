@@ -4,7 +4,7 @@ import { Count, Destination, HEADING, MISSING, NAME, SegmentRows, Version, open 
 import { NO_SUCH, type Caller } from '@/lib/imports';
 import { formProblem } from '@/lib/messages';
 import { first, idOf, pageCaller, unavailableText, type Params } from '@/lib/page';
-import { PROBLEMS, formId } from '@/lib/theme-edits';
+import { PROBLEMS, formId, hasDestinations } from '@/lib/theme-edits';
 import type { Detail } from '@/lib/theme-shapes';
 import { listSegments, readTheme, targets } from '@/lib/themes';
 
@@ -76,13 +76,16 @@ async function Members({ caller, theme, edit, query }: { caller: Caller; theme: 
   const choices = edit && rows.length ? await targets(caller, theme.id, first(query.active), first(query.proposed)) : null;
   const pageSize = size ? '&per_page=' + size : '';
   const address = `/themes/${theme.id}?version=${theme.version}${cursor ? '&cursor=' + encodeURIComponent(cursor) : ''}${pageSize}`;
-  const move = choices?.kind === 'ok' && (choices.value.length > 0 || choices.next.length > 0);
+  const move = choices?.kind === 'ok' && hasDestinations(choices.value, choices.next);
   return (
     <>
       <h2 id="segments" className={HEADING}>Segments</h2>
+      {query.notice === 'move' ? <Info>{NOTICES.move}</Info> : null}
       <p className="text-sm"><Link href={`/themes/${theme.id}#segments`} className={LINK} prefetch={false}>{total} in this theme</Link></p>
       {choices && choices.kind !== 'ok' ? <Alert>{unavailableText(choices, MISSING)}</Alert> : null}
-      {move ? (
+      {cursor && !rows.length ? (
+        <p>No more segments on this page. <Link href={`/themes/${theme.id}?version=${theme.version}${pageSize}#segments`} prefetch={false} className={LINK}>First page of segments</Link></p>
+      ) : move ? (
         <form method="post" action={`/actions/themes/${theme.id}/move`} className="space-y-3">
           <Version theme={theme} />
           {size ? <input type="hidden" name="per_page" value={size} /> : null}
@@ -128,7 +131,7 @@ export default async function ThemePage({ params, searchParams }: { params: Prom
       <h1 className={`mt-2 text-2xl font-semibold ${NAME}`}><bdi>{theme.name}</bdi></h1>
       {stale ? <Alert>{PROBLEMS.stale_theme} <Link href={`/themes/${theme.id}`} className={LINK} prefetch={false}>Open current theme</Link></Alert> : null}
       {problem && !field ? <Alert>{problem}</Alert> : null}
-      {notice && Object.hasOwn(NOTICES, notice) ? <Info>{NOTICES[notice]} {notice === 'split' && theme.count === 0 ? 'This theme is now empty.' : null}</Info> : null}
+      {notice && notice !== 'move' && Object.hasOwn(NOTICES, notice) ? <Info>{NOTICES[notice]} {notice === 'split' && theme.count === 0 ? 'This theme is now empty.' : null}</Info> : null}
       <p className="mt-2 capitalize">{theme.status}</p>
       <p className="text-sm">Named by {theme.namedBy === 'person' ? 'a person' : 'the model'} | <Count theme={theme} /></p>
       {theme.status === 'archived' ? <p>This theme is archived. Its segments stay here.</p> : null}
