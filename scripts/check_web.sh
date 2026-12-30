@@ -298,6 +298,8 @@ run_app() {
   --env LIMIT_API_FAILED_AUTH_PER_ADDRESS=10000 \
   --env IMPORT_DEDUP_KEY="$dedup_key" \
   --env IMPORT_FAILED_UPLOAD_HOURS="$failed_upload_hours" \
+  --env BRIDGE_URL="http://$bridge:8090" \
+  --env BRIDGE_TOKEN="$bridge_token" \
   --env MIGRATE_ON_START=1 \
   "$@" \
   "$app_image" >/dev/null
@@ -425,6 +427,11 @@ seed() {
   dump_logs
   exit 1
 }
+
+echo "-- web: themes for the stored comments"
+for ids in "$seed_args" "$bulk_args"; do
+  timeout --kill-after=5 "$SEED_SECONDS" docker exec --interactive "$app" php -- "${ids%% *}" < web/e2e/seed_themes.php
+done
 
 echo "-- web: end-to-end tests"
 docker exec "$runner" npx playwright test --project=chromium || {

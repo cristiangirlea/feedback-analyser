@@ -2,8 +2,8 @@
 
 The Next.js front end of the feedback analyser. What exists: sign-in, sign-out, a workspace
 switch, an empty home page for the workspace, the first stage of the pipeline (sources, uploads
-with a column chooser, and the import report), and the comment browser. There is no registration screen, no
-invitation screen and no member management yet.
+with a column chooser, and the import report), the comment browser and theme review and editing. There is no
+registration screen, no invitation screen and no member management yet.
 
 Next.js 16 and React 19, TypeScript in strict mode, ESLint, Tailwind CSS. Every dependency is pinned
 exactly and `package-lock.json` is committed. What only the build needs is a development dependency.
@@ -29,6 +29,11 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   | `/imports/{id}` | The report: when the file was uploaded, its format and size, status, the four counts, and the rows behind the count the address names. When masking holds the import, the line and reason of the held row, and for an editor or an owner two buttons: skip the row, or try it again |
   | `/comments` | The comments of the filter the address names, the number of them, and a form for the filter and the search words |
   | `/comments/{id}` | One comment: its text with the masked parts as labels, its source, the import that added it, its date, rating, language and labels |
+  | `/themes` | Active, proposed, archived and merged themes, each status paged separately. The segment count opens the members of that theme |
+  | `/themes/{id}` | The name and who chose it, description, keywords, examples, suggestions and paged segments. An editor or owner can accept a proposal, rename a theme or move selected segments to another open theme |
+  | `/themes/{id}/archive` | The question before closing a theme to new members |
+  | `/themes/{id}/merge` | The choice of destination, then both names and counts before confirmation |
+  | `/themes/{id}/split` | A choice of two to five groups, examples from each and the boxes to tick before confirmation |
 
   The source page also shows how many comments are stored from the source, and the number opens
   them.
@@ -45,6 +50,7 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   | `/actions/upload/{id}` | a multipart form post with one file | a redirect to the column chooser, to the earlier import of the same file, or back with `?error=...` |
   | `/actions/imports/{id}/start` | a form post that names each column by its place in the preview, or asks for the columns saved on the source | a redirect to the report, or back to the chooser with `?error=...` |
   | `/actions/imports/{id}/skip`, `/actions/imports/{id}/resume` | a form post from the report of a held import | a redirect to the report with a notice, or with `?error=not-held` when the hold had already ended, `changed` when another hold holds the import now, `expired` when the hold ran out and the import failed, `forbidden` or `unreachable`. The form carries the id of the hold the page showed |
+  | `/actions/themes/{id}/{action}` | A form for `accept`, `archive`, `rename`, `merge`, `move` or `split` with the version shown | A redirect to the current theme with a notice or an error. A stale version changes nothing and needs a fresh choice |
 
   Each one refuses a request whose `Origin` header is not exactly `SITE_ORIGIN` (403), a content
   type it does not take (415), a body over 8 KB (413) and a body that cannot be read (400), which
@@ -173,6 +179,23 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
 - The comment list offers no field for the import filter and the label filters: they enter the
   address through the links on a comment, and the list keeps them.
 
+## Theme edits
+
+The forms work without script. Merge and move send the versions of both themes. A suggestion
+carries its id into the edit. The split page asks the API for groups and ticks a suggested
+split when its groups match the same members. If they differ, the page asks for a fresh choice.
+The form sends the requested number of groups and the ticks, so the handler can read the
+groups again, check the version and send only the selected groups of ids. The API checks the
+version again at the write.
+
+The segment list gives masked text and a comment id. For examples the page reads the comment for its spans
+and places them on the segment by code point. When the same text occurs more than once, the
+link opens the full comment. Control and direction marks in theme text are shown as spaces.
+On longer member pages the list shows the API's masked segment text and links to the full
+comment for its labels. The destination chooser offers more themes by status. A split group
+count opens its members. The page follows at most 20 member pages at a time to find examples.
+For a group further on, it shows the segment ids and a link to continue to the text.
+
 ## A held import
 
 Masking holds an import when one row's jobs keep ending without an answer (see the app's README,
@@ -224,7 +247,10 @@ speaks FastCGI, so a front proxy has to give this server an HTTP address for it.
    paging, the token's expiry and a hold's deadline from the defaults. The comment pages need
    comments with known masked parts, so a set-up run (`e2e/comments.setup.ts`) makes a workspace
    with two sources, and the check stores synthetic, already-masked comments there through the
-   app's own models (`app/tests/E2e/seed_comments.php`, run inside the app's production image);
+   app's own models (`app/tests/E2e/seed_comments.php`, run inside the app's production image).
+   Both workspaces supply themes. The check stores segments, vectors, themes, an example
+   and suggestions through the app's models (`e2e/seed_themes.php`). The API uses the stub bridge
+   to mask a rename. The browser checks the edits and the lists with script disabled;
 5. reads the front proxy's log: every call from this server carries the connection's address, and
    an address a test wrote into its own `X-Forwarded-For` appears nowhere;
 6. stops the API and runs the tests that need it stopped.
