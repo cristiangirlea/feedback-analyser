@@ -7,20 +7,25 @@ from collections.abc import Callable
 from multiprocessing.connection import Connection
 
 from analyst import tasks
+from analyst.settings import ModelServer
 
 GO_WAIT_SECONDS = 30.0
 
 Run = Callable[[str, tasks.JsonObject, bool], tasks.JsonObject]
 
 
-def main(conn: Connection, test_tasks: bool) -> None:
+def main(conn: Connection, test_tasks: bool, server: ModelServer) -> None:
     # A terminal's Ctrl-C reaches the whole group; the parent decides when a worker ends.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    serve(conn, test_tasks)
+    serve(conn, test_tasks, server=server)
 
 
 def serve(
-    conn: Connection, test_tasks: bool, run: Run = tasks.run, go_wait: float = GO_WAIT_SECONDS
+    conn: Connection,
+    test_tasks: bool,
+    run: Run = tasks.run,
+    go_wait: float = GO_WAIT_SECONDS,
+    server: ModelServer | None = None,
 ) -> None:
     """Answer `run` with `taken`, then run the task only when the parent says `go`."""
     conn.send(("ready",))
@@ -39,10 +44,15 @@ def serve(
         if answer == ("drop",):
             # The job ended before it began: back to waiting for work.
             continue
-        if answer != ("go",):
+        if answer != ("go",) and not (
+            isinstance(answer, tuple) and len(answer) == 2 and answer[0] == "go"
+        ):
             return
         try:
-            result = run(message[1], message[2], test_tasks)
+            if len(answer) == 2:
+                result = tasks.run(message[1], message[2], test_tasks, server, answer[1])
+            else:
+                result = run(message[1], message[2], test_tasks)
             conn.send(("done", result))
         except Exception:
             conn.send(("failed",))

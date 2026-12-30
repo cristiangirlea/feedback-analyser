@@ -36,6 +36,7 @@ const ALLOWED_WAYS_ROUND = [
     'Embedding/EmbeddingQueue.php' => ['DB::connection('],
     // The same table, for the same reason.
     'Jobs/GroupWorkspaceJob.php' => ['DB::table('],
+    'Jobs/NameWorkspaceJob.php' => ['DB::table('],
     // Set-based updates of vectors the builder cannot write; each names the workspace on every table it reads or writes.
     'Themes/ThemeCentres.php' => ['DB::insert/update/delete('],
 ];

@@ -580,7 +580,8 @@ it('resumes a queued pass after a committed batch', function (bool $crash) {
     $next = Queue::pop();
     inWorkspace($this->workspace, fn () => $next->fire());
     $next->delete();
-    expect(DB::table('jobs')->count())->toBe(0)
+    expect(DB::table('jobs')->count())->toBe(1)
+        ->and(DB::table('jobs')->value('payload'))->toContain('NameWorkspaceJob')
         ->and(array_column(assignmentsIn($this->workspace), 0))->toBe($ids)
         ->and(inWorkspace($this->workspace, fn () => Theme::query()->pluck('status')->all()))->toBe([Theme::ACTIVE, Theme::ACTIVE])
         ->and(inWorkspace($this->workspace, fn () => Segment::query()->whereKey($late)->value('theme_checked_at')))->toBeNull()
@@ -711,7 +712,10 @@ it('resumes the first pass after a failed second request', function () {
         $job = Queue::pop();
         inWorkspace($this->workspace, fn () => $job->fire());
         $job->delete();
-        expect(DB::table('jobs')->count())->toBe(0);
+        expect(DB::table('jobs')->count())->toBe(1);
+        expect(DB::table('jobs')->value('payload'))->toContain('NameWorkspaceJob');
+        // This stub only speaks grouping.
+        Queue::pop()->delete();
     }
     $sent = array_map(fn ($input) => array_column($input['segments'], 'id'), $stub->inputs);
     expect($sent)->toHaveCount(3)
@@ -1125,4 +1129,27 @@ it('resends only the original batch when a rule and the waiting list change', fu
         ->and($stub->inputs[1]['segments'])->toBe($stub->inputs[0]['segments'])
         ->and($stub->inputs[1]['rules'])->toHaveCount(1)
         ->and(array_column($stub->inputs[2]['segments'], 'id'))->toBe([(string) $three]);
+});
+
+it('replaces a split suggestion with the one from the newest run', function () {
+    $theme = themeIn($this->workspace, axis(0));
+    $url = themeUrl($this->editor, $theme);
+    $suggest = function (string $text) use ($theme): ThemeSuggestion {
+        $ids = [segmentIn($this->workspace, $text, axis(0)), segmentIn($this->workspace, 'Box', axis(1))];
+        stubAnalyst(fn () => grouped(
+            array_map(fn ($id) => [(string) $id, (string) $theme], $ids),
+            splits: [['theme' => (string) $theme, 'parts' => [[(string) $ids[0]], [(string) $ids[1]]]]],
+        ));
+        expect(groupIn($this->workspace, 'group')[0])->toBe(GroupingProcessor::DONE);
+
+        return inWorkspace($this->workspace, fn () => ThemeSuggestion::query()->sole());
+    };
+
+    $old = $suggest('Parcel');
+    $new = $suggest('Late');
+    expect($new->analysis_run_id)->toBe(inWorkspace($this->workspace, fn () => AnalysisRun::query()->max('id')))
+        ->and($new->id)->not->toBe($old->id);
+    call($this->editor->token, 'GET', $url)->assertOk()->assertJsonCount(1, 'data.suggestions')
+        ->assertJsonPath('data.suggestions.0.id', $new->id);
+    call($this->editor->token, 'GET', $url.'/split?suggestion_id='.$old->id)->assertStatus(409);
 });

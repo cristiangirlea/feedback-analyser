@@ -114,6 +114,14 @@ class Segment extends Model
         return count($rows);
     }
 
+    /** @return HasMany<MaskSpan, $this> */
+    public function spans(): HasMany
+    {
+        return $this->hasMany(MaskSpan::class, 'comment_id', 'comment_id')
+            ->select(['comment_id', 'masked_start', 'masked_end', 'label'])
+            ->orderBy('masked_start')->orderBy('masked_end')->orderBy('id');
+    }
+
     /** @return HasMany<Sentiment, $this> */
     public function sentiments(): HasMany
     {

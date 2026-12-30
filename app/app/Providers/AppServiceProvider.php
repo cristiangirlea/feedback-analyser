@@ -188,6 +188,14 @@ class AppServiceProvider extends ServiceProvider
             Config::integer('queue.connections.database.retry_after'),
         )];
 
+        $problems = [...$problems, ...ThemesSettings::namingProblems(
+            Config::integer('themes.name_task_timeout_ms'),
+            Config::integer('themes.name_job_seconds'),
+            Config::integer('themes.name_job_timeout'),
+            Config::integer('analyst.request_timeout_ms'),
+            Config::integer('queue.connections.database.retry_after'),
+        )];
+
         if ($problems !== []) {
             throw new RuntimeException(implode(' ', $problems));
         }

@@ -26,6 +26,6 @@ test('a workspace with two sources for the comment pages', async () => {
   const bulkSource = await admin.api.post(`/api/v1/workspaces/${bulk.id}/sources`, { data: { name: 'Bulk shop' }, headers: { Authorization: `Bearer ${bulkToken}` } });
   expect(bulkSource.status()).toBe(201);
 
-  writeFileSync(COMMENTS_FILE, JSON.stringify({ person, sources, bulk: { workspace: bulk.id, source: ((await bulkSource.json()) as { data: { id: number } }).data.id } }));
+  writeFileSync(COMMENTS_FILE, JSON.stringify({ person, sources, owner: token, bulk: { owner: bulkToken, workspace: bulk.id, source: ((await bulkSource.json()) as { data: { id: number } }).data.id } }));
   await admin.api.dispose();
 });

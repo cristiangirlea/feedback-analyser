@@ -289,8 +289,8 @@ Rules that hold across the parts:
   and the analyst sit on an internal network. The bridge has no route out. The analyst can reach
   only the database, the model server and the app's internal tool endpoint, which serves the
   agent's read-only tools (section 10).
-- **Model versions are data.** Each vector, label and answer records the model that made it
-  (name, revision, file hash). Mixing vectors from two embedding models is refused, as the bridge's
+- **Model versions are data.** Each vector, label and Ask answer records the model that made it
+  (name, revision, file hash). A naming run records a safe model identifier when the server reports one. Mixing vectors from two embedding models is refused, as the bridge's
   index builder already does.
 
 ## 7. Data model
@@ -315,7 +315,8 @@ closes that.
 | `segments` | Sentence or clause of a comment: ordinal, offsets, masked text |
 | `embeddings` | One vector per segment and one per comment (one per window for a long comment, section 8), 384 dimensions, with the model id |
 | `sentiments` | Label and score per segment and per comment, with the model id |
-| `themes` | Name, keywords, description, status (proposed, active, merged, archived), centre vector, who named it (model or person) |
+| `themes` | Name, keywords, description, status (proposed, active, merged, archived), centre vector, who named it (model or person), version, naming state and merge destination |
+| `theme_exemplars` | Selected segment ids, tied to their membership in the theme |
 | `theme_assignments` | Segment to theme, distance, the run that made it |
 | `analysis_runs` | Each pipeline run: kind, settings, model versions, timings, status |
 | `alerts` | A theme that crossed its trend rule, with the numbers behind it |
@@ -371,7 +372,7 @@ Each stage is a queued job per batch, safe to retry, and records an `analysis_ru
 | 4. Embed | app to bridge | One vector per segment and per comment (per window for a long comment), 32 texts per job. | `embed` |
 | 5. Sentiment | app to bridge | Positive, neutral or negative per segment and per comment. | `classify` |
 | 6. Group | app to analyst | Assign new segments to the nearest existing theme within a distance bound; the rest stay unassigned. On a schedule, group the unassigned segments and propose new themes, merges and splits. The app stores what the analyst returns. | none |
-| 7. Name | analyst to model server | Name and describe each new theme from its most central segments. Without a model server a theme keeps its keywords as its name. A person can rename, merge or split; those choices are kept. | none |
+| 7. Name | analyst to model server | Name and describe each new theme from its most central segments. Without a model server a theme keeps its keywords as its name. A person can accept, rename, merge, split, move segments or archive a theme. | none |
 | 8. Trend | app | Weekly mentions and negative share per theme. An alert fires when a theme's share of the week's comments rises by a set factor against its four-week baseline, with a minimum count (definitions below). Plain statistics, no model. | none |
 
 Design notes:
@@ -397,8 +398,8 @@ Design notes:
   the first board is not empty. A theme found by a later run is `proposed`: it shows in a "New"
   part of the board with its counts and evidence, and a person accepts it, merges it into another
   or archives it. Merges and splits that a run suggests are listed for a person and never apply
-  themselves. A person splits a theme by picking from sub-groups the app offers (k-means over that
-  theme's segments, two to five groups); the picked groups become themes of their own, and later
+  themselves. A person splits a theme by picking from sub-groups the app offers (deterministic k-means over that
+  theme's segments, two to five groups in the app because a theme can exceed the job body limit); the picked groups become themes of their own, and later
   runs match to them by centre like any other. A scheduled run assigns only new and unassigned
   segments, so the count for a past week changes only when a person merges, splits or moves
   something, and that is in the audit log. Re-grouping everything is an explicit action that
@@ -730,7 +731,7 @@ runs without network access.
 | Embeddings | `all-MiniLM-L6-v2`, 384 dimensions | In the bridge today; English-centred |
 | Reranking | `ms-marco-TinyBERT-L2-v2`, with a BGE option | In the bridge today |
 | Sentiment | A small int8 ONNX classifier under the bridge's 128 MiB per-file cap | Chosen by measurement in decision T6. The neutral class is unmeasured |
-| Text generation | Whatever the model server runs | On the reference machine a GGUF model served by llama.cpp, chosen by measurement before release 0.1. Calls send thinking off, four at a time, and are cached by content hash, because a fixed seed alone does not make runs repeat |
+| Text generation | Whatever the model server runs | On the reference machine a GGUF model served by llama.cpp, chosen by measurement before release 0.1. Calls send thinking off. Naming sends one theme per request, one job at a time per workspace, and saves the result on the theme |
 | Judge for E6 | A model from a different family than the writer | Local, loaded in a second pass |
 
 Publishing the checked question set or a model card is an option for later and is a maintainer's

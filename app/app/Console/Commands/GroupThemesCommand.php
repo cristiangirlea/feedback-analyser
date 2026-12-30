@@ -12,16 +12,16 @@ use Illuminate\Console\Command;
  */
 final class GroupThemesCommand extends Command
 {
-    protected $signature = 'themes:queue {mode : assign (new segments to existing themes) or group (the scheduled grouping)}';
+    protected $signature = 'themes:queue {mode : assign (new segments to existing themes) group (the scheduled grouping) or name (waiting themes)}';
 
-    protected $description = 'Queue the grouping stage in every workspace with segments waiting for it';
+    protected $description = 'Queue grouping or naming in every workspace with work waiting';
 
     public function handle(ThemesSchedule $schedule): int
     {
         $mode = $this->argument('mode');
 
-        if (! in_array($mode, [GroupingProcessor::ASSIGN, GroupingProcessor::GROUP], true)) {
-            $this->error('The mode is assign or group.');
+        if (! in_array($mode, [GroupingProcessor::ASSIGN, GroupingProcessor::GROUP, 'name'], true)) {
+            $this->error('The mode is assign, group or name.');
 
             return self::INVALID;
         }

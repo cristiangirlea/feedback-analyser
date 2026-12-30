@@ -107,7 +107,7 @@ class Scripted(Starter):
     """Starts fake processes on real pipes and keeps the child's end for the test."""
 
     def __init__(self) -> None:
-        super().__init__(test_tasks=True)
+        super().__init__(SETTINGS)
         self.children: list[Child] = []
         self.fail_pipes = 0
         self.bad_close = False
@@ -642,7 +642,7 @@ def test_real_workers_run_a_job_and_none_outlives_a_stop() -> None:
             procs.append(super().process(child))
             return procs[-1]
 
-    pool = Pool(SETTINGS, table, log, Recording(test_tasks=True))
+    pool = Pool(SETTINGS, table, log, Recording(SETTINGS))
     pool.start()
     try:
         snapshot, _ = table.submit("test.delay", {"delay_ms": 0}, 30000, None)

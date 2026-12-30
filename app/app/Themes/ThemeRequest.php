@@ -38,8 +38,9 @@ final class ThemeRequest
      * @param  array<string, mixed>  $input  what is sent
      * @param  list<int>  $segmentIds  the segments sent to be placed
      * @param  string  $rulesSeen  a digest of every rule of the workspace when it was read
+     * @param  string  $versions  versions of the candidates, ordered by id
      */
-    private function __construct(public readonly array $input, public readonly array $segmentIds, public readonly string $rulesSeen) {}
+    private function __construct(public readonly array $input, public readonly array $segmentIds, public readonly string $rulesSeen, public readonly string $versions) {}
 
     /**
      * The next request, or null when no segment is waiting. `assign` takes the segments never
@@ -139,8 +140,9 @@ final class ThemeRequest
         ]));
         sort($themeIds);
 
-        $themes = Theme::query()->whereIn('id', $themeIds)->orderBy('id')
-            ->get(['id', 'status', 'centre_model_id', DB::raw('centre::text as centre_text'), 'member_count'])
+        $rows = Theme::query()->whereIn('id', $themeIds)->orderBy('id')
+            ->get(['id', 'status', 'centre_model_id', DB::raw('centre::text as centre_text'), 'member_count', 'version']);
+        $themes = $rows
             ->map(fn (Theme $theme): array => [
                 'id' => (string) $theme->id,
                 'member_count' => (int) $theme->getAttribute('member_count'),
@@ -163,7 +165,7 @@ final class ThemeRequest
             'rules' => $relevant->map(fn (ThemeRule $rule): array => self::rule($rule))->all(),
         ];
 
-        return new self($input, $sent, self::digest($rules->all()));
+        return new self($input, $sent, self::digest($rules->all()), $rows->pluck('version')->implode(','));
     }
 
     /**

@@ -2,6 +2,8 @@
 
 use App\Enums\Role;
 
+require_once __DIR__.'/../Support/themes.php';
+
 /**
  * Each role on each protected endpoint. A case names its route, so the last
  * test can prove that no protected route is missing from the matrix.
@@ -42,6 +44,16 @@ function roleMatrix(): array
         'skip a held row' => ['POST api/v1/workspaces/{workspace}/imports/{import}/skip', ['hold' => '00000000-0000-4000-8000-000000000000'], [409, 409, 403]],
         'resume a held import' => ['POST api/v1/workspaces/{workspace}/imports/{import}/resume', ['hold' => '00000000-0000-4000-8000-000000000000'], [409, 409, 403]],
         'list bad rows' => ['GET api/v1/workspaces/{workspace}/imports/{import}/rows', [], [200, 200, 200]],
+        'list themes' => ['GET api/v1/workspaces/{workspace}/themes', [], [200, 200, 200]],
+        'show theme' => ['GET api/v1/workspaces/{workspace}/themes/{theme}', [], [200, 200, 200]],
+        'show segments' => ['GET api/v1/workspaces/{workspace}/themes/{theme}/segments', [], [200, 200, 200]],
+        'preview split' => ['GET api/v1/workspaces/{workspace}/themes/{theme}/split', [], [200, 200, 200]],
+        'accept theme' => ['POST api/v1/workspaces/{workspace}/themes/{theme}/accept', [], [200, 200, 403]],
+        'archive theme' => ['POST api/v1/workspaces/{workspace}/themes/{theme}/archive', [], [200, 200, 403]],
+        'rename theme' => ['POST api/v1/workspaces/{workspace}/themes/{theme}/rename', [], [200, 200, 403]],
+        'merge theme' => ['POST api/v1/workspaces/{workspace}/themes/{theme}/merge', [], [200, 200, 403]],
+        'split theme' => ['POST api/v1/workspaces/{workspace}/themes/{theme}/split', [], [200, 200, 403]],
+        'move theme' => ['POST api/v1/workspaces/{workspace}/themes/{theme}/move', [], [200, 200, 403]],
         'list comments' => ['GET api/v1/workspaces/{workspace}/comments', [], [200, 200, 200]],
         'show a comment' => ['GET api/v1/workspaces/{workspace}/comments/{comment}', [], [200, 200, 200]],
     ];
@@ -70,7 +82,18 @@ it('gives each role exactly what it may do', function (Role $role, string $route
     $forActor = inviteTo($elsewhere->workspace, $actor->user->email);
 
     [$method, $template] = explode(' ', $route);
+    if (str_contains($template, '{theme}')) {
+        stubBridge();
+        $writes = themeWriteCases($founder);
+        $theme = explode('/', $writes['accept theme'][1])[5];
+        foreach ($writes as [, $path, $fields]) {
+            if (str_ends_with($template, '/'.basename($path))) {
+                $body = $fields;
+            }
+        }
+    }
     $uri = strtr($template, [
+        '{theme}' => $theme ?? '',
         '{workspace}' => (string) $workspace->id,
         '{user}' => (string) $target->user->id,
         '{token}' => (string) ($ownToken ? $actor->tokenId : $target->tokenId),
@@ -85,7 +108,10 @@ it('gives each role exactly what it may do', function (Role $role, string $route
         default => $value,
     }, $body);
 
-    call($actor->token, $method, $uri, $body)->assertStatus($expected);
+    $response = call($actor->token, $method, $uri, $body)->assertStatus($expected);
+    if ($method === 'GET' && str_ends_with($template, '/split')) {
+        $response->assertJsonPath('data.part_count', 2);
+    }
 })->with($cases);
 
 it('has a case for every protected route', function () {

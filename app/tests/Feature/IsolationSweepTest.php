@@ -1,6 +1,14 @@
 <?php
 
 use App\Enums\Role;
+use App\Models\AnalysisRun;
+use App\Models\Segment;
+use App\Models\Theme;
+use App\Models\ThemeAssignment;
+use App\Models\ThemeExemplar;
+use App\Models\ThemeSuggestion;
+
+require_once __DIR__.'/../Support/themes.php';
 use Illuminate\Support\Facades\Storage;
 
 /**
@@ -21,12 +29,30 @@ function plantWorkspace(string $tag): object
     $masked = "Masked words of {$tag} for [PERSON]";
     $comment = commentIn($owner->workspace, $source, $masked, [[strlen($masked) - 8, strlen($masked), 'PERSON']], ['labels' => ['channel' => "channel_{$tag}"]]);
 
+    $segment = segmentIn($owner->workspace, $masked, axis(0));
+    $theme = themeIn($owner->workspace, axis(0));
+    $other = themeIn($owner->workspace, axis(1));
+    $second = segmentIn($owner->workspace, "Second {$tag}", axis(1));
+    $suggestion = inWorkspace($owner->workspace, function () use ($tag, $theme, $segment, $other, $second, $comment) {
+        Segment::query()->whereKey($segment)->update(['comment_id' => $comment->id]);
+        Theme::query()->whereKey($other)->update(['name' => "Other Theme {$tag}"]);
+        Theme::query()->whereKey($theme)->update(['name' => "Theme Of {$tag}"]);
+        $run = AnalysisRun::query()->create(['kind' => 'themes_group', 'status' => 'succeeded']);
+        ThemeAssignment::query()->create(['theme_id' => $theme, 'segment_id' => $segment, 'analysis_run_id' => $run->id]);
+        ThemeExemplar::query()->create(['theme_id' => $theme, 'segment_id' => $segment]);
+
+        ThemeAssignment::query()->create(['theme_id' => $theme, 'segment_id' => $second, 'analysis_run_id' => $run->id]);
+        ThemeSuggestion::query()->create(['theme_id' => $theme, 'other_theme_id' => $other, 'kind' => 'merge', 'distance' => 0.1, 'analysis_run_id' => $run->id]);
+
+        return ThemeSuggestion::query()->create(['theme_id' => $theme, 'kind' => 'split', 'parts' => [[$segment]], 'analysis_run_id' => $run->id])->id;
+    });
+
     return (object) [
         'owner' => $owner,
         'member' => $member,
         'invitation' => $invitation,
         'values' => [
-            "Workspace {$tag} Holdings", "Owner Of {$tag}", "owner.{$tag}@example.test", "Member Of {$tag}", "member.{$tag}@example.test",
+            "Theme Of {$tag}", "Other Theme {$tag}", "Second {$tag}", "Workspace {$tag} Holdings", "Owner Of {$tag}", "owner.{$tag}@example.test", "Member Of {$tag}", "member.{$tag}@example.test",
             "owner-token-{$tag}", "member-token-{$tag}", $owner->prefix, $member->prefix,
             "invited.{$tag}@example.test", $invitation['invitation']->prefix,
             "Source Of {$tag}", "comment_{$tag}", "Masked words of {$tag}", "channel_{$tag}",
@@ -39,6 +65,9 @@ function plantWorkspace(string $tag): object
             '{source}' => $source->id,
             '{import}' => $import,
             '{comment}' => $comment->id,
+            '{theme}' => $theme,
+            '{segment}' => $segment,
+            '{suggestion}' => $suggestion,
         ],
     ];
 }
@@ -60,6 +89,9 @@ function sweepSnapshot(int $workspaceId): array
         'sources' => $rows('sources', ['id', 'name', 'column_mapping']),
         'imports' => $rows('imports', ['id', 'source_id', 'status', 'rows_read', 'stored_name']),
         'import rows' => $rows('import_rows', ['id', 'import_id', 'line_number', 'status']),
+        'themes' => $rows('themes', ['id', 'name', 'status', 'version']),
+        'assignments' => $rows('theme_assignments', ['theme_id', 'segment_id']),
+        'suggestions' => $rows('theme_suggestions', ['id', 'theme_id']),
         'audit entries' => $rows('audit_log', ['id', 'action', 'subject_id']),
     ];
 }
@@ -70,6 +102,7 @@ function sweepSnapshot(int $workspaceId): array
  * owner of another workspace with the first workspace's ids; nothing of the first may come back.
  */
 it('refuses every route to a request without a token and to another workspace', function () {
+    config(['limits.api.failed_auth_per_address' => 200]);
     $victim = plantWorkspace('Zeta');
     // An owner elsewhere, so a refusal is never explained by a low role.
     $intruder = actor(Role::Owner, null, ['name' => 'Ingrid Intruder', 'email' => 'ingrid@example.test']);
@@ -114,6 +147,16 @@ it('refuses every route to a request without a token and to another workspace', 
         'POST api/v1/workspaces/{workspace}/imports/{import}/skip' => [[$theirs, ['hold' => '00000000-0000-4000-8000-000000000000'], [404]], [$mixed, ['hold' => '00000000-0000-4000-8000-000000000000'], [404]]],
         'POST api/v1/workspaces/{workspace}/imports/{import}/resume' => [[$theirs, ['hold' => '00000000-0000-4000-8000-000000000000'], [404]], [$mixed, ['hold' => '00000000-0000-4000-8000-000000000000'], [404]]],
         'GET api/v1/workspaces/{workspace}/imports/{import}/rows' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'GET api/v1/workspaces/{workspace}/themes' => [[$theirs, [], [404]]],
+        'GET api/v1/workspaces/{workspace}/themes/{theme}' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'GET api/v1/workspaces/{workspace}/themes/{theme}/segments' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'GET api/v1/workspaces/{workspace}/themes/{theme}/split' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'POST api/v1/workspaces/{workspace}/themes/{theme}/accept' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'POST api/v1/workspaces/{workspace}/themes/{theme}/rename' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'POST api/v1/workspaces/{workspace}/themes/{theme}/archive' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'POST api/v1/workspaces/{workspace}/themes/{theme}/split' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'POST api/v1/workspaces/{workspace}/themes/{theme}/merge' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'POST api/v1/workspaces/{workspace}/themes/{theme}/move' => [[$theirs, [], [404]], [$mixed, [], [404]]],
         'GET api/v1/workspaces/{workspace}/comments' => [[$theirs, [], [404]]],
         'GET api/v1/workspaces/{workspace}/comments/{comment}' => [[$theirs, [], [404]], [$mixed, [], [404]]],
     ];
@@ -200,6 +243,10 @@ it('returns only the caller\'s workspace from every list and show route', functi
         'GET api/v1/workspaces/{workspace}/imports/{import}' => ['"rows":{"read":2,"new":1,"duplicate":0,"rejected":1}'],
         'GET api/v1/workspaces/{workspace}/imports/{import}/preview' => ['comment_Alpha'],
         'GET api/v1/workspaces/{workspace}/imports/{import}/rows' => ['missing_text'],
+        'GET api/v1/workspaces/{workspace}/themes' => ['Theme Of Alpha'],
+        'GET api/v1/workspaces/{workspace}/themes/{theme}' => ['Theme Of Alpha', 'Masked words of Alpha', '"suggestions"', 'Other Theme Alpha', '"label":"PERSON"'],
+        'GET api/v1/workspaces/{workspace}/themes/{theme}/segments' => ['Masked words of Alpha', '"label":"PERSON"'],
+        'GET api/v1/workspaces/{workspace}/themes/{theme}/split' => ['"part_count":2', '"groups"', '"label":"PERSON"', 'Second Alpha'],
         'GET api/v1/workspaces/{workspace}/comments' => ['Masked words of Alpha', 'channel_Alpha', '"label":"PERSON"'],
         'GET api/v1/workspaces/{workspace}/comments/{comment}' => ['Masked words of Alpha', 'channel_Alpha', '"label":"PERSON"'],
     ];

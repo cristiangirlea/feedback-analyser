@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from multiprocessing.process import BaseProcess
 
-from analyst import worker
+from analyst import naming, worker
 from analyst.jobs import Job, JobTable
 from analyst.log import JsonLog
 from analyst.settings import Settings
@@ -37,16 +37,17 @@ def backoff(failures: int) -> float:
 class Starter:
     """Opens the pipe and makes the process for one child; the tests put their own in its place."""
 
-    def __init__(self, test_tasks: bool) -> None:
+    def __init__(self, settings: Settings) -> None:
         self._context = multiprocessing.get_context("spawn")
-        self._test_tasks = test_tasks
+        self._test_tasks = settings.test_tasks
+        self._server = settings.model_server
 
     def pipe(self) -> tuple[Connection, Connection]:
         return self._context.Pipe(duplex=True)
 
     def process(self, child: Connection) -> BaseProcess:
         return self._context.Process(
-            target=worker.main, args=(child, self._test_tasks), daemon=True
+            target=worker.main, args=(child, self._test_tasks, self._server), daemon=True
         )
 
 
@@ -85,7 +86,7 @@ class Pool:
     ) -> None:
         self._table = table
         self._log = log
-        self._starter = starter or Starter(settings.test_tasks)
+        self._starter = starter or Starter(settings)
         self._clock = clock
         self._slots = [Slot() for _ in range(settings.concurrency)]
         # Held for a whole pass of the monitor; a stop waits for it only so long.
@@ -208,7 +209,7 @@ class Pool:
                         # Ended since it was recorded: the child goes, without its `go`.
                         self._replace(slot)
                         return True
-                    conn.send(("go",))
+                    conn.send(("go", job.deadline) if job.task == naming.TASK else ("go",))
                     slot.took_job = True
                     slot.failures = 0
                 else:

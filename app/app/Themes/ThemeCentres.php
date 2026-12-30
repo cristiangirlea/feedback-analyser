@@ -29,6 +29,7 @@ final class ThemeCentres
         $filter = $removing ? 'c.source_id = ?' : 'a.analysis_run_id = ?';
         // Subtracting from a mean keeps its rounding error while the members shrink, so a removal reads what stays.
         $recalculate = $removing ? 'true' : 't.centre is null';
+        $reset = $removing ? 'false' : 'true';
         $exclude = $removing ? 'and not exists (select 1 from changed x where x.segment_id = a.segment_id)' : '';
         DB::update("
             with changed as (
@@ -61,39 +62,59 @@ final class ThemeCentres
                 left join missing m on m.theme_id = t.id
             )
             update themes t set member_count = totals.n,
+                naming_failures = case when t.naming_failures = 3 and not t.model_named and $reset then 0 else t.naming_failures end,
                 centre = case when vector_norm(totals.mean) > 0 then totals.mean end,
                 centre_model_id = case when vector_norm(totals.mean) > 0 then ?::bigint end
             from totals where t.workspace_id = ? and t.id = totals.id
         ", [$modelId, $workspace, $id, $workspace, $modelId, $workspace, $modelId, $workspace]);
     }
 
+    /** @param list<int> $ids */
+    public static function edited(int $modelId, array $ids): void
+    {
+        self::recount($modelId, $ids);
+        self::distances($modelId, null, $ids);
+    }
+
     public static function rebuild(int $modelId): void
     {
-        $workspace = app(WorkspaceContext::class)->id();
         ThemeSuggestion::query()->where('kind', 'merge')->delete();
-        DB::update('
+        self::recount($modelId, []);
+        self::distances($modelId);
+    }
+
+    /** @param list<int> $ids */
+    private static function recount(int $modelId, array $ids): void
+    {
+        $workspace = app(WorkspaceContext::class)->id();
+        $filter = $ids === [] ? '' : 'and t.id in ('.implode(',', array_fill(0, count($ids), '?')).')';
+        DB::update("
             with totals as (
                 select t.id, count(e.embedding) as n, avg(e.embedding) as mean
                 from themes t
                 left join theme_assignments a on a.workspace_id = t.workspace_id and a.theme_id = t.id
                 left join embeddings e on e.workspace_id = a.workspace_id and e.segment_id = a.segment_id and e.model_id = ?
-                where t.workspace_id = ?
+                where t.workspace_id = ? $filter
                 group by t.id
             )
             update themes t set member_count = totals.n,
                 centre = case when vector_norm(totals.mean) > 0 then totals.mean end,
                 centre_model_id = case when vector_norm(totals.mean) > 0 then ?::bigint end
             from totals where t.workspace_id = ? and t.id = totals.id
-        ', [$modelId, $workspace, $modelId, $workspace]);
-        self::distances($modelId);
+        ", [$modelId, $workspace, ...$ids, $modelId, $workspace]);
     }
 
-    private static function distances(int $modelId, ?int $runId = null): void
+    /** @param list<int> $ids */
+    private static function distances(int $modelId, ?int $runId = null, array $ids = []): void
     {
         $filter = $runId === null ? '' : 'and a.analysis_run_id = ?';
         $bindings = [$modelId, app(WorkspaceContext::class)->id()];
         if ($runId !== null) {
             $bindings[] = $runId;
+        }
+        if ($ids !== []) {
+            $filter .= ' and a.theme_id in ('.implode(',', array_fill(0, count($ids), '?')).')';
+            array_push($bindings, ...$ids);
         }
         $bindings[] = app(WorkspaceContext::class)->id();
         DB::update("

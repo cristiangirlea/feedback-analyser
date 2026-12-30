@@ -30,7 +30,7 @@ function offset(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-function publicSpans(value: unknown): Span[] | null {
+export function publicSpans(value: unknown): Span[] | null {
   if (!Array.isArray(value)) return null;
   const spans: Span[] = [];
   for (const item of value) {

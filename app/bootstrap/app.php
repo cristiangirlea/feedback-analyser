@@ -64,6 +64,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $schedule->command(ResumeSentimentCommand::class)->cron('*/'.SentimentResume::MINUTES.' * * * *')->withoutOverlapping();
         // New segments offered to the existing themes, and the scheduled grouping of the unassigned ones (THEMES_GROUP_CRON).
         $schedule->command(GroupThemesCommand::class, ['assign'])->cron('*/'.ThemesSchedule::ASSIGN_MINUTES.' * * * *')->withoutOverlapping();
+        $schedule->command(GroupThemesCommand::class, ['name'])->cron('*/'.ThemesSchedule::ASSIGN_MINUTES.' * * * *')->withoutOverlapping();
         $schedule->command(GroupThemesCommand::class, ['group'])->cron(Config::string('themes.schedule'))->withoutOverlapping();
     })
     ->withExceptions(function (Exceptions $exceptions): void {

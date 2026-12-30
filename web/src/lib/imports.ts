@@ -26,7 +26,7 @@ export type Caller = { token: string; address: string | undefined; workspaceId: 
 // The most pages of a list one request follows; beyond it the page says there are more.
 export const LIST_PAGES = 20;
 
-async function get(caller: Caller, path: string): Promise<Read<Record<string, unknown>>> {
+export async function get(caller: Caller, path: string): Promise<Read<Record<string, unknown>>> {
   const result = await callApi('GET', `/workspaces/${caller.workspaceId}${path}`, { token: caller.token, address: caller.address });
   if (result.kind === 'ok') return { kind: 'ok', value: result.body };
   if (result.kind === 'unauthorised') return { kind: 'expired' };

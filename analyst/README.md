@@ -1,7 +1,7 @@
 # analyst
 
 The Python service of the product: theme grouping, theme naming and the agent. This folder holds
-an HTTP service that speaks the job protocol, runs theme grouping and a test task in worker
+an HTTP service that speaks the job protocol, runs theme grouping, naming and a test task in worker
 processes, and is checked and packaged. Version 0.1.0.
 
 Install the analyst through its image build. It builds `stable-themes` from this repository
@@ -14,6 +14,7 @@ because the package is on no index.
   bridge's own protocol document is the reference; this page says what the analyst does.
 - `themes.group`: one run of the themes package's stable layer (`packages/themes`) on the ids,
   vectors and masked texts the app sends. See "Theme grouping" below.
+- `themes.name` names one theme from masked segments. See "Theme naming" below.
 - `test.delay`, which sleeps for a bounded time and returns a small typed result. Three more tasks exist for the tests and are refused unless `ANALYST_TEST_TASKS=1`:
   `test.hold` runs until the test creates its release file, `test.die` waits the same way and
   then kills its worker, and `test.env` lists the worker's `ANALYST_` variables.
@@ -21,8 +22,8 @@ because the package is on no index.
 
 ## What is not built yet
 
-Theme naming, the agent, LangGraph, any database access, any model call, and the dependency on
-the evaluation package. Only `themes.group` carries text, and only masked segment text. Persistence of
+The agent, LangGraph, database access and the dependency on the evaluation package.
+The theme tasks take masked text only. Persistence of
 jobs (they live in memory and a restart loses them), several tokens, owners, an instance prefix on
 job ids, the `models_loading` readiness reason and the warning for a non-loopback host are not
 built either.
@@ -156,6 +157,27 @@ The service retains compact JSON bytes. The worker ends at the job's `timeout_ms
 numpy and the package are imported in a worker when it first runs the task,
 never in the service process.
 
+## Theme naming
+
+`themes.name` takes exactly `keywords` (up to ten terms of 2 to 64 letters) and `segments`
+(one to eight distinct string ids, each with masked `text` of at most 500 characters).
+The worker sends a fixed system instruction and delimited JSON data in the user message to
+`/chat/completions` under the configured base. It uses a JSON schema, temperature zero,
+thinking off and a cap of 512 tokens. It uses a direct connection, follows no redirects
+and reads at most 65,537 bytes to detect replies over 64 KiB. The data keeps its Unicode
+characters and escapes angle brackets to protect the markers. The request uses the time
+left before the job deadline, allowing a quarter of a second for the answer.
+
+A result has `name` (1 to 80 characters), `description` (up to 300), and `exemplars` (one
+or more distinct ids from the request). Control, bidirectional and zero-width characters
+are refused. A short model identifier may be included as `model`. A failure gives just
+`error` with `model_not_configured`, `model_busy` (429 or 503), `model_unreachable`
+(transport, connection timeout, 502 or 504), `model_slow` (timeout after connecting or 408),
+`model_failed` (other server failure, including 500),
+`model_unavailable` (redirect, 401, 403 or 404), `model_refused` (a refusal in the message,
+400, 413 or 422) or `model_invalid_answer` (including empty, incomplete and oversized
+replies). The worker checks for the bearer key in answers when it has at least 16 characters.
+
 ## Settings
 
 Read once at start. A missing token or an invalid value refuses the start with a message naming
@@ -165,6 +187,9 @@ the variable, never its value. An empty variable counts as unset.
 |---|---|---|---|
 | `ANALYST_TOKEN` | none | 32 to 4096 printable ASCII characters, no spaces | The bearer token. Removed from the environment before any worker starts. The maximum is a quarter of the header block limit, so the `Authorization` header always fits a request. |
 | `ANALYST_TOKEN_FILE` | none | A regular file of at most 65536 bytes, mode 0600 or stricter | The token, read from a file instead; the same 32 to 4096 characters. Set exactly one of the two. The file is opened without blocking and without following a link, and judged by what was opened: a symbolic link, directory, FIFO or device is refused by its kind, and so is a file that holds more than the limit when it is read. |
+| `LLM_BASE_URL` | none | HTTP(S) base URL, at most 2048 characters | Model server for names. Without it grouping still runs |
+| `LLM_API_KEY` | none | Up to 4096 printable ASCII characters without spaces | Optional bearer credential for that server |
+| `LLM_MODEL` | `default` | Up to 255 letters, digits or `._:/+-` in ASCII | Model identifier sent in the request. The Compose stack does not pass this setting yet |
 | `ANALYST_HOST` | `127.0.0.1` | An IPv4 or IPv6 address | Bind address; the socket takes the address's family, and `::` listens on IPv6 only. An IPv4-mapped IPv6 address is refused: give the IPv4 address. The image sets `0.0.0.0`. |
 | `ANALYST_PORT` | `8080` | 1 to 65535 | Port. |
 | `ANALYST_CONCURRENCY` | `2` | 1 to 32 | Worker processes. |
@@ -175,6 +200,10 @@ the variable, never its value. An empty variable counts as unset.
 | `ANALYST_MAX_CONNECTIONS` | `32` | 1 to 256 | Open connections; the next one gets `service_busy`. |
 | `ANALYST_TEST_TASKS` | `0` | `0` or `1` | Enables the fault-test tasks. |
 | `ANALYST_LOG` | `json` | `json` or `off` | One JSON line per event on stderr. |
+
+Workers hold the model server address, optional key and model identifier. The service's
+own bearer token is removed from the environment before workers start and is never passed
+to them.
 
 ## Logs and metrics
 

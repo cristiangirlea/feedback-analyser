@@ -277,10 +277,18 @@ from the environment that is not there; the check fails if it does.
   The check fails if another service holds it.
 - `LLM_BASE_URL` is the base URL of a model server (an OpenAI-compatible chat API, with its
   `/v1`). Empty, the calling services use the `llm` profile's server when that profile runs, and no
-  model server otherwise; a value set here always wins. Nothing calls a model server yet.
+  model server otherwise; a value set here always wins. The analyst calls it to name themes.
   `app`, `worker` and `analyst` map `host.docker.internal` to the host
   (`extra_hosts: ["host.docker.internal:host-gateway"]`), but reaching a server on the host needs a
   network with a route out, which the stack does not give by default.
+- The Compose stack does not pass `LLM_MODEL` yet. The analyst sends `default` for theme naming.
+  The bundled server loads a single model from the file named at startup and uses it for chat
+  requests. Another server has to accept the name `default` until the stack passes this setting;
+  one that refuses it leaves the themes with their keyword names. Outside the stack, `LLM_MODEL`
+  takes up to 255 ASCII letters, digits or characters from `._:/+-`.
+- The stack does not pass `THEMES_NAME_TASK_TIMEOUT_MS`, `THEMES_NAME_JOB_SECONDS` or
+  `THEMES_NAME_JOB_TIMEOUT` yet. The app uses 60000 milliseconds for a naming request,
+  5 seconds to start requests and 75 seconds to finish the job.
 - `LLM_API_KEY` is the bearer key of the `llm` profile's server. `llm`, `app`, `worker` and
   `analyst` hold it and no other service does; the server refuses to start while it is empty,
   `change-me`, shorter than 32 characters or holds a comma, and `generate-secrets.sh` fills it (and
@@ -388,8 +396,8 @@ Limits:
 - `llm_net` is internal, which keeps containers apart but not the host from them: on a native Linux
   host a process on the host can reach the server's address on that network (see "What Compose
   cannot close"); the key is what stands in the way, so keep it secret and the host trusted.
-- Nothing in the app, web front end or analyst calls a model server yet, so what the check proves is
-  the server and the request above, not theme naming.
+- The analyst calls the server for theme naming. The deployment check exercises the server
+  directly. The analyst tests exercise naming with a stub server.
 - A change of model changes the pins in `compose.yaml`; the old file stays in the volume until it
   is removed.
 

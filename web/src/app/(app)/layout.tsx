@@ -62,6 +62,9 @@ export default async function AppLayout({ children }: { children: React.ReactNod
             <Link href="/comments" prefetch={false} className="underline focus-visible:outline focus-visible:outline-2">
               Comments
             </Link>
+            <Link href="/themes" prefetch={false} className="underline focus-visible:outline focus-visible:outline-2">
+              Themes
+            </Link>
             <Link href="/workspaces" prefetch={false} className="underline focus-visible:outline focus-visible:outline-2">
               Switch workspace
             </Link>

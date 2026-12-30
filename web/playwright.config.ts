@@ -18,7 +18,7 @@ export default defineConfig({
     // Everything that needs the API, and the set-up that leaves a signed-in browser for the project below.
     // A workspace with sources, in which the check script then stores comments.
     { name: 'comments-setup', testMatch: 'comments.setup.ts', use: { browserName: 'chromium' } },
-    { name: 'chromium', testMatch: ['web.spec.ts', 'imports.spec.ts', 'comments.spec.ts', 'stopped.setup.ts'], use: { browserName: 'chromium' } },
+    { name: 'chromium', testMatch: ['web.spec.ts', 'imports.spec.ts', 'comments.spec.ts', 'themes.spec.ts', 'stopped.setup.ts'], use: { browserName: 'chromium' } },
     // Run by the check script after it has started the API with an invalid search setting.
     { name: 'search-setting', testMatch: 'search-setting.spec.ts', use: { browserName: 'chromium' } },
     // Run by the check script after it has stopped the API.

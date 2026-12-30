@@ -27,4 +27,8 @@ return [
     'job_seconds' => (int) env('THEMES_JOB_SECONDS', 40),
     'job_timeout' => (int) env('THEMES_JOB_TIMEOUT', 85),
 
+    'name_task_timeout_ms' => (int) env('THEMES_NAME_TASK_TIMEOUT_MS', 60000),
+    'name_job_seconds' => (int) env('THEMES_NAME_JOB_SECONDS', 5),
+    'name_job_timeout' => (int) env('THEMES_NAME_JOB_TIMEOUT', 75),
+
 ];

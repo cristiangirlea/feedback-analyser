@@ -2,8 +2,8 @@
 
 The Next.js front end of the feedback analyser. What exists: sign-in, sign-out, a workspace
 switch, an empty home page for the workspace, the first stage of the pipeline (sources, uploads
-with a column chooser, and the import report), and the comment browser. There is no registration screen, no
-invitation screen and no member management yet.
+with a column chooser, and the import report), the comment browser and theme review and editing. There is no
+registration screen, no invitation screen and no member management yet.
 
 Next.js 16 and React 19, TypeScript in strict mode, ESLint, Tailwind CSS. Every dependency is pinned
 exactly and `package-lock.json` is committed. What only the build needs is a development dependency.
@@ -29,6 +29,11 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   | `/imports/{id}` | The report: when the file was uploaded, its format and size, status, the four counts, and the rows behind the count the address names. When masking holds the import, the line and reason of the held row, and for an editor or an owner two buttons: skip the row, or try it again |
   | `/comments` | The comments of the filter the address names, the number of them, and a form for the filter and the search words |
   | `/comments/{id}` | One comment: its text with the masked parts as labels, its source, the import that added it, its date, rating, language and labels |
+  | `/themes` | Active, proposed, archived and merged themes, each status paged separately. The segment count opens the members of that theme |
+  | `/themes/{id}` | The name and who chose it, description, keywords, examples, suggestions and paged segments. An editor or owner can accept a proposal, rename a theme or move selected segments to another open theme |
+  | `/themes/{id}/archive` | The question before closing a theme to new members |
+  | `/themes/{id}/merge` | The choice of destination, then both names and counts before confirmation |
+  | `/themes/{id}/split` | A choice of two to five groups or a suggested split, with examples and boxes to tick before confirmation |
 
   The source page also shows how many comments are stored from the source, and the number opens
   them.
@@ -45,6 +50,7 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   | `/actions/upload/{id}` | a multipart form post with one file | a redirect to the column chooser, to the earlier import of the same file, or back with `?error=...` |
   | `/actions/imports/{id}/start` | a form post that names each column by its place in the preview, or asks for the columns saved on the source | a redirect to the report, or back to the chooser with `?error=...` |
   | `/actions/imports/{id}/skip`, `/actions/imports/{id}/resume` | a form post from the report of a held import | a redirect to the report with a notice, or with `?error=not-held` when the hold had already ended, `changed` when another hold holds the import now, `expired` when the hold ran out and the import failed, `forbidden` or `unreachable`. The form carries the id of the hold the page showed |
+  | `/actions/themes/{id}/{action}` | A form for `accept`, `archive`, `rename`, `merge`, `move` or `split` with the version shown | A successful acceptance returns to the list. Other edits return to the theme. A stale choice changes nothing and needs a fresh choice |
 
   Each one refuses a request whose `Origin` header is not exactly `SITE_ORIGIN` (403), a content
   type it does not take (415), a body over 8 KB (413) and a body that cannot be read (400), which
@@ -173,6 +179,36 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
 - The comment list offers no field for the import filter and the label filters: they enter the
   address through the links on a comment, and the list keeps them.
 
+## Theme edits
+
+The forms work without script. Merge and move send the versions of both themes. A merge
+includes any members that join before confirmation. A move returns to the same member page with a notice
+under the Segments heading. If the page is now empty, it links to the first page.
+After a failed rename the required field is empty and asks for the name again. The form
+posts the name in the body. The limit includes the labels that replace personal details.
+
+A suggested split ticks the first five surviving parts at most. When there are more, the page
+says how many the run found and that it shows only the first five. Using the suggestion clears
+it. A manual split offers groups computed from the current members. Each tick carries the
+SHA-256 digest
+of the numerically sorted segment ids joined by commas. The handler reads the same preview
+again and matches every tick before sending the selected ids. A changed version or a missing
+match stops the whole edit. The API checks the version and membership at the write.
+The group count opens a page of those members with the same digest in the address.
+
+Examples and member rows always mark masked parts from the segment's own spans. A repeated
+cut of the same comment has its own offsets. Control and direction marks in theme text are
+shown as spaces. The API supplies the name and count for every suggested merge. The
+destination chooser reads one page per open status and links to further pages.
+
+Each signed-in page uses three calls for the session, including the proxy's check. The list
+adds one call for all four statuses. A theme adds one call for its detail and one for the
+member page, plus up to two for destinations when editing or one for the destination of a
+merged theme. Archive uses four calls. The merge chooser uses six and confirmation uses five.
+Split and its group pages use five each. A post uses one identity check and one write.
+Split also reads the preview. The redirect loads its page at the costs above. Opening an
+editable proposal, accepting it and returning to the list takes at most 13 calls.
+
 ## A held import
 
 Masking holds an import when one row's jobs keep ending without an answer (see the app's README,
@@ -224,7 +260,13 @@ speaks FastCGI, so a front proxy has to give this server an HTTP address for it.
    paging, the token's expiry and a hold's deadline from the defaults. The comment pages need
    comments with known masked parts, so a set-up run (`e2e/comments.setup.ts`) makes a workspace
    with two sources, and the check stores synthetic, already-masked comments there through the
-   app's own models (`app/tests/E2e/seed_comments.php`, run inside the app's production image);
+   app's own models (`app/tests/E2e/seed_comments.php`, run inside the app's production image).
+   Both workspaces supply themes. The check stores segments, vectors, themes, an example
+   and suggestions through the app's models (`e2e/seed_themes.php`). A fixture inside the app
+   adds a member between reading and submitting a split or merge, in the seeded workspace
+   only. The API uses the stub bridge
+   to mask a rename. The browser checks the edits and the lists with script disabled.
+   One test also opens the theme pages with script enabled;
 5. reads the front proxy's log: every call from this server carries the connection's address, and
    an address a test wrote into its own `X-Forwarded-For` appears nowhere;
 6. stops the API and runs the tests that need it stopped.

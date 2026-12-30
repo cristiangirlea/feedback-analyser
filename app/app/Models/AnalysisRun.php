@@ -14,7 +14,7 @@ use Illuminate\Support\Carbon;
  * @property int $workspace_id
  * @property string $kind
  * @property array<string, int|string> $settings
- * @property array<string, int> $model_versions
+ * @property array<string, int|string> $model_versions
  * @property array<string, int> $counts
  * @property string $status
  * @property string|null $reason

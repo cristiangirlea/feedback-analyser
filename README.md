@@ -15,7 +15,8 @@ The masking is assistive: it is not anonymisation and not a compliance control.
 
 ## Status
 
-Groundwork; nothing runs yet. "Feedback analyser" is a working name.
+The web application runs imports, shows masked comments and lets people review and edit themes.
+Version 0.1 has yet to be released.
 
 | Release | What a user gets |
 | --- | --- |
