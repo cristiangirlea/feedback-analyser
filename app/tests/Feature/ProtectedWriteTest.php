@@ -208,7 +208,7 @@ it('refuses to invite the address of a current member, and says no more than the
     // An account that is not a member here is invited like an address with no account.
     $invite('account@example.test')->assertCreated();
     $invite('nobody@example.test')->assertCreated();
-    expect(everywhere('invitations')->pluck('email')->all())->toBe(['account@example.test', 'nobody@example.test']);
+    expect(everywhere('invitations')->orderBy('id')->pluck('email')->all())->toBe(['account@example.test', 'nobody@example.test']);
 });
 
 it('revokes the pending invitations of a removed member, so removal cannot be undone with one', function () {
