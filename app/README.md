@@ -1333,14 +1333,15 @@ docker run --env-file <settings> --stop-timeout 90 <image> php artisan queue:wor
   `IMPORT_*`), the bridge's (`BRIDGE_*`, `MASK_*`, `EMBED_*`), the analyst's (`ANALYST_*`,
   `THEMES_*`), the same upload volume, and never
   `MIGRATE_ON_START` or `DB_MIGRATION_*`.
-- **Stop grace period.** A worker that is told to stop finishes its job first, and a job may run
-  for 60 seconds (the worker's `--timeout`). Docker waits 10 seconds by default before it kills
+- **Stop grace period.** A worker that is told to stop finishes its job first. A job may run for its
+  own timeout, or for 60 seconds (the worker's `--timeout`) without one; the longest by default is
+  grouping's 85 seconds (`THEMES_JOB_TIMEOUT`). Docker waits 10 seconds by default before it kills
   the container, which would cut a job off; `--stop-timeout 90` (`stop_grace_period` in Compose)
-  gives the job its time. Keep it above the timeout if you raise that.
+  gives the job its time. Keep it above the longest job timeout if you raise one.
 - **Health.** It listens on no port; `/healthz` and `/readyz` belong to the web process. Every
   turn of the worker's loop touches `QUEUE_HEARTBEAT_FILE`, and the image's health check fails
   once that file is older than `QUEUE_HEARTBEAT_MAX_AGE` seconds, so a worker that hangs or is
-  stopped turns unhealthy. The loop does not turn during a job: keep the age above the timeout.
+  stopped turns unhealthy. The loop does not turn during a job: keep the age above the longest job timeout.
   A file dated in the future (the clock was set back) counts as stale, and the entrypoint
   removes a file left by an earlier worker before a new one starts.
 - **Output.** The worker prints one fixed line per job: time, class, duration, outcome. It
