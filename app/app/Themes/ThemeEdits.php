@@ -2,6 +2,7 @@
 
 namespace App\Themes;
 
+use App\Jobs\TrendWorkspaceJob;
 use App\Models\Comment;
 use App\Models\Segment;
 use App\Models\Theme;
@@ -106,6 +107,8 @@ final class ThemeEdits
 
         self::clearSuggestions($changed);
         ThemeCentres::edited($model, $changed);
+
+        TrendWorkspaceJob::dispatchAfterCommit($source->workspace_id);
 
         return array_slice($changed, 1);
     }

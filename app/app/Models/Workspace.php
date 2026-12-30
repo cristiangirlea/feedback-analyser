@@ -15,6 +15,8 @@ use Illuminate\Support\Carbon;
  *
  * @property int $id
  * @property string $name
+ * @property string $trend_factor
+ * @property int $trend_minimum
  * @property int|null $embedding_model_id the one embedding model whose vectors the workspace reads
  * @property string|null $embed_lease
  * @property string|null $embed_lease_until
@@ -38,14 +40,14 @@ class Workspace extends Model
     /** @use HasFactory<WorkspaceFactory> */
     use HasFactory;
 
-    protected $fillable = ['name'];
+    protected $fillable = ['name', 'trend_factor', 'trend_minimum'];
 
     /**
      * @return array<string, string>
      */
     protected function casts(): array
     {
-        return ['theme_passes' => 'array', 'demo' => 'boolean', 'embed_cleanup_pending' => 'boolean'];
+        return ['trend_factor' => 'decimal:2', 'trend_minimum' => 'integer', 'theme_passes' => 'array', 'demo' => 'boolean', 'embed_cleanup_pending' => 'boolean'];
     }
 
     /**

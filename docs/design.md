@@ -362,7 +362,8 @@ the same filter and lists the rows. A test asserts that the count and the list a
 
 ## 8. The analysis pipeline (release 0.1)
 
-Each stage is a queued job per batch, safe to retry, and records an `analysis_runs` row.
+Each stage runs in queued jobs safe to retry. The trend stage records an `analysis_runs` row
+when a check stores alerts. The queue records final failures in `failed_jobs`.
 
 | Stage | Where | What happens | Bridge task |
 | --- | --- | --- | --- |
@@ -401,8 +402,8 @@ Design notes:
   themselves. A person splits a theme by picking from sub-groups the app offers (deterministic k-means over that
   theme's segments, two to five groups in the app because a theme can exceed the job body limit); the picked groups become themes of their own, and later
   runs match to them by centre like any other. A scheduled run assigns only new and unassigned
-  segments, so the count for a past week changes only when a person merges, splits or moves
-  something, and that is in the audit log. Re-grouping everything is an explicit action that
+  segments, so an earlier week can change with a late import, a new assignment, a source deletion
+  or a person's merge, split or move. The edits are in the audit log. Re-grouping everything is an explicit action that
   makes a new analysis run.
 - **Clauses.** Sentence rules alone leave "Great product, terrible support" as one segment. A rule
   list in one data file per language splits a sentence further: at contrast words (but, however,
@@ -412,12 +413,25 @@ Design notes:
   the better setting ships; the rules are tuned on E3's development split only.
 - **What the board counts.** A mention of a theme is a comment with at least one segment in it:
   three segments of one comment in a theme count once. A comment is negative for a theme when its
-  segments in that theme are negative, and mixed when they disagree; "Negative" is the negative
+  labelled segments in that theme are all negative, and mixed when their labels disagree; "Negative" is the negative
   share of mentions, and mixed comments are listed separately in the drill-down. Segments in no
   theme show as an "Unassigned" row and stay in every denominator. A theme's share is its mentions
   in a week divided by all comments that week, in the same filters. The trend figure ("up 2.1x")
   is this week's share over the mean share of the four weeks before. The alert fires at 1.5 or
-  more with at least 20 mentions in the week; both are workspace settings.
+  more with at least 20 mentions in the week; both are workspace settings. Weeks run from Monday
+  to Sunday in UTC. The mean omits weeks without comments. With no shares there is no trend.
+  A positive share after a zero mean gives `new` and meets the factor. The app checks only
+  finished weeks and keeps the original figures of each alert. The requested weeks set the
+  period for the count, including the four weeks before the first week shown. Other filters
+  still apply. The trend and alert answers tell the reader when processing is still under way.
+  The latest comment dated from 1 January 1970 to now sets the last week. Alerts wait for
+  started imports and saved group passes to finish, including those held for a person.
+  With open themes they also wait for unassigned segments with a current vector to get their
+  first offer under that model, and for non-blank segments that fit the bridge to get a vector.
+  An offer that finds no match counts. Every completed pass queues one check. Each merge, split, move or change to a trend setting
+  also queues one check. The app dispatches these checks after commit. The workspace lock
+  lets checks take turns, and each skips weeks with an alert for that theme. The daily run
+  checks every workspace after failures, missed dispatches and other ways processing can end.
 - **Sentiment of a whole comment.** The classifier also labels each comment as one text, in the
   same batches. That label serves the sentiment filter in the browser and in Ask, and E2's
   per-review figures. A comment longer than the configured limit takes the label with the highest

@@ -104,12 +104,12 @@ final readonly class CommentFilter
      *
      * @return Builder<Comment>
      */
-    public function comments(): Builder
+    public function comments(bool $withPeriod = true): Builder
     {
         $comments = Comment::query()
             ->when($this->source !== null, fn (Builder $query) => $query->where('source_id', $this->source))
-            ->when($this->from !== null, fn (Builder $query) => $query->where('commented_at', '>=', $this->from?->format('Y-m-d H:i:s')))
-            ->when($this->until !== null, fn (Builder $query) => $query->where('commented_at', '<', $this->until?->format('Y-m-d H:i:s')))
+            ->when($withPeriod && $this->from !== null, fn (Builder $query) => $query->where('commented_at', '>=', $this->from?->format('Y-m-d H:i:s')))
+            ->when($withPeriod && $this->until !== null, fn (Builder $query) => $query->where('commented_at', '<', $this->until?->format('Y-m-d H:i:s')))
             ->when($this->rating !== null, fn (Builder $query) => $query->where('rating', $this->rating))
             ->when($this->language !== null, fn (Builder $query) => $query->where('language', $this->language))
             // The comments an import added: their rows were stored by it, and a comment's dedup key is its row's.

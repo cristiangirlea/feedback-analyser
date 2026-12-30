@@ -44,6 +44,8 @@ function roleMatrix(): array
         'skip a held row' => ['POST api/v1/workspaces/{workspace}/imports/{import}/skip', ['hold' => '00000000-0000-4000-8000-000000000000'], [409, 409, 403]],
         'resume a held import' => ['POST api/v1/workspaces/{workspace}/imports/{import}/resume', ['hold' => '00000000-0000-4000-8000-000000000000'], [409, 409, 403]],
         'list bad rows' => ['GET api/v1/workspaces/{workspace}/imports/{import}/rows', [], [200, 200, 200]],
+        'list alerts' => ['GET api/v1/workspaces/{workspace}/alerts', [], [200, 200, 200]],
+        'show trend' => ['GET api/v1/workspaces/{workspace}/themes/{theme}/trend', [], [200, 200, 200]],
         'list themes' => ['GET api/v1/workspaces/{workspace}/themes', [], [200, 200, 200]],
         'show theme' => ['GET api/v1/workspaces/{workspace}/themes/{theme}', [], [200, 200, 200]],
         'show segments' => ['GET api/v1/workspaces/{workspace}/themes/{theme}/segments', [], [200, 200, 200]],

@@ -21,6 +21,7 @@
         "ext-mbstring": "*",
         "ext-pdo": "*",
         "ext-pdo_pgsql": "*",
+        "brick/math": "^1.0.0",
         "citable/retrieval": "^0.1",
         "cristiangirlea/php-python-ai-bridge": "^0.7",
         "laravel/framework": "^13.0"

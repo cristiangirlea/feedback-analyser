@@ -1,7 +1,9 @@
 <?php
 
 use App\Enums\Role;
+use App\Models\Alert;
 use App\Models\AnalysisRun;
+use App\Models\Comment;
 use App\Models\Segment;
 use App\Models\Theme;
 use App\Models\ThemeAssignment;
@@ -39,6 +41,8 @@ function plantWorkspace(string $tag): object
         Theme::query()->whereKey($theme)->update(['name' => "Theme Of {$tag}"]);
         $run = AnalysisRun::query()->create(['kind' => 'themes_group', 'status' => 'succeeded']);
         ThemeAssignment::query()->create(['theme_id' => $theme, 'segment_id' => $segment, 'analysis_run_id' => $run->id]);
+        Comment::query()->update(['commented_at' => '2026-01-05']);
+        Alert::query()->create(['theme_id' => $theme, 'week_start' => '2026-01-05', 'figures' => ['mentions' => 1]]);
         ThemeExemplar::query()->create(['theme_id' => $theme, 'segment_id' => $segment]);
 
         ThemeAssignment::query()->create(['theme_id' => $theme, 'segment_id' => $second, 'analysis_run_id' => $run->id]);
@@ -90,6 +94,7 @@ function sweepSnapshot(int $workspaceId): array
         'imports' => $rows('imports', ['id', 'source_id', 'status', 'rows_read', 'stored_name']),
         'import rows' => $rows('import_rows', ['id', 'import_id', 'line_number', 'status']),
         'themes' => $rows('themes', ['id', 'name', 'status', 'version']),
+        'alerts' => $rows('alerts', ['id', 'theme_id', 'week_start', 'figures']),
         'assignments' => $rows('theme_assignments', ['theme_id', 'segment_id']),
         'suggestions' => $rows('theme_suggestions', ['id', 'theme_id']),
         'audit entries' => $rows('audit_log', ['id', 'action', 'subject_id']),
@@ -147,6 +152,8 @@ it('refuses every route to a request without a token and to another workspace', 
         'POST api/v1/workspaces/{workspace}/imports/{import}/skip' => [[$theirs, ['hold' => '00000000-0000-4000-8000-000000000000'], [404]], [$mixed, ['hold' => '00000000-0000-4000-8000-000000000000'], [404]]],
         'POST api/v1/workspaces/{workspace}/imports/{import}/resume' => [[$theirs, ['hold' => '00000000-0000-4000-8000-000000000000'], [404]], [$mixed, ['hold' => '00000000-0000-4000-8000-000000000000'], [404]]],
         'GET api/v1/workspaces/{workspace}/imports/{import}/rows' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'GET api/v1/workspaces/{workspace}/alerts' => [[$theirs, [], [404]]],
+        'GET api/v1/workspaces/{workspace}/themes/{theme}/trend' => [[$theirs, [], [404]], [$mixed, [], [404]]],
         'GET api/v1/workspaces/{workspace}/themes' => [[$theirs, [], [404]]],
         'GET api/v1/workspaces/{workspace}/themes/{theme}' => [[$theirs, [], [404]], [$mixed, [], [404]]],
         'GET api/v1/workspaces/{workspace}/themes/{theme}/segments' => [[$theirs, [], [404]], [$mixed, [], [404]]],
@@ -243,6 +250,8 @@ it('returns only the caller\'s workspace from every list and show route', functi
         'GET api/v1/workspaces/{workspace}/imports/{import}' => ['"rows":{"read":2,"new":1,"duplicate":0,"rejected":1}'],
         'GET api/v1/workspaces/{workspace}/imports/{import}/preview' => ['comment_Alpha'],
         'GET api/v1/workspaces/{workspace}/imports/{import}/rows' => ['missing_text'],
+        'GET api/v1/workspaces/{workspace}/alerts' => ['Theme Of Alpha'],
+        'GET api/v1/workspaces/{workspace}/themes/{theme}/trend' => ['Theme Of Alpha', '"mentions":1'],
         'GET api/v1/workspaces/{workspace}/themes' => ['Theme Of Alpha'],
         'GET api/v1/workspaces/{workspace}/themes/{theme}' => ['Theme Of Alpha', 'Masked words of Alpha', '"suggestions"', 'Other Theme Alpha', '"label":"PERSON"'],
         'GET api/v1/workspaces/{workspace}/themes/{theme}/segments' => ['Masked words of Alpha', '"label":"PERSON"'],

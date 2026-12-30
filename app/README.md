@@ -8,7 +8,7 @@ stages of the pipeline: sources, uploads of CSV and JSON files, the import job (
 and masking through the bridge, which stores the comments (see "Masking"), and the comment
 browser: stored comments listed by a filter, counted by the same filter, and searched through the
 retrieval package (see "Comments"), embedding, sentiment (see "Sentiment"), and the grouping of
-segments into themes through the analyst, their names and a person's edits (see "Themes"). The
+segments into themes through the analyst, their names and a person's edits (see "Themes"), weekly trends and alerts (see "Trends"). The
 other stages, their endpoints, the tool layer and the MCP server come later.
 
 Laravel 13 on PHP 8.4, PostgreSQL with the pgvector extension (also in tests; the check runs
@@ -35,8 +35,8 @@ Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <
 | `GET /workspaces` | member | The person's own workspaces with roles |
 | `POST /workspaces` | member | Creates a workspace; the creator is its owner |
 | `POST /invitations/accept` | member, or email and password | Joins the inviting workspace; works only for the invited address. With a token the answer is the workspace; with an email and password it is a token for it |
-| `GET /workspaces/{workspace}` | viewer | Shows the workspace |
-| `PATCH /workspaces/{workspace}` | owner | Renames it |
+| `GET /workspaces/{workspace}` | viewer | Shows the workspace and its trend settings |
+| `PATCH /workspaces/{workspace}` | owner | Changes one or more of `name`, `trend_factor` and `trend_minimum` |
 | `GET /workspaces/{workspace}/members` | viewer | Lists members |
 | `POST /workspaces/{workspace}/members` | owner | Invites an address with a role; the only answer that shows the invitation's secret. The address of a current member is refused |
 | `PATCH /workspaces/{workspace}/members/{user}` | owner | Changes a role |
@@ -61,6 +61,8 @@ Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <
 | `GET /workspaces/{workspace}/imports/{import}/rows` | viewer | The rows behind a count as line, status, reason code and whether a person skipped it: `show` is `rejected` (the default), `read`, `new` or `duplicate`, and `reason` narrows it. `meta.total` comes from the same filter and the same statement as the list |
 | `GET /workspaces/{workspace}/comments` | viewer | The comments of a filter, with `meta.total` from the same filter; with `q`, the best matches of a keyword search inside it (see "Comments") |
 | `GET /workspaces/{workspace}/comments/{comment}` | viewer | One comment: masked text, its spans, source, import, date, rating, language and labels |
+| `GET /workspaces/{workspace}/alerts` | viewer | Alerts for open themes, newest week first. Set `status` for one theme status |
+| `GET /workspaces/{workspace}/themes/{theme}/trend` | viewer | Weekly counts, shares, trends and alerts. Set `weeks` to 1 through 52, default 12 |
 | `GET /workspaces/{workspace}/themes` | viewer | Themes by id, optionally filtered by `status` |
 | `GET /workspaces/{workspace}/themes/{theme}` | viewer | One theme with its masked exemplars and suggestions |
 | `GET /workspaces/{workspace}/themes/{theme}/segments` | viewer | Members by id with `comment_id`, `masked_text` and `spans` |
@@ -455,7 +457,7 @@ policy. Timestamps without a time zone hold UTC.
 
 | Table | Holds | Notes |
 | --- | --- | --- |
-| `users`, `workspaces`, `memberships`, `api_tokens`, `invitations` | As before; a workspace also has its current embedding and sentiment models and each stage's lease, pause, idle count and queue mark | The last four now have the policy |
+| `users`, `workspaces`, `memberships`, `api_tokens`, `invitations` | As before; a workspace also has its current embedding and sentiment models and each stage's lease, pause, idle count and queue mark, and the trend factor and minimum | The last four now have the policy |
 | `sources` | Name, column mapping (JSON) | |
 | `imports` | Source, file hash, rows read, new, duplicate and rejected, status, report (JSON), its random name on the upload disk (null once the upload is deleted), format, size, whether its first row holds column names, the mapping it started with, when it was started, where the next run goes on, when it ended | Removed with its source. The file hash is a keyed fingerprint (see "Imports"). One import per source and fingerprint, unless the earlier one failed. The name a client gave the file has no column |
 | `import_rows` | Import, line number, dedup key, status (pending, stored, duplicate, quarantined), reason | No content, by constraint and not only by length: the dedup key is 64 hex characters, and the reason is one of `malformed_row`, `invalid_encoding`, `missing_text`, `text_too_long`, `invalid_date`, `invalid_rating`, `line_too_long`, `duplicate_column`, and from masking `mask_failed`, `mask_timed_out`, `mask_refused`, `mask_invalid_answer` |
@@ -470,7 +472,7 @@ policy. Timestamps without a time zone hold UTC.
 | `theme_exemplars` | Selected segment ids | A foreign key to the workspace, theme and segment of the assignment removes the exemplar when the assignment moves or goes |
 | `theme_rules` | A person's edit as a rule of the themes package: kind (`must_link`, `cannot_link`, `items_in_theme`), the theme for `items_in_theme`, the segment ids in groups (JSON) | Ids only, by constraint: a list of non-empty lists of whole numbers, two or more lists for `cannot_link` and one otherwise. Removed with its theme |
 | `theme_suggestions` | A merge (two themes, their distance) or a split (a theme, its parts as lists of segment ids) a grouping run suggested, and the run | Never applied by the stage. Ids and a number only, by constraint |
-| `alerts` | Theme, week, the figures behind it (JSON) | |
+| `alerts` | Theme, Monday of the week and the figures at the time of the alert (JSON) | One per workspace, theme and week. Removed with the theme |
 | `questions` | Masked question, filters, retrieval mode, ranking version, scores, retrieved ids, answer, citations, check results, model, feedback (up, down) | |
 | `agent_runs` | Theme, alert if started from one, who started it, status | |
 | `drafts` | Agent run, type, text, evidence ids (JSON), status, revision, reviewer | |
@@ -489,20 +491,20 @@ Models, routes and a job exist for `sources`, `imports` and `import_rows`; a mod
 writes, and read routes for `comments` and `mask_spans`; models for `segments`, `embeddings`,
 `sentiments` and `analysis_runs`, used by embedding and sentiment; models for `themes`,
 `theme_assignments`, `theme_rules` and `theme_suggestions`, which the grouping stage reads and
-writes. The other tables have none yet.
+writes. The trend stage reads those assignments and writes `alerts`. The other tables have none yet.
 
 ### Left out, and why
 
 Each of these is decided by the work that first uses it.
 
-- **Workspace settings and secrets**: the trend rule's factor and minimum, retention, the opt-in
+- **Workspace settings and secrets**: retention, the opt-in
   encrypted copy of original text and its column (decision D6). The dedup key of a workspace is
   derived from one installation setting for now (see "Imports"); a stored key per workspace, which
   erasing the workspace destroys, comes with workspace settings.
 - **Value lists** of `analysis_runs.kind` and `status`, `agent_runs.status`,
   `drafts.type` and `status`, and `questions.retrieval_mode`: the design names the columns, not
   all their values. They are bounded strings without a check constraint for now.
-- **The shape inside the JSON columns** (`labels`, `settings`, `model_versions`, `figures`,
+- **The shape inside the JSON columns** (`labels`, `settings`, `model_versions`,
   `filters`, `scores`, `citations`, `check_results`). `column_mapping` and `report` are described
   under "Imports".
 - **A vector index** on `embeddings` and `themes`: its kind and parameters wait for measurement.
@@ -1278,7 +1280,7 @@ answers with ids, numbers and keywords.
   where segments wait.
 - **Not built.** Grouping every segment afresh (the package's re-grouping) needs every assigned
   vector in one request, which the protocol's size limit does not allow; it waits for the analyst
-  to read vectors from the database. The board and trends come later.
+  to read vectors from the database. The board comes later.
 - **Settings refused at boot.** An unknown engine, a bound outside 0 to 2, a group size or number
   of groups outside 1 to 1,000, a schedule that is not a cron expression, `THEMES_TASK_TIMEOUT_MS`
   outside 100 to 298,000, a `THEMES_JOB_TIMEOUT` too short to wait out one request started at the
@@ -1343,7 +1345,70 @@ A split also keeps its parts apart. The unpicked members stay. A single picked g
 The app computes deterministic k-means over the current vectors because a whole theme can
 exceed the analyst's request limit. Edits recompute the affected means from the members.
 
+## Trends
+
+The eighth stage counts comments by `commented_at` from Monday to Sunday in UTC. A comment
+without a date belongs to no week. A mention is one comment with at least one segment in
+a theme. The share divides mentions by all comments that week, including those with no
+theme. A week without comments has a null share. The count uses the workspace's current
+sentiment model. A mention is negative when all its labelled segments in that theme are
+negative, mixed when their labels disagree. With no labels it counts only as a mention.
+
+The trend divides the week's share by the mean of the preceding four weekly shares.
+Weeks without comments leave the mean. With no shares to average, or no comments this
+week, the ratio is null. An empty week still shows the mean when there is one. A positive
+share after a zero mean gives `new`. Two zero shares give a null ratio. The app compares
+exact fractions from the counts.
+
+The trend answer gives `theme` (id, name and status), `weeks` in date order and `alerts`
+in that range, newest first. The latest comment dated from 1 January 1970 to now sets
+the last week. Without one both lists are empty. Counts exclude future dates.
+Each week gives `week_start`, `finished`, `mentions`, `negative`,
+`mixed`, `comments`, `share`, `baseline_share` and `ratio`.
+The app reads the four earlier weeks even for a request for one week. Only the requested
+weeks set the period, so the count ignores dates in a comment filter. An unfinished
+week can show a rise but raises no alert.
+
+An owner can set `trend_factor` from 1.1 to 100 with up to two decimal places (default
+1.5) and `trend_minimum` from 1 to 1,000,000 whole mentions (default 20). A change
+records `workspace.trend_updated` in the audit log and queues a check. A finished week
+raises an alert when it meets the minimum and its ratio reaches the factor or is `new`.
+
+Each alert gives `id`, `week_start` and `figures` with the original `mentions`, `comments`,
+`share`, `baseline_share`, `ratio`, `factor` and `minimum`. Later counts and settings
+leave these figures in place. The alert list adds the current `theme` and pages by week
+then id, both descending. It includes active and proposed themes by default. Set
+`status` to `merged` or `archived` to see those alerts.
+
+The trend answer gives `data.processing` and the alert list gives `meta.processing`.
+When true, counts can still change and the app waits before raising alerts. A queued,
+running or parsed import holds the check, including one held for a person. An upload
+awaiting a mapping, a finished import and a failed import leave it free. A saved group
+pass holds alerts until it ends, even when it needs a person or a maintainer to act.
+The schedule resumes it even if the last batch left no segments to group.
+With an open theme, the check also waits for unassigned segments with a current vector
+and no offer under that model, or without a current vector if the text fits the bridge
+and contains more than white space. An offer that finds no match counts.
+
 ## Queue and console
+
+- `TrendWorkspaceJob` checks the four latest finished weeks up to the latest dated
+  comment at or before now. It checks active and proposed themes in one transaction
+  under the workspace lock. The 30-second job sets local limits of 15 seconds per
+  statement and 7.5 seconds per lock wait. A check that stored alerts records their
+  count in a `trend` run. The job skips weeks that already have an alert for the
+  theme, so a second check of the same data leaves the alerts and runs as they are.
+  A check with no dated comments returns at once. The queue records a final failure
+  in `failed_jobs`.
+
+  Every completed grouping or assignment pass queues one check, even with no placements.
+  Each merge, split, move or change to a trend setting also queues one check.
+  The app dispatches these jobs after the transaction commits. On the synchronous
+  queue a failed check leaves the committed change in place and the request succeeds.
+
+  `php artisan trends:queue` runs daily at midnight UTC and queues one check for each
+  workspace. It tries again after a failure or a dispatch lost between the commit and
+  the queue. It also covers an import ending last.
 
 - The queue is the database driver on the application's own connection, so a job dispatched
   inside a transaction is queued only if that transaction commits.

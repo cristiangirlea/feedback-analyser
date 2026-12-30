@@ -99,6 +99,7 @@ final class GroupWorkspaceJob extends WorkspaceJob
                 unset($passes[$this->mode]);
                 $workspace->theme_passes = $passes ?: null;
                 $workspace->save();
+                TrendWorkspaceJob::dispatchAfterCommit($workspace->id);
 
                 return;
             }
