@@ -22,6 +22,12 @@ use Illuminate\Support\Carbon;
  * @property int $embed_idle_runs the embedding runs in a row that stored nothing
  * @property string|null $embed_queued_until until when a queued embedding job holds the workspace's place in the queue
  * @property bool $embed_cleanup_pending a rebuild switched models and the old model's vectors are still to be deleted
+ * @property int|null $sentiment_model_id
+ * @property string|null $sentiment_lease
+ * @property string|null $sentiment_lease_until
+ * @property string|null $sentiment_paused_until
+ * @property int $sentiment_idle_runs
+ * @property string|null $sentiment_queued_until
  * @property array<string, array{after: int, first: int, upper: int, model: int}>|null $theme_passes
  * @property bool $demo set by the demo seed alone; no request can set it
  * @property Carbon|null $created_at

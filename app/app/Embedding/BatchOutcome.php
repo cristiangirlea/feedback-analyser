@@ -2,16 +2,11 @@
 
 namespace App\Embedding;
 
-/**
- * What became of one batch of texts at the bridge. Embedded: the model the bridge named and one
- * checked vector per text. Wrong: the answer was not one vector of the right shape per text, so
- * nothing of it is stored. Faulted: the job ended without an answer (its deadline, a crash, a
- * failed task). Interrupted: the bridge as a whole ended the job (a restart, a cancel). Paused: the
- * bridge is out of reach, full, failing or not configured. Later: the run's time is up. Never text.
- */
-final readonly class EmbedOutcome
+use PhpAiBridge\ClassifyResult;
+
+final readonly class BatchOutcome
 {
-    public const string EMBEDDED = 'embedded';
+    public const string ACCEPTED = 'accepted';
 
     public const string WRONG = 'wrong';
 
@@ -32,6 +27,7 @@ final readonly class EmbedOutcome
         public array $vectors = [],
         public ?string $pauseReason = null,
         public int $delaySeconds = 0,
+        public ?ClassifyResult $classification = null,
     ) {}
 
     /**
@@ -39,7 +35,12 @@ final readonly class EmbedOutcome
      */
     public static function embedded(string $model, array $vectors): self
     {
-        return new self(self::EMBEDDED, $model, $vectors);
+        return new self(self::ACCEPTED, $model, $vectors);
+    }
+
+    public static function classified(ClassifyResult $answer): self
+    {
+        return new self(self::ACCEPTED, $answer->model, classification: $answer);
     }
 
     public static function wrong(): self

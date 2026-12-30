@@ -206,7 +206,7 @@ on a local model, which a separate data-generation tool is planned for (section 
 
 | Dependency | What the product takes from it |
 | --- | --- |
-| php-python-ai-bridge, "the bridge" (public, MIT) | Its Composer package with a Laravel provider, its published ONNX worker image pinned by digest, its container hardening flags, idempotency keys per record and `/metrics`. Its tasks are masking, embeddings and reranking; it has no sentiment, grouping or text generation |
+| php-python-ai-bridge, "the bridge" (public, MIT) | Its Composer package with a Laravel provider, its published ONNX worker image pinned by digest, its container hardening flags, idempotency keys per record and `/metrics`. Its tasks are masking, embeddings, reranking and sentiment |
 | PostgreSQL with pgvector | Storage, built-in full-text search for keywords, vector columns with an HNSW index, and the agent's checkpoints |
 | Laravel 13 and the Laravel AI SDK | The app, its queue and scheduler, and language-model calls through the SDK's `openai-compatible` driver |
 | `laravel/mcp` | The MCP server |
@@ -263,7 +263,7 @@ run the product.
 | --- | --- | --- | --- |
 | app | Accounts, workspaces, imports, pipeline orchestration, the API with its rate limits and an isolation sweep test over every endpoint, the tool layer and MCP server, the approval queue, the audit log | Laravel 13 on PHP 8.4, queue workers, scheduler, the retrieval package for search and Ask, the Laravel AI SDK for language-model calls | New |
 | web | Every screen | Next.js and React on the same origin as the API (decision D11) | New |
-| bridge worker | Per-comment model work on CPU: masking, embeddings, reranking, and (new) sentiment | The published ONNX image, pinned by digest | Existing, plus two additions (section 8) |
+| bridge worker | Per-comment model work on CPU: masking, embeddings, reranking, and sentiment | The published ONNX image, pinned by digest | Includes batched masking and classification (section 8) |
 | database | Comments, segments, vectors, keyword search, results, agent checkpoints | PostgreSQL with the pgvector extension and its built-in full-text search | New |
 | analyst | Theme grouping, theme naming, the agent | Python 3.12, the themes package for grouping, LangGraph for the agent only | New |
 | model server | Text generation | Any server with an OpenAI-compatible chat API, for example llama.cpp | Supplied by the deployment |
@@ -369,7 +369,7 @@ Each stage is a queued job per batch, safe to retry, and records an `analysis_ru
 | 2. Mask | app to bridge | Replace card numbers, IBANs, emails, IP addresses, phone numbers (rules) and person names (model). Original text goes only to this job, over the internal network; every later stage gets masked text. Create the comment row with masked text and spans only. | `redact` |
 | 3. Segment | app | Split into sentences with the ICU sentence rules in PHP's intl extension, then into clauses with a short rule list (below), keeping offsets. | none |
 | 4. Embed | app to bridge | One vector per segment and per comment (per window for a long comment), 32 texts per job. | `embed` |
-| 5. Sentiment | app to bridge | Positive, neutral or negative per segment and per comment. | `classify` (new) |
+| 5. Sentiment | app to bridge | Positive, neutral or negative per segment and per comment. | `classify` |
 | 6. Group | app to analyst | Assign new segments to the nearest existing theme within a distance bound; the rest stay unassigned. On a schedule, group the unassigned segments and propose new themes, merges and splits. The app stores what the analyst returns. | none |
 | 7. Name | analyst to model server | Name and describe each new theme from its most central segments. Without a model server a theme keeps its keywords as its name. A person can rename, merge or split; those choices are kept. | none |
 | 8. Trend | app | Weekly mentions and negative share per theme. An alert fires when a theme's share of the week's comments rises by a set factor against its four-week baseline, with a minimum count (definitions below). Plain statistics, no model. | none |
@@ -419,8 +419,9 @@ Design notes:
   more with at least 20 mentions in the week; both are workspace settings.
 - **Sentiment of a whole comment.** The classifier also labels each comment as one text, in the
   same batches. That label serves the sentiment filter in the browser and in Ask, and E2's
-  per-review figures. A comment longer than the model reads takes the label with the highest
-  summed score over its segments.
+  per-review figures. A comment longer than the configured limit takes the label with the highest
+  summed score over its segments once all are labelled. Ties go to negative, then neutral,
+  then positive. The score is the winning sum divided by the sum of all segment scores.
 - **Grouping method.** The themes package (below) does the grouping, on the vectors the bridge
   already computed, so no second embedding model runs. It has three engines for turning unassigned
   segments into new groups: its own, a standard engine and plain k-means. E4 scores all three, and
@@ -448,21 +449,13 @@ measured it is a design on paper.
 
 ### Bridge additions
 
-Two changes belong in the bridge's repository, as its own issues and its own release. Both fit its
-design and are useful to any other bridge user.
+The pinned bridge release provides both batched masking and sentiment (decision D7).
+The app sends up to 32 texts per job for either task and reads the labels and scores
+through the PHP client's typed `ClassifyResult`.
 
-| Change | Why |
-| --- | --- |
-| A `classify` task: up to 32 texts per job, returns a label and score per text, with a pinned int8 ONNX model, a typed `ClassifyResult` in the PHP client, a measurement script on public data, and a demo backend that is "not a model" like the others | Per-segment sentiment on CPU |
-| `redact` accepts up to 32 texts per job | Today one job masks one text. By the bridge's published figures a worker admits about 1.28 jobs a second by default and did about 3.5 with admission relaxed, so 10,000 comments take between 50 minutes and over 2 hours in masking alone, and 100,000 take 8 to 22 hours |
-
-Until batched masking ships, the Compose file lowers `BRIDGE_RETENTION_SECONDS` and raises
-`BRIDGE_RESULT_CAPACITY` on the product's own worker, which raises the admission rate without a
-code change.
-
-Both changes go out in one bridge release (decision D7). The sentiment stage and the switch of the
-mask stage to batches wait for that release, because the product pins the published image by
-digest.
+Masking collects each result straight away. The Compose file lowers `BRIDGE_RETENTION_SECONDS`
+and raises `BRIDGE_RESULT_CAPACITY` so the worker can admit more jobs per second than one child
+can mask. The admission rate is the number of results kept divided by the time they are kept.
 
 ## 9. Ask (release 0.2)
 
@@ -736,7 +729,7 @@ runs without network access.
 | Masking of names | int8 `bert-base-NER`, cased and uncased | In the bridge today |
 | Embeddings | `all-MiniLM-L6-v2`, 384 dimensions | In the bridge today; English-centred |
 | Reranking | `ms-marco-TinyBERT-L2-v2`, with a BGE option | In the bridge today |
-| Sentiment | A small int8 ONNX classifier under the bridge's 128 MiB per-file cap | Chosen by measurement before release 0.1: two or three candidates on E2 under the bridge's budget for speed and memory, licence allowing commercial use |
+| Sentiment | A small int8 ONNX classifier under the bridge's 128 MiB per-file cap | Chosen by measurement in decision T6. The neutral class is unmeasured |
 | Text generation | Whatever the model server runs | On the reference machine a GGUF model served by llama.cpp, chosen by measurement before release 0.1. Calls send thinking off, four at a time, and are cached by content hash, because a fixed seed alone does not make runs repeat |
 | Judge for E6 | A model from a different family than the writer | Local, loaded in a second pass |
 
@@ -797,8 +790,8 @@ child). They are estimates until E8 measures the product itself:
 | --- | --- | --- |
 | Embed | 32 short texts in 0.16 s | About 35,000 texts (comments plus segments) in about 1,100 jobs: 3 minutes of compute, about 15 minutes at the default admission rate |
 | Mask | 2,000 characters with all three labels: 0.68 s alone, 0.79 s median under load. One text per job; about 1.28 jobs a second admitted by default, about 3.5 with admission relaxed on a mixed load | Between 50 minutes and 2.2 hours per worker. Batched masking and a second worker remove the limit. Short comments are unmeasured and should be faster |
-| Sentiment | Not built | Expected near the embed figure, same batch size |
-| Memory | One ONNX child peaks near 1.3 GiB; the container limit is 1536 MiB | A fourth model raises this; it is measured when the sentiment model is chosen |
+| Sentiment | Up to 32 texts per job | See the measurements in decision T6 |
+| Memory | One ONNX child peaks near 1.3 GiB; the container limit is 1536 MiB | The classifier adds to the worker's memory use. See decision T6 for the model measurement |
 | Text generation | Not a bridge task | A handful of calls per theme run and one per question; E8 reports it on stated hardware |
 | Deep mode (language model per comment; E3's comparison column, not a feature) | Not a bridge task | Needs a GPU; E3 reports its cost per 1,000 comments |
 

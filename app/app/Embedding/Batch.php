@@ -31,9 +31,9 @@ final class Batch
      * @param  list<Pending>  $items
      * @return list<Pending> the first items that fit, in order; at least one when any is given
      */
-    public static function fill(array $items, int $timeoutMs, int $textBytes = Client::MAX_TOTAL_BYTES, int $requestBytes = self::REQUEST_BYTES): array
+    public static function fill(array $items, int $timeoutMs, int $textBytes = Client::MAX_TOTAL_BYTES, int $requestBytes = self::REQUEST_BYTES, string $task = 'embed'): array
     {
-        $envelope = strlen(json_encode(['task' => 'embed', 'input' => ['texts' => []], 'timeout_ms' => $timeoutMs, 'idempotency_key' => str_repeat('k', self::KEY_CHARACTERS)], self::FLAGS));
+        $envelope = strlen(json_encode(['task' => $task, 'input' => ['texts' => []], 'timeout_ms' => $timeoutMs, 'idempotency_key' => str_repeat('k', self::KEY_CHARACTERS)], self::FLAGS));
         $batch = [];
         $raw = 0;
         $encoded = $envelope;

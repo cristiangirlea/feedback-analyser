@@ -34,13 +34,20 @@ class Segment extends Model
 
     protected $fillable = ['comment_id', 'ordinal', 'start_offset', 'end_offset', 'masked_text'];
 
+    protected static function booted(): void
+    {
+        static::created(fn (Segment $segment) => Sentiment::forgetDerived([$segment->comment_id]));
+        static::deleted(fn (Segment $segment) => Sentiment::forgetDerived([$segment->comment_id]));
+    }
+
     /**
      * New segments in statements of ROWS_PER_INSERT rows, each guarded as its own save guards
      * it: `saving` fires, its workspace is stamped and checked, `creating` fires, and at the
      * insert it must still name the current workspace with exactly its own attributes. Every
      * row is ready before the first statement, through the models' own connection and table.
-     * A segment has no `created` or `saved` listener, and these do not fire; ids are not read
-     * back. The caller's transaction holds the statements together.
+     * The bulk insert skips `created` and `saved` and reads no ids back. It clears derived
+     * labels itself because the `created` listener does not run. The caller's transaction
+     * holds the statements together.
      *
      * @param  list<self>  $segments
      * @return int the rows inserted
@@ -102,7 +109,15 @@ class Segment extends Model
             $table->insert($chunk);
         }
 
+        Sentiment::forgetDerived(array_values(array_unique(array_column($rows, 'comment_id'))));
+
         return count($rows);
+    }
+
+    /** @return HasMany<Sentiment, $this> */
+    public function sentiments(): HasMany
+    {
+        return $this->hasMany(Sentiment::class);
     }
 
     /**

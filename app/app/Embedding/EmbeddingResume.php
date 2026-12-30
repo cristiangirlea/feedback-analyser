@@ -14,7 +14,7 @@ use Throwable;
  * an upgrade, segments, a lost dispatch, the synchronous queue and the end of a pause that needed
  * a maintainer.
  */
-final class EmbeddingResume
+class EmbeddingResume
 {
     // How often the schedule runs it, in minutes.
     public const int MINUTES = 5;
@@ -49,11 +49,11 @@ final class EmbeddingResume
         return $this->failures;
     }
 
-    private function consider(int $workspaceId): bool
+    protected function consider(int $workspaceId): bool
     {
         $workspace = EmbeddingLease::free(Workspace::query()->whereKey($workspaceId))->first(['id', 'embedding_model_id', 'embed_cleanup_pending']);
 
-        if ($workspace === null || (! $workspace->embed_cleanup_pending && $this->pending->next($workspace->embedding_model_id, 1) === [])) {
+        if ($workspace === null || (! $workspace->embed_cleanup_pending && ! $this->pending->hasWork($workspace->embedding_model_id))) {
             return false;
         }
 

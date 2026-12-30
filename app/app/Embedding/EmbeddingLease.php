@@ -15,8 +15,12 @@ use Illuminate\Support\Str;
  * every write of a run checks, under the workspace's lock, that it still holds a lease that has
  * not run out. The rebuild takes the lease past a pause, never past another run's lease.
  */
-final class EmbeddingLease
+class EmbeddingLease
 {
+    protected const string PREFIX = 'embed';
+
+    protected const string CONFIG = 'embedding';
+
     // Seconds a lease outlasts the worker's timeout for a run.
     public const int MARGIN_SECONDS = 5;
 
@@ -33,8 +37,8 @@ final class EmbeddingLease
 
         // One statement: of two runs that try at once, the database lets one through.
         $taken = Workspace::withoutTimestamps(fn (): int => $query->update([
-            'embed_lease' => $token,
-            'embed_lease_until' => $now->copy()->addSeconds(Config::integer('embedding.job_timeout') + self::MARGIN_SECONDS),
+            static::PREFIX.'_lease' => $token,
+            static::PREFIX.'_lease_until' => $now->copy()->addSeconds(Config::integer(static::CONFIG.'.job_timeout') + static::MARGIN_SECONDS),
         ]));
 
         return $taken === 1 ? $token : null;
@@ -42,7 +46,7 @@ final class EmbeddingLease
 
     public function release(int $workspaceId, string $token): void
     {
-        Workspace::withoutTimestamps(fn (): int => Workspace::query()->whereKey($workspaceId)->where('embed_lease', $token)->update(['embed_lease' => null, 'embed_lease_until' => null]));
+        Workspace::withoutTimestamps(fn (): int => Workspace::query()->whereKey($workspaceId)->where(static::PREFIX.'_lease', $token)->update([static::PREFIX.'_lease' => null, static::PREFIX.'_lease_until' => null]));
     }
 
     /**
@@ -52,8 +56,8 @@ final class EmbeddingLease
      */
     public function pause(Workspace $locked, string $token, ?int $seconds): void
     {
-        self::hold($locked, $token);
-        Workspace::withoutTimestamps(fn (): int => Workspace::query()->whereKey($locked->id)->update(['embed_paused_until' => $seconds === null ? null : now()->utc()->addSeconds(max(1, $seconds))]));
+        static::hold($locked, $token);
+        Workspace::withoutTimestamps(fn (): int => Workspace::query()->whereKey($locked->id)->update([static::PREFIX.'_paused_until' => $seconds === null ? null : now()->utc()->addSeconds(max(1, $seconds))]));
     }
 
     /**
@@ -63,9 +67,9 @@ final class EmbeddingLease
      */
     public static function hold(Workspace $locked, string $token): void
     {
-        $until = $locked->embed_lease_until;
+        $until = $locked->{static::PREFIX.'_lease_until'};
 
-        if ($locked->embed_lease !== $token || ! is_string($until) || Carbon::parse($until, 'UTC')->lte(now()->utc())) {
+        if ($locked->{static::PREFIX.'_lease'} !== $token || ! is_string($until) || Carbon::parse($until, 'UTC')->lte(now()->utc())) {
             throw new LeaseLost;
         }
     }
@@ -73,10 +77,10 @@ final class EmbeddingLease
     // Seconds until a run may take the lease: the later of the pause's end and the lease's; 0 when it may now.
     public function waitFor(int $workspaceId): int
     {
-        $workspace = Workspace::query()->whereKey($workspaceId)->first(['id', 'embed_paused_until', 'embed_lease_until']);
+        $workspace = Workspace::query()->whereKey($workspaceId)->first(['id', static::PREFIX.'_paused_until', static::PREFIX.'_lease_until']);
         $wait = 0;
 
-        foreach ([$workspace?->embed_paused_until, $workspace?->embed_lease_until] as $until) {
+        foreach ([$workspace?->{static::PREFIX.'_paused_until'}, $workspace?->{static::PREFIX.'_lease_until'}] as $until) {
             if (is_string($until)) {
                 $wait = max($wait, (int) ceil(now()->utc()->diffInSeconds(Carbon::parse($until, 'UTC'), false)));
             }
@@ -100,7 +104,7 @@ final class EmbeddingLease
      */
     private static function unleased(Builder $workspaces): Builder
     {
-        return $workspaces->where(fn (Builder $query) => $query->whereNull('embed_lease_until')->orWhere('embed_lease_until', '<=', now()->utc()));
+        return $workspaces->where(fn (Builder $query) => $query->whereNull(static::PREFIX.'_lease_until')->orWhere(static::PREFIX.'_lease_until', '<=', now()->utc()));
     }
 
     /**
@@ -109,6 +113,6 @@ final class EmbeddingLease
      */
     private static function unpaused(Builder $workspaces): Builder
     {
-        return $workspaces->where(fn (Builder $query) => $query->whereNull('embed_paused_until')->orWhere('embed_paused_until', '<=', now()->utc()));
+        return $workspaces->where(fn (Builder $query) => $query->whereNull(static::PREFIX.'_paused_until')->orWhere(static::PREFIX.'_paused_until', '<=', now()->utc()));
     }
 }

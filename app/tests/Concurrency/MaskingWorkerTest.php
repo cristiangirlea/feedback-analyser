@@ -290,7 +290,7 @@ it('keeps the marker out of every table, every payload pushed, and the worker\'s
         ->and(importOf($this->editor, $import)->status->value)->toBe('finished')
         ->and(Storage::disk('uploads')->allFiles())->toBe([])
         ->and(implode("\n", $this->outputs))->toContain('bridge_unavailable')
-        ->and(DB::table('failed_jobs')->count())->toBe(0)
+        ->and(DB::table('failed_jobs')->get(['job_class', 'exception_class'])->toArray())->toBe([])
         // The first run, the delayed one after the pause, the two queued at once after it, and the one the skip queued.
         ->and(asOwner()->table('test_pushed_jobs')->where('payload', 'like', '%MaskImportJob%')->count())->toBe(5)
         // A key of its own for every submission: refusals made no job, and the lost answer's retry made a second.
@@ -312,7 +312,7 @@ it('pauses through an outage with the rows pending and the upload kept, and resu
         ->and(rowsOf($import))->toBe([2 => ['pending', null], 3 => ['pending', null]])
         ->and(Storage::disk('uploads')->allFiles())->toHaveCount(1)
         ->and(DB::table('jobs')->count())->toBe(1)
-        ->and(DB::table('failed_jobs')->count())->toBe(0)
+        ->and(DB::table('failed_jobs')->get(['job_class', 'exception_class'])->toArray())->toBe([])
         ->and(implode("\n", $this->outputs))->toContain('bridge_unreachable');
     ($this->assertNoMarker)();
 
@@ -353,7 +353,7 @@ it('stores a row once its job comes back failed from a bridge restarted while th
         ->and(everywhere('import_rows')->where('import_id', $import)->first(['mask_faults', 'mask_attempts']))->toEqual((object) ['mask_faults' => 0, 'mask_attempts' => 2])
         ->and($this->bridge->made())->toBe(2)
         ->and(importOf($this->editor, $import)->status->value)->toBe('finished')
-        ->and(DB::table('failed_jobs')->count())->toBe(0);
+        ->and(DB::table('failed_jobs')->get(['job_class', 'exception_class'])->toArray())->toBe([]);
     ($this->assertNoMarker)();
 });
 
@@ -391,7 +391,7 @@ it('retries a run killed at its timeout after the bridge answered and before the
         ->and($this->bridge->made())->toBe(1)
         ->and(everywhere('import_rows')->where('import_id', $import)->value('mask_attempts'))->toBe(1)
         ->and(importOf($this->editor, $import)->status->value)->toBe('finished')
-        ->and(DB::table('failed_jobs')->count())->toBe(0);
+        ->and(DB::table('failed_jobs')->get(['job_class', 'exception_class'])->toArray())->toBe([]);
     ($this->assertNoMarker)();
 });
 
@@ -419,7 +419,7 @@ it('leaves a failure record and log lines without the marker when the job fails 
 
     $failures = DB::table('failed_jobs')->get();
 
-    expect($failures)->toHaveCount(1)
+    expect($failures->map(fn ($failure) => [$failure->job_class, $failure->exception_class])->all())->toBe([[MaskImportJob::class, QueryException::class]])
         ->and($failures->first()->job_class)->toBe(MaskImportJob::class)
         ->and($failures->first()->attempts)->toBe(3)
         ->and(importOf($this->editor, $import)->status->value)->toBe('failed')

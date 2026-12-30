@@ -77,3 +77,24 @@ it('stores comments masked by the real bridge: emails and phone numbers by rule,
         expect(str_contains($stored, $value))->toBeFalse("stored unmasked: {$value}");
     }
 })->group('bridge');
+
+it('classifies the stored comments and segments with the real bridge', function () {
+    $editor = actor(Role::Editor);
+    $source = sourceIn($editor->workspace);
+    config(['sentiment.model_manifest_dir' => getenv('MASK_MODEL_MANIFEST_DIR')]);
+    $import = importFile($editor, $source, "comment\nI absolutely love this wonderful product!\nThis is the worst service I have ever received.\n");
+    Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0, '--max-jobs' => 30, '--timeout' => 600]);
+
+    expect(importOf($editor, $import)->status->value)->toBe('finished');
+    $comments = everywhere('comments')->orderBy('id')->get();
+    $segments = everywhere('segments')->orderBy('id')->get();
+    $labels = everywhere('sentiments')->get();
+    expect($comments)->toHaveCount(2)
+        ->and($segments)->toHaveCount(2)
+        ->and($labels)->toHaveCount(4);
+
+    foreach (['positive', 'negative'] as $index => $expected) {
+        expect($labels->sole('comment_id', $comments[$index]->id)->label)->toBe($expected)
+            ->and($labels->sole('segment_id', $segments[$index]->id)->label)->toBe($expected);
+    }
+})->group('bridge');

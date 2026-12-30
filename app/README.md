@@ -7,9 +7,9 @@ workspace isolation, a queue worker that runs every job in its own workspace, th
 stages of the pipeline: sources, uploads of CSV and JSON files, the import job (see "Imports"),
 and masking through the bridge, which stores the comments (see "Masking"), and the comment
 browser: stored comments listed by a filter, counted by the same filter, and searched through the
-retrieval package (see "Comments"), embedding, and the grouping of segments into themes through
-the analyst (see "Themes"). The other stages, their endpoints, the tool layer and the MCP server
-come later.
+retrieval package (see "Comments"), embedding, sentiment (see "Sentiment"), and the grouping of
+segments into themes through the analyst (see "Themes"). The other stages, their endpoints, the
+tool layer and the MCP server come later.
 
 Laravel 13 on PHP 8.4, PostgreSQL with the pgvector extension (also in tests; the check runs
 PostgreSQL 16). JSON only; there are no pages.
@@ -423,7 +423,7 @@ Six paths start without a workspace. Four need an opening in the database; each 
 | A request with a bearer token | `app_token_by_secret(prefix, hash)` | The one `api_tokens` row whose prefix and SHA-256 hash both match. Without the whole token, nothing: the prefix alone finds no row |
 | Accepting an invitation, registering with one | `app_invitation_by_secret(prefix, hash)` | The one `invitations` row whose prefix and hash both match. The row is then read again inside its workspace, under the lock |
 | `/me`, `/workspaces`, sign-in | `app_memberships_of(user_id)` | For that person only: workspace id, their role and the workspace name. No other member and no other column |
-| The scheduled resume of the embedding stage | `app_workspace_ids()` | The id of every workspace and nothing else; each is then read inside itself |
+| The scheduled resumes of embedding and sentiment, `themes:queue assign` and `themes:queue group` | `app_workspace_ids()` | The id of every workspace and nothing else; each is then read inside itself |
 | Registration, creating a workspace | None | The id comes from the sequence, the context is set to it, and the workspace row and the first membership are inserted through the ordinary policy |
 | Re-reading the bearer token under a lock | None | The read runs inside the token's own workspace, through the ordinary policy |
 
@@ -445,7 +445,7 @@ policy. Timestamps without a time zone hold UTC.
 
 | Table | Holds | Notes |
 | --- | --- | --- |
-| `users`, `workspaces`, `memberships`, `api_tokens`, `invitations` | As before; a workspace also has its current embedding model and the embedding stage's lease and pause | The last four now have the policy |
+| `users`, `workspaces`, `memberships`, `api_tokens`, `invitations` | As before; a workspace also has its current embedding and sentiment models and each stage's lease, pause, idle count and queue mark | The last four now have the policy |
 | `sources` | Name, column mapping (JSON) | |
 | `imports` | Source, file hash, rows read, new, duplicate and rejected, status, report (JSON), its random name on the upload disk (null once the upload is deleted), format, size, whether its first row holds column names, the mapping it started with, when it was started, where the next run goes on, when it ended | Removed with its source. The file hash is a keyed fingerprint (see "Imports"). One import per source and fingerprint, unless the earlier one failed. The name a client gave the file has no column |
 | `import_rows` | Import, line number, dedup key, status (pending, stored, duplicate, quarantined), reason | No content, by constraint and not only by length: the dedup key is 64 hex characters, and the reason is one of `malformed_row`, `invalid_encoding`, `missing_text`, `text_too_long`, `invalid_date`, `invalid_rating`, `line_too_long`, `duplicate_column`, and from masking `mask_failed`, `mask_timed_out`, `mask_refused`, `mask_invalid_answer` |
@@ -453,7 +453,7 @@ policy. Timestamps without a time zone hold UTC.
 | `mask_spans` | Comment, two pairs of offsets, label, the rule or the model that found it (one of the two), score | Offsets are characters (Unicode code points), the end excluded, each start not after its end and none negative by constraint. `masked_start` and `masked_end` place the label in the comment's masked text; the comment API reads only these. `original_start` and `original_end` place the value in the original text, which is not stored: they reveal the length of each masked value and nothing more, and only the masking stage and the evaluation of masking read them. The label and the rule are codes by constraint (`EMAIL`, `email`), so no text fits them |
 | `segments` | Comment, ordinal, offsets, masked text, when the grouping stage last offered it to the themes (`theme_checked_at`) | |
 | `embeddings` | A segment or a comment (one of the two), window ordinal, model, `vector(384)` | One per segment and model; one per comment, window and model. Indexed by workspace and model. Read through `Embedding::ofCurrentModel()` (see "Embedding") |
-| `sentiments` | A segment or a comment (one of the two), label (positive, neutral, negative), score, model | One per target and model |
+| `sentiments` | A segment or a comment (one of the two), label (positive, neutral, negative), score, model and whether it was derived from segments | One per target and model. Indexed by workspace and model. Read through `Sentiment::ofCurrentModel()` |
 | `analysis_runs` | Kind, settings and model versions (JSON), counts (JSON), status, the code a run paused with, started and finished | No text, by constraint: the counts are an object of numbers under keys shaped like codes, and the code is one (`bridge_busy`) |
 | `themes` | Name, keywords (JSON), description, status (proposed, active, merged, archived), centre `vector(384)` with its model and the count of vectors in its mean, named by (model, person), the grouping run that made it | |
 | `theme_assignments` | Segment, theme, distance to the centre at placement, analysis run | One per segment. A model switch resets distances to the rebuilt centres |
@@ -475,8 +475,8 @@ created nor dropped by a migration.
 
 Models, routes and a job exist for `sources`, `imports` and `import_rows`; a model for
 `audit_log`; models for `comments`, `mask_spans` and the `models` registry, which the masking job
-writes, and read routes for `comments` and `mask_spans`; models for `segments`, `embeddings` and
-`analysis_runs`, which the embedding stage reads and writes; models for `themes`,
+writes, and read routes for `comments` and `mask_spans`; models for `segments`, `embeddings`,
+`sentiments` and `analysis_runs`, used by embedding and sentiment; models for `themes`,
 `theme_assignments`, `theme_rules` and `theme_suggestions`, which the grouping stage reads and
 writes. The other tables have none yet.
 
@@ -941,7 +941,7 @@ an opening bracket after a full stop as closing punctuation), the two are taken 
 masked text in its language, in the masking stage's transaction that stores the comment: a comment
 is never stored without its segments, and a failure while cutting or writing them rolls the
 comment back too and fails that run as any error in the transaction does. The embedding stage
-then gives each segment a vector. Segments are cut once: changing `SEGMENT_CLAUSES`,
+then gives each segment with text a vector and sentiment gives it a label. Segments are cut once: changing `SEGMENT_CLAUSES`,
 `SEGMENT_DEFAULT_LANGUAGE` or the rule files later does not change the segments already stored.
 
 **After an upgrade**, comments stored before the masking stage stored segments have none. A
@@ -953,7 +953,7 @@ php artisan segments:backfill --workspace=<id>
 
 It segments the workspace's comments that have no segments, `--batch` (200 by default, at most
 1,000) to a transaction, skips every comment that has segments, and then queues the workspace's
-embedding, so the new segments get vectors. A transaction also stops taking comments before its
+embedding, which also queues sentiment for the new segments. A transaction also stops taking comments before its
 segments would pass `--segments` (2,000 by default, 1 to 20,000), since a comment of many short
 clauses can have thousands; a comment with more than that goes alone. Its segments are written
 500 rows to an insert, as the masking stage writes them, so the workspace's lock, which the
@@ -1150,9 +1150,60 @@ from an upload.
   model id). The client's exceptions are caught and reduced to the codes above; the payload holds
   the workspace id.
 
+## Sentiment
+
+The fifth stage sends only `comments.masked_text` and `segments.masked_text` to the bridge's
+`classify` task. It sends stored text as it stands, without rewriting links or names. A batch
+can hold several comments and segments. Each gets one positive, neutral or negative label and
+the probability the bridge gave it, without further rounding or a threshold. The neutral class
+is unmeasured and the score is not a calibrated confidence.
+
+- **Length.** The model reads 512 tokens, including two markers. The default of 1,020 characters
+  allows about two characters per token, with room in ordinary English prose, where a token
+  often spans four or five characters. Codes, unusual words and some scripts can use more
+  tokens. The model silently cuts the rest. For a segment longer than the limit the app sends
+  only its beginning, cut at a Unicode code point boundary. The app skips a comment or segment
+  made up entirely of white space, including no-break spaces. For a segment it checks the part
+  left after the cut. These texts get no label and never hold up a run, a resume or a rebuild.
+- **Long comments.** A comment above the limit gets no call of its own. Once every segment
+  with text to classify has a label under the same model, the app adds the scores for each
+  label and takes the largest sum. Ties go to negative, then neutral, then positive. The stored score is the
+  winning sum divided by the sum of all segment scores. A change to the segments invalidates
+  this derived label. A long comment whose segments are all blank gets no label. A long comment
+  with text and no segments waits for `segments:backfill`.
+- **Jobs.** The dispatch after a comment commits also starts sentiment. When the worker takes
+  up embedding it queues `App\Jobs\SentimentWorkspaceJob` directly if a manifest folder is
+  configured. A failed dispatch logs the exception class and embedding goes on. A sentiment
+  job with nothing to do finishes silently without a run record, even if the files have
+  changed. The scheduled
+  `php artisan sentiment:resume` runs every five minutes
+  and also covers old comments, backfills, lost jobs, the synchronous queue and missing
+  settings. Each job carries the workspace id. Sentiment has its own queue mark, lease, pause
+  and idle count. It uses embedding's batch size and byte limits, retry rules, time margins
+  and delays, including the doubling wait after a run that stored nothing. A bridge problem
+  pauses the stage and leaves the comment stored.
+- **Checks.** Before storing a batch the app checks the model name and one answer per text
+  in order, with a known label and finite score from 0.3333 to 1. A bad answer stores nothing
+  and counts towards `bridge_invalid_answer`. The other bridge pause codes are as for
+  embedding. Each run that sends, stores or pauses records `classify` or `classify_rebuild`
+  in `analysis_runs` with the model id, numeric settings, counts of batches, texts sent,
+  labels stored, wrong answers and faults, and the outcome and reason code.
+- **Model.** The app records the bridge's name and the revision and hashes of `config.json`,
+  `model.onnx` and `tokenizer.json` from `classify/manifest.json`. A missing or malformed
+  manifest pauses with `model_provenance_missing`. The first batch sets
+  `workspaces.sentiment_model_id`. A different name or files pause with
+  `sentiment_rebuild_needed`. The app checks the manifest again under the workspace lock
+  before storing each batch. Read labels through `Sentiment::query()->ofCurrentModel()`.
+- **Rebuild.** Follow the model upgrade order under Embedding and run
+  `php artisan sentiment:rebuild --workspace=<id>`. The command stages labels beside the old
+  ones and resumes from stored labels after a stop. A fresh answer confirms the model, using
+  a synthetic sentence if only staged labels remain. Under the workspace lock it checks
+  completeness again, switches the current model and deletes all other labels in one
+  transaction. If a long comment still needs segments it stops with `sentiment_incomplete`.
+
 ## Themes
 
-The fifth stage groups segments into themes through the analyst's `themes.group` task, which runs
+The sixth stage groups segments into themes through the analyst's `themes.group` task, which runs
 the themes package's stable layer (see `analyst/README.md`). Only ids, vectors of the workspace's
 current embedding model and, for new groups, the segments' masked text are sent; the analyst
 answers with ids, numbers and keywords.
@@ -1330,9 +1381,8 @@ docker run --env-file <settings> --stop-timeout 90 <image> php artisan queue:wor
 ```
 
 - It needs the same settings as the web process (`APP_KEY`, `DB_*`, `LOG_*`, `QUEUE_*`,
-  `IMPORT_*`), the bridge's (`BRIDGE_*`, `MASK_*`, `EMBED_*`), the analyst's (`ANALYST_*`,
-  `THEMES_*`), the same upload volume, and never
-  `MIGRATE_ON_START` or `DB_MIGRATION_*`.
+  `IMPORT_*`), the bridge's (`BRIDGE_*`, `MASK_*`, `EMBED_*`, `SENTIMENT_*`), the analyst's
+  (`ANALYST_*`, `THEMES_*`), the same upload volume, and never `MIGRATE_ON_START` or `DB_MIGRATION_*`.
 - **Stop grace period.** A worker that is told to stop finishes its job first. A job may run for its
   own timeout, or for 60 seconds (the worker's `--timeout`) without one; the longest by default is
   grouping's 85 seconds (`THEMES_JOB_TIMEOUT`). Docker waits 10 seconds by default before it kills
@@ -1409,6 +1459,11 @@ Everything comes from the environment. No value below is a real one.
 | `EMBED_TASK_TIMEOUT_MS` | `20000` | The bridge's deadline for one embed job, its queue time included; 100 to 298000 |
 | `EMBED_JOB_SECONDS`, `EMBED_JOB_TIMEOUT` | `MASK_JOB_SECONDS`, `MASK_JOB_TIMEOUT` | How long one run of the embedding job starts new batches, and when the worker ends it; the masking job's unless set, since one worker runs both. Refused at boot as those are |
 | `EMBED_MODEL_MANIFEST_DIR` | `MASK_MODEL_MANIFEST_DIR` | The folder whose `embed/manifest.json` names the embedding model's files; the bridge's model fetch writes it beside the masking models' manifests, so the default is the same folder. Empty pauses embedding |
+| `SENTIMENT_TEXT_CHARS` | `1020` | Longest direct classification in code points, 1 to 8192 |
+| `SENTIMENT_BATCH_TEXTS` | `32` | Texts per classify job, 1 to 32 |
+| `SENTIMENT_TASK_TIMEOUT_MS` | `EMBED_TASK_TIMEOUT_MS`, then `20000` | Deadline including queue time, 100 to 298000 ms |
+| `SENTIMENT_JOB_SECONDS`, `SENTIMENT_JOB_TIMEOUT` | `EMBED_JOB_SECONDS`, `EMBED_JOB_TIMEOUT`, then the corresponding `MASK_JOB_SECONDS`, `MASK_JOB_TIMEOUT` | Time to start batches and worker timeout. The app checks the same bounds at boot as for embedding |
+| `SENTIMENT_MODEL_MANIFEST_DIR` | `MASK_MODEL_MANIFEST_DIR` | Folder containing `classify/manifest.json`. Empty pauses sentiment |
 | `RETRIEVAL_TIMEOUT_MS` | `5000` | The time budget of one search; a search over it answers 503 and writes no record |
 | `RETRIEVAL_RERANK_TIMEOUT_MS` | `5000` | The time budget of the bridge's rerank step in Ask, 1 to 300000; every request of the step ends inside it and takes at most `BRIDGE_REQUEST_TIMEOUT_MS`, the job's own deadline is what is left less one request timeout, a job no longer waited for is cancelled while time is left, and a later answer fails the search, which writes no record |
 | `ASK_RERANK` | `true` | Ask reranks the fused candidates through the bridge's `rerank` task and keeps the best 10 by its score; `false` keeps the best 10 of the fused list. A value other than true or false is refused when a search is built |
@@ -1520,15 +1575,15 @@ worker must run the one with a workspace inside it and the one without reading n
 queue, and pass the image's health check. Everything it created is removed; anything left is
 reported and fails the run.
 
-The masking and embedding tests need no model files: a stub bridge in `tests/Support` speaks the protocol for `redact` and `embed` (in
+The masking, embedding and sentiment tests need no model files: a stub bridge in `tests/Support` speaks the protocol for `redact`, `embed` and `classify` (in
 the test process, and over HTTP for the worker test). `CHECK_BRIDGE=1` adds a step against the
 real bridge worker: it fetches the pinned models (about 742 MiB, into a volume of the run, or into
 the folder `CHECK_BRIDGE_MODELS` names by its absolute path, so they are fetched once), starts the
 bridge's published ONNX image on the run's network (pulled if it is missing, and then removed with
 the run), imports a small CSV file with planted fake names, emails and phone numbers through a
 queue worker, and shows the comments stored masked, with the model revisions and file hashes from
-the fetch's manifests in the registry. It also reranks 100 comments and prints the time that took
-(`vendor/bin/pest tests/Bridge`, a folder `phpunit.xml` does
+the fetch's manifests in the registry. It also checks sentiment on two planted comments and their
+segments, reranks 100 comments and prints the time that took (`vendor/bin/pest tests/Bridge`, a folder `phpunit.xml` does
 not list, so the ordinary run leaves it out). `bash scripts/check.sh` runs it too when
 `CHECK_BRIDGE=1` is set. It is not part of the ordinary check because of that download.
 

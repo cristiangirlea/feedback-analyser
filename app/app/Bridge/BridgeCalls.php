@@ -32,7 +32,11 @@ final readonly class BridgeCalls
     public const int MAX_REQUEST_TIMEOUT_MS = 300_000;
 
     // White space as the bridge strips it (Unicode spaces, separators and the C0 and C1 ones), which PHP's trim() does not.
-    private const string BLANK = '[\s\p{Z}\x{1C}-\x{1F}\x{85}]';
+    public const string WHITESPACE = " \t\n\r\v\f\x1C\x1D\x1E\x1F\u{85}\u{A0}\u{1680}\u{180E}"
+        ."\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200A}"
+        ."\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}";
+
+    private const string BLANK = '['.self::WHITESPACE.']';
 
     public function __construct(private Container $container, private MaskingClock $clock) {}
 

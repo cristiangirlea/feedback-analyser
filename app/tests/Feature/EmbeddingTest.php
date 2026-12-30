@@ -1,15 +1,16 @@
 <?php
 
 use App\Embedding\Batch;
-use App\Embedding\Embedder;
 use App\Embedding\EmbeddingLease;
 use App\Embedding\EmbeddingProcessor;
 use App\Embedding\EmbeddingQueue;
 use App\Embedding\EmbeddingSettings;
 use App\Embedding\PendingTexts;
+use App\Embedding\TextBatchClient;
 use App\Embedding\Windows;
 use App\Enums\Role;
 use App\Jobs\EmbedWorkspaceJob;
+use App\Jobs\SentimentWorkspaceJob;
 use App\Masking\MaskingClock;
 use App\Models\AnalysisRun;
 use App\Models\Comment;
@@ -588,7 +589,7 @@ it('never queues the next run at once after a run that stored nothing, on every 
     } elseif ($path === 'embedder later') {
         // Preparing the batch used the last of the time, after the run's own check and before the embedder's.
         $clock->onRead = function (StillClock $clock) use (&$moved): void {
-            if (! $moved && collect(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS))->contains('class', Embedder::class)) {
+            if (! $moved && collect(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS))->contains('class', TextBatchClient::class)) {
                 $moved = true;
                 $clock->advance(1.0);
             }
@@ -1431,3 +1432,35 @@ it('deletes the old model\'s vectors after the switch in batches, and a run stop
         ->and(($this->workspaceRow)()->embed_cleanup_pending)->toBeFalse()
         ->and(collect(($this->vectors)())->pluck('model_id')->all())->toBe([$modelB]);
 });
+
+it('stores vectors when sentiment dispatch throws', function () {
+    ($this->comment)('Good.');
+    config(['sentiment.model_manifest_dir' => sentimentManifest(), 'queue.default' => 'database', 'cache.default' => 'database']);
+    Cache::forgetDriver('database');
+    Event::listen(JobQueueing::class, function (JobQueueing $event) {
+        if ($event->job instanceof SentimentWorkspaceJob) {
+            throw new LogicException('Private dispatch text');
+        }
+    });
+    app(WorkspaceContext::class)->run($this->workspace, fn () => onTheQueue(new EmbedWorkspaceJob($this->workspace))->handle(app(EmbeddingProcessor::class)));
+    expect(($this->vectors)())->toHaveCount(1)
+        ->and(($this->workspaceRow)()->sentiment_queued_until)->toBeNull()
+        ->and(implode("\n", $this->logged))->toContain(LogicException::class)->not->toContain('Private dispatch text');
+});
+
+it('queues sentiment without scanning when embedding pauses or stops', function (string $step) {
+    ($this->comment)('Good.');
+    config(['sentiment.model_manifest_dir' => sentimentManifest(), 'queue.default' => 'database', 'cache.default' => 'database', 'masking.retries' => 0]);
+    Cache::forgetDriver('database');
+    $this->bridge->embedScript([$step]);
+    $scanned = false;
+    DB::listen(function ($query) use (&$scanned) {
+        if (str_contains($query->sql, 'from "comments"') && str_contains($query->sql, 'char_length')) {
+            $scanned = true;
+        }
+    });
+    app(WorkspaceContext::class)->run($this->workspace, fn () => onTheQueue(new EmbedWorkspaceJob($this->workspace))->handle(app(EmbeddingProcessor::class)));
+    expect(($this->workspaceRow)()->embed_paused_until)->not->toBeNull()
+        ->and($scanned)->toBeFalse()
+        ->and(DB::table('jobs')->pluck('payload')->map(fn ($payload) => json_decode($payload, true)['displayName'])->all())->toContain(SentimentWorkspaceJob::class);
+})->with(['busy', 'refuse']);
