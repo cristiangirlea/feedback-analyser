@@ -26,6 +26,12 @@ final class WeeklyCounts
         return is_string($date) ? CarbonImmutable::parse($date, 'UTC')->startOfWeek(CarbonImmutable::MONDAY) : null;
     }
 
+    public static function firstWeek(CarbonImmutable $first): CarbonImmutable
+    {
+        // The earliest supported date is a Monday and PostgreSQL has no year zero.
+        return $first->max(CarbonImmutable::parse('0001-01-01', 'UTC'));
+    }
+
     /** @param list<int>|null $themes */
     public static function read(CarbonImmutable $first, CarbonImmutable $last, ?array $themes = null, ?CommentFilter $filter = null, ?CarbonImmutable $asOf = null): self
     {
@@ -38,12 +44,13 @@ final class WeeklyCounts
 
         $assignments = ThemeAssignment::query()->select('segment_id', 'theme_id')->whereIn('theme_id', $selected);
         $labels = Sentiment::query()->ofCurrentModel()->whereNotNull('segment_id')->select('segment_id', 'label');
-        $comments = $filter?->comments() ?? Comment::query();
+        // Only the requested weeks set the period so the baseline stays in the count.
+        $comments = $filter?->comments(withPeriod: false) ?? Comment::query();
         if ($asOf !== null) {
             $comments->where('commented_at', '<=', $asOf);
         }
         // Keep comments without a matching segment for the weekly denominator.
-        $mentions = $comments->where('commented_at', '>=', $first)->where('commented_at', '<', $last->addWeek())
+        $mentions = $comments->where('commented_at', '>=', self::firstWeek($first))->where('commented_at', '<', $last->addWeek())
             ->leftJoinSub(Segment::query()->select('id', 'comment_id'), 'parts', 'parts.comment_id', '=', 'comments.id')
             ->leftJoinSub($assignments, 'placed', 'placed.segment_id', '=', 'parts.id')
             ->leftJoinSub($labels, 'labels', 'labels.segment_id', '=', 'parts.id')

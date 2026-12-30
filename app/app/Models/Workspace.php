@@ -17,7 +17,6 @@ use Illuminate\Support\Carbon;
  * @property string $name
  * @property string $trend_factor
  * @property int $trend_minimum
- * @property bool $trend_pending
  * @property int|null $embedding_model_id the one embedding model whose vectors the workspace reads
  * @property string|null $embed_lease
  * @property string|null $embed_lease_until
@@ -31,7 +30,7 @@ use Illuminate\Support\Carbon;
  * @property string|null $sentiment_paused_until
  * @property int $sentiment_idle_runs
  * @property string|null $sentiment_queued_until
- * @property array<string, array{after: int, first: int, upper: int, model: int}>|null $theme_passes
+ * @property array<string, array{after: int, first: int, upper: int, model: int, placed?: bool}>|null $theme_passes
  * @property bool $demo set by the demo seed alone; no request can set it
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
@@ -48,7 +47,7 @@ class Workspace extends Model
      */
     protected function casts(): array
     {
-        return ['trend_pending' => 'boolean', 'trend_factor' => 'decimal:2', 'trend_minimum' => 'integer', 'theme_passes' => 'array', 'demo' => 'boolean', 'embed_cleanup_pending' => 'boolean'];
+        return ['trend_factor' => 'decimal:2', 'trend_minimum' => 'integer', 'theme_passes' => 'array', 'demo' => 'boolean', 'embed_cleanup_pending' => 'boolean'];
     }
 
     /**

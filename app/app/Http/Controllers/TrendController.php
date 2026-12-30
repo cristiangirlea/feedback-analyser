@@ -6,8 +6,10 @@ use App\Models\Alert;
 use App\Models\Comment;
 use App\Models\Theme;
 use App\Trends\Trend;
+use App\Trends\TrendReadiness;
 use App\Trends\WeeklyCounts;
 use Carbon\CarbonImmutable;
+use Closure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\Cursor;
@@ -18,27 +20,37 @@ use Illuminate\Validation\ValidationException;
 
 final class TrendController extends Controller
 {
-    public function show(Request $request, string $workspace, string $theme): JsonResponse
+    /** @param Closure(): JsonResponse $read */
+    private function snapshot(Closure $read): JsonResponse
     {
         $connection = (new Comment)->getConnection();
         $outermost = $connection->transactionLevel() === 0;
 
-        return $connection->transaction(function () use ($request, $theme, $connection, $outermost): JsonResponse {
+        return $connection->transaction(function () use ($read, $connection, $outermost): JsonResponse {
             if ($outermost) {
                 $connection->statement('set transaction isolation level repeatable read, read only');
             }
+
+            return $read();
+        });
+    }
+
+    public function show(Request $request, string $workspace, string $theme): JsonResponse
+    {
+        return $this->snapshot(function () use ($request, $theme): JsonResponse {
             $found = Theme::query()->findOrFail((int) $theme, ['id', 'name', 'status']);
-            Gate::authorize('view', $this->currentWorkspace());
+            $current = $this->currentWorkspace();
+            Gate::authorize('view', $current);
             $given = Validator::make($request->query(), ['weeks' => ['sometimes', 'integer', 'between:1,52']])->validate();
             $length = (int) ($given['weeks'] ?? 12);
             $now = CarbonImmutable::now('UTC');
             $last = WeeklyCounts::latest($now);
-            $data = ['theme' => $found->only(['id', 'name', 'status']), 'weeks' => [], 'alerts' => []];
+            $data = ['theme' => $found->only(['id', 'name', 'status']), 'weeks' => [], 'alerts' => [], 'processing' => TrendReadiness::processing($current)];
             if ($last === null) {
                 return response()->json(['data' => $data]);
             }
 
-            $first = $last->subWeeks($length - 1);
+            $first = WeeklyCounts::firstWeek($last->subWeeks($length - 1));
             $counts = WeeklyCounts::read($first->subWeeks(Trend::BASELINE), $last, [$found->id], asOf: $now);
             for ($week = $first; $week->lte($last); $week = $week->addWeek()) {
                 $data['weeks'][] = [
@@ -62,7 +74,13 @@ final class TrendController extends Controller
 
     public function index(Request $request): JsonResponse
     {
-        Gate::authorize('view', $this->currentWorkspace());
+        return $this->snapshot(fn () => $this->alerts($request));
+    }
+
+    private function alerts(Request $request): JsonResponse
+    {
+        $current = $this->currentWorkspace();
+        Gate::authorize('view', $current);
         $given = Validator::make($request->query(), [
             'status' => ['sometimes', 'string', Rule::in([...Theme::OPEN, Theme::MERGED, Theme::ARCHIVED])],
         ])->validate();
@@ -91,7 +109,7 @@ final class TrendController extends Controller
             'data' => $page->map(fn (Alert $alert) => self::present($alert) + [
                 'theme' => ['id' => $alert->theme_id, 'name' => $alert->name, 'status' => $alert->status],
             ])->all(),
-            'meta' => ['per_page' => $size, 'next_cursor' => $next],
+            'meta' => ['processing' => TrendReadiness::processing($current), 'per_page' => $size, 'next_cursor' => $next],
         ]);
     }
 }

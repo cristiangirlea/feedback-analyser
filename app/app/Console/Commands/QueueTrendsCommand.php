@@ -13,7 +13,7 @@ final class QueueTrendsCommand extends Command
 {
     protected $signature = 'trends:queue';
 
-    protected $description = 'Queue trend checks for workspaces with dated comments';
+    protected $description = 'Queue trend checks for each workspace';
 
     public function handle(WorkspaceContext $context): int
     {
@@ -22,9 +22,8 @@ final class QueueTrendsCommand extends Command
         foreach (DB::select('select id from app_workspace_ids() as listed(id)') as $listed) {
             $id = (int) $listed->id;
             try {
-                if ($context->run($id, fn () => Bus::dispatch(new TrendWorkspaceJob($id))) !== false) {
-                    $queued++;
-                }
+                $context->run($id, fn () => Bus::dispatch(new TrendWorkspaceJob($id)));
+                $queued++;
             } catch (Throwable $e) {
                 $failures++;
                 report($e);

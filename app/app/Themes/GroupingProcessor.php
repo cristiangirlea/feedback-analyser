@@ -3,7 +3,6 @@
 namespace App\Themes;
 
 use App\Analyst\AnalystCalls;
-use App\Jobs\TrendWorkspaceJob;
 use App\Masking\MaskingClock;
 use App\Models\AnalysisRun;
 use App\Models\Segment;
@@ -291,7 +290,7 @@ final readonly class GroupingProcessor
             }
             if ($queued) {
                 $passes = $workspace->theme_passes ?? [];
-                $passes[$mode] = ['after' => max($after, max($request->segmentIds)), 'first' => $passStart ?? $run->id, 'upper' => $upper, 'model' => $modelId];
+                $passes[$mode] = ['after' => max($after, max($request->segmentIds)), 'first' => $passStart ?? $run->id, 'upper' => $upper, 'model' => $modelId, 'placed' => $placed > 0 || ($passes[$mode]['placed'] ?? false)];
                 $workspace->theme_passes = $passes;
                 $workspace->save();
             }
@@ -306,10 +305,6 @@ final readonly class GroupingProcessor
                 ],
                 'finished_at' => now()->utc(),
             ]);
-
-            if ($placed > 0) {
-                TrendWorkspaceJob::afterChange($workspaceId);
-            }
 
             return [$run->id];
         });

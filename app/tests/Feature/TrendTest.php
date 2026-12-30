@@ -2,10 +2,15 @@
 
 use App\Comments\CommentFilter;
 use App\Comments\ListQuery;
+use App\Enums\ImportStatus;
 use App\Enums\Role;
+use App\Jobs\GroupWorkspaceJob;
+use App\Masking\MaskingClock;
 use App\Models\Alert;
 use App\Models\AnalysisRun;
 use App\Models\Comment;
+use App\Models\Embedding;
+use App\Models\Import;
 use App\Models\RegisteredModel;
 use App\Models\Segment;
 use App\Models\Sentiment;
@@ -13,11 +18,16 @@ use App\Models\Theme;
 use App\Models\ThemeAssignment;
 use App\Models\Workspace;
 use App\Themes\GroupingProcessor;
+use App\Themes\ThemeRequest;
 use App\Trends\WeeklyCounts;
 use Carbon\CarbonImmutable;
 use Illuminate\Queue\WorkerOptions;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Str;
+use PhpAiBridge\Client;
+use Tests\Support\StillClock;
 
 require_once __DIR__.'/../Support/trends.php';
 
@@ -71,15 +81,15 @@ it('counts weekly mentions once with current labels and UTC boundaries', functio
     });
 });
 
-it('compares exact shares at the trend threshold and skips empty weeks', function () {
-    foreach (['2027-01-04', '2027-01-18', '2027-01-25'] as $date) {
-        trendWeek($this->workspace, $date, 30, 20, $this->theme);
+it('compares exact shares at the trend threshold', function () {
+    foreach (['2027-01-04', '2027-01-11', '2027-01-18', '2027-01-25'] as $date) {
+        trendWeek($this->workspace, $date, 20, 4, $this->theme);
     }
-    trendWeek($this->workspace, '2027-02-01', 20, 20, $this->theme);
+    trendWeek($this->workspace, '2027-02-01', 70, 21, $this->theme);
     judgeTrends($this->workspace);
     $weeks = ($this->read)('?weeks=5')['weeks'];
-    expect(array_column($weeks, 'ratio'))->toBe([null, null, 1, 1, 1.5])
-        ->and($weeks[1]['share'])->toBeNull()
+    expect(array_column($weeks, 'ratio'))->toBe([null, 1, 1, 1, 1.5])
+        ->and((21 / 70) / (4 / 20))->toBeLessThan(1.5)
         ->and(everywhere('alerts')->pluck('week_start')->all())->toBe(['2027-02-01']);
     trendWeek($this->workspace, '2027-02-01', 1, 0, $this->theme);
     expect(($this->read)('?weeks=1')['weeks'][0]['ratio'])->toBeLessThan(1.5);
@@ -91,7 +101,7 @@ it('compares exact shares at the trend threshold and skips empty weeks', functio
     trendWeek($workspace, '2027-01-25', 30, 20, $above);
     trendWeek($workspace, '2027-02-01', 40, 38, $below);
     trendWeek($workspace, '2027-02-01', 40, 39, $above);
-    // The ratios are 1.425 and 1.4625 against the same baseline of one third.
+    // The ratios are 1.425 and 1.4625 against the same baseline of two thirds.
     inWorkspace($workspace, fn () => $workspace->update(['trend_factor' => 1.45]));
     judgeTrends($workspace);
     expect(everywhere('alerts')->orderBy('id')->pluck('theme_id')->all())->toBe([$this->theme, $above]);
@@ -124,6 +134,17 @@ it('distinguishes a new theme from a missing baseline and enforces the minimum',
     expect($alert->theme_id)->toBe($other)
         ->and($alert->figures)->toEqual(['mentions' => 20, 'comments' => 40, 'share' => 0.5, 'baseline_share' => 0, 'ratio' => 'new', 'factor' => 1.5, 'minimum' => 20])
         ->and(everywhere('analysis_runs')->where('kind', 'trend')->count())->toBe(1);
+});
+
+it('starts the trend window at the first week of year one', function () {
+    trendWeek($this->workspace, '0001-01-01', 1, 0, $this->theme);
+    trendWeek($this->workspace, '0001-01-08', 20, 20, $this->theme);
+
+    judgeTrends($this->workspace);
+    $data = ($this->read)();
+    expect(array_column($data['weeks'], 'week_start'))->toBe(['0001-01-01', '0001-01-08'])
+        ->and(array_column($data['weeks'], 'ratio'))->toBe([null, 'new'])
+        ->and(array_column($data['alerts'], 'week_start'))->toBe(['0001-01-08']);
 });
 
 it('judges old and late comments but excludes unfinished and future weeks', function () {
@@ -186,7 +207,7 @@ it('recounts after a source is deleted and keeps the alert figures', function ()
         ->and($data['alerts'][0]['figures']['mentions'])->toBe(21);
 });
 
-it('queues one trend check on placements and daily only for dated workspaces', function () {
+it('queues one trend check on placements and one per workspace each day', function () {
     $other = actor()->workspace;
     commentIn($other, sourceIn($other), 'Undated');
     $segment = segmentIn($this->workspace, 'Parcel', axis(0));
@@ -196,23 +217,38 @@ it('queues one trend check on placements and daily only for dated workspaces', f
     config(['queue.default' => 'database', 'themes.min_group_size' => 1]);
     DB::table('jobs')->delete();
     stubAnalyst(fn () => grouped([[(string) $segment, (string) $this->theme]]));
-    groupIn($this->workspace);
+    inWorkspace($this->workspace, fn () => (new GroupWorkspaceJob($this->workspace->id))->handle(app(GroupingProcessor::class)));
     expect(trendJobs())->toBe(1);
-    $this->artisan('trends:queue')->assertSuccessful();
-    expect(trendJobs())->toBe(1);
-    $job = Queue::pop();
-    $this->artisan('trends:queue')->assertSuccessful();
-    expect(trendJobs())->toBe(1);
-    app('queue.worker')->process('database', $job, new WorkerOptions);
-    expect(everywhere('alerts')->count())->toBe(1);
-    expect(trendJobs())->toBe(0);
-    $this->artisan('trends:queue')->assertSuccessful();
-    expect(trendJobs())->toBe(1);
-    DB::table('jobs')->delete();
+    $this->artisan('trends:queue')->expectsOutput('workspaces queued: 2')->assertSuccessful();
+    expect(trendJobs())->toBe(3);
+    $ids = [];
+    for ($i = 0; $i < 3; $i++) {
+        $job = Queue::pop();
+        $ids[] = $job->payload()['workspaceId'];
+        app('queue.worker')->process('database', $job, new WorkerOptions);
+    }
+    sort($ids);
+    expect($ids)->toBe([$this->workspace->id, $this->workspace->id, $other->id])
+        ->and(everywhere('alerts')->count())->toBe(1)
+        ->and(everywhere('analysis_runs')->where('kind', 'trend')->count())->toBe(1)
+        ->and(trendJobs())->toBe(0);
     $second = segmentIn($this->workspace, 'Late', axis(1));
     stubAnalyst(fn () => grouped(newThemes: [['id' => 'th_1', 'members' => [(string) $second], 'keywords' => []]]));
-    groupIn($this->workspace, GroupingProcessor::GROUP);
+    inWorkspace($this->workspace, fn () => (new GroupWorkspaceJob($this->workspace->id, GroupingProcessor::GROUP))->handle(app(GroupingProcessor::class)));
     expect(trendJobs())->toBe(1);
+});
+
+it('leaves stored alerts and runs untouched on a second check', function () {
+    trendWeek($this->workspace, '2027-01-25', 1, 0, $this->theme);
+    trendWeek($this->workspace, '2027-02-01', 20, 20, $this->theme);
+    judgeTrends($this->workspace);
+    $alerts = everywhere('alerts')->get()->all();
+    $runs = everywhere('analysis_runs')->where('kind', 'trend')->get()->all();
+    expect($alerts)->toHaveCount(1)->and($runs)->toHaveCount(1);
+
+    judgeTrends($this->workspace);
+    expect(everywhere('alerts')->get()->all())->toEqual($alerts)
+        ->and(everywhere('analysis_runs')->where('kind', 'trend')->get()->all())->toEqual($runs);
 });
 
 it('keeps merged alerts and judges the destination separately', function () {
@@ -280,12 +316,215 @@ it('limits both trend reads per token', function () {
     }
 });
 
-it('rolls back a failed trend check and records counts only', function () {
+it('queues a factor change alone and skips a name change', function () {
+    config(['queue.default' => 'database']);
+    call($this->owner->token, 'PATCH', $this->base, ['name' => 'Returns'])->assertOk();
+    expect(trendJobs())->toBe(0);
+    call($this->owner->token, 'PATCH', $this->base, ['trend_factor' => 2])->assertOk();
+    expect(trendJobs())->toBe(1);
+});
+
+it('changes the workspace name and trend setting together', function () {
+    call($this->owner->token, 'PATCH', $this->base, ['name' => 'Returns', 'trend_minimum' => 7])->assertOk();
+    call($this->owner->token, 'GET', $this->base)->assertOk()
+        ->assertJsonPath('data.name', 'Returns')->assertJsonPath('data.trend_minimum', 7);
+});
+
+it('rejects a bad name beside a trend setting without changing either', function (?string $name) {
+    call($this->owner->token, 'PATCH', $this->base, ['name' => $name, 'trend_minimum' => 7])
+        ->assertUnprocessable()->assertJsonValidationErrors(['name']);
+    call($this->owner->token, 'GET', $this->base)->assertOk()
+        ->assertJsonPath('data.name', $this->workspace->name)->assertJsonPath('data.trend_minimum', 20);
+})->with(['empty' => [''], 'null' => [null]]);
+
+it('uses only the requested weeks for the period of a filtered count', function () {
+    $source = sourceIn($this->workspace);
+    trendWeek($this->workspace, '2027-01-25', 2, 1, $this->theme, $source);
+    trendWeek($this->workspace, '2027-02-02', 2, 2, $this->theme, $source);
+    trendWeek($this->workspace, '2027-01-25', 2, 0, $this->theme);
+    $last = CarbonImmutable::parse('2027-02-01', 'UTC');
+    $filter = CommentFilter::fromQuery(ListQuery::parse("source={$source->id}&from=2027-02-01&to=2027-02-01"));
+    inWorkspace($this->workspace, function () use ($last, $filter) {
+        $counts = WeeklyCounts::read($last->subWeeks(4), $last, [$this->theme], $filter);
+        expect($counts->week($this->theme, $last->subWeek())['share'])->toBe(0.5)
+            ->and($counts->week($this->theme, $last)['share'])->toBe(1.0)
+            ->and($filter->comments()->count())->toBe(0);
+    });
+});
+
+it('waits for the four earlier weeks before judging a newest first import', function (int $mentions, array $ratios) {
+    trendWeek($this->workspace, '2027-02-01', 40, 20, $this->theme);
+    foreach (['2027-01-25', '2027-01-18', '2027-01-11', '2027-01-04'] as $date) {
+        trendWeek($this->workspace, $date, 40, $mentions, $this->theme);
+    }
+    inWorkspace($this->workspace, function () {
+        $earlier = Comment::query()->where('commented_at', '<', '2027-02-01')->select('id');
+        $parts = Segment::query()->whereIn('comment_id', $earlier)->select('id');
+        ThemeAssignment::query()->whereIn('segment_id', $parts)->delete();
+    });
+    judgeTrends($this->workspace);
+    expect(($this->read)()['processing'])->toBeTrue()
+        ->and(everywhere('alerts')->count())->toBe(0)
+        ->and(everywhere('analysis_runs')->where('kind', 'trend')->count())->toBe(0);
+    inWorkspace($this->workspace, function () {
+        $run = AnalysisRun::query()->create(['kind' => 'themes_assign', 'status' => 'succeeded']);
+        foreach (ThemeRequest::unassigned()->get() as $part) {
+            ThemeAssignment::query()->create(['segment_id' => $part->id, 'theme_id' => $this->theme, 'analysis_run_id' => $run->id]);
+        }
+    });
+    judgeTrends($this->workspace);
+    $data = ($this->read)();
+    expect($data['processing'])->toBeFalse()
+        ->and(array_column(array_column($data['alerts'], 'figures'), 'ratio'))->toEqual($ratios)
+        ->and(everywhere('alerts')->count())->toBe(count($ratios));
+})->with(['steady' => [20, []], 'rise' => [10, [2]]]);
+
+it('reports processing and defers alerts only for imports in progress', function (ImportStatus $status, bool $held, bool $waiting) {
+    $id = upload($this->owner, sourceIn($this->workspace), "comment\nParcel\n")->assertCreated()->json('data.id');
+    inWorkspace($this->workspace, function () use ($id, $status, $held) {
+        $import = Import::query()->findOrFail($id);
+        $import->update(['status' => $status, 'finished_at' => $status->hasEnded() ? now() : null] + ($held ? [
+            'mask_hold_id' => (string) Str::uuid(), 'mask_held_line' => 2, 'mask_held_reason' => 'mask_failed', 'mask_held_at' => now(),
+        ] : []));
+    });
+    expect(($this->read)()['processing'])->toBe($waiting);
     trendWeek($this->workspace, '2027-01-25', 1, 0, $this->theme);
     trendWeek($this->workspace, '2027-02-01', 20, 20, $this->theme);
-    Alert::created(fn () => throw new RuntimeException('Parcel'));
-    expect(fn () => judgeTrends($this->workspace))->toThrow(RuntimeException::class);
-    $run = inWorkspace($this->workspace, fn () => AnalysisRun::query()->where('kind', 'trend')->sole());
-    expect($run->status)->toBe('failed')->and($run->counts)->toBe(['alerts' => 0])
-        ->and($run->reason)->toBeNull()->and(everywhere('alerts')->count())->toBe(0);
+    judgeTrends($this->workspace);
+    call($this->owner->token, 'GET', $this->base.'/alerts')->assertOk()->assertJsonPath('meta.processing', $waiting);
+    expect(($this->read)()['processing'])->toBe($waiting)
+        ->and(everywhere('alerts')->count())->toBe($waiting ? 0 : 1)
+        ->and(everywhere('analysis_runs')->where('kind', 'trend')->count())->toBe($waiting ? 0 : 1);
+})->with([
+    'queued' => [ImportStatus::Queued, false, true],
+    'running' => [ImportStatus::Running, false, true],
+    'parsed' => [ImportStatus::Parsed, false, true],
+    'held' => [ImportStatus::Parsed, true, true],
+    'uploaded' => [ImportStatus::Uploaded, false, false],
+    'failed' => [ImportStatus::Failed, false, false],
+    'finished' => [ImportStatus::Finished, false, false],
+]);
+
+it('waits only for segments that can still receive a first offer', function (string $state, bool $waiting) {
+    trendWeek($this->workspace, '2027-01-25', 1, 0, $this->theme);
+    trendWeek($this->workspace, '2027-02-01', 20, 20, $this->theme);
+    $part = segmentIn($this->workspace, 'Other', axis(1));
+    inWorkspace($this->workspace, function () use ($state, $part) {
+        $segment = Segment::query()->findOrFail($part);
+        if (in_array($state, ['offered', 'old offer'], true)) {
+            $model = $state === 'offered' ? embeddingModelOf($this->workspace)
+                : RegisteredModel::query()->create(['task' => 'embed', 'name' => 'Earlier', 'revision' => 'r', 'file_hash' => 'h'])->id;
+            $segment->forceFill(['theme_checked_model_id' => $model, 'theme_checked_at' => now()])->save();
+        }
+        if (in_array($state, ['blank', 'unsplittable', 'unembedded', 'long'], true)) {
+            Embedding::query()->where('segment_id', $part)->delete();
+            $text = match ($state) {
+                'long' => str_repeat('a', Client::MAX_TEXT_CHARACTERS + 1),
+                'blank' => " \u{00a0}\u{2003}\n",
+                'unsplittable' => 'a'.str_repeat("\u{0301}", Client::MAX_TEXT_CHARACTERS),
+                default => 'Other',
+            };
+            $segment->update(['masked_text' => $text, 'end_offset' => mb_strlen($text)]);
+        }
+    });
+    judgeTrends($this->workspace);
+    expect(($this->read)()['processing'])->toBe($waiting)
+        ->and(everywhere('alerts')->count())->toBe($waiting ? 0 : 1);
+    call($this->owner->token, 'GET', $this->base.'/alerts')->assertOk()->assertJsonPath('meta.processing', $waiting);
+})->with([
+    'unembedded' => ['unembedded', true],
+    'unoffered' => ['unoffered', true],
+    'offered' => ['offered', false],
+    'old offer' => ['old offer', true],
+    'blank' => ['blank', false],
+    'long' => ['long', true],
+    'unsplittable' => ['unsplittable', false],
+]);
+
+it('reads long segments in bounded batches and skips them in an undated check', function () {
+    $comment = commentIn($this->workspace, sourceIn($this->workspace), 'Parcel');
+    $long = 'a'.str_repeat("\u{0301}", Client::MAX_TEXT_CHARACTERS);
+    inWorkspace($this->workspace, function () use ($comment, $long) {
+        $segments = [];
+        for ($i = 0; $i < 33; $i++) {
+            $segments[] = new Segment([
+                'comment_id' => $comment->id, 'ordinal' => $i, 'start_offset' => 0,
+                'end_offset' => mb_strlen($long), 'masked_text' => $long,
+            ]);
+        }
+        Segment::insertNew($segments);
+    });
+    $reads = [];
+    DB::listen(function ($query) use (&$reads) {
+        if (str_contains($query->sql, 'select "id", "masked_text" from "segments"')) {
+            $reads[] = $query->sql;
+        }
+    });
+    judgeTrends($this->workspace);
+    expect($reads)->toBe([]);
+    expect(($this->read)()['processing'])->toBeFalse();
+    expect($reads)->toHaveCount(2)->and($reads[0])->toContain('limit 32');
+    inWorkspace($this->workspace, fn () => Segment::query()->where('ordinal', 32)->update([
+        'masked_text' => str_repeat('a', mb_strlen($long)),
+    ]));
+    expect(($this->read)()['processing'])->toBeTrue();
 });
+
+it('does not wait for offers in a workspace without open themes', function (bool $archived, bool $import) {
+    $owner = actor();
+    if ($archived) {
+        themeIn($owner->workspace, axis(0), Theme::ARCHIVED);
+    }
+    if ($import) {
+        $id = upload($owner, sourceIn($owner->workspace), "comment\nParcel\n")->assertCreated()->json('data.id');
+        inWorkspace($owner->workspace, fn () => Import::query()->findOrFail($id)->update(['status' => ImportStatus::Queued]));
+    }
+    segmentIn($owner->workspace, 'Parcel', axis(0));
+    judgeTrends($owner->workspace);
+    call($owner->token, 'GET', "api/v1/workspaces/{$owner->workspace->id}/alerts")->assertOk()
+        ->assertJsonPath('meta.processing', $import)->assertJsonCount(0, 'data');
+})->with(['none' => [false, false], 'archived' => [true, false], 'queued import' => [false, true]]);
+
+it('queues trends only at the end of a pass that placed an earlier batch', function (bool $busy) {
+    config(['queue.default' => 'database', 'themes.job_seconds' => 1, 'masking.retries' => 0]);
+    $clock = new StillClock;
+    app()->instance(MaskingClock::class, $clock);
+    $first = segmentIn($this->workspace, 'Parcel', axis(0));
+    for ($i = 1; $i <= 10; $i++) {
+        segmentIn($this->workspace, str_repeat('界', 8192), axis($i));
+    }
+    inWorkspace($this->workspace, fn () => Comment::query()->update(['commented_at' => '2027-02-01']));
+    DB::table('jobs')->delete();
+    $stub = stubAnalyst(function ($input) use ($first, &$busy) {
+        $ids = array_column($input['segments'], 'id');
+        if (in_array((string) $first, $ids, true)) {
+            return grouped([[(string) $first, (string) $this->theme]], array_values(array_diff($ids, [(string) $first])));
+        }
+        if ($busy) {
+            $busy = false;
+
+            return 'busy';
+        }
+
+        return grouped([], $ids);
+    });
+    $stub->whileRunning = fn () => $clock->advance(2);
+    inWorkspace($this->workspace, fn () => Bus::dispatch(new GroupWorkspaceJob($this->workspace->id, GroupingProcessor::GROUP)));
+    $work = fn () => app('queue.worker')->process('database', Queue::pop(), new WorkerOptions);
+    $work();
+    expect(trendJobs())->toBe(0)->and(assignmentsIn($this->workspace))->toBe([[$first, $this->theme]]);
+    $work();
+    if (count($stub->inputs) === 1) {
+        expect(trendJobs())->toBe(0);
+        $this->travel(GroupWorkspaceJob::RETRY_SECONDS + 1)->seconds();
+        $work();
+    }
+    expect($stub->inputs)->toHaveCount(2);
+    expect(trendJobs())->toBe(1);
+    $work();
+    $third = segmentIn($this->workspace, 'More', axis(2));
+    stubAnalyst(fn () => grouped([], [(string) $third]));
+    inWorkspace($this->workspace, fn () => Bus::dispatch(new GroupWorkspaceJob($this->workspace->id)));
+    $work();
+    expect(trendJobs())->toBe(0);
+})->with(['continuation' => false, 'retry' => true]);

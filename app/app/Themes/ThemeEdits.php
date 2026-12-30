@@ -108,7 +108,7 @@ final class ThemeEdits
         self::clearSuggestions($changed);
         ThemeCentres::edited($model, $changed);
 
-        TrendWorkspaceJob::afterChange($source->workspace_id);
+        TrendWorkspaceJob::dispatchAfterCommit($source->workspace_id);
 
         return array_slice($changed, 1);
     }

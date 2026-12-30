@@ -4,6 +4,8 @@ use App\Analyst\AnalystCalls;
 use App\Enums\Role;
 use App\Imports\SourceDeletion;
 use App\Jobs\GroupWorkspaceJob;
+use App\Jobs\NameWorkspaceJob;
+use App\Jobs\TrendWorkspaceJob;
 use App\Masking\MaskingClock;
 use App\Models\AnalysisRun;
 use App\Models\Comment;
@@ -435,7 +437,8 @@ it('retries a moved centre after a concurrent assignment', function () {
             ->and(Segment::query()->whereKey($first)->value('theme_checked_at'))->not->toBeNull();
     });
     expect(assignmentsIn($this->workspace))->toBe([[$first, $theme], [$second, $theme]])
-        ->and(DB::table('jobs')->count())->toBe(0);
+        ->and(DB::table('jobs')->count())->toBe(1)
+        ->and(Queue::pop()->resolveName())->toBe(TrendWorkspaceJob::class);
 });
 
 it('stores cancellation without a direction or distance', function () {
@@ -580,8 +583,9 @@ it('resumes a queued pass after a committed batch', function (bool $crash) {
     $next = Queue::pop();
     inWorkspace($this->workspace, fn () => $next->fire());
     $next->delete();
-    expect(DB::table('jobs')->count())->toBe(1)
-        ->and(DB::table('jobs')->value('payload'))->toContain('NameWorkspaceJob')
+    expect(DB::table('jobs')->count())->toBe(2)
+        ->and(Queue::pop()->resolveName())->toBe(NameWorkspaceJob::class)
+        ->and(Queue::pop()->resolveName())->toBe(TrendWorkspaceJob::class)
         ->and(array_column(assignmentsIn($this->workspace), 0))->toBe($ids)
         ->and(inWorkspace($this->workspace, fn () => Theme::query()->pluck('status')->all()))->toBe([Theme::ACTIVE, Theme::ACTIVE])
         ->and(inWorkspace($this->workspace, fn () => Segment::query()->whereKey($late)->value('theme_checked_at')))->toBeNull()
@@ -712,10 +716,14 @@ it('resumes the first pass after a failed second request', function () {
         $job = Queue::pop();
         inWorkspace($this->workspace, fn () => $job->fire());
         $job->delete();
-        expect(DB::table('jobs')->count())->toBe(1);
-        expect(DB::table('jobs')->value('payload'))->toContain('NameWorkspaceJob');
+        expect(DB::table('jobs')->count())->toBe($run);
+        $name = Queue::pop();
+        expect($name->resolveName())->toBe(NameWorkspaceJob::class);
         // This stub only speaks grouping.
-        Queue::pop()->delete();
+        $name->delete();
+        if ($run === 2) {
+            expect(Queue::pop()->resolveName())->toBe(TrendWorkspaceJob::class);
+        }
     }
     $sent = array_map(fn ($input) => array_column($input['segments'], 'id'), $stub->inputs);
     expect($sent)->toHaveCount(3)

@@ -10,7 +10,6 @@ use App\Jobs\DispatchGuard;
 use App\Jobs\GroupWorkspaceJob;
 use App\Jobs\GuardedDispatcher;
 use App\Jobs\JobFailures;
-use App\Jobs\TrendWorkspaceJob;
 use App\Jobs\WorkspaceJob;
 use App\Logging\RedactSecrets;
 use App\Masking\MaskingSettings;
@@ -48,7 +47,6 @@ use Illuminate\Queue\Events\JobExceptionOccurred;
 use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
-use Illuminate\Queue\Events\JobTimedOut;
 use Illuminate\Queue\Events\Looping;
 use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Queue\Queue;
@@ -258,14 +256,6 @@ class AppServiceProvider extends ServiceProvider
 
         Event::listen(JobProcessing::class, fn (JobProcessing $event) => $context()->enterJob($workspaceOf($event->job)));
         Event::listen(JobProcessed::class, fn () => $context()->leaveJob());
-        Event::listen(JobTimedOut::class, function (JobTimedOut $event) use ($workspaceOf): void {
-            if ($event->job->resolveName() === TrendWorkspaceJob::class && ! $event->job->hasFailed()) {
-                $id = $workspaceOf($event->job);
-                if ($id !== null) {
-                    TrendWorkspaceJob::timedOut($id);
-                }
-            }
-        });
 
         // A job run at once fails after this event, and its failed() hook still belongs to its
         // own workspace; a worker has run the hook already. Either way the job is left once.

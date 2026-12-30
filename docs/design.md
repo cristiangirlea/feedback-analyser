@@ -362,7 +362,8 @@ the same filter and lists the rows. A test asserts that the count and the list a
 
 ## 8. The analysis pipeline (release 0.1)
 
-Each stage runs in queued jobs safe to retry. The trend stage records an `analysis_runs` row when a check stores alerts or fails.
+Each stage runs in queued jobs safe to retry. The trend stage records an `analysis_runs` row
+when a check stores alerts. The queue records final failures in `failed_jobs`.
 
 | Stage | Where | What happens | Bridge task |
 | --- | --- | --- | --- |
@@ -420,7 +421,16 @@ Design notes:
   more with at least 20 mentions in the week; both are workspace settings. Weeks run from Monday
   to Sunday in UTC. The mean omits weeks without comments. With no shares there is no trend.
   A positive share after a zero mean gives `new` and meets the factor. The app checks only
-  finished weeks and keeps the original figures of each alert.
+  finished weeks and keeps the original figures of each alert. The requested weeks set the
+  period for the count, including the four weeks before the first week shown. Other filters
+  still apply. The trend and alert answers tell the reader when processing is still under way.
+  Alerts wait for started imports to end, including those held for a person. Where there are
+  open themes, they also wait for embeddable segments without a theme to get their first offer
+  under the current model. An offer that finds no match counts. A pass that placed segments
+  queues one check on completion. Each merge, split, move or change to a trend setting
+  also queues one check. The app dispatches these checks after commit. The workspace lock
+  lets checks take turns, and each skips weeks with an alert for that theme. The daily run
+  checks every workspace after failures, missed dispatches and other ways processing can end.
 - **Sentiment of a whole comment.** The classifier also labels each comment as one text, in the
   same batches. That label serves the sentiment filter in the browser and in Ask, and E2's
   per-review figures. A comment longer than the configured limit takes the label with the highest

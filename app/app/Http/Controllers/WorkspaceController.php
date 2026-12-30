@@ -55,7 +55,7 @@ final class WorkspaceController extends Controller
     public function update(Request $request): JsonResponse
     {
         $data = $this->validateBody($request, [
-            'name' => ['required_without_all:trend_factor,trend_minimum', 'string', 'max:120', new NoSecret],
+            'name' => ['required_without_all:trend_factor,trend_minimum', 'filled', 'string', 'max:120', new NoSecret],
             'trend_factor' => ['sometimes', 'required', 'numeric', 'between:1.1,100', 'decimal:0,2'],
             'trend_minimum' => ['sometimes', 'required', 'integer', 'between:1,1000000'],
         ]);
@@ -70,7 +70,7 @@ final class WorkspaceController extends Controller
             $workspace->save();
             if ($changed) {
                 Audit::record('workspace.trend_updated', 'workspace', $workspace->id, $this->user($request)->id);
-                TrendWorkspaceJob::afterChange($workspace->id);
+                TrendWorkspaceJob::dispatchAfterCommit($workspace->id);
             }
             $workspace->refresh();
 

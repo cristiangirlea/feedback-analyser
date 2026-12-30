@@ -457,7 +457,7 @@ policy. Timestamps without a time zone hold UTC.
 
 | Table | Holds | Notes |
 | --- | --- | --- |
-| `users`, `workspaces`, `memberships`, `api_tokens`, `invitations` | As before; a workspace also has its current embedding and sentiment models and each stage's lease, pause, idle count and queue mark, and the trend factor, minimum and pending check flag | The last four now have the policy |
+| `users`, `workspaces`, `memberships`, `api_tokens`, `invitations` | As before; a workspace also has its current embedding and sentiment models and each stage's lease, pause, idle count and queue mark, and the trend factor and minimum | The last four now have the policy |
 | `sources` | Name, column mapping (JSON) | |
 | `imports` | Source, file hash, rows read, new, duplicate and rejected, status, report (JSON), its random name on the upload disk (null once the upload is deleted), format, size, whether its first row holds column names, the mapping it started with, when it was started, where the next run goes on, when it ended | Removed with its source. The file hash is a keyed fingerprint (see "Imports"). One import per source and fingerprint, unless the earlier one failed. The name a client gave the file has no column |
 | `import_rows` | Import, line number, dedup key, status (pending, stored, duplicate, quarantined), reason | No content, by constraint and not only by length: the dedup key is 64 hex characters, and the reason is one of `malformed_row`, `invalid_encoding`, `missing_text`, `text_too_long`, `invalid_date`, `invalid_rating`, `line_too_long`, `duplicate_column`, and from masking `mask_failed`, `mask_timed_out`, `mask_refused`, `mask_invalid_answer` |
@@ -1349,7 +1349,9 @@ in that range, newest first. The last week is the one containing the latest comm
 at or before now. Future dates are excluded from the counts. If no such comment exists,
 both lists are empty. Each week gives `week_start`, `finished`, `mentions`, `negative`,
 `mixed`, `comments`, `share`, `baseline_share` and `ratio`.
-The app reads the four earlier weeks even for a request for one week. An unfinished
+The app reads the four earlier weeks even for a request for one week. Only the requested
+weeks set the period, so the count ignores dates in a comment filter. The earliest
+week starts on 1 January of year one. An unfinished
 week can show a rise but raises no alert.
 
 An owner can set `trend_factor` from 1.1 to 100 with up to two decimal places (default
@@ -1363,17 +1365,35 @@ leave these figures in place. The alert list adds the current `theme` and pages 
 then id, both descending. It includes active and proposed themes by default. Set
 `status` to `merged` or `archived` to see those alerts.
 
+The trend answer gives `data.processing` and the alert list gives `meta.processing`.
+When true, counts can still change and the app waits before raising alerts. A queued,
+running or parsed import holds the check, including one held for a person. An upload
+awaiting a mapping, a finished import and a failed import leave it free. With an open
+theme, the check also waits for unassigned segments that can still get a vector or
+await their first offer under the current model. A segment that fitted no theme has
+already had its offer. White space alone and a grapheme too long to split for embedding
+need no offer. Without open themes there are no offers to wait for.
+
 ## Queue and console
 
 - `TrendWorkspaceJob` checks the four latest finished weeks up to the latest dated
   comment at or before now. It checks active and proposed themes in one transaction
-  under the workspace lock. A run that stored alerts or failed records a `trend` run
-  with the count of alerts stored. The database queue admits one waiting or running
-  job per workspace. A placement by grouping or assignment, a merge, split or move,
-  or a settings change queues it. `php artisan trends:queue` runs daily at midnight
-  UTC. Only workspaces with dated comments queue a check. If a change arrives during
-  the final attempt, `trend_pending` keeps the request until the check finishes or
-  the failure hook queues another one.
+  under the workspace lock. The 30-second job sets local limits of 15 seconds per
+  statement and 7.5 seconds per lock wait. A check that stored alerts records their
+  count in a `trend` run. The job skips weeks that already have an alert for the
+  theme, so a second check of the same data leaves the alerts and runs as they are.
+  A check with no dated comments returns at once. The queue records a final failure
+  in `failed_jobs`.
+
+  A grouping or assignment pass queues one check when it ends if any batch placed a
+  segment. Each merge, split, move or change to a trend setting also queues one check.
+  The app dispatches these jobs after the transaction commits. On the synchronous
+  queue a failed check leaves the committed change in place and the request succeeds.
+
+  `php artisan trends:queue` runs daily at midnight UTC and queues one check for each
+  workspace. It tries again after a failure or a dispatch lost between the commit and
+  the queue. It also covers other ways processing can end, including an import ending
+  last or a pass that placed nothing.
 
 - The queue is the database driver on the application's own connection, so a job dispatched
   inside a transaction is queued only if that transaction commits.
