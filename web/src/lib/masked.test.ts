@@ -87,3 +87,13 @@ test('a label that is not a plain code is shown as a generic mark', () => {
   assert.equal(labelText('Ada Lovelace'), 'MASKED');
   assert.equal(shown('Ada', [{ start: 0, end: 3, label: 'Ada' }]), '[MASKED]');
 });
+
+test('a passage crossing a mask marks the whole label and preserves its edges', () => {
+  assert.deepEqual(pieces('😀abc####xyz', [{ start: 4, end: 8, label: 'PERSON' }], [{ start: 2, end: 6 }, { start: 7, end: 9 }]), [
+    { kind: 'text', text: '😀a' },
+    { kind: 'text', text: 'bc', marked: true },
+    { kind: 'masked', labels: ['PERSON'], marked: true },
+    { kind: 'text', text: 'x', marked: true },
+    { kind: 'text', text: 'yz' },
+  ]);
+});

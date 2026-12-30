@@ -1,5 +1,7 @@
 <?php
 
+use App\Models\Alert;
+use App\Models\Sentiment;
 use App\Models\AnalysisRun;
 use App\Models\Comment;
 use App\Models\Embedding;
@@ -78,6 +80,37 @@ app(WorkspaceContext::class)->run($workspace, function () use ($workspace): void
         }
         ThemeCentres::placed($model->id, $run->id);
         if ($bulk) {
+            // Two finished weeks with different denominators exercise each trend and an alert.
+            $sentiment = RegisteredModel::query()->createOrFirst([
+                'task' => 'classify', 'name' => 'stub-classifier', 'revision' => str_repeat('1', 40), 'file_hash' => str_repeat('d', 64),
+            ]);
+            Workspace::query()->whereKey($workspace)->update(['sentiment_model_id' => $sentiment->id]);
+            foreach ($comments as $index => $comment) {
+                if ($index >= 52) {
+                    $comment->update(['commented_at' => $index < 54 ? '2026-11-12' : '2026-11-10']);
+                }
+            }
+            foreach ([43 => [0, 52, 53], 44 => [1, 2, 3, 4, 5, 54, 55, 56], 45 => [6, 57], 46 => [58], 47 => [7]] as $group => $indices) {
+                foreach ($indices as $index) {
+                    $part = Segment::query()->create([
+                        'comment_id' => $comments[$index]->id, 'ordinal' => 1, 'start_offset' => 0, 'end_offset' => 8, 'masked_text' => 'Umbrella',
+                    ]);
+                    if ($group === 47) {
+                        continue;
+                    }
+                    ThemeAssignment::query()->create(['theme_id' => $themes[$group]->id, 'segment_id' => $part->id, 'analysis_run_id' => $run->id]);
+                    Sentiment::query()->create(['segment_id' => $part->id, 'model_id' => $sentiment->id, 'label' => 'negative', 'score' => 1]);
+                    if ($index === 53) {
+                        $extra = Segment::query()->create([
+                            'comment_id' => $comments[$index]->id, 'ordinal' => 2, 'start_offset' => 9, 'end_offset' => 15, 'masked_text' => 'number',
+                        ]);
+                        ThemeAssignment::query()->create(['theme_id' => $themes[$group]->id, 'segment_id' => $extra->id, 'analysis_run_id' => $run->id]);
+                        Sentiment::query()->create(['segment_id' => $extra->id, 'model_id' => $sentiment->id, 'label' => 'positive', 'score' => 1]);
+                    }
+                }
+            }
+            Alert::query()->create(['theme_id' => $themes[43]->id, 'week_start' => '2026-11-09', 'figures' => ['mentions' => 2]]);
+
             ThemeSuggestion::query()->create([
                 'kind' => 'split', 'theme_id' => $themes[0]->id, 'parts' => array_chunk(array_slice($members, 0, 7), 1), 'analysis_run_id' => $run->id,
             ]);

@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Enums\Role;
 use App\Http\Middleware\AuthenticateApiToken;
 use App\Models\ApiToken;
+use App\Models\Comment;
 use App\Models\Membership;
 use App\Models\User;
 use App\Models\Workspace;
@@ -29,6 +30,21 @@ use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 abstract class Controller
 {
+    /** @param Closure(): JsonResponse $read */
+    protected function snapshot(Closure $read): JsonResponse
+    {
+        $connection = (new Comment)->getConnection();
+        $outermost = $connection->transactionLevel() === 0;
+
+        return $connection->transaction(function () use ($read, $connection, $outermost): JsonResponse {
+            if ($outermost) {
+                $connection->statement('set transaction isolation level repeatable read, read only');
+            }
+
+            return $read();
+        });
+    }
+
     protected function user(Request $request): User
     {
         $user = $request->user();

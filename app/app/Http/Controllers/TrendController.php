@@ -2,14 +2,15 @@
 
 namespace App\Http\Controllers;
 
+use App\Comments\CommentFilter;
+use App\Comments\ListQuery;
 use App\Models\Alert;
-use App\Models\Comment;
 use App\Models\Theme;
+use App\Trends\ThemeBoard;
 use App\Trends\Trend;
 use App\Trends\TrendReadiness;
 use App\Trends\WeeklyCounts;
 use Carbon\CarbonImmutable;
-use Closure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\Cursor;
@@ -20,18 +21,16 @@ use Illuminate\Validation\ValidationException;
 
 final class TrendController extends Controller
 {
-    /** @param Closure(): JsonResponse $read */
-    private function snapshot(Closure $read): JsonResponse
+    public function board(Request $request, string $workspace): JsonResponse
     {
-        $connection = (new Comment)->getConnection();
-        $outermost = $connection->transactionLevel() === 0;
+        return $this->snapshot(function () use ($request): JsonResponse {
+            $current = $this->currentWorkspace();
+            Gate::authorize('view', $current);
+            $query = ListQuery::fromRequest($request);
+            $filter = CommentFilter::fromQuery($query, board: true);
+            [$size, $cursor] = $this->pageSizeAndCursor($query->values());
 
-        return $connection->transaction(function () use ($read, $connection, $outermost): JsonResponse {
-            if ($outermost) {
-                $connection->statement('set transaction isolation level repeatable read, read only');
-            }
-
-            return $read();
+            return response()->json(ThemeBoard::read($current, $filter, $size, $cursor));
         });
     }
 

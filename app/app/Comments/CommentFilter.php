@@ -6,6 +6,7 @@ use App\Enums\RowStatus;
 use App\Imports\Reading\Text;
 use App\Models\Comment;
 use App\Search\CommentCorpus;
+use App\Themes\Mentions;
 use Carbon\CarbonImmutable;
 use Citable\Retrieval\Operator;
 use Citable\Retrieval\Scope;
@@ -44,12 +45,16 @@ final readonly class CommentFilter
         public ?string $language,
         public array $labels,
         public ?string $words,
+        public int|string|null $theme,
+        public ?string $themeSentiment,
     ) {}
 
-    public static function fromQuery(ListQuery $query): self
+    public static function fromQuery(ListQuery $query, bool $board = false): self
     {
         $values = $query->values();
         $given = Validator::make($values, [
+            'theme' => ['sometimes', 'regex:/^(none|[1-9][0-9]{0,17})$/D'],
+            'theme_sentiment' => ['sometimes', 'in:negative,mixed'],
             'source' => ['sometimes', 'string', self::ID],
             'import' => ['sometimes', 'string', self::ID],
             'from' => ['sometimes', 'date_format:Y-m-d'],
@@ -60,6 +65,21 @@ final readonly class CommentFilter
 
         if (isset($given['from'], $given['to']) && $given['to'] < $given['from']) {
             throw ValidationException::withMessages(['to' => ['The end of the period is before its start.']]);
+        }
+
+        if ($board) {
+            foreach (['q', 'theme', 'theme_sentiment'] as $field) {
+                if (isset($values[$field]) && $values[$field] !== '') {
+                    throw ValidationException::withMessages([$field => ['This filter is only available in the comment list.']]);
+                }
+            }
+        }
+        $theme = $given['theme'] ?? null;
+        if ($theme !== null && trim($values['q'] ?? '') !== '') {
+            throw ValidationException::withMessages(['theme' => ['Choose a theme or search words, one at a time.']]);
+        }
+        if (isset($given['theme_sentiment']) && ($theme === null || $theme === 'none')) {
+            throw ValidationException::withMessages(['theme_sentiment' => ['Choose a theme to filter its sentiment.']]);
         }
 
         // Every filter field is refused before the words, whose check reads the search settings.
@@ -76,18 +96,22 @@ final readonly class CommentFilter
             $given['language'] ?? null,
             $labels,
             $words === '' ? null : $words,
+            $theme === 'none' || $theme === null ? $theme : (int) $theme,
+            $given['theme_sentiment'] ?? null,
         );
     }
 
     /**
      * The filter as it was applied, for the answer: the page renders its form and links from it.
      *
-     * @return array{q: string|null, source: int|null, import: int|null, from: string|null, to: string|null, rating: int|null, language: string|null, label: list<array{name: string, value: string}>}
+     * @return array{theme: int|string|null, theme_sentiment: string|null, q: string|null, source: int|null, import: int|null, from: string|null, to: string|null, rating: int|null, language: string|null, label: list<array{name: string, value: string}>}
      */
     public function applied(): array
     {
         return [
             'q' => $this->words,
+            'theme' => $this->theme,
+            'theme_sentiment' => $this->themeSentiment,
             'source' => $this->source,
             'import' => $this->import,
             'from' => $this->from?->format('Y-m-d'),
@@ -118,6 +142,10 @@ final readonly class CommentFilter
         foreach ($this->labels as [$column, $value]) {
             // A containment test on a bound object, also for a column named like a number; nothing sent enters the statement.
             $comments->whereRaw('labels @> ?::jsonb', [json_encode([$column => $value], JSON_FORCE_OBJECT | JSON_THROW_ON_ERROR)]);
+        }
+
+        if ($this->theme !== null) {
+            $comments->whereIn('comments.id', Mentions::matching($this->theme, $this->themeSentiment));
         }
 
         return $comments;

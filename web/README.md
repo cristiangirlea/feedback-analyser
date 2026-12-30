@@ -2,7 +2,7 @@
 
 The Next.js front end of the feedback analyser. What exists: sign-in, sign-out, a workspace
 switch, an empty home page for the workspace, the first stage of the pipeline (sources, uploads
-with a column chooser, and the import report), the comment browser and theme review and editing. There is no
+with a column chooser, and the import report), the comment browser, theme board and theme editing. There is no
 registration screen, no invitation screen and no member management yet.
 
 Next.js 16 and React 19, TypeScript in strict mode, ESLint, Tailwind CSS. Every dependency is pinned
@@ -29,7 +29,8 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   | `/imports/{id}` | The report: when the file was uploaded, its format and size, status, the four counts, and the rows behind the count the address names. When masking holds the import, the line and reason of the held row, and for an editor or an owner two buttons: skip the row, or try it again |
   | `/comments` | The comments of the filter the address names, the number of them, and a form for the filter and the search words |
   | `/comments/{id}` | One comment: its text with the masked parts as labels, its source, the import that added it, its date, rating, language and labels |
-  | `/themes` | Active, proposed, archived and merged themes, each status paged separately. The segment count opens the members of that theme |
+  | `/themes` | Counts, negative shares, weekly trends and alerts for open themes, with proposals under New and a row for Unassigned |
+  | `/themes/list` | Active, proposed, archived and merged themes, each status paged separately. The segment count opens the members of that theme |
   | `/themes/{id}` | The name and who chose it, description, keywords, examples, suggestions and paged segments. An editor or owner can accept a proposal, rename a theme or move selected segments to another open theme |
   | `/themes/{id}/archive` | The question before closing a theme to new members |
   | `/themes/{id}/merge` | The choice of destination, then both names and counts before confirmation |
@@ -179,6 +180,23 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
 - The comment list offers no field for the import filter and the label filters: they enter the
   address through the links on a comment, and the list keeps them.
 
+## Theme board
+
+The board starts with all dates, including undated comments. The source and date form works
+without script. It offers one page of sources at a time and keeps a chosen source in the address.
+Each page shows proposals above active themes. A theme name opens its detail. The total, mentions,
+negative count and mixed count open the comment browser with the same filter. Unassigned opens
+comments with at least one unassigned segment. The API also gives its sentiment counts.
+
+The comment browser names the theme and marks its passages in the full comment. A mask stays
+one label even when a passage crosses it. The browser announces the marked passages and links
+back to the board with the other filters. Remove the theme to search by words.
+
+Dates narrow counts. Trends use the latest finished week and the four before it. Alerts cover
+the whole workspace. A notice says when processing can still change counts. The board uses at
+most five API calls, including the session and a source page. A comment list with a theme id
+adds one call for the name.
+
 ## Theme edits
 
 The forms work without script. Merge and move send the versions of both themes. A merge
@@ -207,7 +225,7 @@ member page, plus up to two for destinations when editing or one for the destina
 merged theme. Archive uses four calls. The merge chooser uses six and confirmation uses five.
 Split and its group pages use five each. A post uses one identity check and one write.
 Split also reads the preview. The redirect loads its page at the costs above. Opening an
-editable proposal, accepting it and returning to the list takes at most 13 calls.
+editable proposal, accepting it and returning to the board takes at most 14 calls.
 
 ## A held import
 

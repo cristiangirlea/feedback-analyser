@@ -4,6 +4,8 @@ import type { CommentFilter } from './comment-shapes.ts';
 // refusal only, from the query that was sent, so a person can correct the refused field.
 export type FilterForm = {
   q: string;
+  theme?: string;
+  themeSentiment?: string;
   source: string;
   import: string;
   from: string;
@@ -17,6 +19,7 @@ export function formOf(filter: CommentFilter): FilterForm {
   const text = (value: string | number | null) => (value === null ? '' : String(value));
   return {
     q: text(filter.q),
+    ...(filter.theme ? { theme: String(filter.theme), themeSentiment: filter.themeSentiment ?? '' } : {}),
     source: text(filter.source),
     import: text(filter.import),
     from: text(filter.from),
@@ -33,7 +36,9 @@ const DATE = /^(|[0-9]{4}-[0-9]{2}-[0-9]{2})$/;
 const CONTROL = /[\u0000-\u001f\u007f]/;
 
 // What each field of the form can send: an empty field is sent as empty, and import only from its hidden field.
-const SENT: Record<Exclude<keyof FilterForm, 'labels'>, (value: string) => boolean> = {
+const SENT: Record<Exclude<keyof FilterForm, 'labels' | 'themeSentiment'> | 'theme_sentiment', (value: string) => boolean> = {
+  theme: (value) => /^(none|[1-9][0-9]{0,17})$/.test(value),
+  theme_sentiment: (value) => value === 'negative' || value === 'mixed',
   q: (value) => value.length <= 1000 && !CONTROL.test(value),
   source: (value) => /^(|[1-9][0-9]{0,17})$/.test(value),
   import: (value) => /^[1-9][0-9]{0,17}$/.test(value),
@@ -94,7 +99,11 @@ export function sentForm(query: string): FilterForm {
     else labels.push([pair.name, pair.value]);
   }
   const scalar = (field: keyof typeof SENT) => scalars.get(field) ?? '';
+  const theme = scalar('theme');
+  const sentiment = scalar('theme_sentiment');
+  const keepTheme = theme && !scalar('q').trim() && !(theme === 'none' && sentiment);
   return {
+    ...(keepTheme ? { theme, themeSentiment: sentiment } : {}),
     q: scalar('q'),
     source: scalar('source'),
     import: scalar('import'),

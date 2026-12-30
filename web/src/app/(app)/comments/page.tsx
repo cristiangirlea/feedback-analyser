@@ -4,6 +4,7 @@ import { redirect } from 'next/navigation';
 import { MaskedText } from '@/components/MaskedText';
 import { Alert, BUTTON, FIELD, LINK } from '@/components/Notice';
 import { NO_FILTER, commentsAddress, isFiltered, type CommentFilter } from '@/lib/comment-shapes';
+import { readTheme } from '@/lib/themes';
 import { readComments } from '@/lib/comments';
 import { listSources } from '@/lib/imports';
 import { OTHER_WORKSPACE_TEXT } from '@/lib/messages';
@@ -66,6 +67,9 @@ export default async function CommentsPage() {
   const refused = new Set(list.kind === 'invalid' ? list.errors.map(({ field }) => field) : []);
   // Only what the API says it did: blank words, for one, are no search.
   const searching = applied?.searched ?? false;
+  const theme = typeof filter.theme === 'number' ? await readTheme(page.caller, filter.theme) : null;
+  const themeError = theme && theme.kind !== 'ok' ? unavailableText(theme, 'This theme is unavailable.') : null;
+  const base = changed(filter, { theme: null, themeSentiment: null });
   const sourceNames = new Map(sources.kind === 'ok' ? sources.value.items.map((source) => [source.id, source.name]) : []);
   const sourceName = (id: number) => sourceNames.get(id) ?? `Source ${id}`;
 
@@ -77,10 +81,22 @@ export default async function CommentsPage() {
       </p>
 
       <form method="get" action="/comments" role="search" aria-label="Filter comments" className="mt-4 grid max-w-3xl gap-3 sm:grid-cols-3">
-        <label className="sm:col-span-3">
+        {form.theme ? (
+          <div className="sm:col-span-3">
+            <p className="font-semibold">
+              Theme {form.theme === 'none' ? 'Unassigned' : theme?.kind === 'ok' ? <bdi>{theme.value.name}</bdi> : form.theme}
+              {form.themeSentiment ? ` (${form.themeSentiment})` : null}
+            </p>
+            <p className="text-sm">Remove the theme to search by words. {theme ? 'Underlined passages belong to this theme.' : null}</p>
+            <input type="hidden" name="theme" value={form.theme} />
+            {form.themeSentiment ? <input type="hidden" name="theme_sentiment" value={form.themeSentiment} /> : null}
+            {themeError ? <Alert>{themeError}</Alert> : null}
+            {filter.theme ? <Link href={commentsAddress(active, base)} prefetch={false} className={LINK}>Remove theme</Link> : null}
+          </div>
+        ) : <label className="sm:col-span-3">
           Search words
           <input name="q" type="search" defaultValue={form.q} maxLength={1000} aria-invalid={refused.has('q') || undefined} className={FIELD} />
-        </label>
+        </label>}
         <label>
           Source
           <select name="source" defaultValue={form.source} aria-invalid={refused.has('source') || undefined} className={FIELD}>
@@ -132,9 +148,15 @@ export default async function CommentsPage() {
         </p>
       </form>
 
+      {applied && !searching ? (
+        <Link href={commentsAddress(active, base).replace('/comments?', '/themes?')} prefetch={false} className={LINK}>Back to theme board</Link>
+      ) : null}
       {filter.import !== null || filter.labels.length > 0 ? (
         <ul data-testid="active-filters" className="mt-3 flex flex-wrap gap-3 text-sm">
-          {filter.import !== null ? (
+          {applied && !searching ? (
+        <Link href={commentsAddress(active, base).replace('/comments?', '/themes?')} prefetch={false} className={LINK}>Back to theme board</Link>
+      ) : null}
+      {filter.import !== null ? (
             <li>
               Import {filter.import} (
               <Link href={commentsAddress(active, changed(filter, { import: null }))} prefetch={false} className={LINK}>
@@ -201,7 +223,7 @@ export default async function CommentsPage() {
               {list.value.comments.map((comment) => (
                 <li key={comment.id} data-comment={comment.id} className="rounded border border-slate-300 bg-white p-4">
                   <p>
-                    <MaskedText text={comment.maskedText} spans={comment.spans} />
+                    <MaskedText text={comment.maskedText} spans={comment.spans} ranges={comment.ranges} />
                   </p>
                   <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-700">
                     <span>{comment.commentedAt ?? 'No date'}</span>
