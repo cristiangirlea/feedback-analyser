@@ -5,15 +5,18 @@ namespace App\Masking;
 use App\Models\ImportRow;
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
+use LogicException;
 
 /**
  * A row's submissions as its own columns keep them: `mask_attempts` for the numbers, `mask_jobs`
- * for its batches. A batch in flight is one `batch:job id`; a batch done is
- * `batch:done:texts:model`, with the model the bridge named, and one
- * `batch:text:start:end:LABEL:source:score` per span: offsets and codes, never text. Every write goes through the processor, under the import's locks.
+ * for its segments. A segment in flight is one `segment:job id:texts:offset:job's texts`; a
+ * segment done is `segment:done:texts:model`, with the model the bridge named, and one
+ * `segment:text:start:end:LABEL:source:score` per span: offsets and codes, never text. The entry
+ * `alone` says the row's texts go in jobs of their own. Every write goes through the processor, under the import's locks.
  *
  * @phpstan-import-type Span from Submissions
  * @phpstan-import-type Checkpoint from Submissions
+ * @phpstan-import-type Flight from Submissions
  */
 final class RowSubmissions implements Submissions
 {
@@ -21,14 +24,23 @@ final class RowSubmissions implements Submissions
     public const string NONE = '{}';
 
     // Each entry as the column's constraint takes it; anything else is not read.
-    private const string JOB = '/\A([0-9]{1,6}:[0-9a-f]{16}):((?:[a-z0-9][a-z0-9-]{0,15}-)?[a-f0-9]{32})\z/';
+    private const string JOB = '/\A([0-9]{1,6}:[0-9a-f]{16}):((?:[a-z0-9][a-z0-9-]{0,15}-)?[a-f0-9]{32}):([0-9]{1,2}):([0-9]{1,2}):([0-9]{1,2})\z/';
 
     private const string DONE = '/\A([0-9]{1,6}:[0-9a-f]{16}):done:([0-9]{1,2}):([A-Za-z0-9._:\/+-]{1,255})\z/';
 
+    private const string SEGMENT = '/\A([0-9]{1,6}:[0-9a-f]{16}):/';
+
+    private const string ALONE = 'alone';
+
     private const string SPAN = '/\A([0-9]{1,6}:[0-9a-f]{16}):([0-9]{1,2}):([0-9]{1,5}):([0-9]{1,5}):([A-Z][A-Z0-9_]{0,31}):(rule:[a-z][a-z0-9_]{0,63}|model:[A-Z][A-Z0-9_]{0,31}):([0-9](?:\.[0-9]{1,17})?(?:e-[0-9]{1,3})?)\z/';
 
-    /** @var array<string, string|Checkpoint> */
+    /** @var array<string, Flight|Checkpoint> */
     private array $batches;
+
+    private bool $alone;
+
+    // Whether the row's outcome is written, and its segments no longer held here.
+    private bool $settled = false;
 
     /**
      * @param  Closure(Closure(ImportRow): mixed): mixed  $onRow  runs a change on the pending row under the import's locks; null when the row may no longer be written
@@ -36,13 +48,15 @@ final class RowSubmissions implements Submissions
      */
     public function __construct(private readonly Closure $onRow, string $saved)
     {
-        $this->batches = self::decode($saved);
+        [$this->batches, $this->alone] = self::decode($saved);
     }
 
     // The column with every job taken out and the answers kept: for a job that ended, in the transaction that charges the row for it.
     public static function withoutJobs(string $saved): string
     {
-        return self::encode(array_filter(self::decode($saved), is_array(...)));
+        [$batches, $alone] = self::decode($saved);
+
+        return self::encode(array_filter($batches, fn (array $value): bool => ! isset($value['job'])), $alone);
     }
 
     /**
@@ -68,16 +82,18 @@ final class RowSubmissions implements Submissions
         return is_int($number) ? $number : null;
     }
 
-    public function job(string $batch): ?string
+    public function saved(): array
     {
-        $saved = $this->batches[$batch] ?? null;
+        if ($this->settled) {
+            throw new LogicException('A settled row keeps no segments here: a later run reads them from its column.');
+        }
 
-        return is_string($saved) ? $saved : null;
+        return $this->batches;
     }
 
-    public function accepted(string $batch, string $jobId): void
+    public function accepted(string $segment, string $jobId, int $count, int $offset, int $total): void
     {
-        $this->put($batch, $jobId);
+        $this->put($segment, ['job' => $jobId, 'count' => $count, 'offset' => $offset, 'total' => $total]);
     }
 
     public function drop(string $batch): void
@@ -85,11 +101,35 @@ final class RowSubmissions implements Submissions
         $this->put($batch, null);
     }
 
+    public function alone(): bool
+    {
+        return $this->alone;
+    }
+
+    public function goAlone(string $segment): void
+    {
+        unset($this->batches[$segment]);
+        $this->alone = true;
+        $this->write(function (array $saved) use ($segment): array {
+            unset($saved[$segment]);
+
+            return $saved;
+        }, true);
+    }
+
+    public function endAlone(): void
+    {
+        if ($this->alone) {
+            $this->alone = false;
+            $this->write(fn (array $saved): array => $saved, false);
+        }
+    }
+
     public function done(string $batch, string $model, array $spans): void
     {
         // A row's checkpoints carry one model's name: one of another name goes in the same statement.
         $change = function (array $saved) use ($batch, $model, $spans): array {
-            $saved = array_filter($saved, fn (string|array $value): bool => is_string($value) || $value['model'] === $model);
+            $saved = array_filter($saved, fn (array $value): bool => isset($value['job']) || $value['model'] === $model);
             $saved[$batch] = ['model' => $model, 'spans' => $spans];
 
             return $saved;
@@ -97,13 +137,6 @@ final class RowSubmissions implements Submissions
 
         $this->batches = $change($this->batches);
         $this->write($change);
-    }
-
-    public function answer(string $batch): ?array
-    {
-        $saved = $this->batches[$batch] ?? null;
-
-        return is_array($saved) ? $saved : null;
     }
 
     public function keep(array $batches): void
@@ -118,10 +151,16 @@ final class RowSubmissions implements Submissions
         $this->write(fn (array $saved): array => array_intersect_key($saved, $kept));
     }
 
+    public function settled(): void
+    {
+        // The column keeps what a later run restores; a batch of long rows must not hold every settled row's spans.
+        [$this->batches, $this->settled] = [[], true];
+    }
+
     /**
-     * @param  string|Checkpoint|null  $value  a job, an answer, or nothing
+     * @param  Flight|Checkpoint|null  $value  a job, an answer, or nothing
      */
-    private function put(string $batch, string|array|null $value): void
+    private function put(string $batch, ?array $value): void
     {
         if ($value === null) {
             unset($this->batches[$batch]);
@@ -141,27 +180,29 @@ final class RowSubmissions implements Submissions
     }
 
     /**
-     * @param  Closure(array<string, string|Checkpoint>): array<string, string|Checkpoint>  $change
+     * @param  Closure(array<string, Flight|Checkpoint>): array<string, Flight|Checkpoint>  $change
+     * @param  bool|null  $alone  the row's texts go alone from now on, or no longer; null keeps what the column says
      */
-    private function write(Closure $change): void
+    private function write(Closure $change, ?bool $alone = null): void
     {
-        ($this->onRow)(function (ImportRow $row) use ($change): bool {
-            $row->update(['mask_jobs' => self::encode($change(self::decode($row->mask_jobs)))]);
+        ($this->onRow)(function (ImportRow $row) use ($change, $alone): bool {
+            [$batches, $saved] = self::decode($row->mask_jobs);
+            $row->update(['mask_jobs' => self::encode($change($batches), $alone ?? $saved)]);
 
             return true;
         });
     }
 
     /**
-     * @param  array<string, string|Checkpoint>  $batches
+     * @param  array<string, Flight|Checkpoint>  $batches
      */
-    private static function encode(array $batches): string
+    private static function encode(array $batches, bool $alone): string
     {
-        $entries = [];
+        $entries = $alone ? [self::ALONE] : [];
 
         foreach ($batches as $batch => $saved) {
-            if (is_string($saved)) {
-                $entries[] = "{$batch}:{$saved}";
+            if (isset($saved['job'])) {
+                $entries[] = "{$batch}:{$saved['job']}:{$saved['count']}:{$saved['offset']}:{$saved['total']}";
 
                 continue;
             }
@@ -182,7 +223,11 @@ final class RowSubmissions implements Submissions
     }
 
     /**
-     * @return array<string, string|Checkpoint>
+     * The column's segments, and whether the row's texts go alone. A segment with any record that
+     * does not read, or that disagrees with its others, is left out whole and sent again, never
+     * rebuilt from fewer spans; a record that names no segment leaves every segment out.
+     *
+     * @return array{array<string, Flight|Checkpoint>, bool}
      */
     private static function decode(string $saved): array
     {
@@ -190,25 +235,44 @@ final class RowSubmissions implements Submissions
         $counts = [];
         $models = [];
         $spans = [];
+        $bad = [];
+        $alone = false;
 
         foreach (explode(',', trim($saved, '{}')) as $entry) {
-            if (preg_match(self::JOB, $entry, $m) === 1) {
-                $jobs[$m[1]] = $m[2];
+            if ($entry === '') {
+                continue;
+            }
+
+            if ($entry === self::ALONE) {
+                $alone = true;
+            } elseif (preg_match(self::JOB, $entry, $m) === 1) {
+                $bad[$m[1]] = ($bad[$m[1]] ?? false) || isset($jobs[$m[1]]);
+                $jobs[$m[1]] = ['job' => $m[2], 'count' => (int) $m[3], 'offset' => (int) $m[4], 'total' => (int) $m[5]];
             } elseif (preg_match(self::DONE, $entry, $m) === 1) {
+                $bad[$m[1]] = ($bad[$m[1]] ?? false) || isset($counts[$m[1]]);
                 $counts[$m[1]] = (int) $m[2];
                 $models[$m[1]] = $m[3];
             } elseif (preg_match(self::SPAN, $entry, $m) === 1) {
                 $spans[$m[1]][(int) $m[2]][] = ['start' => (int) $m[3], 'end' => (int) $m[4], 'label' => $m[5], 'source' => $m[6], 'score' => (float) $m[7]];
+            } elseif (preg_match(self::SEGMENT, $entry, $m) === 1) {
+                $bad[$m[1]] = true;
+            } else {
+                return [[], $alone];
             }
         }
 
-        $batches = $jobs;
+        $batches = [];
+
+        foreach ($jobs as $batch => $job) {
+            // A job and an answer, or spans, for one segment: not what this class wrote.
+            if (! $bad[$batch] && ! isset($counts[$batch]) && ! isset($spans[$batch])) {
+                $batches[$batch] = $job;
+            }
+        }
 
         foreach ($counts as $batch => $count) {
-            if ($count < 1 || isset($jobs[$batch]) || array_any(array_keys($spans[$batch] ?? []), fn (int $index): bool => $index >= $count)) {
+            if ($bad[$batch] || $count < 1 || isset($jobs[$batch]) || array_any(array_keys($spans[$batch] ?? []), fn (int $index): bool => $index >= $count)) {
                 // Not an answer this class wrote: the batch is sent again.
-                unset($batches[$batch]);
-
                 continue;
             }
 
@@ -223,6 +287,6 @@ final class RowSubmissions implements Submissions
             $batches[$batch] = ['model' => $models[$batch], 'spans' => $texts];
         }
 
-        return $batches;
+        return [$batches, $alone];
     }
 }

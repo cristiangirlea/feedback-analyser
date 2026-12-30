@@ -29,7 +29,9 @@ use RuntimeException;
  * - slow: the job is made and stays running until finishSlow() or restart().
  * A submission whose texts hold a marker given to byText() meets that marker's step instead, and
  * one the script has no step for meets the step given to otherwise() (`ok` unless set). A marker's
- * step ending in `_once` is met by its first submission only, and `ok` by every later one.
+ * step ending in `_once` is met by its first submission only, and `ok` by every later one. A
+ * step ending in `_text` (as `bad_span_text`) answers so only the texts that hold the marker, and
+ * the job's others as `ok`. A marker of parts joined by `&` is met only by a submission holding them all.
  * A text of white space alone, as Python's strip() sees it, is refused, as the bridge does.
  *
  * The `embed` task has a script of its own (embedScript()), so it never takes a step meant for
@@ -454,7 +456,10 @@ final class StubBridge
             return self::reply(202, self::snapshot($known), $step === 'lost_answer' ? 'timeout' : null);
         }
 
-        $entries = array_map(fn (string $text): array => self::entry($text, $step), $texts);
+        // A marker's step ending in `_text` reaches only the texts that hold the marker.
+        $markers = array_keys(array_filter($state['by_text'] ?? [], fn (string $byText): bool => $byText === $step));
+        $entries = array_map(fn (string $text): array => ! str_ends_with($step, '_text') ? self::entry($text, $step)
+            : self::entry($text, array_any($markers, fn (int|string $marker): bool => str_contains($text, (string) $marker)) ? substr($step, 0, -strlen('_text')) : 'ok'), $texts);
 
         if ($step === 'fewer_results') {
             array_pop($entries);
@@ -654,7 +659,7 @@ final class StubBridge
     private static function stepByText(array &$state, string $body): ?string
     {
         foreach ($state['by_text'] ?? [] as $marker => $step) {
-            if (! str_contains($body, (string) $marker)) {
+            if (! array_all(explode('&', (string) $marker), fn (string $part): bool => str_contains($body, $part))) {
                 continue;
             }
 

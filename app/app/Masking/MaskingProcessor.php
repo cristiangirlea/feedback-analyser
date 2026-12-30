@@ -15,6 +15,7 @@ use App\Models\Import;
 use App\Models\ImportRow;
 use App\Models\MaskSpan;
 use App\Models\RegisteredModel;
+use App\Segmentation\SegmentWriter;
 use Closure;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Config;
@@ -25,8 +26,8 @@ use Throwable;
 
 /**
  * The work of the masking job for one parsed import. A run reads a batch of pending rows from
- * the upload by line number, masks each row's texts through the bridge, and stores each answer
- * as a comment with its spans, in one transaction with the row's new status. A row the bridge
+ * the upload by line number, masks their texts through the bridge, several rows to a job, and
+ * stores each row's answer as a comment with its spans and segments, in one transaction with the row's new status. A row the bridge
  * refuses or answers wrongly is quarantined with a code. A row whose jobs keep ending without an
  * answer is never judged here: it holds the import until a person skips or resumes it. When no
  * row is pending the import is finished and its upload deleted. Nothing of a row's text is
@@ -47,7 +48,7 @@ final readonly class MaskingProcessor
 
     private const string LABEL = 'label:';
 
-    public function __construct(private ImportFile $file, private ImportLifecycle $lifecycle, private Masker $masker, private MaskingLease $lease, private MaskingClock $clock) {}
+    public function __construct(private ImportFile $file, private ImportLifecycle $lifecycle, private Masker $masker, private MaskingLease $lease, private MaskingClock $clock, private SegmentWriter $segments) {}
 
     /**
      * One run under the import's lease. A run that finds a pause in force or another run's lease
@@ -146,10 +147,25 @@ final readonly class MaskingProcessor
 
         $stored = 0;
         $faulted = false;
+        $held = false;
         $stop = null;
         // Read when a row first needs the bridge: a row that needs no masking never waits for it.
         $provenance = null;
         $retries = max(0, Config::integer('masking.retries'));
+        // The rows that go to the bridge, in order, with what they are masked from.
+        $ready = [];
+        $masked = [];
+        /** @var array<int, list<array{ImportRow, bool}>> $plain the rows that need no bridge (malformed or not), by how many rows that do come before them: each is written once those have their outcomes */
+        $plain = [];
+        $writePlain = function (int $before) use ($import, $token, &$plain, &$moved): void {
+            foreach ($plain[$before] ?? [] as [$row, $malformed]) {
+                $moved = ($malformed
+                    ? $this->quarantine($import->id, $token, $row->id, RowReason::MalformedRow)
+                    : $this->duplicate($import->id, $token, $row->id)) || $moved;
+            }
+
+            unset($plain[$before]);
+        };
 
         foreach ($pending as $row) {
             if ($this->clock->now() >= $until) {
@@ -161,14 +177,14 @@ final readonly class MaskingProcessor
 
             if ($mapped === null) {
                 // The file no longer reads this line as a good row; there is nothing to mask, unless another import stored its key.
-                $moved = $this->quarantine($import->id, $token, $row->id, RowReason::MalformedRow) || $moved;
+                $plain[count($masked)][] = [$row, true];
 
                 continue;
             }
 
             // A comment of its key was stored meanwhile, perhaps by another import: nothing to send.
             if (Comment::query()->where('dedup_key', $row->dedup_key)->exists()) {
-                $moved = $this->duplicate($import->id, $token, $row->id) || $moved;
+                $plain[count($masked)][] = [$row, false];
 
                 continue;
             }
@@ -180,42 +196,72 @@ final readonly class MaskingProcessor
                 break;
             }
 
+            $ready[] = [$row, $mapped];
             $submissions = new RowSubmissions(fn (Closure $change): mixed => $this->onRow($import->id, $token, $row->id, $change), $row->mask_jobs);
-            $outcome = $this->masker->mask($mapped->text, self::extras($mapped), self::keyOf($row), $provenance['revision'].' '.$provenance['file_hash'], $submissions, $deadline);
+            $masked[] = new MaskRow($mapped->text, self::extras($mapped), self::keyOf($row), $provenance['revision'].' '.$provenance['file_hash'], $submissions);
+        }
 
-            if ($outcome->kind === MaskOutcome::MASKED) {
-                if ($this->store($import, $token, $row->id, $mapped, $outcome, $provenance)) {
-                    $moved = true;
-                    $stored++;
-                }
-            } elseif ($outcome->kind === MaskOutcome::QUARANTINED) {
-                $moved = $this->quarantine($import->id, $token, $row->id, $outcome->reason ?? RowReason::MaskFailed) || $moved;
-            } elseif ($outcome->kind === MaskOutcome::FAULTED) {
-                // Past the retries a person decides: the import is held, and no run does row work until then.
-                if ($row->mask_faults + 1 - $row->mask_retry_from > $retries) {
-                    if (! $this->hold($import->id, $token, $row, $outcome->reason ?? RowReason::MaskFailed)) {
-                        return [self::DONE, 0];
+        // The rows before the first that needs the bridge have their outcomes now, whatever stops the run.
+        $writePlain(0);
+
+        if ($stop === null && $masked !== [] && $provenance !== null) {
+            // Each row's outcome, in row order, written in its own transaction as it comes; false ends the work.
+            $writeRow = function (int $index, MaskOutcome $outcome) use ($import, $token, $ready, $retries, $provenance, &$moved, &$stored, &$faulted, &$held): bool {
+                [$row, $mapped] = $ready[$index];
+
+                if ($outcome->kind === MaskOutcome::MASKED) {
+                    if ($this->store($import, $token, $row->id, $mapped, $outcome, $provenance)) {
+                        $moved = true;
+                        $stored++;
+                    }
+                } elseif ($outcome->kind === MaskOutcome::QUARANTINED) {
+                    $moved = $this->quarantine($import->id, $token, $row->id, $outcome->reason ?? RowReason::MaskFailed) || $moved;
+                } elseif ($outcome->kind === MaskOutcome::FAULTED) {
+                    // Past the retries a person decides: the import is held, and no run does row work until then.
+                    if ($row->mask_faults + 1 - $row->mask_retry_from > $retries) {
+                        if (! $this->hold($import->id, $token, $row, $outcome->reason ?? RowReason::MaskFailed)) {
+                            $held = true;
+
+                            return false;
+                        }
+
+                        // Another import stored the row's key meanwhile: a copy, which holds nothing.
+                        $moved = true;
+
+                        return true;
                     }
 
-                    // Another import stored the row's key meanwhile: a copy, which holds nothing.
-                    $moved = true;
-
-                    continue;
+                    // Left pending, counted, for a later run under the next key; or a copy of a comment stored meanwhile.
+                    if ($this->fault($import->id, $token, $row->id)) {
+                        $moved = true;
+                    } else {
+                        $faulted = true;
+                    }
                 }
 
-                // Left pending, counted, for a later run under the next key; or a copy of a comment stored meanwhile.
-                if ($this->fault($import->id, $token, $row->id)) {
-                    $moved = true;
-                } else {
-                    $faulted = true;
+                return true;
+            };
+            // The rows that need no bridge and come next are written with it, before the next job is sent.
+            $settle = function (int $index, MaskOutcome $outcome) use ($writeRow, $writePlain): bool {
+                if (! $writeRow($index, $outcome)) {
+                    return false;
                 }
-            } elseif ($outcome->kind === MaskOutcome::INTERRUPTED) {
-                // Not the row's fault: it is not charged, and the import waits.
-                $stop = MaskOutcome::paused(MaskOutcome::BRIDGE_INTERRUPTED, $outcome->delaySeconds);
-                break;
-            } else {
-                $stop = $outcome;
-                break;
+
+                $writePlain($index + 1);
+
+                return true;
+            };
+
+            // Writes to several rows' submissions at once, as for a job that carries them all, go in one transaction.
+            $stop = $this->masker->maskRows($masked, $until, $deadline, $settle, fn (Closure $write) => DB::transaction($write));
+
+            if ($held) {
+                return [self::DONE, 0];
+            }
+
+            // A job ended for a reason of the bridge as a whole: no row is charged, and the import waits.
+            if ($stop?->kind === MaskOutcome::INTERRUPTED) {
+                $stop = MaskOutcome::paused(MaskOutcome::BRIDGE_INTERRUPTED, $stop->delaySeconds);
             }
         }
 
@@ -414,7 +460,7 @@ final readonly class MaskingProcessor
     }
 
     /**
-     * The comment, its spans and the row's new status, in one transaction under the import's
+     * The comment, its spans, its segments and the row's new status, in one transaction under the import's
      * locks. A row another run has stored meanwhile, or an import that has ended or is gone, is
      * left as it is. True when the row moved on (stored, or marked a duplicate).
      *
@@ -484,6 +530,8 @@ final readonly class MaskingProcessor
                     'score' => $span['score'],
                 ]);
             }
+
+            $this->segments->write($comment);
 
             RowSubmissions::end($row, ['status' => RowStatus::Stored]);
             // A step forward: an import that waits for the bridge counts its hours from here.

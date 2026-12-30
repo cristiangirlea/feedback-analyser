@@ -737,13 +737,29 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   the lease has not run out: a run that outlived its lease writes nothing and ends, whether or not
   another has taken it.
 - **What is sent.** A row's texts go to the bridge several to a job (`redact` with `texts`, up to
-  32, at most `MASK_MAX_TEXT_CHARS` characters to a job, a longer text alone): the comment, in
-  pieces when it is long; a window around every cut inside a sentence; the value of each mapped
-  label; and the external id.
+  `MASK_TEXTS_PER_JOB`, at most `MASK_MAX_TEXT_CHARS` characters to a job, a longer text alone):
+  the comment, in pieces when it is long; a window around every cut inside a sentence; the value
+  of each mapped label; and the external id. The texts of the run's rows fill the jobs in row
+  order, so one job may carry several short rows, or the last pieces of a long comment and the
+  next rows' texts; at 1 every text has a job of its own. Each row is still written alone, in row
+  order, with the outcome it would have alone.
+- **A failed job of several texts**, of one row or more, charges, holds or quarantines none of them: a refusal, a failed
+  or timed-out job, a crash, or an answer that does not fit the texts or fails the checks below
+  sends each of its rows' texts still to answer again one to a job, as `MASK_TEXTS_PER_JOB=1`
+  would, and the row's outcome comes from those, so a bad row cannot take the others down. The
+  write that forgets the failed job marks each of its rows `alone` in `import_rows.mask_jobs`, so
+  a later run sends them the same way, until every text of the row is answered or the row ends.
+  An answer whose slice for one row fails the checks sends that row alone, and the other rows keep
+  theirs. Once a job of one text gives a row its outcome, none of its other texts is sent, and
+  the outcome is written before the next job. A row that needs no bridge (a copy, or a line the
+  upload no longer reads) is written as soon as every earlier row has its outcome, before the next
+  job, as with one text to a job. What stops the run (a
+  bridge that is busy, out of reach or restarted, the lease lost, the run's time) stops it as for
+  one row, and no row gets an outcome.
 - **Stored**: for each row, in one transaction under the import's locks (workspace, source,
   import), the `comments` row (masked text, source, external id, dedup key, date, rating,
   language, labels masked), one `mask_spans` row per masked part (both pairs of offsets, label, the rule, or the
-  model from the `models` registry, and score), and the row set to `stored`. An external id in
+  model from the `models` registry, and score), its segments (see Segments), and the row set to `stored`. An external id in
   which the bridge found anything is stored empty; the row's dedup key, made from it before, stays
   as it was. A row another run stored meanwhile is left alone; a row whose key a comment already
   has, from this import or another, becomes `duplicate`. That is looked up under the locks before
@@ -780,22 +796,26 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   kept as it is.
 - **Retries.** Every submission of a row has an idempotency key of its own: the row's id, part of
   its dedup key and `a` with the row's next number (`import_rows.mask_attempts`), which is counted
-  up and saved under the lease before the submission is sent. Every new submission takes the next
+  up and saved under the lease before the submission is sent; a job of several rows takes the
+  number and the key of its first row. Every new submission takes the next
   number, so the bridge never meets a key twice, not even one whose job it has lost. A row's
-  progress is kept by batch in `import_rows.mask_jobs`, under the batch's place in the row and a
-  fingerprint of the row, the model files (the revision and file hashes the manifests give, read
-  before anything is sent), every masking setting (entities, score, the split limit and the task
-  timeout) and the length of each text. Once a batch's answer passes the checks below, its
+  progress is kept by segment (the run of its texts that went in one job) in `import_rows.mask_jobs`,
+  under the segment's place in the row and a fingerprint of the row, the model files (the
+  revision and file hashes the manifests give, read before anything is sent), every masking
+  setting that changes an answer (entities, score, the split limit and the task timeout; not
+  `MASK_TEXTS_PER_JOB`) and the length of each text. So a row's saved work does not depend on the
+  rows it shared a job with, and a later run with other rows pending still reads it. Once a segment's answer passes the checks below, its
   checkpoint is saved: the offsets, label, source and score of each span and the model's name as
   the bridge gave it, never text (the column's constraint takes no other shape). A later step or run rebuilds that
-  batch from the original text and its checkpoint, with no call to the bridge. The job the bridge
-  accepted for the batch in flight is saved as soon as it answers, and a later run reads it rather
-  than sending the batch again; if that job is gone or expired, that batch alone is sent again
-  under the next number. A checkpoint or job whose fingerprint differs from the current one (the
+  segment from the original text and its checkpoint, with no call to the bridge. The job the bridge
+  accepted is saved, as soon as it answers, on every row it carries, in one transaction, with
+  where each row's segment sits among the job's texts; a later run reads it, and each row checks
+  its own slice of the answer, rather than sending the texts again, even when the other rows have
+  been stored meanwhile; if that job is gone or expired, its texts are sent again under a new number. A checkpoint or job whose fingerprint differs from the current one (the
   settings changed, so the cuts may have moved, or the model files did) is dropped and never read.
   A row's checkpoints always carry one model's name: the write that saves a checkpoint under a
   name the bridge newly reports removes, in the same statement, every checkpoint of the row saved
-  under another name, and those batches are sent again, so a worker that stops between the two
+  under another name, and those segments are sent again, so a worker that stops between the two
   never leaves both names behind. Checkpoints that all carry one name and need no fresh answer
   are stored under that name: the fingerprint is what detects changed model files, and a name
   that changes with identical files is the same model. Every change that ends a row (stored,
@@ -849,8 +869,8 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   `MASK_RETRY_MAX_MS`; a submission answered with a server error, 401, 404, 431 (a header the
   worker refuses), or something that is not a job (another service at that address); a poll
   answered so; `BRIDGE_*` settings that are missing or malformed; `MASK_ENTITIES`,
-  `MASK_MIN_SCORE` or `MASK_TASK_TIMEOUT_MS` outside what the client takes (`PER`, `ORG`, `LOC`;
-  0 to 1; 100 to 298000); and no model manifests, or one that does not name exactly the files the
+  `MASK_MIN_SCORE`, `MASK_TASK_TIMEOUT_MS` or `MASK_TEXTS_PER_JOB` outside what the client takes
+  (`PER`, `ORG`, `LOC`; 0 to 1; 100 to 298000; 1 to 32); and no model manifests, or one that does not name exactly the files the
   worker loads (`model.onnx` and `tokenizer.json` in `redact` and `redact-uncased`, at v0.7.0)
   each with a SHA-256, holds a key the fetch does not write, or is larger than 4 KiB or than the
   registry's columns. The run ends and the next is queued with a delay (`Retry-After`, or
@@ -899,6 +919,72 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   bridge over HTTP that fails in each of these ways, and searches every table, every queue
   payload as it was written, the failure record, the worker's output and the stub's output for
   values planted in the text, including after a database error whose message carries them.
+
+## Segments
+
+A segment is one sentence or clause of a comment. `App\Segmentation\Segmenter` cuts a text into
+them: each has its ordinal (from 0), its start and end in Unicode code points (the end is
+exclusive) and its text. Segments touch and, joined in order, are the text again, byte for byte;
+white space stays with the segment before it, and every cut is between graphemes. Where ICU ends
+a sentence inside a grapheme (a joiner after punctuation) or inside a masked placeholder (it reads
+an opening bracket after a full stop as closing punctuation), the two are taken as one sentence.
+
+**Stored** in `segments` (ordinal, start and end offsets, masked text), cut from the comment's
+masked text in its language, in the masking stage's transaction that stores the comment: a comment
+is never stored without its segments, and a failure while cutting or writing them rolls the
+comment back too and fails that run as any error in the transaction does. The embedding stage
+then gives each segment a vector. Segments are cut once: changing `SEGMENT_CLAUSES`,
+`SEGMENT_DEFAULT_LANGUAGE` or the rule files later does not change the segments already stored.
+
+**After an upgrade**, comments stored before the masking stage stored segments have none. A
+maintainer runs, once for each workspace:
+
+```sh
+php artisan segments:backfill --workspace=<id>
+```
+
+It segments the workspace's comments that have no segments, `--batch` (200 by default, at most
+1,000) to a transaction, skips every comment that has segments, and then queues the workspace's
+embedding, so the new segments get vectors. A transaction also stops taking comments before its
+segments would pass `--segments` (2,000 by default, 1 to 20,000), since a comment of many short
+clauses can have thousands; a comment with more than that goes alone. Its segments are written
+500 rows to an insert, as the masking stage writes them, so the workspace's lock, which the
+others wait on, is held for a bounded time. It prints counts only, refuses a workspace that does
+not exist, and is safe to run again and while imports, embedding or a deletion run: each batch
+takes the workspace's lock first, as they do, so they take turns, and a comment segmented or
+deleted meanwhile is left alone. `comments still without segments` above 0 counts comments stored
+without segments after the run passed them, which a later run takes. On an error it stops, stores
+nothing of the batch it was in, exits with 1 and names the error in the log only, without text. An
+error after the last batch (the final count or queueing the embedding) leaves every segment
+stored: the command says so, says the embedding may not be queued, and exits with 1; the scheduled
+`php artisan embeddings:resume` queues it, or a maintainer runs it by hand.
+
+The sentences are the masking stage's (ICU's rules). The clause rules cut a sentence further and
+never join two. They run in this order, and between two words the first one that cuts wins, so no
+rule makes a segment without a word:
+
+- **Semicolon**: after it, when white space, a letter or a digit follows; not at the end of an
+  HTML entity, which is recognised by its shape (`&name;`, `&#39;`, `&#x27;`), not from a list.
+  A line break already ends a sentence, so white space after one starts the next segment.
+- **Dash**: after an em or en dash, or hyphens with white space on both sides; not between two
+  digits (0 to 9 in any script).
+- **Contrast word** (but, however, although, though, whereas, yet): before the word, when a word
+  stands before it and one after it in the clause the rules above leave. Of several in a row only
+  the first is cut at.
+- **Comma**: in each clause the rules above leave, after a comma that white space follows, when
+  at least two words stand on each side, up to the last cut and the next comma. A clause with two
+  or more commas and an "and" or "or" after the last is a list and is not cut at commas. Every
+  comma counts here, with or without white space, except one between two digits ("1,000") and
+  one with no word after it in its clause.
+
+No rule cuts inside a masked placeholder such as `[PERSON]`. The rules are one file per language
+in `app/Segmentation/clauses`, matched on the primary subtag of the comment's language ("en-GB"
+and "en_GB" are "en"). A comment that names no language takes `SEGMENT_DEFAULT_LANGUAGE`; a
+language without a file is cut into sentences only. `SEGMENT_CLAUSES=false` switches every clause
+rule off, which leaves the sentences.
+
+Known limits: a contrast word used in another sense ("not yet happy") is cut too. The rules are
+tuned later, on an evaluation's development split only.
 
 ## Embedding
 
@@ -1231,12 +1317,15 @@ Everything comes from the environment. No value below is a real one.
 | `MASK_MAX_TEXT_CHARS` | `8192` | Longest text sent to the bridge in one piece, in characters; the bridge's own limit, which a longer comment is split to fit |
 | `MASK_ENTITIES`, `MASK_MIN_SCORE` | `PER`, `0.85` | What the bridge's model masks besides its rules (any of `PER`, `ORG`, `LOC`, comma separated; empty for rules only), and its threshold |
 | `MASK_TASK_TIMEOUT_MS` | `20000` | The bridge's deadline for one text, its queue time included |
+| `MASK_TEXTS_PER_JOB` | `32` | Texts sent to the bridge in one job, of one row or several in row order: 1 to 32 (the client's limit); 1 gives every text a job of its own. Outside that range masking pauses (`bridge_not_configured`) |
 | `MASK_BATCH_ROWS` | `100` | Pending rows one run reads from the upload in one pass |
 | `MASK_JOB_SECONDS`, `MASK_JOB_TIMEOUT` | `40`, `55` | How long one run of the masking job starts new rows, and when the worker ends it (the job's own timeout, in place of the worker's `--timeout`). The app refuses to boot unless the first is above `BRIDGE_REQUEST_TIMEOUT_MS` plus 2 seconds, the second at least the first plus 5, and `QUEUE_RETRY_AFTER` above the second |
 | `MASK_RETRIES` | `3` | Retries of one bridge job on a busy, unreachable or slow bridge before the import pauses, and how many of a row's jobs may end without an answer (since its last resume) before the row holds its import for a person. The masking job's own attempts are fixed at three |
 | `MASK_RETRY_BASE_MS`, `MASK_RETRY_MAX_MS` | `250`, `4000` | The first wait before a retry, doubling up to the second; a bridge that asks for longer pauses the import |
 | `MASK_PAUSE_SECONDS` | `60` | How long a paused import waits before its next run, when the bridge gave no `Retry-After` |
 | `MASK_MODEL_MANIFEST_DIR` | empty | The folder of the bridge's model files (`models` in its cache volume), whose `manifest.json` files give the revision and file hashes the `models` registry records; the stack mounts it read-only into the worker. Empty pauses masking |
+| `SEGMENT_CLAUSES` | `true` | `false` switches the clause rules off: a segment is then a whole sentence |
+| `SEGMENT_DEFAULT_LANGUAGE` | `en` | The language whose clause rules cut a comment that names none |
 | `EMBED_WINDOW_CHARS` | `512` | Longest window of a long comment, in characters; a comment no longer is one window. 1 to 8192, or the app refuses to boot. See "Embedding" for how the default was chosen |
 | `EMBED_BATCH_TEXTS` | `32` | Texts to one bridge job, 1 to 32 |
 | `EMBED_TASK_TIMEOUT_MS` | `20000` | The bridge's deadline for one embed job, its queue time included; 100 to 298000 |
@@ -1280,8 +1369,10 @@ numbers only, never those of an email's counters. A refusal by the email limits 
 with the address limit's `X-RateLimit-Limit` and `X-RateLimit-Remaining`, but without
 `Retry-After` and `X-RateLimit-Reset`: the only true time is the email counter's, which stays
 hidden, and the address's would invite a retry that is refused again. So such a 429 tells a
-client that the email has had many attempts lately, from anywhere, and not when that ends;
-changing that would change the public answer. Keys are stored as an HMAC
+client that the email has had many attempts lately, from anywhere, and not when that ends.
+This 429 is kept on purpose rather than answered as a wrong password: every email is counted
+alike, whether or not an account has it, so it reveals attempts but no account, and a client still
+learns that waiting helps. Keys are stored as an HMAC
 under `APP_KEY`, not in clear (a new key starts every count again); the app does not serve, and
 `/readyz` answers 503, while `APP_KEY` is empty or not a valid key. The table holds nothing of a
 workspace and has no policy. The scheduler deletes the rows of windows that have ended every ten
