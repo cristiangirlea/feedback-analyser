@@ -14,6 +14,8 @@ final class RecordSchema
 {
     public const string TABLE = 'retrieval_searches';
 
+    public const string RERANKER = 'reranker';
+
     public static function create(Connection $connection): void
     {
         [$table, $function, $trigger] = self::names($connection);
@@ -53,6 +55,21 @@ final class RecordSchema
         $connection->statement(
             "CREATE TRIGGER {$trigger} BEFORE UPDATE ON {$table} FOR EACH ROW EXECUTE FUNCTION {$function}()",
         );
+    }
+
+    /** The column that names the reranker of a search in the fused mode with rerank; null in every older row. */
+    public static function addReranker(Connection $connection): void
+    {
+        $connection->getSchemaBuilder()->table(self::TABLE, function (Blueprint $table): void {
+            $table->string(self::RERANKER, 255)->nullable();
+        });
+    }
+
+    public static function dropReranker(Connection $connection): void
+    {
+        $connection->getSchemaBuilder()->table(self::TABLE, function (Blueprint $table): void {
+            $table->dropColumn(self::RERANKER);
+        });
     }
 
     public static function drop(Connection $connection): void

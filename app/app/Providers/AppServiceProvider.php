@@ -14,6 +14,7 @@ use App\Masking\MaskingSettings;
 use App\Models\ApiToken;
 use App\Models\FailedJob;
 use App\Queue\SettlingDatabaseConnector;
+use App\Search\BridgeReranker;
 use App\Segmentation\Segmenter;
 use App\Support\BootChecks;
 use App\Support\ConnectionName;
@@ -24,6 +25,7 @@ use App\Support\MigrationConnection;
 use App\Support\RequestBody;
 use App\Support\WorkspaceContext;
 use App\Support\WorkspaceSession;
+use Citable\Retrieval\Rerank\Reranker;
 use Illuminate\Bus\Dispatcher;
 use Illuminate\Cache\RateLimiter as FrameworkRateLimiter;
 use Illuminate\Cache\RateLimiting\Limit;
@@ -79,6 +81,9 @@ class AppServiceProvider extends ServiceProvider
         ));
         $this->app->singleton(DatabaseRateLimiter::class, fn (Application $app): DatabaseRateLimiter => $app->make(FrameworkRateLimiter::class));
         $this->app->bind(ThrottleRequests::class, ReservingThrottle::class);
+
+        // The retrieval package's fused mode with rerank scores its candidates through the bridge.
+        $this->app->bind(Reranker::class, BridgeReranker::class);
 
         $this->app->singleton(MigrationConnection::class);
         $this->app->singleton(DispatchGuard::class);
