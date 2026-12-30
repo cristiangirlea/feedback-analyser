@@ -7,9 +7,9 @@ workspace isolation, a queue worker that runs every job in its own workspace, th
 stages of the pipeline: sources, uploads of CSV and JSON files, the import job (see "Imports"),
 and masking through the bridge, which stores the comments (see "Masking"), and the comment
 browser: stored comments listed by a filter, counted by the same filter, and searched through the
-retrieval package (see "Comments"), embedding, and the grouping of segments into themes through
-the analyst (see "Themes"). The other stages, their endpoints, the tool layer and the MCP server
-come later.
+retrieval package (see "Comments"), embedding, sentiment (see "Sentiment"), and the grouping of
+segments into themes through the analyst (see "Themes"). The other stages, their endpoints, the
+tool layer and the MCP server come later.
 
 Laravel 13 on PHP 8.4, PostgreSQL with the pgvector extension (also in tests; the check runs
 PostgreSQL 16). JSON only; there are no pages.
@@ -423,7 +423,7 @@ Six paths start without a workspace. Four need an opening in the database; each 
 | A request with a bearer token | `app_token_by_secret(prefix, hash)` | The one `api_tokens` row whose prefix and SHA-256 hash both match. Without the whole token, nothing: the prefix alone finds no row |
 | Accepting an invitation, registering with one | `app_invitation_by_secret(prefix, hash)` | The one `invitations` row whose prefix and hash both match. The row is then read again inside its workspace, under the lock |
 | `/me`, `/workspaces`, sign-in | `app_memberships_of(user_id)` | For that person only: workspace id, their role and the workspace name. No other member and no other column |
-| The scheduled resumes of embedding and sentiment | `app_workspace_ids()` | The id of every workspace and nothing else; each is then read inside itself |
+| The scheduled resumes of embedding and sentiment, `themes:queue assign` and `themes:queue group` | `app_workspace_ids()` | The id of every workspace and nothing else; each is then read inside itself |
 | Registration, creating a workspace | None | The id comes from the sequence, the context is set to it, and the workspace row and the first membership are inserted through the ordinary policy |
 | Re-reading the bearer token under a lock | None | The read runs inside the token's own workspace, through the ordinary policy |
 

@@ -36,6 +36,8 @@ final readonly class BridgeCalls
         ."\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200A}"
         ."\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}";
 
+    private const string BLANK = '['.self::WHITESPACE.']';
+
     public function __construct(private Container $container, private MaskingClock $clock) {}
 
     // The bridge's client, or null when the provider refuses a missing or malformed BRIDGE_* setting; its message names the setting, and the code says enough.
@@ -115,7 +117,7 @@ final readonly class BridgeCalls
     // White space alone holds nothing for a model, and neither the client nor the bridge takes it.
     public static function blank(string $text): bool
     {
-        return trim($text) === '' || preg_match('/^['.self::WHITESPACE.']*$/u', $text) === 1;
+        return trim($text) === '' || preg_match('/^'.self::BLANK.'*$/u', $text) === 1;
     }
 
     /**
