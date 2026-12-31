@@ -82,14 +82,15 @@ def handwritten(folder, corpus, items):
                 or any(not isinstance(i, str) or i not in corpus for i in ids) or len(set(ids)) != len(ids)):
             raise Invalid(f"written.jsonl line {number}")
         seen.add(normal(row["question"]))
-        yield dict(row, id=item_id("several", row["question"], ids, row["answer"], None), quote=None)
+        yield number, dict(row, id=item_id("several", row["question"], ids, row["answer"], None), quote=None)
 
 
-def needles(held):
-    for row in held:
-        for text in (row["question"], row["answer"]):
-            if text and len(text) > 20:
-                yield row["id"], normal(text)
+def overlaps(rows):
+    texts = [(row["id"], [normal(text) for text in (row["question"], row["answer"]) if text]) for row in rows]
+    for index, (first, left) in enumerate(texts):
+        for second, right in texts[index + 1:]:
+            if any(len(min(a, b, key=len)) > 20 and (a in b or b in a) for a in left for b in right):
+                yield first, second
 
 
 def split(rows, key):
@@ -117,7 +118,8 @@ def build(args):
     corpus, items = candidates(folder)
     kept = checked(folder, items)
     agreement(folder, items, kept)
-    rows = [*kept.values(), *handwritten(folder, corpus, items)]
+    written = list(handwritten(folder, corpus, items))
+    rows = [*kept.values(), *(row for _, row in written)]
     if len({row["id"] for row in rows}) != len(rows):
         raise Invalid("duplicate item id")
     counts = Counter(row["kind"] for row in rows)
@@ -126,6 +128,10 @@ def build(args):
     print("accepted with answer", answered, "without answer", unanswered)
     if answered < 100 or unanswered < 30:
         raise Invalid("need 100 with an answer and 30 without")
+    lines = {row["id"]: f"written.jsonl line {number}" for number, row in written}
+    shared = [f"overlap {lines.get(a, a)} and {lines.get(b, b)}" for a, b in overlaps(rows)]
+    if shared:
+        raise Invalid("\n".join(shared))
     key_path = folder / SPLIT_FILE
     if key_path.is_symlink():
         raise Invalid("linked split key")
@@ -136,10 +142,6 @@ def build(args):
         key = secrets.token_bytes(32)
         files[key_path] = key
     development, held = split(rows, key)
-    for identifier, needle in needles(held):
-        for row in development:
-            if any(needle in normal(text) for text in (row["question"], row["answer"]) if text):
-                raise Invalid(f"overlap {identifier} {row['id']}")
     files[folder / HELD] = jsonl(held)
     files[out / DEVELOPMENT] = jsonl(development)
     files[out / MANIFEST] = canonical(manifest(folder, held, key))

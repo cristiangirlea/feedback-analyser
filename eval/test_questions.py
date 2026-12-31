@@ -127,21 +127,21 @@ class Questions(unittest.TestCase):
 
     def fixture(self, sizes=(101, 15, 16), status=0):
         self.recipe()
-        for name, start in (("corpus", 1), ("left-out", 101)):
+        for name, start in (("corpus", 1), ("left-out", 1001)):
             texts = [dict(id=f"review-{n}", text=f"💡 Lamp {n}\nThe shade is blue.")
-                     for n in range(start, start + 45)]
+                     for n in range(start, start + 120)]
             (self.folder / f"{name}.jsonl").write_bytes(q.jsonl(texts))
         for kind, size in zip(q.RECIPES, sizes):
             folder = self.folder / f"{kind}-judged"
             folder.mkdir()
             rows = []
             for n in range(size):
-                ids = [f"review-{n % 40 + 1 + (100 if kind == 'left-out' else 0)}"]
+                ids = [f"review-{n + 1 + (1000 if kind == 'left-out' else 0)}"]
                 row = dict(index=n, document_ids=ids, question=f"What is the colour of {kind} lamp {n}?",
                            categories=dict(type="a factual question", persona="a support adviser",
                                            phrasing="plain conversational English"))
                 if kind == "invented":
-                    ids.extend(["review-41", "review-42", "review-43"])
+                    ids.extend(["review-111", "review-112", "review-113"])
                     row.update(document_id=None, answerable=False)
                 else:
                     row.update(answerable=True, document_id=ids[0], answer=f"The shade is blue for {kind} lamp {n}.",
@@ -164,7 +164,7 @@ class Questions(unittest.TestCase):
         source = self.folder / json.loads(recipe.read_bytes())["corpus"]
         manifest = {
             "recipe": dict(name=kind, kind="qa", sha256=q.sha(recipe.read_bytes())),
-            "corpus": dict(documents=45, sha256=q.sha(source.read_bytes())),
+            "corpus": dict(documents=120, sha256=q.sha(source.read_bytes())),
             "files": {"data.jsonl": dict(sha256=q.sha((folder / "data.jsonl").read_bytes()))},
         }
         (folder / "manifest.json").write_bytes(q.canonical(manifest))
@@ -195,7 +195,7 @@ class Questions(unittest.TestCase):
 
     def test_sheet(self):
         report = self.fixture()
-        self.assertIn("judge rejects 3 duplicates 1", report)
+        self.assertIn("judge rejects 3 duplicates 1 same review 0", report)
         check = self.read_sheet(sheets.CHECK)
         self.assertEqual(len(check), 133)
         self.assertEqual(check[0][-3:], ["decision", "also", "note"])
@@ -225,7 +225,7 @@ class Questions(unittest.TestCase):
             self.assertEqual(row[-3:], ["", "", ""])
             ids = [cell.splitlines()[0] for cell in row[2:8]]
             self.assertEqual(len(set(ids)), 6)
-            self.assertTrue(all(int(i.split("-")[1]) <= 45 for i in ids))
+            self.assertTrue(all(int(i.split("-")[1]) <= 120 for i in ids))
             source = check[row[1]]
             if source[1] != "invented":
                 self.assertTrue(set(source[6:11]) <= set(row[2:8]))
@@ -285,7 +285,7 @@ class Questions(unittest.TestCase):
     def test_written(self):
         self.fill()
         path = self.folder / "written.jsonl"
-        for ids in (["review-1"], ["review-1", "review-1"], ["review-1", "review-101"]):
+        for ids in (["review-1"], ["review-1", "review-1"], ["review-1", "review-1001"]):
             path.write_bytes(q.jsonl([dict(kind="several", question="Which lamps?", relevant=ids, answer="Blue")]))
             self.assertIn("line 1", self.run_step("build", status=1))
 
@@ -664,22 +664,37 @@ class Questions(unittest.TestCase):
             (self.out / q.MANIFEST).write_bytes(q.canonical(manifest))
             self.assertIn("too few questions", self.run_step("verify", private=False, status=1))
 
-    def test_development_overlap(self):
+    def test_overlapping_items(self):
         self.fill()
-        split = build.split
-
-        def overlap(rows, key):
-            dev, held = split(rows, key)
-            dev[0]["answer"] = "Prefix " + held[0]["question"].upper().replace(" ", "\n ")
-            return dev, held
-
-        with patch.object(build, "split", overlap):
-            output = self.run_step("build", status=1)
-        self.assertRegex(output, r"overlap answered-\w{12} answered-\w{12}")
+        path = self.folder / "written.jsonl"
+        rows = [r for _, r in q.records(path)]
+        rows[0]["answer"] = "Prefix the SHADE  is\nblue for answered lamp 0."
+        rows[2]["answer"] = rows[1]["answer"]
+        path.write_bytes(q.jsonl(rows))
+        output = self.run_step("build", status=1)
+        self.assertRegex(output, r"overlap answered-[0-9a-f]{12} and written.jsonl line 1\n"
+                                 r"overlap written.jsonl line 2 and written.jsonl line 3\n$")
+        self.assertNotIn("shade", output.casefold())
         self.assertFalse(self.out.exists())
         self.assertFalse((self.folder / q.HELD).exists())
         self.assertFalse((self.folder / build.SPLIT_FILE).exists())
 
+    def test_one_item_per_review(self):
+        self.fixture()
+        (self.folder / sheets.CHECK).unlink()
+        (self.folder / sheets.BLIND).unlink()
+        for kind in ("answered", "left-out"):
+            path = self.folder / f"{kind}-judged/data.jsonl"
+            rows = [r for _, r in q.records(path)]
+            for field in ("document_id", "document_ids"):
+                rows[4][field] = rows[2][field]
+            path.write_bytes(q.jsonl(rows))
+            self.write_manifest(kind)
+        self.assertIn("same review 2", self.run_step("sheet"))
+        questions = {r[2] for r in self.read_sheet(sheets.CHECK)[1:]}
+        for kind in ("answered", "left-out"):
+            self.assertIn(f"What is the colour of {kind} lamp 2?", questions)
+            self.assertNotIn(f"What is the colour of {kind} lamp 4?", questions)
 
     def test_publish_fallback(self):
         path = self.folder / "result"

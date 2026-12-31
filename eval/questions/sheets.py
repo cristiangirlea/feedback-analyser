@@ -97,8 +97,8 @@ def candidates(folder):
     if len(corpus) < 7:
         raise Invalid("too few corpus reviews")
     search = index(corpus)
-    items, seen = {}, set()
-    refused = duplicates = 0
+    items, seen, sources = {}, set(), set()
+    refused = duplicates = repeated = 0
     for kind in RECIPES:
         dataset = folder / f"{kind}-judged"
         refused += sum(row.get("filter") == "judge" for _, row in records(dataset / "rejects.jsonl"))
@@ -108,13 +108,20 @@ def candidates(folder):
             if question in seen:
                 duplicates += 1
                 continue
+            # The public seed tells which records share a review, so a second one could be guessed.
+            source = row["document_id"]
+            if source in sources:
+                repeated += 1
+                continue
+            if source is not None:
+                sources.add(source)
             if identifier in items:
                 raise Invalid(identifier)
             seen.add(question)
             nearby = closest(row["question"], row["document_ids"], search)
             blind = closest(row["question"], [], search) if kind == "invented" else nearby
             items[identifier] = dict(kind=kind, row=row, nearby=nearby[:5], blind=blind, texts=texts)
-    print("judge rejects", refused, "duplicates", duplicates)
+    print("judge rejects", refused, "duplicates", duplicates, "same review", repeated)
     return corpus, items
 
 

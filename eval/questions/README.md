@@ -25,7 +25,7 @@ the private folder. The experiment script removes its own image.
 ```sh
 export MSYS_NO_PATHCONV=1
 docker build --build-context evaluation=packages/evaluation -t fa-questions eval
-docker run --rm --network none -v "$DATA:/data:ro" -v "$PRIVATE:/private" \
+docker run --rm --network none --user "$(id -u):$(id -g)" -v "$DATA:/data:ro" -v "$PRIVATE:/private" \
   fa-questions python -m questions corpus --data /data --private /private
 docker image rm fa-questions
 ```
@@ -74,8 +74,10 @@ python -m questions sheet --private "$PRIVATE"
 
 The command reads each judged folder's `data.jsonl` and counts judge refusals in
 `rejects.jsonl`. Both sheet and build check the judged manifest against the bytes of
-the recipe, its private corpus file and the judged data. The sheet keeps the first question across the three kinds in recipe order, ignoring
-case and runs of white space. It ranks other reviews by the sum of log corpus size over
+the recipe, its private corpus file and the judged data. The sheet keeps the first
+question across the three kinds in recipe order, ignoring case and runs of white space.
+It also keeps only the first question about each review: the public seed tells which
+questions share one, so a second could be guessed from the first. It ranks other reviews by the sum of log corpus size over
 document frequency for each distinct shared word. Ties follow review id order.
 
 Read `blind.csv` first. Each of the 30 rows has an opaque id and six shuffled corpus
@@ -112,9 +114,9 @@ one. The exact count requires the full accepted set of ids and no others. Build 
 at least 100 questions with answers and 30 without. It makes a random 32-byte key once in `split.bin` and orders each
 kind by HMAC-SHA-256 of the item id. The first half goes to development, with an odd remainder
 in the held-out half. Keep the key and `held-out.jsonl` together. Existing outputs stop a
-second build. Before writing, build refuses any held-out question or answer over 20
-characters that occurs in a development question or answer. It gives both ids so a
-maintainer can reject one.
+second build. Before the split, build refuses any question or answer over 20 characters
+that occurs in another item's question or answer. It names every such pair, a written
+item by its line, so a maintainer can reject or reword one.
 
 The public folder defaults to `eval/gold/questions/`. Use the same `--out` for build and
 verify to change it. Only `development.jsonl` and `held-out.json` belong in the repository.
