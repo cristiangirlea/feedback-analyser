@@ -72,6 +72,8 @@ export function trendText(ratio: Row['ratio']): string {
   if (ratio === null) return 'not enough data';
   if (ratio === 'new') return 'new';
   if (ratio >= 0.9 && ratio <= 1.1) return 'flat';
+  if (ratio === 0) return 'none that week';
+  if (ratio.toFixed(1) === '0.0') return 'down below 0.1x';
   return `${ratio > 1.1 ? 'up' : 'down'} ${ratio.toFixed(1)}x`;
 }
 

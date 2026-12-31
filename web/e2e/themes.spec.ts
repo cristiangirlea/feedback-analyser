@@ -147,6 +147,8 @@ test('archive keeps members and an old address links to the current theme', asyn
   await page.goto(`/themes/${depot.id}?version=${depot.version}`);
   await r.link('Open current theme').click();
   await expect(page.getByRole('alert')).toHaveCount(0);
+  await r.link('All themes').click();
+  await expect(page.getByRole('region', { name: 'Archived' })).toContainText('Depot');
   await r.api.dispose();
 });
 
@@ -420,7 +422,7 @@ test.describe('with script', () => {
     await r.link('Archive theme').click();
     await r.link('Back to theme').click();
     await r.link('All themes').click();
-    await expect(page.getByRole('heading', { name: 'Themes', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'All themes', exact: true })).toBeVisible();
     expect(errors).toEqual([]);
     await r.api.dispose();
   });
@@ -448,8 +450,8 @@ test('a viewer opens every board count and returns with the same filter', async 
   await page.getByRole('region', { name: 'Theme board' }).focus();
   await expect(page.getByRole('region', { name: 'Theme board' })).toBeFocused();
   const links = page.locator('main a[href^="/comments?"]');
-  await expect(links).toHaveCount(8);
-  for (let i = 0; i < 8; i++) {
+  await expect(links).toHaveCount(10);
+  for (let i = 0; i < 10; i++) {
     const link = links.nth(i);
     const count = (await link.innerText()).match(/\d+(?=\)|$| comment)/)![0];
     const remaining = i === 1 ? await r.remaining() : null;
@@ -465,14 +467,26 @@ test('a viewer opens every board count and returns with the same filter', async 
     await expect(page.getByLabel('To')).toHaveValue('2026-11-15');
     await expect(page.getByLabel('Source')).toHaveValue(String(bulk.source));
   }
-  await r.link('Umbrellas 44').click();
+  const fresh = await review(page, 'viewer', true);
+  await fresh.link('Umbrellas 44').click();
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Umbrellas 44');
+  await fresh.api.dispose();
   await r.api.dispose();
 });
 
 test('the board keeps other filters and a source from a later page', async ({ page }) => {
   const r = await review(page, 'viewer', true);
-  await page.goto('/themes?rating=3&language=en&label[0][name]=channel&label[0][value]=web');
+  const headers = { Authorization: `Bearer ${bulk.owner}` };
+  for (const name of ['Second shop', 'Third shop']) {
+    expect((await r.api.post(`${r.path}/sources`, { headers, data: { name: unique(name) } })).status()).toBe(201);
+  }
+  await page.goto('/themes?from=2026-12-01&to=2026-11-15&rating=3&language=en&label[0][name]=channel&label[0][value]=web');
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(page.getByText('Rating 3.', { exact: false })).toContainText('channel = web');
+  await r.link('More sources').click();
+  await expect(page.getByText('Rating 3.', { exact: false })).toContainText('channel = web');
+  await r.link('First sources').click();
+  await expect(page.getByLabel('To')).toHaveValue('2026-11-15');
   await page.getByLabel('From').fill('2026-11-12');
   await r.button('Show').click();
   await expect(page.locator('main a[href^="/comments?"]').first()).toHaveText('2 comments');
@@ -480,10 +494,13 @@ test('the board keeps other filters and a source from a later page', async ({ pa
   await expect(page.getByLabel('Rating')).toHaveValue('3');
   await expect(page.getByLabel('Language')).toHaveValue('en');
   await expect(page.getByTestId('active-filters')).toContainText('channel: web');
-  const headers = { Authorization: `Bearer ${bulk.owner}` };
-  for (const name of ['Second shop', 'Third shop']) {
-    expect((await r.api.post(`${r.path}/sources`, { headers, data: { name: unique(name) } })).status()).toBe(201);
-  }
+  await r.link('Back to theme board').click();
+  await expect(page.getByText('Rating 3.', { exact: false })).toContainText('channel = web');
+  await page.goto('/themes?rating=100000&language=en&label[0][name]=channel&label[0][value]=web');
+  await expect(page.getByRole('alert')).toBeVisible();
+  await r.button('Show').click();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByText('Language en.', { exact: false })).toContainText('channel = web');
   await page.goto('/themes');
   await r.link('More sources').click();
   await page.getByLabel('Source').selectOption({ index: 1 });
@@ -503,6 +520,9 @@ test('theme passages retain masks and code point offsets in the full comment', a
   await page.goto(`/comments?theme=${delivery.id}`);
   await expect(page.getByText('Theme Delivery')).toBeVisible();
   await expect(page.locator('mark [data-testid="masked-label"]').last()).toHaveText('[EMAIL]');
+  for (const passage of await page.getByTestId('masked-text').all()) {
+    await expect(passage.locator('mark .sr-only')).toHaveText(['Theme passage begins.', 'Theme passage ends.']);
+  }
   await expect(page.locator('[data-testid="comments"]')).not.toContainText('########');
   await r.link('Next comments').click();
   await expect(page.locator('mark').filter({ hasText: '😞 waited for the courier' })).toHaveCount(1);
@@ -532,13 +552,22 @@ test.describe('theme board with script', () => {
     await expect(table.getByRole('row', { name: /Umbrellas 44/ })).toContainText('up 2.1x');
     await expect(table).toContainText('2026-11-09');
     await expect(table).toContainText('! Alert');
+    await r.link('Umbrellas 44').click();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Umbrellas 44');
+    await page.goBack();
     await page.getByRole('link', { name: '1 mixed mentions of Umbrellas 44' }).click();
     await expect(page.getByTestId('comments-total')).toHaveText('1');
     await expect(page.locator('mark')).toHaveCount(2);
+    await expect(page.locator('mark .sr-only')).toHaveText([
+      'Theme passage begins.', 'Theme passage ends.', 'Theme passage begins.', 'Theme passage ends.',
+    ]);
     await r.link('Back to theme board').click();
-    await page.getByRole('link', { name: '1 mentions of Unassigned' }).click();
-    await expect(page.getByTestId('comments-total')).toHaveText('1');
-    await r.link('Back to theme board').click();
+    for (const [name, count, number] of [['2 mentions', '2', '8'], ['50% (1) negative mentions', '1', '8'], ['1 mixed mentions', '1', '9']]) {
+      await r.link(`${name} of Unassigned`).click();
+      await expect(page.getByTestId('comments-total')).toHaveText(count);
+      await expect(page.getByTestId('comments')).toContainText(`Umbrella number ${number}`);
+      await r.link('Back to theme board').click();
+    }
     const rows = new Map<string, string>();
     for (let pageNumber = 0; pageNumber < 6; pageNumber++) {
       for (const row of await table.locator('tbody tr:has(a)').all()) {

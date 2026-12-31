@@ -61,8 +61,8 @@ function decoded(text: string): string | null {
 }
 
 /*
- * The form's values as they were sent in a refused query, for refilling the form and nothing else:
- * no caption, link or list is written from this. Only what the page's own form sends is taken; a
+ * The form's values as they were sent in a refused query, for refilling the form.
+ * The board also shows the retained fields and keeps them when paging through sources. A
  * field sent another way (twice, without a value, not as text, out of its shape) is left out, and
  * so are all the labels when any label part is.
  */
@@ -101,7 +101,7 @@ export function sentForm(query: string): FilterForm {
   const scalar = (field: keyof typeof SENT) => scalars.get(field) ?? '';
   const theme = scalar('theme');
   const sentiment = scalar('theme_sentiment');
-  const keepTheme = theme && !scalar('q').trim() && !(theme === 'none' && sentiment);
+  const keepTheme = theme && !scalar('q').trim();
   return {
     ...(keepTheme ? { theme, themeSentiment: sentiment } : {}),
     q: scalar('q'),

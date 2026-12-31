@@ -78,7 +78,7 @@ final readonly class CommentFilter
         if ($theme !== null && trim($values['q'] ?? '') !== '') {
             throw ValidationException::withMessages(['theme' => ['Choose a theme or search words, one at a time.']]);
         }
-        if (isset($given['theme_sentiment']) && ($theme === null || $theme === 'none')) {
+        if (isset($given['theme_sentiment']) && $theme === null) {
             throw ValidationException::withMessages(['theme_sentiment' => ['Choose a theme to filter its sentiment.']]);
         }
 

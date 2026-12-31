@@ -182,11 +182,12 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
 
 ## Theme board
 
-The board starts with all dates, including undated comments. The source and date form works
-without script. It offers one page of sources at a time and keeps a chosen source in the address.
-Each page shows proposals above active themes. A theme name opens its detail. The total, mentions,
-negative count and mixed count open the comment browser with the same filter. Unassigned opens
-comments with at least one unassigned segment. The API also gives its sentiment counts.
+The board starts with all dates, including undated comments. The source and date form works without
+script. It offers one page of sources at a time and keeps a chosen source in the address. Each page
+shows proposals above active themes. A theme name opens its detail. The total, mentions, negative
+count and mixed count open the comment browser with the same filter. Unassigned opens comments with
+at least one unassigned segment. Its negative and mixed counts open the comments with that sentiment
+among their unassigned segments.
 
 The comment browser names the theme and marks its passages in the full comment. A mask stays
 one label even when a passage crosses it. The browser announces the marked passages and links

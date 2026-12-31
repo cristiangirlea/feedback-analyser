@@ -65,6 +65,13 @@ export function pieces(text: string, spans: readonly Span[], ranges: readonly Ra
   return result;
 }
 
+export function passageBounds(parts: Piece[], index: number) {
+  return {
+    begins: !parts[index - 1]?.marked,
+    ends: !parts[index + 1]?.marked,
+  };
+}
+
 // How a masked part reads: one label in brackets, or several joined.
 export function maskedText(labels: readonly string[]): string {
   return `[${labels.join('/')}]`;

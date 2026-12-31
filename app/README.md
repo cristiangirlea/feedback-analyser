@@ -109,7 +109,7 @@ reading of it, and every part of it is optional:
 | `language` | That language code |
 | `label[<n>][name]=<column>&label[<n>][value]=<value>` | A label column with that value; up to five, one per column, all must hold. `<n>` is a whole number written plainly (`0`, `1`, `100`; never `00`, `01` or an empty `[]`), of at most 18 digits, and each pair gives its name and its value once. The column travels as a value, so any column name (`0`, `a]b`) reads back as itself; name and value are taken exactly as sent, neither trimmed nor emptied |
 | `theme` | A theme id, including an archived theme, or `none` for at least one unassigned segment |
-| `theme_sentiment` | With a theme id, `negative` or `mixed` for that theme |
+| `theme_sentiment` | With a theme id or `none`, `negative` when all labelled segments in that group are negative, or `mixed` when their labels disagree |
 | `q` | Search words, at most 1,000 characters of UTF-8 without a NUL, checked as sent before a cursor or a search reads them (see below) |
 
 Each of these keys, `per_page` and `cursor` included, may be given once: a repeated key, a key
@@ -1288,7 +1288,7 @@ answers with ids, numbers and keywords.
   where segments wait.
 - **Not built.** Grouping every segment afresh (the package's re-grouping) needs every assigned
   vector in one request, which the protocol's size limit does not allow; it waits for the analyst
-  to read vectors from the database. The board comes later.
+  to read vectors from the database.
 - **Settings refused at boot.** An unknown engine, a bound outside 0 to 2, a group size or number
   of groups outside 1 to 1,000, a schedule that is not a cron expression, `THEMES_TASK_TIMEOUT_MS`
   outside 100 to 298,000, a `THEMES_JOB_TIMEOUT` too short to wait out one request started at the

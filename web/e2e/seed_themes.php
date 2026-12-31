@@ -90,21 +90,22 @@ app(WorkspaceContext::class)->run($workspace, function () use ($workspace): void
                     $comment->update(['commented_at' => $index < 54 ? '2026-11-12' : '2026-11-10']);
                 }
             }
-            foreach ([43 => [0, 52, 53], 44 => [1, 2, 3, 4, 5, 54, 55, 56], 45 => [6, 57], 46 => [58], 47 => [7]] as $group => $indices) {
+            foreach ([43 => [0, 52, 53], 44 => [1, 2, 3, 4, 5, 54, 55, 56], 45 => [6, 57], 46 => [58], 47 => [7, 8]] as $group => $indices) {
                 foreach ($indices as $index) {
                     $part = Segment::query()->create([
                         'comment_id' => $comments[$index]->id, 'ordinal' => 1, 'start_offset' => 0, 'end_offset' => 8, 'masked_text' => 'Umbrella',
                     ]);
-                    if ($group === 47) {
-                        continue;
+                    if ($group !== 47) {
+                        ThemeAssignment::query()->create(['theme_id' => $themes[$group]->id, 'segment_id' => $part->id, 'analysis_run_id' => $run->id]);
                     }
-                    ThemeAssignment::query()->create(['theme_id' => $themes[$group]->id, 'segment_id' => $part->id, 'analysis_run_id' => $run->id]);
                     Sentiment::query()->create(['segment_id' => $part->id, 'model_id' => $sentiment->id, 'label' => 'negative', 'score' => 1]);
-                    if ($index === 53) {
+                    if ($index === 53 || $index === 8) {
                         $extra = Segment::query()->create([
                             'comment_id' => $comments[$index]->id, 'ordinal' => 2, 'start_offset' => 9, 'end_offset' => 15, 'masked_text' => 'number',
                         ]);
-                        ThemeAssignment::query()->create(['theme_id' => $themes[$group]->id, 'segment_id' => $extra->id, 'analysis_run_id' => $run->id]);
+                        if ($group !== 47) {
+                            ThemeAssignment::query()->create(['theme_id' => $themes[$group]->id, 'segment_id' => $extra->id, 'analysis_run_id' => $run->id]);
+                        }
                         Sentiment::query()->create(['segment_id' => $extra->id, 'model_id' => $sentiment->id, 'label' => 'positive', 'score' => 1]);
                     }
                 }

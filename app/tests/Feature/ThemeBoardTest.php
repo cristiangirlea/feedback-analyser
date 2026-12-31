@@ -100,9 +100,9 @@ it('links every board count to all pages of its comments for single and paired f
     }
     foreach ($cases as $query) {
         $board = ($this->board)($query);
-        $links = ['' => $board['comments'], 'theme=none' => $board['unassigned']['mentions']];
-        foreach ($board['themes'] as $row) {
-            $theme = 'theme='.$row['id'];
+        $links = ['' => $board['comments']];
+        foreach ([...$board['themes'], $board['unassigned']] as $row) {
+            $theme = 'theme='.($row['id'] ?? 'none');
             $links[$theme] = $row['mentions'];
             foreach (['negative', 'mixed'] as $sentiment) {
                 $links[$theme.'&theme_sentiment='.$sentiment] = $row[$sentiment];
@@ -190,7 +190,7 @@ it('refuses incompatible theme filters and shares the API limit', function () {
     foreach (['theme=0', 'theme=01', 'theme=1&theme=2', 'theme=1&q=late', 'theme=none&q=late', 'theme=1234567890123456789'] as $query) {
         ($this->read)('/comments?'.$query)->assertUnprocessable()->assertJsonValidationErrors('theme');
     }
-    foreach (['theme_sentiment=mixed', 'theme=none&theme_sentiment=negative', 'theme=1&theme_sentiment=neutral'] as $query) {
+    foreach (['theme_sentiment=mixed', 'theme=1&theme_sentiment=neutral'] as $query) {
         ($this->read)('/comments?'.$query)->assertUnprocessable()->assertJsonValidationErrors('theme_sentiment');
     }
     foreach (['q', 'theme', 'theme_sentiment', 'cursor'] as $key) {

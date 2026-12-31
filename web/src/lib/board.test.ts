@@ -16,3 +16,9 @@ test('the flat range includes both ends before rounding the trend', () => {
   assert.deepEqual([0.89, 0.9, 1.1, 1.11, 'new', null].map((value) => trendText(value as number | 'new' | null)),
     ['down 0.9x', 'flat', 'flat', 'up 1.1x', 'new', 'not enough data']);
 });
+
+test('a tiny ratio differs from an empty week', () => {
+  assert.equal(trendText(0), 'none that week');
+  assert.equal(trendText(0.01), 'down below 0.1x');
+  assert.equal(trendText(0.1), 'down 0.1x');
+});

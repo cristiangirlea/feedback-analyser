@@ -130,7 +130,7 @@ export function appliedQuery(value: unknown): AppliedQuery | null {
   const rating = raw.rating === null ? null : typeof raw.rating === 'number' && Number.isSafeInteger(raw.rating) ? raw.rating : undefined;
   const theme = raw.theme === 'none' ? 'none' : idOrNull(raw.theme ?? null);
   const sentiment = raw.theme_sentiment ?? null;
-  if (theme === undefined || (sentiment !== null && (typeof theme !== 'number' || (sentiment !== 'negative' && sentiment !== 'mixed')))) return null;
+  if (theme === undefined || (sentiment !== null && (theme === null || (sentiment !== 'negative' && sentiment !== 'mixed')))) return null;
   if (theme && (raw.q !== null || raw.sort !== 'id')) return null;
   const filter = {
     ...(theme ? { theme, themeSentiment: sentiment } : {}),

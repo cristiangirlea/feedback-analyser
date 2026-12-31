@@ -153,10 +153,7 @@ export default async function CommentsPage() {
       ) : null}
       {filter.import !== null || filter.labels.length > 0 ? (
         <ul data-testid="active-filters" className="mt-3 flex flex-wrap gap-3 text-sm">
-          {applied && !searching ? (
-        <Link href={commentsAddress(active, base).replace('/comments?', '/themes?')} prefetch={false} className={LINK}>Back to theme board</Link>
-      ) : null}
-      {filter.import !== null ? (
+          {filter.import !== null ? (
             <li>
               Import {filter.import} (
               <Link href={commentsAddress(active, changed(filter, { import: null }))} prefetch={false} className={LINK}>

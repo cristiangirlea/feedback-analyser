@@ -1,9 +1,8 @@
 import Link from 'next/link';
-import { Alert, Info, LINK } from '@/components/Notice';
+import { Alert, LINK } from '@/components/Notice';
 import { HEADING, ThemeRow } from '@/components/Theme';
-import { formProblem, OTHER_WORKSPACE_TEXT } from '@/lib/messages';
+import { OTHER_WORKSPACE_TEXT } from '@/lib/messages';
 import { first, pageCaller, unavailableText, type Params } from '@/lib/page';
-import { PROBLEMS } from '@/lib/theme-edits';
 import { STATUSES } from '@/lib/theme-shapes';
 import { themeList } from '@/lib/themes';
 
@@ -14,7 +13,6 @@ export default async function ThemeListPage({ searchParams }: { searchParams: Pr
   if (!page) return null;
   const query = await searchParams;
   const workspace = String(page.caller.workspaceId);
-  const problem = formProblem(PROBLEMS, first(query.error), first(query.wait));
   const heading = <h1 className="text-2xl font-semibold">All themes</h1>;
   if (query.workspace && query.workspace !== workspace) {
     return <>{heading}<Alert>{OTHER_WORKSPACE_TEXT}</Alert><Link href="/themes" className={LINK}>Themes in this workspace</Link></>;
@@ -25,8 +23,6 @@ export default async function ThemeListPage({ searchParams }: { searchParams: Pr
     <>
       {heading}
       <Link href="/themes" prefetch={false} className={LINK}>Theme board</Link>
-      {query.notice === 'accept' ? <Info>The theme is now active.</Info> : null}
-      {problem ? <Alert>{problem}</Alert> : null}
       {lists.every(({ list }) => list.kind === 'ok' && list.value.total === 0) ? (
         <p className="mt-4">There are no themes yet. Import comments and run grouping to bring related segments together.</p>
       ) : lists.map(({ status, list }) => (
