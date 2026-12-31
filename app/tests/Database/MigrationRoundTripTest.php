@@ -22,7 +22,7 @@ const DEMO_MARKER_MIGRATION = 'database/migrations/2026_12_09_000001_add_demo_ma
 
 const EMBEDDING_MIGRATION = 'database/migrations/2026_12_10_000000_prepare_tables_for_embedding.php';
 
-const COMMENT_VECTORS_MIGRATION = 'database/migrations/2027_01_04_000000_create_comment_vectors_view.php';
+const COMMENT_VECTORS_MIGRATION = 'database/migrations/2027_01_05_000000_create_comment_vectors_view.php';
 
 const SHARED_JOBS_MIGRATION = 'database/migrations/2026_12_22_000000_let_masking_jobs_carry_several_rows.php';
 

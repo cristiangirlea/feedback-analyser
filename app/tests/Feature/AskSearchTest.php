@@ -341,12 +341,13 @@ it('keeps ten of more than ten candidates, and the fused mode its best ten', fun
 });
 
 it('refuses a limit above ten or below one before anything runs', function (int $limit) {
-    $tables = 0;
-    DB::listen(function ($query) use (&$tables) {
-        $tables += str_contains($query->sql, ' from ') ? 1 : 0;
+    $queries = 0;
+    DB::listen(function ($query) use (&$queries) {
+        // Entering and leaving the workspace sets its id.
+        $queries += str_contains($query->sql, 'set_config') ? 0 : 1;
     });
     expect(fn () => ($this->ask)(true, $limit))->toThrow(LimitOutOfBounds::class)
-        ->and($tables)->toBe(0);
+        ->and($queries)->toBe(0);
     expect(($this->records)())->toBe(0)
         ->and($this->bridge->rerankSubmissions())->toBe(0);
 })->with([11, 0]);

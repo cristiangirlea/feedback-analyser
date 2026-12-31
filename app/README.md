@@ -208,7 +208,8 @@ definition under either name is refused. A query from another model, or a worksp
 current model, raises `InvalidVector`. Both Ask modes need comparable vectors.
 
 A search reads the current model first and then binds its id in the search statement, so it needs
-no transaction or lock around the two, and none stays open while the bridge reranks. When a
+no transaction or lock around the two. Call it with no transaction open, as one of the caller's
+would stay open while the bridge reranks. When a
 rebuild switches models in between, that one search has no vectors left and answers by words.
 The nearest window gives the comment its cosine similarity. The floor is zero until measured.
 A comment without a vector can still match by words. Each list contributes up to 100 comments.
