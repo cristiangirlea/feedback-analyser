@@ -23,6 +23,8 @@ class ExperimentsScriptTest(unittest.TestCase):
         *--fixture*) echo robustness ;;
         *) echo "robustness sentences reviews" ;;
       esac ;;
+      *"experiments.py prepare aspects"*) echo aspects ;;
+      *"experiments.py prepare themes"*) echo "tuning comparison" ;;
       *"experiments.py score masking"*) exit "${STUB_SCORE:-0}" ;;
     esac""")
             stub = stub.replace(
@@ -100,15 +102,39 @@ fi
             return result, calls
 
     def test_fixture(self):
-        result, calls = self.run_check()
+        result, calls = self.run_check(CHECK_EXPERIMENT_APP="stale-image")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(sum("evaluation:predict" in call for call in calls), 9)
-        self.assertEqual(sum("experiments.py score" in call for call in calls), 2)
+        self.assertTrue(any("build" in call and "--build-context retrieval=" in call for call in calls))
+        self.assertFalse(any("stale-image" in call for call in calls))
+        self.assertEqual(sum("evaluation:predict" in call for call in calls), 27)
+        self.assertEqual(sum("experiments.py score" in call for call in calls), 4)
         self.assertFalse(any(" fetch" in call or "scripts/fetch_data.py" in call or
                              call.startswith("host-python ") for call in calls))
         self.assertTrue(any("volume rm" in call for call in calls))
         self.assertTrue(any("network rm" in call for call in calls))
         self.assertEqual(sum("image rm" in call for call in calls), 3)
+
+    def test_development_files(self):
+        for name in ("aspects", "themes"):
+            result, calls = self.run_check(real=True, args=(name,))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            fetched = [call for call in calls if "scripts/fetch_data.py fetch" in call]
+            self.assertEqual(len(fetched), 1)
+            self.assertIn("--file train.", fetched[0])
+            self.assertNotIn("test.", fetched[0])
+            self.assertNotIn("val.", fetched[0])
+            verified = [call for call in calls if "scripts/fetch_data.py verify" in call]
+            self.assertEqual(len(verified), 1)
+            self.assertIn("--file train.", verified[0])
+            self.assertFalse(any("--held-out" in call for call in calls))
+
+    def test_aspect_holdout(self):
+        result, calls = self.run_check(real=True, args=("aspects", "--held-out"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prepared = [call for call in calls if "experiments.py segments" in call]
+        self.assertEqual(len(prepared), 6)
+        self.assertTrue(all("--held-out" in call for call in prepared))
+        self.assertTrue(any("--file test.xml" in call for call in calls))
 
     def test_python_names(self):
         for name in ("python3", "python"):

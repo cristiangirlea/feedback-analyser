@@ -3,7 +3,6 @@ import argparse
 import ctypes
 import errno
 import hashlib
-import json
 import os
 import random
 import subprocess
@@ -13,32 +12,10 @@ import zipfile
 from collections import Counter
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+from files import ROOT, ExperimentError, checked, jsonl, lines, read, write
+
 SEED = "feedback-sentiment-401"
 LABELS = ("negative", "positive")
-
-
-class ExperimentError(ValueError):
-    pass
-
-
-def read(path):
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def lines(path):
-    with path.open(encoding="utf-8") as source:
-        return [json.loads(line) for line in source]
-
-
-def write(path, data):
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-
-
-def jsonl(path, rows):
-    with path.open("w", encoding="utf-8") as output:
-        for row in rows:
-            print(json.dumps(row, ensure_ascii=False), file=output)
 
 
 def templates(fixture=False):
@@ -169,26 +146,21 @@ def prepare(args):
             for group, name in (("sample", "ner-sample"), ("development", "ner-dev")):
                 path = args.data / f"bridge-ner-fixtures/{name}.json"
                 groups[group] = (list(names(path, group)), {})
-    else:
+    elif args.experiment == "sentiment":
         groups["robustness"] = (lines(ROOT / "gold/sentiment-robustness.jsonl"), {})
         if not args.fixture:
             for group, source in (("sentences", sentences), ("reviews", reviews)):
                 groups[group] = select(source(args.data), args.limit, args.part)
+    else:
+        import public_data
+        groups = public_data.prepare(args)
     for group, (rows, counts) in groups.items():
         folder = args.work / group
         folder.mkdir(parents=True)
         jsonl(folder / "items.jsonl", rows)
         jsonl(folder / "input.jsonl", (dict(id=r["id"], text=r["text"]) for r in rows))
-        write(folder / "notes.json", dict(items=len(rows), exclusions=counts))
+        write(folder / "notes.json", dict(items=len(rows), exclusions=counts, part=args.part, experiment=args.experiment, group=group))
         print(group)
-
-
-def checked(path, rows):
-    answers = lines(path)
-    ids = [row["id"] for row in rows]
-    if len(set(ids)) != len(ids) or [a["id"] for a in answers] != ids:
-        raise ExperimentError("prediction ids differ from inputs")
-    return answers
 
 
 def mapping(rows, answers, system, misses):
@@ -307,33 +279,58 @@ def score(args):
         return code
 
 
+def prediction_runs(args, folder, rows, record, name, inputs=None):
+    runs = []
+    for number in range(1, 4):
+        path = folder / f"{name}-{number}.jsonl"
+        expected = inputs[number - 1] if inputs else rows
+        answers = checked(path, expected)
+        metadata = read(Path(str(path) + ".json"))
+        if args.experiment in ("aspects", "themes"):
+            stage = "segment" if name.endswith("-segment") else "embed" if name == "embed" else "sentiment"
+            if metadata["stage"] != stage or not 0 <= metadata["seconds"] < float("inf"):
+                raise ExperimentError("invalid stage record")
+            if stage == "segment" and metadata["settings"]["clauses"] != name.startswith("clauses"):
+                raise ExperimentError("clause setting differs")
+        if metadata["items"] != len(expected):
+            raise ExperimentError("prediction count differs")
+        if (args.experiment == "sentiment" or (args.experiment == "aspects" and inputs)) and metadata["settings"]["text_chars"] != args.limit:
+            raise ExperimentError("sentiment limit differs")
+        runs.append(dict(date=(folder / f"{name}-{number}.date").read_text().strip(),
+                         sha256=hashlib.sha256(path.read_bytes()).hexdigest(), **metadata))
+    identical = len({run["sha256"] for run in runs}) == 1
+    print(f"{args.group} {name} identical={identical}", flush=True)
+    record["runs"][name] = dict(identical=identical, repeats=runs)
+    return lines(folder / f"{name}-1.jsonl")
+
+
+def check_split(folder, part, experiment, group):
+    notes = read(folder / "notes.json")
+    if (notes.get("part"), notes.get("experiment"), notes.get("group")) != (part, experiment, group):
+        raise ExperimentError("prepared split differs")
+
+
 def score_group(args, result):
     folder = args.work / args.group
+    if args.experiment in ("aspects", "themes"):
+        check_split(folder, args.part, args.experiment, args.group)
     rows = lines(folder / "items.jsonl")
-    design = read(ROOT / args.experiment / (args.group + ".json"))
+    design = read(ROOT / args.experiment / ("feed.json" if args.experiment == "themes" else args.group + ".json"))
     notes = read(folder / "notes.json")
     record = dict(commit=args.commit, modified=args.modified, images=dict(app=args.app, bridge=args.bridge, tool=args.tool),
                   seed=SEED if args.experiment == "sentiment" else read(ROOT / "masking/templates.json")["seed"],
                   bootstrap=design["bootstrap"], part=args.part, counts=notes, runs={})
+    if args.experiment in ("themes", "aspects"):
+        import public_data
+        record["seed"] = public_data.THEMES if args.experiment == "themes" else public_data.ASPECTS
+    if args.experiment == "themes":
+        import grouping
+        return grouping.score(args, folder, rows, result, record)
     misses = []
     reference = []
-    for system in design["systems"]:
+    for system in ([] if args.experiment == "aspects" else design["systems"]):
         name = system["name"]
-        runs = []
-        for number in range(1, 4):
-            path = folder / f"{name}-{number}.jsonl"
-            answers = checked(path, rows)
-            metadata = read(Path(str(path) + ".json"))
-            if metadata["items"] != len(rows):
-                raise ExperimentError("prediction count differs")
-            if args.experiment == "sentiment" and metadata["settings"]["text_chars"] != args.limit:
-                raise ExperimentError("sentiment limit differs")
-            runs.append(dict(date=(folder / f"{name}-{number}.date").read_text().strip(),
-                             sha256=hashlib.sha256(path.read_bytes()).hexdigest(), **metadata))
-        identical = len({run["sha256"] for run in runs}) == 1
-        print(f"{args.group} {name} identical={identical}", flush=True)
-        record["runs"][name] = dict(identical=identical, repeats=runs)
-        answers = lines(folder / f"{name}-1.jsonl")
+        answers = prediction_runs(args, folder, rows, record, name)
         if args.experiment == "masking":
             reference, predictions = mapping(rows, answers, name, misses)
         else:
@@ -342,6 +339,9 @@ def score_group(args, result):
         jsonl(folder / system["predictions"], predictions)
     if args.experiment == "masking":
         jsonl(result / "missed.jsonl", misses)
+    elif args.experiment == "aspects":
+        import aspects
+        reference = aspects.score(args, folder, rows, result, record, design)
     elif args.group == "robustness":
         kinds = Counter(r["kind"] for r in rows)
         right = Counter(r["kind"] for r, a in zip(rows, answers, strict=True) if r["label"] == a["label"])
@@ -349,7 +349,7 @@ def score_group(args, result):
     elif args.language:
         design["systems"].append(dict(name="language-model", predictions="language.jsonl"))
         supplied = lines(args.language)
-        if any(set(row) != {"id", "label"} or row["label"] not in (*LABELS, "neutral")
+        if any(set(row) != {"id", "label"} or row["label"] not in (*LABELS, "neutral", "none")
                for row in supplied):
             raise ExperimentError("invalid language label")
         if sorted(row["id"] for row in supplied) != sorted(row["id"] for row in rows):
@@ -357,23 +357,27 @@ def score_group(args, result):
         jsonl(folder / "language.jsonl", supplied)
     else:
         notes["language-model"] = "absent"
-    jsonl(folder / "reference.jsonl", reference)
-    write(folder / "design.json", design)
-    scores = result / "results.json"
-    subprocess.run(["scorefiles", "run", folder / "design.json", "--out", scores], check=True, stderr=subprocess.PIPE)
-    subprocess.run(["scorefiles", "page", scores, "--out", result / "page.md"], check=True, stderr=subprocess.PIPE)
-    record["scored"] = len(reference)
-    write(result / "record.json", record)
+    finish(folder, result, reference, design, record)
     if args.fixture:
         fixture_check(result, reference)
     elif args.group == "synthetic":
-        code = subprocess.run(["scorefiles", "gate", scores, ROOT / "thresholds/masking.json"],
+        code = subprocess.run(["scorefiles", "gate", result / "results.json", ROOT / "thresholds/masking.json"],
                               stderr=subprocess.PIPE).returncode
         if code == 1:
             return 10
         if code != 0:
             raise ExperimentError("masking gate failed")
     return 0
+
+
+def finish(folder, result, reference, design, record, prefix=""):
+    jsonl(folder / "reference.jsonl", reference)
+    write(folder / "design.json", design)
+    scores = result / (prefix + "results.json")
+    subprocess.run(["scorefiles", "run", folder / "design.json", "--out", scores], check=True, stderr=subprocess.PIPE)
+    subprocess.run(["scorefiles", "page", scores, "--out", result / (prefix + "page.md")], check=True, stderr=subprocess.PIPE)
+    record["scored"] = len(reference)
+    write(result / "record.json", record)
 
 
 def fixture_check(result, reference):
@@ -385,6 +389,8 @@ def fixture_check(result, reference):
             raise ExperimentError("fixture lost scored items")
     if not (result / "page.md").stat().st_size:
         raise ExperimentError("missing fixture page")
+    if result.name == "aspects":
+        return
     if result.name != "synthetic":
         if len(ids) != 40:
             raise ExperimentError("missing robustness items")
@@ -403,13 +409,21 @@ def fixture_check(result, reference):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["prepare", "score"])
-    parser.add_argument("experiment", choices=["masking", "sentiment"])
+    parser.add_argument("action", choices=["prepare", "score", "segments", "tune", "sample"])
+    parser.add_argument("experiment", choices=["masking", "sentiment", "aspects", "themes"])
     parser.add_argument("--group")
+    parser.add_argument("--held-out", action="store_true")
+    parser.add_argument("--system")
+    parser.add_argument("--number", type=int)
+    parser.add_argument("--language-record", type=Path)
+    parser.add_argument("--processors", type=int)
+    parser.add_argument("--memory", type=int)
+    parser.add_argument("--bounds", type=Path)
+    parser.add_argument("--extra", action="store_true")
     parser.add_argument("--part", choices=["development", "held-out"], default="development")
     parser.add_argument("--limit", type=int, default=1020)
     parser.add_argument("--fixture", action="store_true")
-    parser.add_argument("--data", type=Path, default=Path("/data"))
+    parser.add_argument("--data", type=Path, default=Path(os.environ.get("FEEDBACK_DATA_DIR", "/data")))
     parser.add_argument("--work", type=Path, default=Path("/work"))
     parser.add_argument("--results", type=Path, default=Path("/results"))
     parser.add_argument("--language", type=Path)
@@ -418,9 +432,31 @@ def main():
         parser.add_argument("--" + name)
     args = parser.parse_args()
     try:
+        if args.held_out:
+            args.part = "held-out"
+        if args.experiment in ("aspects", "themes") and args.part == "held-out" and not args.held_out:
+            raise ExperimentError("held-out data requires --held-out")
+        if args.fixture and args.part == "held-out":
+            raise ExperimentError("fixture cannot use held-out data")
+        if args.action == "segments":
+            if args.experiment != "aspects" or args.group != "aspects" or args.system not in ("clauses", "sentences") or args.number not in (1, 2, 3):
+                raise ExperimentError("invalid segment preparation")
+            import aspects
+            check_split(args.work / args.group, args.part, args.experiment, args.group)
+            aspects.prepare_segments(args.work / args.group, args.system, args.number)
+            return 0
+        if args.action in ("tune", "sample"):
+            if args.experiment != "themes" or args.part != "development":
+                raise ExperimentError("tune and sample require development themes")
+            import grouping
+            return grouping.tune(args) if args.action == "tune" else grouping.sample(args)
         if args.action == "prepare":
             prepare(args)
             return 0
+        if args.experiment in ("themes", "aspects"):
+            expected = "aspects" if args.experiment == "aspects" else ("held-out" if args.held_out else "comparison")
+            if args.group != expected:
+                raise ExperimentError("invalid experiment group")
         return score(args)
     except ExperimentError as error:
         print(error, file=sys.stderr)

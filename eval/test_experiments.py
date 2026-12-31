@@ -152,8 +152,9 @@ class Experiments(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "invalid language label"):
                 exp.score(args)
             self.assertFalse((args.results / args.group).exists())
-            exp.jsonl(labels, rows)
+            exp.jsonl(labels, [dict(id="a", label="none"), rows[1]])
             self.assertEqual(exp.score(args), 0)
+            self.assertEqual(exp.read(args.results / args.group / "results.json")["systems"][1]["counts"]["outside_label_set"], 1)
             with self.assertRaisesRegex(ValueError, "results already exist"):
                 exp.score(args)
 
