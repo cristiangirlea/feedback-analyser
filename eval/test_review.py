@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -13,7 +14,7 @@ import aspects
 import experiments
 import grouping
 import language
-from files import ExperimentError, jsonl, lines, publish_new, read, write
+from files import ROOT, ExperimentError, jsonl, lines, publish_new, read, report_error, write
 
 SOURCE = dict(commit="a" * 40, modified=False, tool="sha256:" + "b" * 64)
 
@@ -303,6 +304,33 @@ class HandOff(unittest.TestCase):
             other = dict(runs=dict(embed=dict(repeats=[{**run, field: "another"}])))
             with self.assertRaisesRegex(ExperimentError, "another embedding model"):
                 grouping.same_model(tuning, other)
+
+    def test_model_before_feeds(self):
+        run = dict(model="example/model", revision="one", file_hash="a")
+        tuning = dict(chosen={}, runs=dict(embed=dict(repeats=[run])))
+
+        def another(args, folder, rows, record, name):
+            record["runs"][name] = dict(repeats=[{**run, "revision": "two"}])
+
+        with (patch.object(grouping, "load_bounds", return_value=tuning),
+              patch.object(experiments, "prediction_runs", another),
+              patch.object(grouping, "data") as data):
+            with self.assertRaisesRegex(ExperimentError, "another embedding model"):
+                grouping.score(SimpleNamespace(), self.root, [], self.root, dict(runs={}))
+            data.assert_not_called()
+
+    def test_encoding_error(self):
+        path = self.root / "answers"
+        path.write_text("private marker", encoding="utf-16")
+        folder = os.getcwd()
+        self.addCleanup(os.chdir, folder)
+        os.chdir(ROOT)
+        with patch.object(sys, "stderr", io.StringIO()) as log:
+            try:
+                lines(path)
+            except UnicodeDecodeError as error:
+                report_error(error)
+        self.assertRegex(log.getvalue(), r"^UnicodeDecodeError at files[.]py:[0-9]+ [(]<frozen codecs>:[0-9]+[)]\n$")
 
     def test_invalid_tuning(self):
         folder = self.root / "tuning"

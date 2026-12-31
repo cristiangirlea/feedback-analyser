@@ -13,7 +13,8 @@ class ExperimentError(ValueError):
 
 def report_error(error):
     frames = traceback.extract_tb(error.__traceback__)
-    ours = [frame for frame in frames if Path(frame.filename).resolve().parent == ROOT]
+    ours = [frame for frame in frames
+            if not frame.filename.startswith("<") and Path(frame.filename).resolve().parent == ROOT]
     places = [f"{Path(frame.filename).name}:{frame.lineno}" for frame in ((ours or frames)[-1], frames[-1])]
     inner = f" ({places[1]})" if places[1] != places[0] else ""
     print(f"{type(error).__name__} at {places[0]}{inner}", file=sys.stderr)

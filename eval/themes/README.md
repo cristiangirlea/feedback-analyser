@@ -117,12 +117,20 @@ A kind of edit without two suitable themes has no candidates and shows 0/0.
 
 ## The app's default
 
-The rule was set before the run. An engine becomes the app's default if its V-measure is
-above that of k-means at the same number of groups, with the interval of the paired
-difference above zero, in both layer-* and app-*. Otherwise the app keeps the plain engine
-under the stable layer. In the published comparison no engine met it in app-*, so the
-default is plain with a bound of 0.30, the one tuned for app-plain. The stable layer stays
-in either case: it keeps each item in its theme and holds a person's edits.
+The app keeps the plain engine under the stable layer, with the bound of 0.30 tuned for
+app-plain. Two rules were set before the run, and they point to different engines.
+
+- The one published in the [design](../../docs/design.md), section 11, compares own with
+  standard under the same layer. Own minus standard is 0.024 (0.016 to 0.033) in layer-*
+  and 0.174 (0.162 to 0.180) in app-*. This rule alone picks own.
+- The other was not in the design when the run was made. An engine must have a V-measure
+  above that of k-means at the same number of groups, with the interval of the paired
+  difference above zero, in layer-* and in app-*, the size of the app's requests.
+  Otherwise the default is plain. Layer-standard meets it at 0.018 (0.012 to 0.026) and
+  no engine meets it in app-*.
+
+The second rule decides, so the default did not change. The design now states both. The
+stable layer stays in either case: it keeps each item in its theme and holds a person's edits.
 
 ## Hand reading
 

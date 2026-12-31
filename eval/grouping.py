@@ -360,7 +360,7 @@ def run_repeat(args, folder):
     process = subprocess.run(command, capture_output=True)
     if process.returncode:
         for line in process.stderr.decode(errors="replace").splitlines():
-            if re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]* at [a-zA-Z0-9_.-]+:[0-9]+( [(][a-zA-Z0-9_.-]+:[0-9]+[)])?", line):
+            if re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]* at [a-zA-Z0-9_.-]+:[0-9]+( [(][a-zA-Z0-9_.<> -]+:[0-9]+[)])?", line):
                 print(line, file=sys.stderr)
         raise ExperimentError("repeat feed failed")
 
