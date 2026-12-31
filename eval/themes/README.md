@@ -122,7 +122,7 @@ app-plain. Two rules were set before the run, and they point to different engine
 
 - The one published in the [design](../../docs/design.md), section 11, compares own with
   standard under the same layer. Own minus standard is 0.024 (0.016 to 0.033) in layer-*
-  and 0.174 (0.162 to 0.180) in app-*. This rule alone picks own.
+  and 0.175 (0.162 to 0.180) in app-*. This rule alone picks own.
 - The other was kept outside this repository, so its date cannot be verified here. An
   engine must have a V-measure above that of k-means at the same number of groups, with
   the interval of the paired difference above zero. Otherwise the default is plain.
