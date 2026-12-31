@@ -163,6 +163,14 @@ fi
         self.assertTrue(any("network rm" in call for call in calls))
         self.assertEqual(sum("image rm" in call for call in calls), 3)
 
+    def test_bridge_settings(self):
+        stack = Path(ROOT, "compose.yaml").read_text(encoding="utf-8")
+        _, calls = self.run_check()
+        bridge = next(call for call in calls if "-bridge" in call and "BRIDGE_TRUST_NETWORK" in call)
+        for name in ("BRIDGE_RETENTION_SECONDS", "BRIDGE_RESULT_CAPACITY"):
+            value = re.search(rf'{name}: "([0-9]+)"', stack)[1]
+            self.assertIn(f"--env {name}={value} ", bridge)
+
     def test_development_files(self):
         for name in ("aspects", "themes"):
             result, calls = self.run_check(real=True, args=(name,))
