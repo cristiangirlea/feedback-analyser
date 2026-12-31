@@ -236,6 +236,19 @@ class CommandTestCase(unittest.TestCase):
 
 
 class VerifyCommandTest(CommandTestCase):
+    def test_one_pinned_file(self):
+        data = manifest_for()
+        files = data["datasets"][0]["files"]
+        files.append(dict(files[0], path="sample-set/held-out.tsv"))
+        self.write_manifest(data)
+        self.put(CONTENT)
+        for command in ("fetch", "verify"):
+            code, out = self.run_offline(command, "--only", "sample-set", "--file", "data.tsv")
+            self.assertEqual(code, 0, out)
+            self.assertNotIn("held-out.tsv", out)
+            self.assertEqual(self.run_offline(command, "--only", "sample-set", "--file", "../data.tsv")[0], 1)
+            self.assertEqual(self.run_offline(command, "--file", "data.tsv")[0], 1)
+
     def test_matching_file_passes(self):
         self.put(CONTENT)
         code, out = self.run_main("verify", "--require-all")

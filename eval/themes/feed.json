@@ -1,0 +1,114 @@
+{
+  "format": 1,
+  "name": "themes feed",
+  "task": "grouping",
+  "reference": "reference.jsonl",
+  "unassigned": "one_group",
+  "systems": [
+    {
+      "name": "layer-own",
+      "predictions": "feed-layer-own.jsonl"
+    },
+    {
+      "name": "layer-standard",
+      "predictions": "feed-layer-standard.jsonl"
+    },
+    {
+      "name": "layer-plain",
+      "predictions": "feed-layer-plain.jsonl"
+    },
+    {
+      "name": "app-own",
+      "predictions": "feed-app-own.jsonl"
+    },
+    {
+      "name": "app-standard",
+      "predictions": "feed-app-standard.jsonl"
+    },
+    {
+      "name": "app-plain",
+      "predictions": "feed-app-plain.jsonl"
+    },
+    {
+      "name": "standard",
+      "predictions": "feed-standard.jsonl"
+    },
+    {
+      "name": "kmeans-own",
+      "predictions": "feed-kmeans-own.jsonl"
+    },
+    {
+      "name": "kmeans-standard",
+      "predictions": "feed-kmeans-standard.jsonl"
+    },
+    {
+      "name": "kmeans-plain",
+      "predictions": "feed-kmeans-plain.jsonl"
+    },
+    {
+      "name": "kmeans-app-own",
+      "predictions": "feed-kmeans-app-own.jsonl"
+    },
+    {
+      "name": "kmeans-app-standard",
+      "predictions": "feed-kmeans-app-standard.jsonl"
+    },
+    {
+      "name": "kmeans-app-plain",
+      "predictions": "feed-kmeans-app-plain.jsonl"
+    },
+    {
+      "name": "kmeans-standard-alone",
+      "predictions": "feed-kmeans-standard-alone.jsonl"
+    }
+  ],
+  "measures": [
+    "v_measure",
+    "homogeneity",
+    "completeness",
+    "purity",
+    "unassigned_share"
+  ],
+  "bootstrap": {
+    "seed": 402,
+    "repeats": 1000
+  },
+  "comparisons": [
+    {
+      "system": "layer-own",
+      "baseline": "kmeans-own"
+    },
+    {
+      "system": "layer-standard",
+      "baseline": "kmeans-standard"
+    },
+    {
+      "system": "layer-plain",
+      "baseline": "kmeans-plain"
+    },
+    {
+      "system": "app-own",
+      "baseline": "kmeans-app-own"
+    },
+    {
+      "system": "app-standard",
+      "baseline": "kmeans-app-standard"
+    },
+    {
+      "system": "app-plain",
+      "baseline": "kmeans-app-plain"
+    },
+    {
+      "system": "standard",
+      "baseline": "kmeans-standard-alone"
+    },
+    {
+      "system": "layer-own",
+      "baseline": "layer-standard"
+    },
+    {
+      "system": "app-own",
+      "baseline": "app-standard"
+    }
+  ]
+}

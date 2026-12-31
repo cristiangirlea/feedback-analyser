@@ -7,13 +7,14 @@
 
 ## Experiments
 
-Run `bash scripts/run_experiments.sh [masking|sentiment|both]` from a checkout with
-Docker, Git and Python 3.10 or later. The default runs both on development data.
-`--held-out` requires an explicit sentiment run and requests the release split.
+Run `bash scripts/run_experiments.sh [masking|sentiment|aspects|themes|both|all]` from a checkout with
+Docker, Git and Python 3.10 or later. The default and both run masking and sentiment on development data. All adds aspects and themes.
+`--held-out` requires an explicit sentiment, aspects or themes run and requests the release split.
 Set `CHECK_BRIDGE_MODELS` to an absolute
 directory to keep model files between runs.
-Pass `--language DIR` with `sentences.jsonl` and `reviews.jsonl` of id and label pairs
-as plain files to include the language-model column. The script fetches and verifies the
+Pass `--language DIR` with the [client's](../eval/aspects/README.md) answers and records,
+`sentences.jsonl`, `sentences.json`, `reviews.jsonl` and `reviews.json`, as plain files to
+include the language-model column. The script fetches and verifies the
 datasets, builds the app and scorer images and starts the bridge. The tool installs
 the hashed scorer dependencies and Parquet reader in its image.
 
@@ -23,14 +24,30 @@ when Git reports changes outside `eval/results/`, including untracked files.
 The script prints each results path. The first development run writes to
 `eval/results/<experiment>/<set>/`. When that set already exists, the next run
 writes to `eval/results/<experiment>/<run>/<set>/`. Held-out results go under
-`eval/results/sentiment/held-out/`. The script checks the template figures against
+`eval/results/<experiment>/held-out/`. The script checks the template figures against
 `eval/thresholds/masking.json` and exits 1 after writing the results if a bound
 is missed. A failed step stops the run. The script removes its containers, network,
 volume and images on exit.
 
 `bash scripts/check_experiments.sh` uses the demo worker, templates and reviewed
 comments. It checks the files, a missed name and both outcomes of a threshold check.
-The fixture writes its files in the run volume and publishes no figures.
+The fixture writes its files in the run volume and publishes no figures. It also
+checks invented aspect offsets and a five-part feed using the demo sentiment and
+embedding worker, the plain and own engines, and the standard engine only with
+`CHECK_THEMES_EXTRA=1`. A themes run builds the tool with the hash-pinned bertopic
+extra and runs grouping without a network.
+
+Run `bash scripts/run_experiments.sh aspects` or supply `--language DIR` with
+aspects.jsonl and aspects.json from the [client](../eval/aspects/README.md).
+Run `bash scripts/run_experiments.sh themes` to tune on train and score comparison.
+The script saves tuning.json before scoring and prints its path. If scoring fails,
+the file stays there. A new run tunes again. To reuse a saved file, pass `--bounds FILE`
+on a development themes run. The prepared tuning items and vectors must match.
+Add `--sample layer-own` to write the private hand-reading page and key under
+`comparison/sample/`. The design gives the command to make a sample later.
+A held-out themes run checks the first published comparison's tuning.json against
+its record. Run `bash scripts/run_experiments.sh themes --held-out`
+only after that comparison. See the [design](../eval/themes/README.md).
 
 ## The demo seed
 
