@@ -8,8 +8,9 @@ reference. The scorer in `packages/evaluation` writes the results and the page. 
 
 The cache is `eval/data/` by default. Keep the public texts and raw predictions in the cache
 and the run's volume. Only the results, pages, records and the lists of invented spans go
-under `eval/results/`. The records give the checkout's HEAD, the images, seeds, counts,
-settings, dates, model files and the hash of each prediction file. The first run supplies the
+under `eval/results/`. Themes also publishes the category and group labels in
+`labels.csv` and keeps the scorer's full results in compressed JSON. The records give the checkout's HEAD, the images,
+seeds, counts, settings, dates, model files and the hash of each prediction file. The first run supplies the
 scores. The other two check repeatability. Intervals use 1,000 paired bootstrap resamples
 with seed 402 and a level of 95%.
 

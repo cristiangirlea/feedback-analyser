@@ -51,7 +51,7 @@ def prepare_segments(folder, name, number):
 
 
 def score(args, folder, rows, result, record, design):
-    from experiments import prediction_runs
+    from experiments import language_answers, prediction_runs
 
     separation, cost = {}, {}
     for name in ("clauses", "sentences"):
@@ -68,19 +68,13 @@ def score(args, folder, rows, result, record, design):
             record["runs"][name + "-segment"]["repeats"], record["runs"][name]["repeats"], strict=True)]
         cost[name] = dict(first=times[0], median=median(times))
     if args.language:
-        supplied = lines(args.language)
-        if any(set(row) != {"id", "label"} or not isinstance(row["label"], str) for row in supplied):
-            raise ExperimentError("invalid language label")
-        if sorted(row["id"] for row in supplied) != sorted(row["id"] for row in reference):
-            raise ExperimentError("language ids differ from inputs")
+        supplied, record["language"] = language_answers(args, folder, rows)
         for row in supplied:
             if row["label"] not in POLARITIES:
                 row["label"] = "none"
         jsonl(folder / "language.jsonl", supplied)
         design["systems"].append(dict(name="language-model", predictions="language.jsonl"))
         design["comparisons"].append(dict(system="clauses", baseline="language-model"))
-        from language import checked_record
-        record["language"] = checked_record(args.language_record, args.language, folder / "items.jsonl", len(rows))
         cost["language-model"] = dict(first=record["language"]["seconds"] * 1000 / len(rows), median=None)
         record["counts"]["outside_label_set"] = sum(row["label"] not in POLARITIES for row in supplied)
     else:
@@ -88,11 +82,12 @@ def score(args, folder, rows, result, record, design):
     write(result / "separation.json", separation)
     hardware = dict(processors=args.processors, memory_bytes=args.memory)
     write(result / "cost.json", dict(bridge=hardware, seconds_per_1000=cost))
-    table = ["| System | First | Median |", "| --- | ---: | ---: |"]
+    table = ["| System | Median | First |", "| --- | ---: | ---: |"]
     for name, times in cost.items():
-        values = [f"{value:.3f}" if value is not None else "" for value in times.values()]
+        values = [f"{value:.3f}" if value is not None else "" for value in (times["median"], times["first"])]
         table.append(f"| {name} | {' | '.join(values)} |")
-    table.extend(["", "| Processors | Memory (bytes) |", "| ---: | ---: |",
+    table.extend(["", "Clauses runs first, so its first time can include warming up.", "",
+                  "| Processors | Memory (bytes) |", "| ---: | ---: |",
                   f"| {args.processors} | {args.memory} |"])
     (result / "cost.md").write_text("\n".join(table) + "\n", encoding="utf-8")
     if args.fixture and (separation["clauses"]["separated"] != len(rows)

@@ -1,5 +1,7 @@
 """Feed the package with app vectors and write grouping predictions."""
 import base64
+import csv
+import gzip
 import hashlib
 import json
 import re
@@ -13,13 +15,15 @@ from analyst.grouping_run import AssignOnly, make_engine
 from scorefiles import grouping_scores
 from stable_themes import EngineRequest, Items, KMeansEngine, Settings, State, run, theme_keywords
 
-from files import ROOT, ExperimentError, checked, jsonl, lines, read, write
+from files import ROOT, ExperimentError, checked, items_hash, jsonl, lines, read, report_error, write
 from public_data import THEMES, digest
 from theme_edits import edit, held, repeatability, stability
 
 BOUNDS = tuple(i / 100 for i in range(15, 71, 5))
 CAP = 154
-BUDGET = 240000 - 512
+BUDGET_BYTES = 240000
+CANDIDATES = 4
+BUDGET = BUDGET_BYTES - 512
 ENTRY = 2048 + 64
 
 
@@ -58,7 +62,7 @@ def request(waiting, items, texts, state, assign):
     if themes:
         centres = np.asarray([t.centre for t in themes])
         centres /= np.linalg.norm(centres, axis=1)[:, None]
-        nearest = np.argsort(-(vectors @ centres.T), axis=1, kind="stable")[:, :4]
+        nearest = np.argsort(-(vectors @ centres.T), axis=1, kind="stable")[:, :CANDIDATES]
     remaining, sent, selected = BUDGET, [], set()
     for pos in order:
         item = waiting[pos]
@@ -157,7 +161,9 @@ def choose(trials):
 
 
 def tune(args):
-    from experiments import check_split
+    from experiments import check_split, prediction_runs, set_owner
+    from files import publish_new
+
     folder = args.work / "tuning"
     check_split(folder, "development", "themes", "tuning")
     items, texts, gold = data(folder)
@@ -172,17 +178,18 @@ def tune(args):
         chosen[name], missed = choose(trials[name])
         if missed:
             fallback.append(name)
-    from experiments import prediction_runs
     record = dict(runs={})
     args.group = "tuning"
     prediction_runs(args, folder, lines(folder / "items.jsonl"), record, "embed")
     if args.bounds is None:
         raise ExperimentError("tune requires an output file")
-    from files import publish_new
-    publish_new(args.bounds, dict(trials=trials, chosen=chosen, fallback=fallback, runs=record["runs"],
-                            counts=read(folder / "notes.json"),
-                            input_sha256=hashlib.sha256((folder / "items.jsonl").read_bytes()).hexdigest(),
-                            vectors_sha256=hashlib.sha256((folder / "embed-1.jsonl").read_bytes()).hexdigest()))
+    tuning = dict(trials=trials, chosen=chosen, fallback=fallback, runs=record["runs"],
+                  counts=read(folder / "notes.json"),
+                  input_sha256=hashlib.sha256((folder / "items.jsonl").read_bytes()).hexdigest(),
+                  vectors_sha256=hashlib.sha256((folder / "embed-1.jsonl").read_bytes()).hexdigest())
+    validate_tuning(tuning)
+    publish_new(args.bounds, tuning)
+    set_owner(args.bounds, args.bounds.parent.stat())
     return 0
 
 
@@ -213,7 +220,8 @@ def validate_tuning(tuning):
         numbers([*run["settings"].values(), *(run[k] for k in ("seconds", "items", "request_timeout_ms",
                                                                "retries", "retry_base_ms", "retry_max_ms"))])
         if (run["stage"] != "embed" or run["items"] != counts["items"]
-                or not re.fullmatch(r"[a-zA-Z0-9._+-]+(?:/[a-zA-Z0-9._+-]+)*", run["model"])
+                or not re.fullmatch(r"[a-zA-Z0-9._+:-]+(?:/[a-zA-Z0-9._+:-]+)*", run["model"])
+                or re.match(r"^[a-zA-Z]:/", run["model"])
                 or set(run["model"].split("/")) & {".", ".."}
                 or not re.fullmatch(r"demo|[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+@[0-9a-f]{40}", run["revision"])
                 or set(run["revision"].partition("@")[0].split("/")) & {".", ".."}
@@ -238,7 +246,13 @@ def validate_tuning(tuning):
 def load_bounds(args):
     if not args.bounds or args.bounds.is_symlink() or not args.bounds.is_file():
         raise ExperimentError("comparison requires tuning file")
-    tuning = read(args.bounds)
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ExperimentError("duplicate tuning field")
+        return fields
+
+    tuning = json.loads(args.bounds.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
     validate_tuning(tuning)
     chosen = tuning["chosen"]
     if set(chosen) != set(configurations(args.extra)) or any(b not in BOUNDS for b in chosen.values()):
@@ -247,6 +261,20 @@ def load_bounds(args):
         trials = tuning["trials"][name]
         if [row["bound"] for row in trials] != list(BOUNDS) or choose(trials)[0] != chosen[name]:
             raise ExperimentError("invalid tuning file")
+    if args.part == "held-out":
+        if not args.comparison_record:
+            raise ExperimentError("held-out requires published comparison")
+        record = read(args.comparison_record)
+        if (record["counts"]["group"] != "comparison"
+                or record["tuning_sha256"] != hashlib.sha256(args.bounds.read_bytes()).hexdigest()):
+            raise ExperimentError("published comparison tuning differs")
+    else:
+        from experiments import check_split
+        folder = args.work / "tuning"
+        check_split(folder, "development", "themes", "tuning")
+        for field, name in (("input_sha256", "items.jsonl"), ("vectors_sha256", "embed-1.jsonl")):
+            if tuning[field] != hashlib.sha256((folder / name).read_bytes()).hexdigest():
+                raise ExperimentError("tuning input or vectors differ")
     return tuning
 
 
@@ -256,9 +284,21 @@ def baseline(name):
     return name.replace("layer-", "kmeans-").replace("app-", "kmeans-app-")
 
 
+def warm_up(standard):
+    rng = np.random.default_rng(42)
+    vectors = np.eye(2)[np.arange(40) % 2] + rng.normal(0, 0.01, (40, 2))
+    vectors /= np.linalg.norm(vectors, axis=1)[:, None]
+    request = EngineRequest(tuple(f"item{i:02}" for i in range(40)), vectors, 2, 0.3, min_group_size=3)
+    for name in ("own", "plain", "standard") if standard else ("own", "plain"):
+        make_engine(name).group(request)
+    KMeansEngine().group(request)
+
+
 def all_feeds(dataset, chosen, once=False, edits=False):
     histories, times, sizes = {}, {}, {}
     systems = [*chosen, *(["standard"] if "layer-standard" in chosen else [])]
+    if not once and not edits:
+        warm_up("standard" in systems)
     for name in [*systems, *(baseline(name) for name in systems)]:
         if name.startswith("kmeans-") and edits:
             continue
@@ -297,6 +337,18 @@ def summary(result, histories, times, repeated, edits):
     (result / "feed.md").write_text("\n".join(table) + "\n", encoding="utf-8")
 
 
+def run_repeat(args, folder):
+    command = [sys.executable, __file__, str(folder), str(args.bounds)]
+    if args.part == "held-out":
+        command.append("--held-out")
+    process = subprocess.run(command, capture_output=True)
+    if process.returncode:
+        for line in process.stderr.decode(errors="replace").splitlines():
+            if re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]* at [a-zA-Z0-9_.-]+:[0-9]+", line):
+                print(line, file=sys.stderr)
+        raise ExperimentError("repeat feed failed")
+
+
 def score(args, folder, rows, result, record):
     from experiments import finish, prediction_runs
 
@@ -305,11 +357,7 @@ def score(args, folder, rows, result, record):
     prediction_runs(args, folder, rows, record, "embed")
     dataset = data(folder)
     histories, times = all_feeds(dataset, chosen)
-    command = [sys.executable, __file__, str(folder), str(args.bounds)]
-    if args.part == "held-out":
-        command.append("--held-out")
-    subprocess.run(command, check=True,
-                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    run_repeat(args, folder)
     repeated = read(folder / "repeat.json")
     edits, _ = all_feeds(dataset, chosen, edits=True)
     for name, history in histories.items():
@@ -324,27 +372,38 @@ def score(args, folder, rows, result, record):
     if args.fixture:
         record["bootstrap"]["repeats"] = 10
     record["tuning_sha256"] = hashlib.sha256(args.bounds.read_bytes()).hexdigest()
-    write(result / "tuning.json", tuning)
-    table = ["| System | Bound | V-measure | Purity | Unassigned share | Themes |",
-             "| --- | ---: | ---: | ---: | ---: | ---: |"]
+    record["tuning_reused"] = args.reuse
+    record["input_sha256"] = hashlib.sha256((folder / "items.jsonl").read_bytes()).hexdigest()
+    record["limit"] = args.limit
+    (result / "tuning.json").write_bytes(args.bounds.read_bytes())
+    table = ["| System | Bound | V-measure | Purity | Unassigned share | Themes | Selection |",
+             "| --- | ---: | ---: | ---: | ---: | ---: | --- |"]
     for name, trials in tuning["trials"].items():
         for row in trials:
+            selection = ""
+            if row["bound"] == chosen[name]:
+                selection = "Chosen (fallback)" if name in tuning["fallback"] else "Chosen"
             table.append(f"| {name} | {row['bound']:.2f} | {row['v_measure']:.3f} | {row['purity']:.3f} | "
-                         f"{row['unassigned_share']:.3f} | {row['themes']} |")
+                         f"{row['unassigned_share']:.3f} | {row['themes']} | {selection} |")
     (result / "tuning.md").write_text("\n".join(table) + "\n", encoding="utf-8")
     reference = [dict(id=r["id"], group=r["group"]) for r in rows]
-    for kind, predictions_by_name in (("feed", histories), ("once", once)):
+    designs = (("feed", histories), ("once", once))
+    columns, record["theme_ids"] = label_columns(designs)
+    record["labels_sha256"] = publish_labels(result, rows, columns)
+    for kind, predictions_by_name in designs:
         spec = read(ROOT / "themes" / f"{kind}.json")
         if args.fixture:
             spec["bootstrap"]["repeats"] = 10
         spec["systems"] = [s for s in spec["systems"] if s["name"] in predictions_by_name]
         spec["comparisons"] = [p for p in spec["comparisons"] if p["system"] in predictions_by_name and p["baseline"] in predictions_by_name]
-        for name, history in predictions_by_name.items():
-            jsonl(folder / f"{kind}-{name}.jsonl", (dict(id=r["id"], group=history[-1][r["id"]]) for r in rows))
+        for name in predictions_by_name:
+            labels = columns[f"{kind}-{name}"]
+            jsonl(folder / f"{kind}-{name}.jsonl", (dict(id=r["id"], group=labels[r["id"]]) for r in rows))
         record["designs"][kind] = spec
         finish(folder, result, reference, spec, record, prefix=kind + "-")
+        scores = result / f"{kind}-results.json"
+        scored = read(scores)
         if args.fixture:
-            scored = read(result / f"{kind}-results.json")
             for system in scored["systems"]:
                 if [item["id"] for item in system["items"]] != [row["id"] for row in rows]:
                     raise ExperimentError("fixture lost grouping items")
@@ -352,7 +411,33 @@ def score(args, folder, rows, result, record):
                 raise ExperimentError("fixture feed length differs")
             if any(None in h[-1].values() for name, h in predictions_by_name.items() if name.startswith("kmeans-")):
                 raise ExperimentError("fixture lost k-means items")
+        # Page and gate validate every item, including the reference and group.
+        compact = json.dumps(scored, ensure_ascii=False, separators=(",", ":")).encode()
+        scores.with_suffix(".json.gz").write_bytes(gzip.compress(compact, mtime=0))
+        scores.unlink()
     return 0
+
+
+def label_columns(designs):
+    columns = {f"{kind}-{name}": history[-1] for kind, systems in designs for name, history in systems.items()}
+    theme_ids = {}
+    for column, labels in columns.items():
+        if column.split("-", 1)[1] != "standard":
+            theme_ids[column] = sorted(set(labels.values()) - {None})
+            codes = {label: str(n) for n, label in enumerate(theme_ids[column])}
+            columns[column] = {i: codes.get(label) for i, label in labels.items()}
+    return columns, theme_ids
+
+
+def publish_labels(result, rows, columns):
+    path = result / "labels.csv"
+    with path.open("w", encoding="utf-8", newline="") as output:
+        writer = csv.writer(output, lineterminator="\n")
+        writer.writerow(["id", "category", *columns])
+        for row in rows:
+            item = row["id"]
+            writer.writerow([item, row["group"], *(labels[item] for labels in columns.values())])
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def sample_page(labels, texts, gold, folder):
@@ -388,15 +473,34 @@ def sample(args):
         raise ExperimentError("sample requires comparison")
     if args.system not in {s["name"] for s in read(ROOT / "themes/feed.json")["systems"]}:
         raise ExperimentError("unknown sample configuration")
-    from experiments import check_split
-    folder = args.work / "comparison"
-    check_split(folder, "development", "themes", "comparison")
-    rows = lines(folder / "items.jsonl")
-    labels = checked(folder / f"feed-{args.system}.jsonl", rows)
-    sample_page({a["id"]: a["group"] for a in labels}, {r["id"]: r["text"] for r in rows},
-                {r["id"]: r["group"] for r in rows}, args.results)
+    from public_data import prepare
+
+    record = read(args.results / "record.json")
+    path = args.results / "labels.csv"
+    rows, _ = prepare(args)["comparison"]
+    if (record["counts"]["group"] != "comparison" or record["input_sha256"] != items_hash(rows)
+            or record["labels_sha256"] != hashlib.sha256(path.read_bytes()).hexdigest()):
+        raise ExperimentError("results differ from prepared comparison")
+    column = "feed-" + args.system
+    with path.open(encoding="utf-8", newline="") as source:
+        reader = csv.DictReader(source)
+        if column not in reader.fieldnames:
+            raise ExperimentError("system missing from results")
+        labels = list(reader)
+    if [(a["id"], a["category"]) for a in labels] != [(r["id"], r["group"]) for r in rows]:
+        raise ExperimentError("results differ from prepared comparison")
+    groups = {a["id"]: a[column] or None for a in labels}
+    if column in record["theme_ids"]:
+        ids = record["theme_ids"][column]
+        groups = {item: ids[int(code)] if code is not None else None for item, code in groups.items()}
+    sample_page(groups, {r["id"]: r["text"] for r in rows},
+                {r["id"]: r["group"] for r in rows}, args.results / "sample")
     return 0
 
 
 if __name__ == "__main__":
-    repeat(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3:] == ["--held-out"])
+    try:
+        repeat(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3:] == ["--held-out"])
+    except Exception as error:
+        report_error(error)
+        sys.exit(2)

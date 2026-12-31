@@ -6,6 +6,7 @@ mode=real
 part=development
 choice=both
 language=
+bounds=
 sample=
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -17,6 +18,9 @@ while [ "$#" -gt 0 ]; do
         echo "unknown sample configuration" >&2
         exit 2
       fi ;;
+    --bounds)
+      shift
+      bounds="${1:?missing tuning file}" ;;
     --held-out) part=held-out ;;
     --fixture) mode=demo ;;
     --language)
@@ -27,7 +31,7 @@ while [ "$#" -gt 0 ]; do
       shift
       language="$1"
       ;;
-    *) echo "usage: run_experiments.sh [masking|sentiment|aspects|themes|both|all] [--held-out] [--language DIR]" >&2; exit 2 ;;
+    *) echo "usage: run_experiments.sh [masking|sentiment|aspects|themes|both|all] [--held-out] [--language DIR] [--bounds FILE] [--sample NAME]" >&2; exit 2 ;;
   esac
   shift
 done
@@ -58,12 +62,24 @@ case "${CHECK_BRIDGE_MODELS:-}" in
   ""|/*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
   *) echo "CHECK_BRIDGE_MODELS must be an absolute path" >&2; exit 2 ;;
 esac
+if [ -n "$bounds" ] && { [ "$choice" != themes ] || [ "$part" != development ] || [ "$mode" != real ]; }; then
+  echo "--bounds requires development themes" >&2
+  exit 2
+fi
 if [ "$choice" = themes ] && [ "$part" = held-out ]; then
   bounds=eval/results/themes/comparison/tuning.json
   for parent in eval eval/results eval/results/themes eval/results/themes/comparison "$bounds"; do
     if [ -L "$parent" ]; then echo "refused linked tuning file" >&2; exit 2; fi
   done
   if [ ! -f "$bounds" ]; then echo "missing tuning file" >&2; exit 2; fi
+  if [ -L "${bounds%/*}/record.json" ] || [ ! -f "${bounds%/*}/record.json" ]; then
+    echo "missing published comparison record" >&2
+    exit 2
+  fi
+fi
+if [ -n "$bounds" ] && { [ ! -f "$bounds" ] || [ -L "$bounds" ]; }; then
+  echo "missing tuning file or linked file" >&2
+  exit 2
 fi
 if ! docker info >/dev/null 2>&1; then
   if [ "$mode" = demo ] && [ "${CHECK_REQUIRE_DOCKER:-0}" != 1 ]; then
@@ -228,11 +244,32 @@ predict() {
 
 }
 
+language_options() {
+  local labels
+  labels="$(cd "$language" && pwd -W 2>/dev/null || pwd)"
+  mounts+=(-v "$labels/$group.jsonl:/language:ro")
+  options+=(--language /language)
+  if [ "$experiment" = aspects ]; then
+    mounts+=(-v "$labels/aspects.json:/labels/aspects.json:ro")
+    options+=(--language-record /labels/aspects.json)
+  fi
+}
+
 status=0
 for experiment in "${experiments[@]}"; do
   split_options=()
   if [ "$part" = held-out ]; then split_options=(--held-out); fi
   groups="$(offline python experiments.py prepare "$experiment" --limit "$limit" --part "$part" ${split_options[@]+"${split_options[@]}"} ${fixture[@]+"${fixture[@]}"})"
+  if [ -n "$language" ] && [ "$experiment" != masking ]; then
+    for group in $groups; do
+      if [ "$group" = robustness ]; then continue; fi
+      base_mounts=(${mounts[@]+"${mounts[@]}"})
+      options=()
+      language_options
+      offline python experiments.py check-language "$experiment" --group "$group" --part "$part" ${split_options[@]+"${split_options[@]}"} "${options[@]}"
+      mounts=(${base_mounts[@]+"${base_mounts[@]}"})
+    done
+  fi
   for group in $groups; do
     offline chown 82:82 "/work/$group"
     for number in 1 2 3; do
@@ -253,15 +290,14 @@ for experiment in "${experiments[@]}"; do
         predict sentiment classify "$group" "$number"
       fi
     done
-    if [ "$group" = tuning ]; then
-      offline python experiments.py tune themes --bounds /work/tuning.json ${extra[@]+"${extra[@]}"}
-      continue
-    fi
+  done
+  for group in $groups; do
+    if [ "$group" = tuning ]; then continue; fi
     base_mounts=(${mounts[@]+"${mounts[@]}"})
     options=(--results /work/results)
     if [ "$mode" = real ]; then
       result="eval/results/$experiment"
-      if [ -d "$result/$group" ] && [ ! -L "$result/$group" ] && [ "$part" = development ]; then
+      if [ "$part" = development ] && [ -d "$result/$group" ] && [ ! -L "$result/$group" ]; then
         result="$result/$run"
       fi
       if [ "$part" = held-out ]; then result="$result/held-out"; fi
@@ -276,21 +312,28 @@ for experiment in "${experiments[@]}"; do
       options=(--results /results)
       mounts+=(-v "$(cd "$result" && pwd -W 2>/dev/null || pwd):/results")
     fi
-    if [ -n "$language" ] && [ "$experiment" = sentiment ] && [ "$group" != robustness ]; then
-      mounts+=(-v "$(cd "$language" && pwd -W 2>/dev/null || pwd)/$group.jsonl:/language:ro")
-      options+=(--language /language)
-    fi
-    if [ "$experiment" = aspects ] && [ -n "$language" ]; then
-      labels="$(cd "$language" && pwd -W 2>/dev/null || pwd)"
-      mounts+=(-v "$labels/aspects.jsonl:/labels/aspects.jsonl:ro" -v "$labels/aspects.json:/labels/aspects.json:ro")
-      options+=(--language /labels/aspects.jsonl --language-record /labels/aspects.json)
-    fi
+    if [ -n "$language" ] && [ "$experiment" != masking ] && [ "$group" != robustness ]; then language_options; fi
     if [ "$experiment" = themes ]; then
-      if [ "$part" = held-out ]; then
-        mounts+=(-v "$(cd "$(dirname "$bounds")" && pwd -W 2>/dev/null || pwd)/tuning.json:/bounds:ro")
+      if [ -n "$bounds" ]; then
+        directory="$(cd "$(dirname "$bounds")" && pwd -W 2>/dev/null || pwd)"
+        mounts+=(-v "$directory/$(basename "$bounds"):/bounds:ro")
         options+=(--bounds /bounds)
+        if [ "$part" = held-out ]; then
+          mounts+=(-v "$directory/record.json:/comparison-record:ro")
+          options+=(--comparison-record /comparison-record)
+        else
+          options+=(--reuse)
+        fi
       else
-        options+=(--bounds /work/tuning.json)
+        tuning=/work/tuning.json
+        if [ "$mode" = real ]; then
+          saved=tuning.json
+          if [ -e "$result/$saved" ] || [ -L "$result/$saved" ]; then saved="tuning-$run.json"; fi
+          tuning="/results/$saved"
+        fi
+        offline python experiments.py tune themes --bounds "$tuning" ${extra[@]+"${extra[@]}"}
+        if [ "$mode" = real ]; then echo "saved $result/$saved"; fi
+        options+=(--bounds "$tuning")
       fi
     fi
     code=0
@@ -305,9 +348,10 @@ for experiment in "${experiments[@]}"; do
       exit "$code"
     fi
     if [ "$mode" = real ]; then
+      if [ "$experiment" = themes ] && [ -z "$bounds" ]; then rm "$result/$saved"; fi
       echo "wrote $result/$group"
       if [ -n "$sample" ]; then
-        offline python experiments.py sample themes --group comparison --system "$sample" --results /results/sample
+        offline python experiments.py sample themes --group comparison --system "$sample" --results /results/comparison --limit "$limit"
       fi
     fi
     mounts=(${base_mounts[@]+"${base_mounts[@]}"})

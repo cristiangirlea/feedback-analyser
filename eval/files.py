@@ -1,4 +1,7 @@
+import hashlib
 import json
+import sys
+import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -6,6 +9,11 @@ ROOT = Path(__file__).resolve().parent
 
 class ExperimentError(ValueError):
     pass
+
+
+def report_error(error):
+    frame = traceback.extract_tb(error.__traceback__)[-1]
+    print(f"{type(error).__name__} at {Path(frame.filename).name}:{frame.lineno}", file=sys.stderr)
 
 
 def read(path):
@@ -25,6 +33,13 @@ def jsonl(path, rows):
     with path.open("w", encoding="utf-8", newline=chr(10)) as output:
         for row in rows:
             print(json.dumps(row, ensure_ascii=False), file=output)
+
+
+def items_hash(rows):
+    digest = hashlib.sha256()
+    for row in rows:
+        digest.update((json.dumps(row, ensure_ascii=False) + "\n").encode())
+    return digest.hexdigest()
 
 
 def checked(path, rows):

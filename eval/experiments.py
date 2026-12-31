@@ -12,7 +12,7 @@ import zipfile
 from collections import Counter
 from pathlib import Path
 
-from files import ROOT, ExperimentError, checked, jsonl, lines, read, write
+from files import ROOT, ExperimentError, checked, jsonl, lines, read, report_error, write
 
 SEED = "feedback-sentiment-401"
 LABELS = ("negative", "positive")
@@ -310,6 +310,25 @@ def check_split(folder, part, experiment, group):
         raise ExperimentError("prepared split differs")
 
 
+def language_answers(args, folder, rows):
+    supplied = lines(args.language)
+    aspects = args.experiment == "aspects"
+    if aspects:
+        ids = [f"{row['id']}#{i}" for row in rows for i in range(1, len(row["aspects"]) + 1)]
+    else:
+        ids = [row["id"] for row in rows]
+    if any(set(row) != {"id", "label"} or not isinstance(row["label"], str)
+           or (not aspects and row["label"] not in (*LABELS, "neutral", "none")) for row in supplied):
+        raise ExperimentError("invalid language label")
+    if sorted(row["id"] for row in supplied) != sorted(ids):
+        raise ExperimentError("language ids differ from inputs")
+    if aspects:
+        from language import checked_record
+        metadata = checked_record(args.language_record, args.language, folder / "items.jsonl", len(rows))
+        return supplied, metadata
+    return supplied, None
+
+
 def score_group(args, result):
     folder = args.work / args.group
     if args.experiment in ("aspects", "themes"):
@@ -348,12 +367,7 @@ def score_group(args, result):
         write(result / "kinds.json", {key: dict(right=right[key], total=count) for key, count in kinds.items()})
     elif args.language:
         design["systems"].append(dict(name="language-model", predictions="language.jsonl"))
-        supplied = lines(args.language)
-        if any(set(row) != {"id", "label"} or row["label"] not in (*LABELS, "neutral", "none")
-               for row in supplied):
-            raise ExperimentError("invalid language label")
-        if sorted(row["id"] for row in supplied) != sorted(row["id"] for row in rows):
-            raise ExperimentError("language ids differ from inputs")
+        supplied, _ = language_answers(args, folder, rows)
         jsonl(folder / "language.jsonl", supplied)
     else:
         notes["language-model"] = "absent"
@@ -409,7 +423,7 @@ def fixture_check(result, reference):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["prepare", "score", "segments", "tune", "sample"])
+    parser.add_argument("action", choices=["prepare", "score", "segments", "tune", "sample", "check-language"])
     parser.add_argument("experiment", choices=["masking", "sentiment", "aspects", "themes"])
     parser.add_argument("--group")
     parser.add_argument("--held-out", action="store_true")
@@ -419,6 +433,8 @@ def main():
     parser.add_argument("--processors", type=int)
     parser.add_argument("--memory", type=int)
     parser.add_argument("--bounds", type=Path)
+    parser.add_argument("--reuse", action="store_true")
+    parser.add_argument("--comparison-record", type=Path)
     parser.add_argument("--extra", action="store_true")
     parser.add_argument("--part", choices=["development", "held-out"], default="development")
     parser.add_argument("--limit", type=int, default=1020)
@@ -438,6 +454,16 @@ def main():
             raise ExperimentError("held-out data requires --held-out")
         if args.fixture and args.part == "held-out":
             raise ExperimentError("fixture cannot use held-out data")
+        if args.reuse and (args.action != "score" or args.experiment != "themes"
+                           or args.part != "development" or args.fixture):
+            raise ExperimentError("reuse requires development themes")
+        if args.action == "check-language":
+            if not args.language or args.experiment not in ("aspects", "sentiment") or not args.group:
+                raise ExperimentError("invalid language check")
+            folder = args.work / args.group
+            check_split(folder, args.part, args.experiment, args.group)
+            language_answers(args, folder, lines(folder / "items.jsonl"))
+            return 0
         if args.action == "segments":
             if args.experiment != "aspects" or args.group != "aspects" or args.system not in ("clauses", "sentences") or args.number not in (1, 2, 3):
                 raise ExperimentError("invalid segment preparation")
@@ -461,8 +487,8 @@ def main():
     except ExperimentError as error:
         print(error, file=sys.stderr)
         return 2
-    except Exception:
-        print("experiment input or scoring failed", file=sys.stderr)
+    except Exception as error:
+        report_error(error)
         return 2
 
 

@@ -39,9 +39,13 @@ extra and runs grouping without a network.
 Run `bash scripts/run_experiments.sh aspects` or supply `--language DIR` with
 aspects.jsonl and aspects.json from the [client](../eval/aspects/README.md).
 Run `bash scripts/run_experiments.sh themes` to tune on train and score comparison.
-Add `--sample layer-own` to write the private hand-reading page and key beside the
-comparison directory. A held-out themes run reads the first comparison's tuning.json
-and refuses a missing file. Run `bash scripts/run_experiments.sh themes --held-out`
+The script saves tuning.json before scoring and prints its path. If scoring fails,
+the file stays there. A new run tunes again. To reuse a saved file, pass `--bounds FILE`
+on a development themes run. The prepared tuning items and vectors must match.
+Add `--sample layer-own` to write the private hand-reading page and key under
+`comparison/sample/`. The design gives the command to make a sample later.
+A held-out themes run checks the first published comparison's tuning.json against
+its record. Run `bash scripts/run_experiments.sh themes --held-out`
 only after that comparison. See the [design](../eval/themes/README.md).
 
 ## The demo seed

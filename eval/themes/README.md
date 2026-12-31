@@ -37,6 +37,8 @@ The tool uses the themes package and its hash-pinned bertopic extra offline.
   separately, merging into the held model at one minus the layer-standard bound.
   Read the held model's topics in fitted document order, without an embedding model.
   The adapter skips a merge for an all-outlier fit. Those items stay unassigned.
+  A merge can map a new topic to the held model's outlier label. This counts as
+  unassigned and can raise the unassigned share.
 - Kmeans-own, kmeans-standard and kmeans-plain fit unbounded KMeansEngine from an
   empty state on all items so far with the corresponding layer's occupied count.
   Kmeans-app-own, kmeans-app-standard and kmeans-app-plain use the corresponding
@@ -51,7 +53,12 @@ through 0.70 in steps of 0.05. Take the highest feed V-measure with at most 154
 occupied themes, twice the number of categories. Break ties by smaller bound.
 If none qualifies, take the fewest themes and then the smaller bound. The tuning
 file gives every trial's V-measure, purity, unassigned share and theme count, the
-chosen bounds and any fallback. Comparison requires this file and never tunes.
+chosen bounds and any fallback. Tuning.md marks the chosen row for each system
+and identifies a fallback. Comparison requires this file and never tunes.
+The script saves validated tuning before scoring. A fresh run tunes again unless
+a maintainer passes --bounds FILE for development. The input and first embedding
+file must match the saved hashes. The record gives the tuning hash and whether
+the maintainer reused it. --held-out uses the tuning of the published comparison.
 
 Feed and once each score V-measure, homogeneity, completeness, purity and unassigned
 share. Homogeneity measures whether themes contain one category. Completeness measures
@@ -63,11 +70,22 @@ baseline, with standard using kmeans-standard-alone at its own occupied count. A
 layer-own and app-standard from app-own. Intervals resample items in pairs. They
 describe the fixed partitions, without refitting or retuning. Intent agreement
 does not establish that a theme is useful to a person.
+Labels.csv gives each id and category once, then one column per design and system.
+An empty cell means unassigned. For every system except standard the number is the zero-based
+index of the original theme id in the column's theme_ids list in record.json.
+The scorer uses the same codes as the CSV. The sample uses the original ids. The evaluation package checks each item's reference
+and group for both page and gate. Feed-results.json.gz and once-results.json.gz
+therefore retain the full compact JSON. Decompress them before using either command.
+The published files contain no messages.
+
 ## Feed checks
 
 Feed.json and feed.md give occupied theme counts, wall seconds for the feed,
 stability, repeatability and edit counts. Stability divides the number ending in
 their first theme by the number ever placed. It is absent when no item was placed.
+For layer-* and app-* it is 1 by construction because the layer never moves a
+placed item. It only distinguishes the other configurations. Before timing the
+feed, fit each engine once on invented vectors to load its libraries.
 For the methods without a layer, pair successive partitions first. Repeatability
 runs the feed again in a new process and counts equal placements after pairing,
 including items unassigned both times. Pair occupied groups one to one by maximum
@@ -83,7 +101,8 @@ an item to the largest theme led by its category from one led by another categor
 in descending target size, then target id and item id. No theme takes part twice.
 Skip and count refused edits and try the next candidate. The layer stores the
 package's edit rules. Other methods change the labels and continue their fits.
-K-means uses the counts from the corresponding unedited feed.
+K-means uses the counts from the corresponding unedited feed. For standard, the
+held model replaces an edited label at its next merge, so edits cannot normally hold.
 
 At the end a merge holds if a strict majority of each side shares one occupied
 theme. A split holds if the sides' most frequent destinations differ, with
@@ -95,7 +114,17 @@ These edits use reference labels and do not estimate how people would edit a boa
 ## Hand reading
 
 Pass --sample followed by a configuration to the development script. The sample
-uses the comparison feed. Take up to ten themes with at least 20 items, ordered
+uses the comparison feed. To make it later, use the evaluation tool's Python
+environment and the pinned train.csv. Set RESULTS to the published comparison
+directory and use the recorded limit if it differs from 1020.
+
+```sh
+python eval/experiments.py sample themes --group comparison --system layer-own \
+  --results "$RESULTS" --data "${FEEDBACK_DATA_DIR:-eval/data}"
+```
+
+This checks the prepared items and labels against the record and writes the page
+and key in the comparison's sample directory. Take up to ten themes with at least 20 items, ordered
 by SHA-256 of feedback-themes-407:sample: and the theme id. Take 20 items each
 by feedback-themes-407:sample:item: and item id. Sample.md gives the package's
 ten keywords, the messages, blanks for yes or no and space for a description.

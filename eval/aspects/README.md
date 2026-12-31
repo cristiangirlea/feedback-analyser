@@ -37,7 +37,8 @@ dependent, so the intervals are somewhat narrow. These figures cover the selecte
 restaurant sentences and do not estimate results for other kinds of feedback.
 
 Cost gives wall seconds per 1,000 comments. Add segmentation and sentiment times
-within each repeat and report the first and median of three. For the optional model
+within each repeat and report the median of three followed by the first. Clauses
+runs first, so its first time can include warming up. For the optional model
 use its recorded request time once. The bridge's available processor count and memory
 limit describe that worker only. These figures exclude preparation, scoring and container
 startup. They do not measure throughput under concurrent app traffic.
@@ -56,7 +57,8 @@ python eval/language.py aspects --input "$WORK/aspects/items.jsonl" --endpoint "
 bash scripts/run_experiments.sh aspects --language "$ANSWERS"
 ```
 
-For held-out use, fetch test.xml too, pass --held-out to preparation and the run,
+After preparation the script checks the answer ids, input and answer hashes, prompt
+and record before predicting. For held-out use, fetch test.xml too, pass --held-out to preparation and the run,
 and use separate directories. The client sends one request per sentence with numbered
 terms and offsets, without gold polarities. The endpoint is the base URL up to the
 version prefix. The client appends /chat/completions. It accepts loopback only unless

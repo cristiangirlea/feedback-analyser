@@ -1,4 +1,6 @@
 import hashlib
+import importlib.util
+import urllib.error
 import json
 import tempfile
 import threading
@@ -9,7 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
-from stable_themes import Items, State, Theme, ThemeState
+from stable_themes import Items, Settings, State, Theme, ThemeState, ThemesError
 
 import aspects
 import experiments
@@ -223,6 +225,122 @@ class PublicData(unittest.TestCase):
         self.assertEqual(grouping.standard_step(engine, items, ["b", "a"], 0.3, ids), {"a": "1", "b": "0"})
         self.assertEqual(grouping.standard_step(engine, items, ["d", "c"], 0.3, ids),
                          {"a": "2", "b": "2", "c": "3", "d": None})
+
+    def test_app_pass(self):
+        ids = [str(n) for n in range(27)]
+        vectors = [[1, 0]] * 3 + [[0.8, 0.6]] * 20 + [[0.5, np.sqrt(0.75)]] + [[0, -1]] * 3
+        items = Items(ids, vectors)
+        texts = dict.fromkeys(ids, "a" * 8192)
+        settings = Settings(0.3, 3)
+        # 23 entries of 10306 bytes fit. The next vector is within the bound of (19, 12).
+        state = grouping.app_pass(State(), ids[:25], ids[:25], items, texts, "own", settings)
+        self.assertEqual(set(state.assignments), set(ids[:24]))
+        self.assertEqual(len(state.themes), 1)
+        np.testing.assert_allclose(state.themes[0].vector_sum, [19.5, 12 + np.sqrt(0.75)])
+        state = grouping.app_pass(state, ids[25:], ids[24:], items, texts, "own", settings)
+        self.assertEqual(set(state.assignments), set(ids))
+        self.assertEqual(len({state.assignments[i] for i in ids[24:]}), 1)
+        self.assertNotEqual(state.assignments["24"], state.assignments["0"])
+
+    def test_refused_edit(self):
+        labels = dict(zip("abcdef", "AAABBC"))
+        gold = dict.fromkeys(labels, "one")
+        items = Items(list(labels), np.tile([1., 0.], (6, 1)))
+        state = State(tuple(Theme(g, ThemeState.ACTIVE, (float(n), 0.), n)
+                            for g, n in zip("ABC", (3, 2, 1))), labels)
+        merge = theme_edits.merge_themes
+
+        def refuse_first(*args, **kwargs):
+            if kwargs["merged"] == "B":
+                raise ThemesError("refused")
+            return merge(*args, **kwargs)
+
+        with patch.object(theme_edits, "merge_themes", refuse_first):
+            state, made, counts = theme_edits.edit(state, labels, gold, items)
+        self.assertEqual(counts["merge"], dict(held=0, made=1, refused=1))
+        self.assertEqual(made, [("merge", (list("abc"), ["f"]))])
+        self.assertEqual(state.assignments["f"], state.assignments["a"])
+        self.assertNotEqual(state.assignments["d"], state.assignments["a"])
+
+    def four_groups(self):
+        ids = [str(n) for n in range(300)]
+        vectors = np.eye(4)[np.arange(300) % 4] + np.random.default_rng(42).normal(0, 0.01, (300, 4))
+        items = Items(ids, vectors / np.linalg.norm(vectors, axis=1)[:, None])
+        return items, dict.fromkeys(ids, "invented"), {i: str(int(i) % 4 // 2) for i in ids}
+
+    def check_feed_edits(self, name, held):
+        sizes = [4] * 5 if name == "kmeans-own" else None
+        counts = grouping.feed(name, 0.3, *self.four_groups(), sizes=sizes, edits=True)
+        # Two pairs share a category. Each group is pure, so there are no splits or moves.
+        self.assertEqual(counts["merge"], dict(held=held, made=2, refused=0))
+        for kind in ("split", "move"):
+            self.assertEqual(counts[kind], dict(held=0, made=0, refused=0))
+
+    def test_feed_edits(self):
+        for name, held in (("layer-own", 2), ("app-own", 2), ("kmeans-own", 0)):
+            with self.subTest(name=name):
+                self.check_feed_edits(name, held)
+
+    def test_feed_split_and_move(self):
+        ids = [str(n) for n in range(125)]
+        order = sorted(ids, key=lambda i: public_data.digest(public_data.THEMES + ":order", i))
+        places = {i: n % 10 for n, i in enumerate(order)}
+        items = Items(ids, np.eye(10)[[places[i] for i in ids]])
+        # After two parts, eight groups have three of their own category and two of category 9.
+        gold = {i: str(places[i]) if n < 30 or places[i] >= 8 else "9" for n, i in enumerate(order)}
+        for name in ("layer-own", "app-own", "kmeans-own"):
+            keep = name != "kmeans-own"
+            counts = grouping.feed(name, 0.3, items, dict.fromkeys(ids, "invented"), gold,
+                                   sizes=None if keep else [10] * 5, edits=True)
+            self.assertEqual(counts["merge"], dict(held=0, made=0, refused=0))
+            self.assertEqual(counts["split"], dict(held=7 if keep else 0, made=7, refused=0))
+            self.assertEqual(counts["move"], dict(held=1 if keep else 0, made=1, refused=0))
+
+    @unittest.skipUnless(importlib.util.find_spec("bertopic"), "requires bertopic extra")
+    def test_standard_edits(self):
+        self.check_feed_edits("standard", 0)
+
+    @unittest.skipUnless(importlib.util.find_spec("bertopic"), "requires bertopic extra")
+    def test_standard_merges(self):
+        items, _, _ = self.four_groups()
+        engine = grouping.make_engine("standard")
+        held_ids, seen = [], set()
+        for part in grouping.parts(items)[:3]:
+            seen.update(part)
+            labels = grouping.standard_step(engine, items, part, 0.3, held_ids)
+            self.assertEqual(set(labels), seen)
+            groups = [{labels[i] for i in seen if int(i) % 4 == n} for n in range(4)]
+            self.assertTrue(all(len(group) == 1 for group in groups))
+            self.assertEqual(len(set(labels.values()) - {None}), 4)
+
+    def test_redirect(self):
+        requests = []
+
+        class Stub(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                requests.append(self.path)
+                self.send_response(302)
+                self.send_header("Location", "/other")
+                self.end_headers()
+
+            def do_GET(self):
+                requests.append(self.path)
+                self.send_error(403)
+
+        with HTTPServer(("127.0.0.1", 0), Stub) as server:
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                with self.assertRaises(urllib.error.HTTPError) as error:
+                    language.send(f"http://127.0.0.1:{server.server_port}/chat/completions", {})
+                self.assertEqual(error.exception.code, 302)
+                self.assertEqual(requests, ["/chat/completions"])
+            finally:
+                server.shutdown()
+                thread.join()
 
     def test_client_resume(self):
         args = SimpleNamespace(task="sentiment", model="demo", file_sha256="b" * 64, parallel=1,

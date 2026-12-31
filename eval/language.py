@@ -14,7 +14,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from files import jsonl, lines, read, write
+from files import jsonl, lines, read, report_error, write
 from public_data import POLARITIES
 
 VERSION = 1
@@ -219,8 +219,8 @@ def main():
     parser.add_argument("--allow-remote", action="store_true")
     try:
         run(parser.parse_args())
-    except Exception:
-        print("language input, resume or request failed", file=sys.stderr)
+    except Exception as error:
+        report_error(error)
         return 2
     return 0
 
