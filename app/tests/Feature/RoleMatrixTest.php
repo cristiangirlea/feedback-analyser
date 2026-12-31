@@ -13,6 +13,7 @@ require_once __DIR__.'/../Support/themes.php';
 function roleMatrix(): array
 {
     return [
+        'list MCP tools' => ['POST api/v1/mcp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list'], [200, 200, 200]],
         'sign out' => ['POST api/v1/logout', [], [204, 204, 204]],
         'current user' => ['GET api/v1/me', [], [200, 200, 200]],
         'list own workspaces' => ['GET api/v1/workspaces', [], [200, 200, 200]],

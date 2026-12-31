@@ -8,6 +8,7 @@ use InvalidArgumentException;
 
 enum Tool: string
 {
+    case ListThemes = 'list_themes';
     case ThemeStats = 'theme_stats';
     case ComparePeriods = 'compare_periods';
     case SearchComments = 'search_comments';
@@ -25,6 +26,7 @@ enum Tool: string
             self::limitStatements();
 
             return match ($this) {
+                self::ListThemes => ListThemes::read($arguments),
                 self::ThemeStats => ThemeStats::read($arguments),
                 self::ComparePeriods => ComparePeriods::read($arguments),
                 self::SearchComments => SearchComments::read($arguments),

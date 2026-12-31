@@ -4,6 +4,7 @@ use App\Http\Controllers\AuthController;
 use App\Http\Controllers\CommentController;
 use App\Http\Controllers\ImportController;
 use App\Http\Controllers\InvitationController;
+use App\Http\Controllers\McpController;
 use App\Http\Controllers\MemberController;
 use App\Http\Controllers\SourceController;
 use App\Http\Controllers\ThemeController;
@@ -11,6 +12,7 @@ use App\Http\Controllers\TokenController;
 use App\Http\Controllers\TrendController;
 use App\Http\Controllers\WorkspaceController;
 use Illuminate\Support\Facades\Route;
+use Laravel\Mcp\Server\Middleware\ValidateOrigin;
 
 // Public: the only API routes that take no token.
 Route::middleware(['auth.token:credentials', 'throttle:auth'])->group(function (): void {
@@ -26,6 +28,7 @@ Route::post('/invitations/accept', [InvitationController::class, 'accept'])
 
 // The token picks the workspace; the limiter runs after it so it can count per token.
 Route::middleware(['auth.token', 'throttle:api'])->group(function (): void {
+    Route::post('/mcp', McpController::class)->middleware(ValidateOrigin::class)->name('mcp');
     Route::post('/logout', [AuthController::class, 'logout'])->name('auth.logout');
     Route::get('/me', [AuthController::class, 'me'])->name('auth.me');
 
