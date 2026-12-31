@@ -17,7 +17,7 @@ This folder holds short notes recording the product decisions made for the feedb
 | D11 | [How the screens are built](D11-front-end.md) | Proposal taken as written on approval, 2026-12-05 |
 | D12 | [The OpenTofu module's targets](D12-opentofu-targets.md) | Proposal taken as written on approval, 2026-12-05 |
 | D13 | [Which parts become packages of our own](D13-packages-of-our-own.md) | Decided, 2026-12-05 |
-| D14 | [Who does the hand work](D14-hand-work.md) | Proposal taken as written on approval, 2026-12-05 |
+| D14 | [Who does the hand work](D14-hand-work.md) | Proposal taken as written on approval, 2026-12-05; amended 2026-12-31 |
 | D15 | [When no public set fits an experiment](D15-no-public-set.md) | Proposal taken as written on approval, 2026-12-05 |
 | D16 | [When the packages become repositories of their own](D16-publishing-the-packages.md) | Proposal taken as written on approval, 2026-12-05 |
 | D17 | [Naming the standard part on a results page](D17-naming-in-results.md) | Decided, 2026-12-05 |

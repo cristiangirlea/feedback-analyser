@@ -93,9 +93,9 @@ question, document ids, answer and quote. A change to any of these requires a fr
 python -m questions blind --private "$PRIVATE"
 ```
 
-This draws 20 accepted questions with an answer and 10 without, and writes `blind.csv`. Give it to
-a person who has not read `check.csv`. A language model can read it instead, if the published
-set says so. Each row has an opaque id and six shuffled corpus
+This draws 20 accepted generated questions with an answer and 10 without, and writes `blind.csv`.
+Give it to a person who has not read `check.csv`: that is the recommended reader. A language model
+can read it instead, if the published set says so. Each row has an opaque id and six shuffled corpus
 reviews. Give an answer and the supporting ids in
 `reviews`, separated by spaces or commas. Use `none` for an unanswered question and leave
 the ids blank or enter `none`. Either column accepts any capitalisation of `none`. The sample
@@ -181,6 +181,7 @@ Decisions in `check.csv` and blind answers count as reviewed when a language mod
 part of the first set has been labelled by a person.
 A question that needs several reviews can share a review with another question, also across the
 two parts.
+Some questions name the public author, artist or subject of a product, as the reviews do.
 The search covers the files present at the time of the check. It misses short
 phrases, paraphrases and material in other revisions. These product reviews and generated
 questions give no estimate of the mix of questions staff ask in practice.

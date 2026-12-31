@@ -1,6 +1,6 @@
 # D14: Who does the hand work
 
-Status: Proposal taken as written on approval, 2026-12-05
+Status: Proposal taken as written on approval, 2026-12-05; amended 2026-12-31
 Date: 2026-12-05
 
 ## Decision

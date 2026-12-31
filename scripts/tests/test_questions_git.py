@@ -19,7 +19,8 @@ class QuestionFiles(unittest.TestCase):
             allowed = True
             for pattern in patterns:
                 rule = pattern.lstrip("!").rstrip("/")
-                if rule == "*" or name == rule or name.startswith(rule + "/") or fnmatch.fnmatchcase(name, rule):
+                if rule == "*" or name == rule or name.startswith(rule + "/") or (
+                        name.count("/") == rule.count("/") and fnmatch.fnmatchcase(name, rule)):
                     allowed = pattern.startswith("!")
             return allowed
 

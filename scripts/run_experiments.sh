@@ -218,6 +218,8 @@ offline() {
 }
 if [ "$mode" = demo ]; then
   offline python -m unittest -q test_experiments test_public test_review test_questions
+  # Verification passes when neither file exists, so an image without them has to fail here.
+  offline test -f gold/questions/held-out.json
   offline python -m questions verify
 fi
 limit="$(docker run --rm --name "$run-limit" --label "$label" --network none --entrypoint php "$app" -r 'require "vendor/autoload.php"; echo (require "config/sentiment.php")["text_chars"];')"
