@@ -82,6 +82,14 @@ function plantRows(int $workspaceId, int $userId, int $modelId): void
     $insert('audit_log', ['user_id' => $userId, 'action' => 'import.created', 'subject_type' => 'import', 'subject_id' => $import]);
 }
 
+/** An insert of one row given as JSON; a generated column takes no value. */
+function copyRow(string $table): string
+{
+    $columns = DB::scalar("select string_agg(quote_ident(attname), ', ' order by attnum) from pg_attribute where attrelid = ?::regclass and attnum > 0 and not attisdropped and attgenerated = ''", [$table]);
+
+    return "insert into {$table} ({$columns}) select {$columns} from jsonb_populate_record(null::{$table}, ?::jsonb)";
+}
+
 beforeEach(function () {
     $this->context = app(WorkspaceContext::class);
     $this->a = actor();
@@ -159,7 +167,7 @@ it('shows no row and takes no write when no workspace is set', function () {
         expect(sessionSetting())->toBe('');
 
         expect(DB::scalar("select count(*) from {$table}"))->toBe(0, "{$table} shows rows with no workspace set")
-            ->and(attempt("insert into {$table} select * from jsonb_populate_record(null::{$table}, ?::jsonb)", [$copy]))->toStartWith('42501', "{$table} takes an insert with no workspace set");
+            ->and(attempt(copyRow($table), [$copy]))->toStartWith('42501', "{$table} takes an insert with no workspace set");
 
         // The audit log is append-only, so there the statement itself is refused; elsewhere it finds no row.
         $untouched = $table === 'audit_log' ? fn (int|string $done): bool => str_starts_with((string) $done, '42501') : fn (int|string $done): bool => $done === 0;
@@ -188,7 +196,7 @@ it('shows only the rows of the workspace that is set and refuses a write that na
 
         expect(array_column(DB::select("select distinct {$column} as workspace from {$table}"), 'workspace'))->toBe([$this->idA], "{$table} shows rows of another workspace")
             ->and(DB::scalar("select count(*) from {$table} where {$column} = ?", [$this->idB]))->toBe(0)
-            ->and(attempt("insert into {$table} select * from jsonb_populate_record(null::{$table}, ?::jsonb)", [$moved]))->toStartWith('42501', "{$table} takes an insert that names another workspace")
+            ->and(attempt(copyRow($table), [$moved]))->toStartWith('42501', "{$table} takes an insert that names another workspace")
             ->and(attempt("update {$table} set {$column} = ?", [$this->idB]))->toStartWith('42501', "{$table} lets a row move to another workspace");
 
         if ($table !== 'audit_log') {

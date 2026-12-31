@@ -1,5 +1,5 @@
 # Locked with hashes for the check image: pip-compile --generate-hashes --extra dev --allow-unsafe --strip-extras --pip-args '--only-binary=:all:' pyproject.toml
-# Installed with --require-hashes --only-binary=:all:. Runtime has no third-party dependency.
+# Installed with --require-hashes --only-binary=:all:.
 --only-binary :all:
 
 ast-serialize==0.13.1 \

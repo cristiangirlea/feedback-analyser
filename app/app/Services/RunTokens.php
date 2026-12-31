@@ -24,6 +24,14 @@ final class RunTokens
         }
         self::checkWorkspace($run);
 
+        $expires = now()->addSeconds($ttl);
+        if ($run->deadline !== null) {
+            $expires = $expires->min($run->deadline);
+        }
+        if ($run->started_at !== null) {
+            $expires = $expires->min($run->started_at->copy()->addSeconds(Config::integer('agent.max_age_seconds')));
+        }
+
         for ($attempt = 1; ; $attempt++) {
             $secret = Secret::generate(Secret::RUN);
 
@@ -32,7 +40,7 @@ final class RunTokens
                     'agent_run_id' => $run->id,
                     'prefix' => $secret['prefix'],
                     'token_hash' => $secret['hash'],
-                    'expires_at' => now()->addSeconds($ttl),
+                    'expires_at' => $expires,
                 ]));
 
                 return new IssuedRunToken($token, $secret['plainText']);

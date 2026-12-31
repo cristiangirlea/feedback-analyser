@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import ipaddress
 import os
 import re
@@ -67,6 +68,15 @@ def _server(env: Mapping[str, str]) -> ModelServer:
 
 
 @dataclass(frozen=True)
+class InvestigationSettings:
+    tools: str = ""
+    host: str = ""
+    database: str = ""
+    user: str = ""
+    password: str = field(default="", repr=False)
+
+
+@dataclass(frozen=True)
 class Settings:
     token: str = field(repr=False)
     host: str = "127.0.0.1"
@@ -79,6 +89,7 @@ class Settings:
     max_connections: int = 32
     test_tasks: bool = False
     log_json: bool = True
+    investigation: InvestigationSettings = field(default_factory=InvestigationSettings)
     model_server: ModelServer = field(default_factory=ModelServer, repr=False)
 
 
@@ -197,7 +208,30 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     log = _text(env, "ANALYST_LOG") or "json"
     if log not in ("json", "off"):
         raise SettingsError("ANALYST_LOG must be json or off")
+    tools = _text(env, "ANALYST_TOOLS_URL") or ""
+    if tools:
+        try:
+            url = urlsplit(tools)
+            if (
+                url.scheme not in ("http", "https")
+                or not url.hostname
+                or url.port == 0
+                or url.username is not None
+                or url.path
+                or url.query
+                or url.fragment
+            ):
+                raise ValueError
+        except ValueError:
+            raise SettingsError("ANALYST_TOOLS_URL must be an HTTP(S) origin") from None
     return Settings(
+        investigation=InvestigationSettings(
+            tools,
+            env.get("ANALYST_DB_HOST", ""),
+            env.get("ANALYST_DB_NAME", ""),
+            env.get("ANALYST_DB_USER", "") + "_analyst",
+            hashlib.sha256(("feedback-analyst-db:" + token).encode()).hexdigest(),
+        ),
         token=token,
         model_server=_server(env),
         host=host,

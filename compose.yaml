@@ -347,7 +347,7 @@ services:
     networks:
       data: {}
 
-  # Makes the two roles of app/database/roles.sql; safe to run again, and sets both passwords each time.
+  # Makes the three roles of app/database/roles.sql and resets their credentials.
   # roles.sql sets the owning role's password, so this is the one step besides migrate that holds it.
   db-init:
     <<: *job
@@ -368,6 +368,7 @@ services:
         exec psql --quiet --set=ON_ERROR_STOP=1 --set=owner="$$DB_MIGRATION_USERNAME" --set=app="$$DB_USERNAME" --file=/roles.sql
     environment:
       <<: *db-env
+      ANALYST_TOKEN: ${ANALYST_TOKEN:-}
       DB_USERNAME: ${DB_USERNAME:-feedback}
       DB_PASSWORD: ${DB_PASSWORD:-}
       DB_MIGRATION_USERNAME: ${DB_MIGRATION_USERNAME:-feedback_owner}
@@ -449,6 +450,10 @@ services:
         exec python -m analyst
     environment:
       ANALYST_TOKEN: ${ANALYST_TOKEN:-}
+      ANALYST_DB_HOST: db
+      ANALYST_DB_NAME: ${POSTGRES_DB:-feedback}
+      ANALYST_DB_USER: ${DB_USERNAME:-feedback}
+      ANALYST_TOOLS_URL: http://tools:8080
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
     read_only: true
@@ -468,6 +473,7 @@ services:
       start_period: 10s
     depends_on: *llm-optional
     networks:
+      data: {}
       analyst_net: {}
       llm_net: {}
 

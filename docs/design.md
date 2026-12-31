@@ -275,10 +275,9 @@ the web server serve only the public API from that socket.
 
 Rules that hold across the parts:
 
-- **One writer.** Only the app writes domain tables. The analyst reads masked text and vectors
-  through a read-only database role and returns results through its job API; the app stores them.
-  The one exception is the agent's checkpoint tables, which the analyst owns in a schema of their
-  own. They hold what the graph needs to resume, never the record a person sees (section 10).
+- **One writer.** Only the app writes domain tables. Jobs carry the inputs for grouping and
+  naming. Investigations read through five app tools. The analyst's database role can use only
+  the checkpoint tables the owning role creates in a separate schema. The application database role cannot read them.
 - **One job shape.** The analyst speaks the bridge's protocol v1 (submit, poll, cancel, typed
   result, idempotency key, bearer token, `/healthz`, `/readyz`, `/metrics`). The app then has one
   client pattern, one retry policy and one set of failure tests for both services.
@@ -288,7 +287,7 @@ Rules that hold across the parts:
   Text that staff type (an Ask question, an edit to a draft) goes through the same masking before
   it is stored, embedded or sent to a model.
 - **Networks.** Only the web front end and the app's API are published, on one origin. The bridge
-  and the analyst sit on an internal network. The bridge has no route out. The analyst can reach
+  and the analyst use separate internal networks. The bridge has no route out. The analyst can reach
   only the database, the model server and the app's internal tool endpoint, which serves the
   agent's read-only tools (section 10).
 - **Model versions are data.** Each vector, label and Ask answer records the model that made it
@@ -324,7 +323,7 @@ closes that.
 | `alerts` | A theme that crossed its trend rule, with the numbers behind it |
 | `questions` | Every Ask: the question (masked), filters, retrieval mode and scores, retrieved ids, answer, citations, check results, user feedback |
 | `agent_run_tokens` | One run in one workspace, a unique prefix, the hash of the whole token, expiry and revocation |
-| `agent_runs`, `drafts` | Each investigation, its tool call count and its draft: type, text, evidence ids, status, revision, reviewer. The authority on a run's status |
+| `agent_runs`, `drafts` | Each investigation, its job, deadline, counters, decision, status and reason code. Its draft holds the action, text, evidence ids, brief, revision and reviewer. The authority on a run's status |
 | `models` | Registry of pinned models: task, name, revision, file hash |
 | `audit_log` | Who did what: imports, deletions, theme edits, approvals, token use, every agent tool call. Append-only; ids and actions, never comment text |
 
@@ -539,25 +538,31 @@ never runs that way.
 
 ## 10. The agent and MCP server (release 0.3)
 
-**Investigate a theme.** Started by a person from an alert or a theme. One graph in LangGraph:
+**Investigate a theme.** An editor starts an investigation from a theme or one of its alerts.
 
 ```
-plan -> gather (tools, bounded) -> draft -> verify -> wait for approval -> export
-                 ^                    |
-                 +---- needs more ----+
+figures -> plan -> gather -> draft -> verify -> approval -> finish
+                      ^                  |
+                      +--- more evidence-+
 ```
 
-| Element | Design |
+| Step | Design |
 | --- | --- |
-| Tools | `theme_stats`, `compare_periods`, `search_comments`, `get_comment`, `related_themes`. All read-only, typed, scoped to the workspace, with no free-form SQL. They are implemented once, in the app's service layer, and served on an internal endpoint; the agent calls them with a token bound to its run and workspace. |
-| Output | A brief: what changed, the evidence (comment ids and quotes), a likely cause marked as a guess, a suggested action type (reply template, internal ticket text, help-article change) and its draft text. |
-| Verify | The same citation checks as Ask, run by the same code: the graph hands its draft to the app through a `submit_draft` tool, and the app runs the checks and returns what failed. A draft with too little evidence is returned as "not enough evidence", not as a weak draft. The checks run again whenever a person saves an edit; an edit that breaks a quote is refused. |
-| Approval | The graph stops at an interrupt. No job waits: the analyst's `investigate` job ends there with the result `awaiting_approval`, and state is kept in PostgreSQL by LangGraph's checkpointer, so approval can come days later. The app's `agent_runs` and `drafts` rows are what a person sees and the authority on status; the checkpoint is only what the graph needs to go on. A person edits, approves or rejects in the app, and the app then submits a `resume` job with the run id and the decision. The record has a fixed shape: a request, a decision with who and when, only the app's own screen can grant, and both are logged before anything is exported. Edits carry a revision check so two reviewers cannot overwrite each other. |
-| Export | On approval the resumed graph returns the final brief and the app writes it as Markdown and JSON for download; the analyst writes nothing. No message is sent and no outside system is called. |
-| Limits | A cap on steps, on tool calls and on tokens per run. Every tool call is in the audit log. |
+| Figures | Code calls `theme_stats` and `compare_periods` for the last four complete UTC weeks or the alert week, against the four weeks before it. The brief includes these figures directly. |
+| Plan | Before reading comments, the model chooses one to five looks from a closed list. Code freezes the plan and supplies the tools, dates, ids and limits. Only this first choice can include search words. |
+| Gather | Code calls `search_comments` or `related_themes`. Only a cut preview from this run can lead to `get_comment`. |
+| Draft | The model describes the change, cites ids and quotes, labels a possible cause as a guess and proposes a reply template, internal ticket or help article. It can ask for one unused look without search words, at most twice. |
+| Verify | Check the text, exact quotes and ids shown. One correction names only the failed fields. A model in doubt can ask for a look that is left, and the run gathers again. Otherwise a second failure or fewer than two distinct citations ends the run with insufficient evidence. Doubt alone ends nothing: the brief carries it as `doubt` for the person who decides. The app checks the shape and the quotes against current masked comments in the workspace before storing a pending draft. |
+| Approval | `agent.investigate` returns `awaiting_approval` at a PostgreSQL-backed interrupt. No worker waits. An editor can reject or supply final text. The app masks changes and records the decision before sending `agent.resume` without a run token. |
+| Finish | The graph returns the approved brief or rejection without model or tool access. The app owns the record and audits each transition. The screen, revision checks and export come later. |
 
-The app accepts a JSON object at `POST /internal/v1/tools/<name>`. A run token lasts an hour by
-default. It permits only these reads while the run is running and its starter is still a member.
+Steps, tool calls and model tokens have separate budgets. A worker saves a debit before a call.
+If it dies before saving the answer, repeating the call costs another debit. Near the deadline
+it returns `unfinished`. Each queue job submits once or polls once. The app limits continuations
+and active time and keeps only one queued or running investigation per theme.
+
+The app accepts a JSON object at `POST /internal/v1/tools/<name>`. A run token lasts until the
+deadline of the analyst job it was issued for, and never longer than an hour. It permits only these reads while the run is running and its starter is still a member.
 It signs nobody in and grants no access to the public API, drafts or approval. A run has 40 calls
 across all its tokens. The app commits the charge and the audit entry before checking arguments
 or reading evidence. Invalid arguments and missing records cost a call. At the limit the app
@@ -786,6 +791,10 @@ decision (decision D8).
 - Workspace isolation is enforced in the app and in the database (section 7). Background jobs
   carry their workspace explicitly and read nothing without it. An isolation sweep test calls
   every endpoint with another workspace's ids and tokens and expects a refusal.
+- Model prompts treat all theme data and comments as untrusted. They escape the data markers.
+  Both services refuse links, addresses, invisible formatting and control characters in generated
+  text. The run token stays outside graph state and configuration. Tracing is disabled. A run's
+  checkpoints disappear transactionally at a final status or when the run is deleted.
 - The API has rate limits, so one token or one user cannot exhaust the server. Failed API and
   run authentication share a budget per address. The two token types cannot substitute for one
   another. A tool audit entry holds the action and run id, never arguments or evidence ids.

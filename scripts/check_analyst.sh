@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks analyst/ inside containers: a check image holds that folder and packages/themes, which
-# the service imports, and nothing else of the repository, and runs lint, types and tests with no
+# the service imports, and nothing else of the repository, and runs lint, types and tests with no external
 # network; then the production image is built and started once with its hardening flags to run
 # a test job and two grouping jobs.
 # The script first tests its own clean-up against a stand-in for docker, so that runs everywhere.
@@ -16,6 +16,8 @@ export MSYS_NO_PATHCONV=1
 tried_check_image=0
 tried_run_image=0
 tried_runner=0
+tried_database=0
+database=""
 tried_service=0
 check_image=""
 run_image=""
@@ -52,6 +54,7 @@ cleanup() {
     rm -rf "$selftest_dir"
   fi
   drop container "$tried_runner" "container inspect" "rm -f -v" "$runner"
+  drop container "$tried_database" "container inspect" "rm -f -v" "$database"
   drop container "$tried_service" "container inspect" "rm -f -v" "$service"
   drop image "$tried_run_image" "image inspect" "image rm" "$run_image"
   drop image "$tried_check_image" "image inspect" "image rm" "$check_image"
@@ -86,10 +89,10 @@ trap 'cleanup $?' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# Self-test child: interrupted, then again during clean-up, it must still remove all four.
+# Self-test child: interrupted, then again during clean-up, it must still remove all five.
 if [ "${ANALYST_CHECK_SELFTEST_MODE:-}" = "interrupt" ]; then
-  runner=name-1 service=name-2 run_image=name-3 check_image=name-4
-  tried_runner=1 tried_service=1 tried_run_image=1 tried_check_image=1
+  runner=name-1 database=name-5 service=name-2 run_image=name-3 check_image=name-4
+  tried_runner=1 tried_database=1 tried_service=1 tried_run_image=1 tried_check_image=1
   docker() {
     if [ "$2" = "inspect" ]; then
       return 0
@@ -192,7 +195,7 @@ selftest() {
   ANALYST_CHECK_SELFTEST_MODE=interrupt ANALYST_CHECK_SELFTEST_DIR="$selftest_dir" \
     bash "${BASH_SOURCE[0]}" >/dev/null 2>&1 || status=$?
   removed="$(cat "$selftest_dir/removed" 2>/dev/null || true)"
-  wanted="$(printf '%s\n' "rm -f -v name-1" "rm -f -v name-2" "image rm name-3" "image rm name-4")"
+  wanted="$(printf '%s\n' "rm -f -v name-1" "rm -f -v name-5" "rm -f -v name-2" "image rm name-3" "image rm name-4")"
   if [ "$status" -ne 130 ] || [ "$removed" != "$wanted" ]; then
     selftest_fail "an interrupt during clean-up cut it short (status $status, removed: $removed)"
   fi
@@ -257,7 +260,44 @@ step() {
 step "ruff check" python -m ruff check .
 step "ruff format" python -m ruff format --check .
 step "mypy strict" python -m mypy
-step "pytest" python -m pytest --maxfail=5
+echo "-- pytest against a private PostgreSQL"
+database="$project-db"
+tried_database=1
+docker run --detach --name "$database" --network none --tmpfs /var/lib/postgresql/data \
+  -e POSTGRES_DB=analyst_test -e POSTGRES_USER=check_admin -e POSTGRES_PASSWORD=check-only-not-a-secret \
+  pgvector/pgvector:0.8.7-pg16 >/dev/null
+deadline=$((SECONDS + 60))
+until docker exec "$database" pg_isready -q -h 127.0.0.1 -U check_admin -d analyst_test; do
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    echo "the database did not become ready" >&2
+    docker logs --tail 20 "$database" >&2 || true
+    exit 1
+  fi
+  sleep 1
+done
+psql_args=(-q -v ON_ERROR_STOP=1 -U check_admin -d analyst_test)
+provision() {
+  docker exec -i -e DB_PASSWORD=check-only-app -e DB_MIGRATION_PASSWORD=check-only-owner \
+    -e ANALYST_TOKEN="test-token-$(printf 'x%.0s' {1..30})" "$database" psql "${psql_args[@]}" \
+    -v owner=analyst_owner -v app=analyst_app -f - < app/database/roles.sql
+}
+provision
+{
+  echo 'set role analyst_owner; create table agent_runs(id bigint primary key, status text);'
+  sed 's/@app@/public/g;s/@store@/public_checkpoints/g;s/@analyst@/analyst_app_analyst/g' app/database/checkpoints.sql
+} | docker exec -i "$database" psql "${psql_args[@]}"
+docker exec "$database" psql "${psql_args[@]}" -c 'grant select on agent_runs to analyst_app_analyst'
+if refusal="$(provision 2>&1)" || [[ "$refusal" != *"Unexpected analyst privileges"* ]]; then
+  echo "an analyst with access to application rows was not refused" >&2
+  exit 1
+fi
+docker exec "$database" psql "${psql_args[@]}" -c 'revoke select on agent_runs from analyst_app_analyst'
+provision
+docker run --rm --name "$runner" --network "container:$database" --tmpfs /tmp \
+  -e PGHOST=127.0.0.1 -e PGDATABASE=analyst_test -e PGUSER=check_admin -e PGPASSWORD=check-only-not-a-secret \
+  "$check_image" python -m pytest --maxfail=5
+docker rm -f -v "$database" >/dev/null
+tried_database=0
 
 echo "-- build the production image"
 tried_run_image=1

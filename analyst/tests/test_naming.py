@@ -121,7 +121,8 @@ def test_naming_worker(
     assert "Ignore" not in system["content"]
     assert user["role"] == "user"
     assert user["content"].count("</data>") == 1
-    assert json.loads(user["content"].splitlines()[1]) == DATA
+    written = json.dumps(DATA, ensure_ascii=False).replace("<", r"\u003c").replace(">", r"\u003e")
+    assert user["content"] == f"<data>\n{written}\n</data>"
     metrics = request(service.port, "GET", "/metrics").body.decode()
     for marker in ("Ignore", "Late delivery", server.base, server.bearer, TOKEN):
         assert marker not in stream.getvalue() + metrics + repr(settings)

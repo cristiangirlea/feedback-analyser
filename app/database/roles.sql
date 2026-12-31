@@ -1,4 +1,4 @@
--- The two database roles, made once by a database administrator before the first migration.
+-- The three database roles, made once by a database administrator before the first migration.
 --
 -- The passwords are read from the environment, so they are never part of a command line:
 --
@@ -7,14 +7,16 @@
 --     --set=owner="$OWNING_ROLE" --set=app="$APPLICATION_ROLE" \
 --     --file=database/roles.sql
 --
--- It can be run again: it then sets the two passwords, the roles' attributes and the owner of
+-- It can be run again: it then sets the passwords, the roles' attributes and the owner of
 -- the database once more, and makes nothing new.
+--
+-- The analyst's role is named after the application's, with _analyst behind it. It can sign in only
+-- when ANALYST_TOKEN is in the environment, which its password is made from.
 --
 -- The owning role runs the migrations and owns every table (DB_MIGRATION_USERNAME).
 -- The application role is what the web process, the queue worker and the console commands
 -- connect as (DB_USERNAME). The migrations give it its rights; it owns nothing, and row-level
--- security binds it. Neither is a superuser, neither can bypass row-level security and neither
--- may replicate.
+-- security binds it. No role is a superuser, can bypass row-level security or may replicate.
 
 \getenv owner_password DB_MIGRATION_PASSWORD
 \getenv app_password DB_PASSWORD
@@ -47,3 +49,39 @@ select format('alter database %I owner to %I', current_database(), :'owner') \ge
 
 -- The vector type of pgvector. The migrations look for it and stop without it.
 create extension if not exists vector;
+
+-- Do not let PostgreSQL truncate a role name into another role's name.
+select octet_length(:'app' || '_analyst') <= 63 and :'app' || '_analyst' <> :'owner' as valid_analyst \gset
+\if :valid_analyst
+\else
+    do $$ begin raise exception 'Invalid analyst role name'; end $$;
+\endif
+\set analyst :app '_analyst'
+select format('create role %I', :'analyst') where not exists (select 1 from pg_roles where rolname = :'analyst') \gexec
+alter role :"analyst" nologin nosuperuser nocreatedb nocreaterole noreplication nobypassrls password null;
+select format('revoke %I from %I', parent.rolname, :'analyst')
+from pg_auth_members m join pg_roles parent on parent.oid = m.roleid
+where m.member = (select oid from pg_roles where rolname = :'analyst') \gexec
+-- Keep a reused login disabled if it already has rights outside its checkpoint store.
+select has_schema_privilege(:'analyst', 'public', 'create')
+    or exists (
+        select from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r','p','v','m','f')
+        and (has_table_privilege(:'analyst', oid, 'select,insert,update,delete,truncate,references,trigger')
+             or has_any_column_privilege(:'analyst', oid, 'select,insert,update,references'))
+    ) or exists (
+        select from pg_proc where pronamespace = 'public'::regnamespace and prosecdef
+        and has_function_privilege(:'analyst', oid, 'execute')
+    ) or exists (
+        select from pg_namespace where nspname = 'public_checkpoints'
+        and has_schema_privilege(:'analyst', oid, 'create')
+    ) as unsafe_analyst \gset
+\if :unsafe_analyst
+    do $$ begin raise exception 'Unexpected analyst privileges'; end $$;
+\endif
+\set service_token ''
+\getenv service_token ANALYST_TOKEN
+select length(:'service_token') > 0 as enabled \gset
+\if :enabled
+    select encode(sha256(convert_to('feedback-analyst-db:' || :'service_token', 'UTF8')), 'hex') as analyst_password \gset
+    alter role :"analyst" login password :'analyst_password';
+\endif

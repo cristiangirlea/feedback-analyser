@@ -10,15 +10,21 @@ import time
 from pathlib import Path
 from typing import Final
 
-from analyst import grouping, naming
-from analyst.settings import ModelServer
+from analyst import grouping, investigation, naming
+from analyst.settings import InvestigationSettings, ModelServer
 
 JsonObject = dict[str, object]
 
 MAX_DELAY_MS: Final = 5000
 MAX_HOLD_SECONDS: Final = 60.0
 HOLD_POLL_SECONDS: Final = 0.01
-PUBLIC_TASKS: Final = ("test.delay", grouping.TASK, naming.TASK)
+PUBLIC_TASKS: Final = (
+    "test.delay",
+    grouping.TASK,
+    naming.TASK,
+    "agent.investigate",
+    "agent.resume",
+)
 FAULT_TASKS: Final = ("test.hold", "test.die", "test.env")
 
 _HOLD_NAME = re.compile(r"[a-z0-9]{1,32}")
@@ -65,6 +71,12 @@ def validate(task: str, payload: JsonObject, test_tasks: bool) -> JsonObject:
         raise InvalidInputError
     if task == "test.delay":
         return {"delay_ms": _bounded(payload, "delay_ms", 0, MAX_DELAY_MS)}
+    if task.startswith("agent."):
+        try:
+            investigation.validate(task, payload)
+            return payload
+        except (ValueError, KeyError, TypeError, OverflowError):
+            raise InvalidInputError from None
     if task == naming.TASK:
         try:
             return naming.validate(payload)
@@ -98,9 +110,17 @@ def run(
     test_tasks: bool,
     server: ModelServer | None = None,
     deadline: float = float("inf"),
+    *,
+    settings: InvestigationSettings | None = None,
 ) -> JsonObject:
     """Run a validated task; called in a worker process only."""
     checked = validate(task, payload, test_tasks)
+    if task.startswith("agent."):
+        from analyst import graph  # noqa: PLC0415
+
+        return graph.run(
+            task, checked, settings or InvestigationSettings(), server or ModelServer(), deadline
+        )
     if task == "test.delay":
         delay = int(str(checked["delay_ms"]))
         time.sleep(delay / 1000)

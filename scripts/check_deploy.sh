@@ -695,6 +695,38 @@ $limits = $app->make(App\Support\DatabaseRateLimiter::class);
 exit($limits->attempts("failed-auth:".$argv[1]) === 1 && !$limits->attempts("failed-auth:192.0.2.111") ? 0 : 1);
 ' "$tool_peer" || fail "the tool refusal did not count against the analyst address alone"
 
+echo "-- deploy: one investigation without a model server"
+run_id="$(exec_in app php -r '
+require "vendor/autoload.php";
+$app = require "bootstrap/app.php";
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+$app->make(App\Support\WorkspaceContext::class)->set((int) $argv[1]);
+$theme = App\Models\Theme::query()->create(["name" => "Delay", "status" => "active", "named_by" => "person"]);
+$user = App\Models\User::query()->findOrFail(App\Models\Membership::query()->firstOrFail()->user_id);
+echo $app->make(App\Investigations\Investigations::class)->start($theme, $user)->id;
+' "$workspace")" || fail "could not start an investigation"
+[[ "$run_id" =~ ^[0-9]+$ ]] || fail "missing investigation id"
+# Watch in one connection so even a short pause between submission and polling is visible.
+cap=60 dbsql <<SQL || fail "investigation did not read its figures, checkpoint and stop cleanly"
+do \$\$
+declare seen boolean := false;
+begin
+  for i in 1..400 loop
+    seen := seen or exists (select from public_checkpoints.checkpoints where run_id = $run_id);
+    if exists (select from agent_runs where id = $run_id and status = 'failed') then
+      if seen and exists (select from agent_runs where id = $run_id and tool_calls = 2 and reason = 'model_not_configured')
+        and not exists (select from public_checkpoints.checkpoints where run_id = $run_id)
+        and not exists (select from public_checkpoints.checkpoint_writes where run_id = $run_id)
+        and not exists (select from public_checkpoints.checkpoint_blobs where run_id = $run_id) then return; end if;
+      exit;
+    end if;
+    perform pg_sleep(0.1);
+  end loop;
+  raise exception 'Investigation check failed';
+end
+\$\$;
+SQL
+
 v1="$base/api/v1/workspaces/$workspace"
 [ "$(api --request POST "$v1/sources" --header 'Content-Type: application/json' --data '{"name":"Deploy check"}')" = "201" ] \
   || fail "the source was not created: $(cat "$scratch/answer.json")"
@@ -1237,7 +1269,7 @@ if compose exec -T backup restore.sh "$dump" "--replace=other" >/dev/null 2>&1; 
   fail "restore ran with another database named"
 fi
 # With the API stopped: a truncated dump, whose catalogue still reads, is refused and changes nothing.
-cap=120 compose stop proxy tools web app worker scheduler >"$scratch/compose.log" 2>&1 || fail "the services did not stop"
+cap=120 compose stop proxy tools web app worker scheduler analyst >"$scratch/compose.log" 2>&1 || fail "the services did not stop"
 compose exec -T backup sh -c 'size=$(wc -c < "/backups/$1"); head -c $((size - 1024)) "/backups/$1" > /backups/truncated.dump' sh "$dump"
 refusal="$(compose exec -T backup restore.sh truncated.dump "--replace=feedback" 2>&1)" && fail "a truncated dump was restored"
 case "$refusal" in
@@ -1265,6 +1297,7 @@ listed="$(cap=60 compose run --rm --no-deps -T backup restore.sh | tr -d '\r' | 
 [ "$listed" = "$dump" ] || fail "the imported dump is not listed: '$listed'"
 cap=120 compose run --rm --no-deps -T backup restore.sh "$dump" "--replace=feedback" 2>&1 || fail "the restore failed"
 # Before anything migrates: what the restore made is what was dumped.
+[ "$(echo 'select count(*) from public_checkpoints.checkpoint_migrations' | dbsql)" = 10 ] || fail "checkpoint schema was not restored"
 catalogue > "$scratch/catalogue.after"
 if ! cmp -s "$scratch/catalogue.before" "$scratch/catalogue.after"; then
   diff "$scratch/catalogue.before" "$scratch/catalogue.after" >&2 || true
