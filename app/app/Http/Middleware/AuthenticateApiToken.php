@@ -6,13 +6,10 @@ use App\Models\ApiToken;
 use App\Models\Membership;
 use App\Models\User;
 use App\Services\ApiTokens;
-use App\Support\DatabaseRateLimiter;
-use App\Support\RateBudget;
+use App\Support\Secret;
 use App\Support\WorkspaceContext;
 use Closure;
-use Illuminate\Auth\AuthenticationException;
 use Illuminate\Auth\RequestGuard;
-use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Config;
@@ -29,7 +26,7 @@ final class AuthenticateApiToken
     public function __construct(
         private readonly ApiTokens $tokens,
         private readonly WorkspaceContext $context,
-        private readonly DatabaseRateLimiter $limiter,
+        private readonly FailedAuthentication $failures,
     ) {}
 
     /**
@@ -44,6 +41,15 @@ final class AuthenticateApiToken
         $this->context->clear();
         $guard->forgetUser();
 
+        // Password routes have no use for a run token, even alongside valid credentials.
+        if ($mode === 'credentials') {
+            if (Secret::prefixOf(Secret::RUN, $request->bearerToken()) !== null) {
+                $this->failures->refuse($request);
+            }
+
+            return $next($request);
+        }
+
         // One route takes a password instead of a token; a token that is sent is still checked in full.
         if ($mode === 'optional' && $request->bearerToken() === null) {
             return $next($request);
@@ -53,7 +59,7 @@ final class AuthenticateApiToken
         $token = $this->tokens->resolve($request->bearerToken());
 
         if ($token === null) {
-            $this->refuse($request);
+            $this->failures->refuse($request);
         }
 
         $this->context->set($token->workspace_id);
@@ -62,7 +68,7 @@ final class AuthenticateApiToken
             $user = $this->memberBehind($token);
 
             if ($user === null) {
-                $this->refuse($request);
+                $this->failures->refuse($request);
             }
 
             $this->touch($token);
@@ -74,24 +80,6 @@ final class AuthenticateApiToken
             $this->context->clear();
             $guard->forgetUser();
         }
-    }
-
-    // Failures are counted per address before the answer is chosen; past the budget it is 429 until it frees up.
-    private function refuse(Request $request): never
-    {
-        $failures = new RateBudget('failed-auth:'.$request->ip(), Config::integer('limits.api.failed_auth_per_address'), 60);
-        $reservation = $this->limiter->reserve([$failures]);
-
-        if (! $reservation->admitted) {
-            $count = $reservation->counts[0];
-
-            throw new ThrottleRequestsException('Too Many Attempts.', null, [
-                'Retry-After' => $count->retryAfter($this->limiter->now()),
-                'X-RateLimit-Reset' => $count->resetsAt(),
-            ]);
-        }
-
-        throw new AuthenticationException;
     }
 
     // Read through the scope: a user without a membership here has a dead token.

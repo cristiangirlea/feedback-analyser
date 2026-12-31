@@ -12,9 +12,19 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import experiments as exp
+from language import provenance
 
 
 class Experiments(unittest.TestCase):
+    def test_error_location(self):
+        def fail(args):
+            raise RuntimeError("private message")
+
+        with (patch.object(exp, "prepare", fail), patch.object(sys, "stderr", io.StringIO()) as log,
+              patch.object(sys, "argv", ["experiments.py", "prepare", "themes"])):
+            self.assertEqual(exp.main(), 2)
+        self.assertEqual(log.getvalue().strip(), f"RuntimeError at test_experiments.py:{fail.__code__.co_firstlineno + 1}")
+
     def test_templates(self):
         rows = list(exp.templates())
         self.assertEqual(rows, list(exp.templates()))
@@ -125,6 +135,7 @@ class Experiments(unittest.TestCase):
             work.mkdir()
             rows = [dict(id="a", label="positive"), dict(id="b", label="negative")]
             exp.jsonl(work / "items.jsonl", rows)
+            exp.jsonl(work / "input.jsonl", [dict(id=row["id"], text="made up") for row in rows])
             exp.write(work / "notes.json", {})
             for number in (1, 2, 3):
                 path = work / f"classify-{number}.jsonl"
@@ -135,8 +146,16 @@ class Experiments(unittest.TestCase):
             args = SimpleNamespace(work=root, results=root / "results", experiment="sentiment",
                                    group="sentences", commit="test", modified=False, app="test", bridge="test",
                                    tool="test", part="development", limit=10, language=labels,
-                                   fixture=False)
-            exp.jsonl(labels, [dict(id="a", label="neutral"), rows[1]])
+                                   language_record=root / "record", fixture=False)
+
+            def supply(label, model="demo"):
+                exp.jsonl(labels, [dict(id="a", label=label), rows[1]])
+                exp.write(args.language_record, dict(
+                    provenance("sentiment", model, "b" * 64, work / "input.jsonl", 1), requests=2, tokens_in=1,
+                    tokens_out=1, unusable=0, seconds=0.5,
+                    answers_sha256=hashlib.sha256(labels.read_bytes()).hexdigest()))
+
+            supply("neutral")
             with (patch.object(sys, "argv", ["experiments.py", "score", "sentiment", "--group", "sentences",
                                             "--work", str(root), "--results", str(args.results), "--limit", "11"]),
                   patch.object(sys, "stderr", io.StringIO()) as log):
@@ -146,14 +165,21 @@ class Experiments(unittest.TestCase):
             output = args.results / args.group
             systems = exp.read(output / "results.json")["systems"]
             self.assertEqual(systems[1]["counts"]["correct"], 1)
+            self.assertEqual(exp.read(output / "record.json")["language"]["model"], "demo")
+            pairs = exp.read(output / "results.json")["comparisons"]
+            self.assertEqual([(pair["system"], pair["baseline"]) for pair in pairs], [("classify", "language-model")])
             self.assertFalse(exp.read(output / "record.json")["runs"]["classify"]["identical"])
             args.results = root / "other"
-            exp.jsonl(labels, [dict(id="a", label="unexpected"), rows[1]])
+            exp.jsonl(labels, [dict(id="a", label="positive"), rows[1]])
+            with self.assertRaises(ValueError):
+                exp.score(args)
+            supply("unexpected")
             with self.assertRaisesRegex(ValueError, "invalid language label"):
                 exp.score(args)
             self.assertFalse((args.results / args.group).exists())
-            exp.jsonl(labels, rows)
+            supply("none")
             self.assertEqual(exp.score(args), 0)
+            self.assertEqual(exp.read(args.results / args.group / "results.json")["systems"][1]["counts"]["outside_label_set"], 1)
             with self.assertRaisesRegex(ValueError, "results already exist"):
                 exp.score(args)
 
@@ -343,16 +369,16 @@ class Experiments(unittest.TestCase):
                                      "--work", str(root / "work"), "--data", str(root)],
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 2)
-            self.assertEqual(result.stderr.strip(), "experiment input or scoring failed")
+            self.assertRegex(result.stderr.strip(), r"^BadZipFile at experiments[.]py:[0-9]+ [(](zipfile|__init__)[.]py:[0-9]+[)]$")
             self.assertEqual(result.stdout, "")
 
     def test_messages(self):
         for error, expected in [(exp.ExperimentError("sentiment limit differs"), "sentiment limit differs"),
-                                (ValueError("private marker"), "experiment input or scoring failed")]:
+                                (ValueError("private marker"), r"ValueError at experiments[.]py:[0-9]+ [(]mock[.]py:[0-9]+[)]")]:
             with (patch.object(sys, "argv", ["experiments.py", "score", "sentiment"]),
                   patch.object(exp, "score", side_effect=error), patch.object(sys, "stderr", io.StringIO()) as log):
                 self.assertEqual(exp.main(), 2)
-                self.assertEqual(log.getvalue().strip(), expected)
+                self.assertRegex(log.getvalue().strip(), "^" + expected + "$")
 
     def test_modified(self):
         for modified in (True, False):

@@ -7,7 +7,18 @@ COPY requirements.txt .
 RUN pip install --require-hashes --only-binary :all: --no-deps -r scorefiles.txt -r requirements.txt
 COPY --from=evaluation . /package
 RUN pip install --no-index --no-deps --no-build-isolation /package && pip check
-COPY experiments.py test_experiments.py test_questions.py ./
+ARG LOCK=core
+COPY --from=themes requirements/${LOCK}.txt /tmp/themes.txt
+RUN pip install --require-hashes --only-binary :all: --no-deps -r /tmp/themes.txt
+COPY --from=themes . /themes
+RUN pip install --no-index --no-deps --no-build-isolation /themes && pip check
+ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 NUMBA_NUM_THREADS=1
+COPY --from=analyst src/analyst/__init__.py src/analyst/grouping.py src/analyst/grouping_run.py analyst/
+COPY *.py ./
+COPY pins/datasets.json pins/
+COPY aspects aspects
+COPY themes themes
+COPY fixtures fixtures
 COPY questions questions
 COPY masking masking
 COPY sentiment sentiment

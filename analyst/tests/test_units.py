@@ -6,6 +6,8 @@ import dataclasses
 import os
 import socket
 import stat
+import subprocess
+import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -354,3 +356,42 @@ def test_render_has_every_series_from_the_start() -> None:
     assert 'analyst_workers_replaced_total{reason="crashed"} 0' in text
     assert 'analyst_info{protocol="1"} 1' in text
     assert text.endswith("\n")
+
+
+LIBRARY_LINES = """
+import logging, multiprocessing, threading, warnings
+from analyst import tasks, worker
+
+def run(*args, **kwargs):
+    logging.getLogger("psycopg").warning("planted line")
+    warnings.warn("planted warning")
+    library = logging.getLogger("library")
+    library.addHandler(logging.StreamHandler())
+    library.error("planted error")
+    return {}
+
+tasks.run = run
+here, there = multiprocessing.Pipe()
+
+def parent():
+    here.recv()
+    here.send(("run", "agent.investigate", {}))
+    here.recv()
+    here.send(("go", 1.0))
+    print(here.recv())
+    here.close()
+
+threading.Thread(target=parent).start()
+worker.main(there, False, None, None)
+"""
+
+
+def test_a_library_cannot_write_to_the_log_from_a_worker() -> None:
+    done = subprocess.run(
+        [sys.executable, "-c", LIBRARY_LINES],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert (done.returncode, done.stdout, done.stderr) == (0, "('done', {})\n", "")

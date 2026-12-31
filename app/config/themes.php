@@ -8,7 +8,7 @@ return [
     // The themes package's engine for new groups: plain (k-means), standard or own. Sent with each request.
     'engine' => (string) env('THEMES_ENGINE', 'plain'),
 
-    // The one cosine distance bound, for joining an existing theme and for new groups; a first value until E4 tunes it.
+    // The one cosine distance bound, for joining an existing theme and for new groups; tuned on public messages (eval/themes).
     'bound' => (float) env('THEMES_BOUND', 0.3),
 
     // The fewest segments of a new theme.

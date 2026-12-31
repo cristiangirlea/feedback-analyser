@@ -3,6 +3,7 @@
 use App\Enums\Role;
 use App\Models\User;
 use App\Models\Workspace;
+use App\Support\Secret;
 use Database\Factories\UserFactory;
 use Illuminate\Contracts\Hashing\Hasher;
 use Illuminate\Database\Events\QueryExecuted;
@@ -155,6 +156,17 @@ it('signs in a person with one workspace without asking which', function () {
         ->assertJsonPath('data.workspace.id', $actor->workspace->id)
         ->assertJsonPath('data.workspace.role', 'editor')
         ->assertJsonStructure(['data' => ['token', 'user' => ['id', 'name', 'email']]]);
+});
+
+it('signs in and registers beside any bearer that is not a run token, as it does without one', function () {
+    $actor = actor();
+    $run = Secret::generate(Secret::RUN)['plainText'];
+    foreach ([$actor->token, 'nonsense', substr($run, 0, -1), 'fba'.substr($run, 3)] as $bearer) {
+        call($bearer, 'POST', 'api/v1/login', ['email' => $actor->user->email, 'password' => UserFactory::PASSWORD])->assertOk();
+        call($bearer, 'POST', 'api/v1/register', registration())->assertForbidden()->assertExactJson(['message' => 'Registration is by invitation.']);
+    }
+
+    call($run, 'POST', 'api/v1/login', ['email' => $actor->user->email, 'password' => UserFactory::PASSWORD])->assertUnauthorized();
 });
 
 it('signs in through the API a person of two workspaces, who sees each with the right role', function () {

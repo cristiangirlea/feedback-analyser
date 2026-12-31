@@ -658,9 +658,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     verify = commands.add_parser("verify", parents=[common], help="check the manifest and the cache, offline")
     verify.add_argument("--require-all", action="store_true", help="fail when a pinned file is absent")
+    verify.add_argument("--file", metavar="NAME", help="one pinned filename within a single dataset")
     verify.add_argument("--only", action="append", metavar="ID", help="only this dataset (repeatable)")
 
     fetch = commands.add_parser("fetch", parents=[common], help="download missing or invalid pinned files")
+    fetch.add_argument("--file", metavar="NAME", help="one pinned filename within a single dataset")
     fetch.add_argument("--only", action="append", metavar="ID", help="only this dataset (repeatable)")
     fetch.add_argument("--force", action="store_true", help="download again even when the cached file is valid")
 
@@ -688,6 +690,15 @@ def main(argv: list[str] | None = None) -> int:
     try:
         data = load_manifest(args.manifest)
         data_dir = resolve_data_dir(args.data_dir)
+        if getattr(args, "file", None) is not None:
+            require_valid(data, require_pins=False)
+            if not args.only or len(args.only) != 1:
+                raise Failure("--file requires one dataset")
+            dataset = select(data, args.only)[0]
+            files = [entry for entry in dataset["files"] if entry["path"] == f"{args.only[0]}/{args.file}"]
+            if len(files) != 1:
+                raise Failure("unknown dataset file")
+            data = {**data, "datasets": [{**dataset, "files": files}]}
         if args.command == "verify":
             return cmd_verify(data, data_dir, args.only, args.require_all)
         if args.command == "fetch":

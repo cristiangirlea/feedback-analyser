@@ -1,6 +1,7 @@
 <?php
 
 use App\Logging\RedactSecrets;
+use App\Support\Secret;
 use Database\Factories\UserFactory;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
@@ -39,6 +40,8 @@ it('writes no password, token or sign-in body to a real log file, even when sign
     try {
         call(null, 'POST', 'api/v1/login', $credentials)->assertStatus(500)->assertExactJson(['message' => 'Server Error']);
         call(null, 'POST', 'api/v1/login', ['email' => $actor->user->email, 'password' => 'a-wrong-password-9'])->assertUnauthorized();
+        $run = Secret::generate(Secret::RUN);
+        Log::info('Run '.$run['plainText']);
         Log::info('A client sent '.$actor->token, ['password' => UserFactory::PASSWORD, 'request' => ['Authorization' => 'Bearer '.$actor->token]]);
 
         // A database error repeats the values it was given; the log keeps the statement only.
@@ -53,6 +56,9 @@ it('writes no password, token or sign-in body to a real log file, even when sign
     } finally {
         @unlink($path);
     }
+
+    expect($written)->toContain('fbr_'.$run['prefix'].'_[redacted]')
+        ->and(str_contains($written, substr($run['plainText'], 17)))->toBeFalse();
 
     expect($written)->toContain('insert into \"users\"')
         ->and($written)->not->toContain('twin-password-hash');

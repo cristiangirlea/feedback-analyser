@@ -1,6 +1,5 @@
 *
-!experiments.py
-!test_experiments.py
+!*.py
 !questions/__init__.py
 !questions/__main__.py
 !questions/build.py
@@ -8,11 +7,14 @@
 !questions/sheets.py
 !questions/verify.py
 !questions/recipe.json
-!test_questions.py
 !gold/questions/development.jsonl
 !gold/questions/held-out.json
 !masking/
 !sentiment/
+!aspects/
+!themes/
+!fixtures/
 !gold/sentiment-robustness.jsonl
 !thresholds/masking.json
+!pins/datasets.json
 !requirements.txt

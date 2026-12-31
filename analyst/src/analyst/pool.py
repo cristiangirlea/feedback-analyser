@@ -41,13 +41,16 @@ class Starter:
         self._context = multiprocessing.get_context("spawn")
         self._test_tasks = settings.test_tasks
         self._server = settings.model_server
+        self._investigation = settings.investigation
 
     def pipe(self) -> tuple[Connection, Connection]:
         return self._context.Pipe(duplex=True)
 
     def process(self, child: Connection) -> BaseProcess:
         return self._context.Process(
-            target=worker.main, args=(child, self._test_tasks, self._server), daemon=True
+            target=worker.main,
+            args=(child, self._test_tasks, self._server, self._investigation),
+            daemon=True,
         )
 
 
@@ -209,7 +212,11 @@ class Pool:
                         # Ended since it was recorded: the child goes, without its `go`.
                         self._replace(slot)
                         return True
-                    conn.send(("go", job.deadline) if job.task == naming.TASK else ("go",))
+                    conn.send(
+                        ("go", job.deadline)
+                        if job.task == naming.TASK or job.task.startswith("agent.")
+                        else ("go",)
+                    )
                     slot.took_job = True
                     slot.failures = 0
                 else:

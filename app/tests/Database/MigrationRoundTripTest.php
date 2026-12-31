@@ -85,6 +85,7 @@ beforeEach(function () {
     // The schema comes first on the path, so the migrations build there; the vector type is found in the one after it.
     config(['database.connections.round_trip' => ['search_path' => ROUND_TRIP_SCHEMA.',public'] + config('database.connections.migration')]);
 
+    asOwner()->statement('drop schema if exists '.ROUND_TRIP_SCHEMA.'_checkpoints cascade');
     asOwner()->statement('drop schema if exists '.ROUND_TRIP_SCHEMA.' cascade');
     asOwner()->statement('create schema '.ROUND_TRIP_SCHEMA);
 });
@@ -95,6 +96,7 @@ afterEach(function () {
     asOwner()->statement("set lock_timeout = '10s'");
 
     try {
+        asOwner()->statement('drop schema if exists '.ROUND_TRIP_SCHEMA.'_checkpoints cascade');
         asOwner()->statement('drop schema if exists '.ROUND_TRIP_SCHEMA.' cascade');
     } finally {
         asOwner()->statement('reset lock_timeout');
@@ -112,9 +114,9 @@ it('migrates up, down to empty and up again to the same schema', function () {
     // The run really happened here, and not in the schema the other tests use.
     expect(count($first['row security']))->toBeGreaterThanOrEqual(20)
         ->and($first['policies'])->not->toBe([])
-        // The four lookups, the trigger that fills the comments' search vector, the package's guard on its records, the check of each masking checkpoint and the theme version trigger.
-        ->and($first['functions'])->toHaveCount(8)
-        ->and(implode("\n", $first['functions']))->toContain('"'.ROUND_TRIP_SCHEMA.'".api_tokens')->not->toContain('public');
+        // Five restricted lookups and four trigger or check functions.
+        ->and($first['functions'])->toHaveCount(9)
+        ->and(implode("\n", $first['functions']))->toContain('"'.ROUND_TRIP_SCHEMA.'".api_tokens', '"'.ROUND_TRIP_SCHEMA.'".agent_run_tokens')->not->toContain('public');
 
     $this->artisan('migrate:reset', ['--database' => 'round_trip'])->assertSuccessful();
     $between = schemaSnapshot();

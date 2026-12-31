@@ -34,7 +34,7 @@ LLM_CALLERS = {"app", "worker", "analyst"}
 SECRET_HOLDERS = {
     "DB_MIGRATION_PASSWORD": {"migrate", "db-init"},
     "BRIDGE_TOKEN": {"app", "worker", "bridge"},
-    "ANALYST_TOKEN": {"app", "worker", "analyst"},
+    "ANALYST_TOKEN": {"app", "worker", "analyst", "db-init"},
     "LLM_API_KEY": {"llm"} | LLM_CALLERS,
     # The installation's key for dedup keys and file fingerprints.
     "IMPORT_DEDUP_KEY": {"app", "worker"},
@@ -157,6 +157,7 @@ def findings(config, production):
             found.append(f"{name}: no log size limit")
     found.extend(_filled_once(services))
     found.extend(_uploads(services))
+    found.extend(_socket_mounts(services))
     found.extend(_guarded(services))
     found.extend(_web_dev_trace(services))
     if PROXY in services and not services[PROXY].get("ports"):
@@ -239,6 +240,23 @@ def _uploads(services):
     return found
 
 
+def _socket_mounts(services):
+    """The API fills the socket volume. Only its two proxies share it."""
+    expected = {"app", "proxy", "tools"}
+    found = []
+    for name in sorted(set(services) | expected):
+        mounts = [m for m in services.get(name, {}).get("volumes") or [] if isinstance(m, dict) and m.get("source") == "fpm_socket"]
+        if name not in expected:
+            if mounts:
+                found.append(f"{name}: must not mount fpm_socket")
+            continue
+        if len(mounts) != 1 or mounts[0].get("type") != "volume" or mounts[0].get("target") != "/run/fpm":
+            found.append(f"{name}: must mount fpm_socket once at /run/fpm")
+        elif bool((mounts[0].get("volume") or {}).get("nocopy")) != (name != "app"):
+            found.append(f"{name}: only app may fill fpm_socket")
+    return found
+
+
 def _guarded(services):
     """The app and the worker start through the settings guard, whatever command a file gives them."""
     found = []
@@ -298,6 +316,12 @@ def _size(value):
 
 def _isolation(config, services):
     found = []
+    if _networks(services.get("tools", {})) != {"analyst_net"} or not ((config.get("networks") or {}).get("analyst_net") or {}).get("internal"):
+        found.append("tools: must be on the internal analyst_net alone")
+    if "analyst" in services and _networks(services["analyst"]) != {"analyst_net", "data", LLM_NET}:
+        found.append("analyst: must join only analyst_net, data and llm_net")
+    if "bridge" in services and "db" in services and _networks(services["bridge"]) & _networks(services["db"]):
+        found.append("bridge and database share a network")
     if "bridge" in services and "analyst" in services:
         shared = _networks(services["bridge"]) & _networks(services["analyst"])
         if shared:

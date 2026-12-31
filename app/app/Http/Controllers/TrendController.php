@@ -7,10 +7,8 @@ use App\Comments\ListQuery;
 use App\Models\Alert;
 use App\Models\Theme;
 use App\Trends\ThemeBoard;
-use App\Trends\Trend;
+use App\Trends\ThemeTrend;
 use App\Trends\TrendReadiness;
-use App\Trends\WeeklyCounts;
-use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\Cursor;
@@ -42,33 +40,10 @@ final class TrendController extends Controller
             Gate::authorize('view', $current);
             $given = Validator::make($request->query(), ['weeks' => ['sometimes', 'integer', 'between:1,52']])->validate();
             $length = (int) ($given['weeks'] ?? 12);
-            $now = CarbonImmutable::now('UTC');
-            $last = WeeklyCounts::latest($now);
-            $data = ['theme' => $found->only(['id', 'name', 'status']), 'weeks' => [], 'alerts' => [], 'processing' => TrendReadiness::processing($current)];
-            if ($last === null) {
-                return response()->json(['data' => $data]);
-            }
-
-            $first = $last->subWeeks($length - 1);
-            $counts = WeeklyCounts::read($first->subWeeks(Trend::BASELINE), $last, [$found->id], asOf: $now);
-            for ($week = $first; $week->lte($last); $week = $week->addWeek()) {
-                $data['weeks'][] = [
-                    'week_start' => $week->toDateString(),
-                    'finished' => $week->addWeek()->lte($now),
-                ] + $counts->week($found->id, $week) + Trend::forWeek($counts, $found->id, $week)->figures();
-            }
-            $data['alerts'] = Alert::query()->where('theme_id', $found->id)
-                ->whereBetween('week_start', [$first->toDateString(), $last->toDateString()])
-                ->orderByDesc('week_start')->get()->map(self::present(...))->all();
+            $data = ['theme' => $found->only(['id', 'name', 'status'])] + ThemeTrend::read($current, $found->id, $length);
 
             return response()->json(['data' => $data]);
         });
-    }
-
-    /** @return array<string, mixed> */
-    private static function present(Alert $alert): array
-    {
-        return $alert->only(['id', 'week_start', 'figures']);
     }
 
     public function index(Request $request): JsonResponse
@@ -105,7 +80,7 @@ final class TrendController extends Controller
             : null;
 
         return response()->json([
-            'data' => $page->map(fn (Alert $alert) => self::present($alert) + [
+            'data' => $page->map(fn (Alert $alert) => ThemeTrend::present($alert) + [
                 'theme' => ['id' => $alert->theme_id, 'name' => $alert->name, 'status' => $alert->status],
             ])->all(),
             'meta' => ['processing' => TrendReadiness::processing($current), 'per_page' => $size, 'next_cursor' => $next],

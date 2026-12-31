@@ -18,7 +18,8 @@ class. Accuracy counts exact matches. Precision gives the share of a label's pre
 that match. Recall gives the share of its references found. Macro F1 averages the two
 class F1 scores. These figures cover the balanced samples. They give no estimate of
 neutral recall or of the path that combines segment labels. The language-model column
-is absent unless a file of labels for the same ids is supplied.
+is absent unless the client's answers for the same input are supplied with their record,
+which gives the model, its file hash, the prompt's hash and the request time.
 
 The 40 reviewed comments in `gold/sentiment-robustness.jsonl` include neutral. Their
 own results and counts by kind describe those cases alone. See [data](../../docs/data.md)

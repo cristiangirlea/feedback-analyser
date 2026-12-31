@@ -28,6 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Compose stack with backups, a restore and a check of the whole deployment.
 - An optional `llm` profile that runs a small language model on the CPU.
 - `demo:seed`, which loads a demo workspace from a public data set.
+- A `tools` service in the Compose stack: five read-only calls on one workspace's themes and comments, for the investigations. It publishes no port, and every call is in the audit log.
+- The groundwork for investigating a theme: the analyst reads the evidence, writes a brief with word-for-word quotes and stops for a person. No page or route starts one yet. `db-init` now makes a third database role, whose password comes from `ANALYST_TOKEN`; run it again after an update or a new token.
+- A read-only MCP server at `/api/v1/mcp`, so an assistant can list themes, read their figures and search comments in one workspace. The API token it uses can also change data through the rest of the API, so give it one from a viewer's account.
+
+### Changed
+
+- Before a restore on a running stack, stop `tools` and `analyst` together with the other services. The steps in `deploy/README.md` name them all.
 
 ### Fixed
 

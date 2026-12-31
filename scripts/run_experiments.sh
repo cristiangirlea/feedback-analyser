@@ -6,9 +6,21 @@ mode=real
 part=development
 choice=both
 language=
+bounds=
+sample=
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    masking|sentiment|both) choice="$1" ;;
+    masking|sentiment|aspects|themes|both|all) choice="$1" ;;
+    --sample)
+      shift
+      sample="${1:?missing configuration}"
+      if [[ ! "$sample" =~ ^((app|layer)-(own|plain|standard)|standard|kmeans-(app-)?(own|plain|standard)|kmeans-standard-alone)$ ]]; then
+        echo "unknown sample configuration" >&2
+        exit 2
+      fi ;;
+    --bounds)
+      shift
+      bounds="${1:?missing tuning file}" ;;
     --held-out) part=held-out ;;
     --fixture) mode=demo ;;
     --language)
@@ -19,7 +31,7 @@ while [ "$#" -gt 0 ]; do
       shift
       language="$1"
       ;;
-    *) echo "usage: run_experiments.sh [masking|sentiment|both] [--held-out] [--language DIR]" >&2; exit 2 ;;
+    *) echo "usage: run_experiments.sh [masking|sentiment|aspects|themes|both|all] [--held-out] [--language DIR] [--bounds FILE] [--sample NAME]" >&2; exit 2 ;;
   esac
   shift
 done
@@ -27,18 +39,21 @@ if [ "$mode" = demo ] && { [ "$part" != development ] || [ -n "$language" ]; }; 
   echo "--fixture cannot use --held-out or --language" >&2
   exit 2
 fi
-if [ "$choice" != sentiment ] && [ "$part" = held-out ]; then
-  echo "--held-out requires sentiment because masking has no split" >&2
+if [[ "$choice" =~ ^(masking|both|all)$ ]] && [ "$part" = held-out ]; then
+  echo "--held-out requires sentiment, aspects or themes" >&2
   exit 2
 fi
 if [ -n "$language" ]; then
-  if [ "$choice" = masking ]; then
-    echo "--language requires sentiment" >&2
+  if [[ "$choice" =~ ^(masking|themes|all)$ ]]; then
+    echo "--language requires sentiment or aspects" >&2
     exit 2
   fi
-  for file in "$language/sentences.jsonl" "$language/reviews.jsonl"; do
+  files=(sentences.jsonl sentences.json reviews.jsonl reviews.json)
+  if [ "$choice" = aspects ]; then files=(aspects.jsonl aspects.json); fi
+  for name in "${files[@]}"; do
+    file="$language/$name"
     if [ ! -f "$file" ] || [ -L "$file" ]; then
-      echo "--language requires sentences.jsonl and reviews.jsonl as plain files" >&2
+      echo "--language requires sentences and reviews, or aspects, each as plain .jsonl and .json files" >&2
       exit 2
     fi
   done
@@ -47,6 +62,25 @@ case "${CHECK_BRIDGE_MODELS:-}" in
   ""|/*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
   *) echo "CHECK_BRIDGE_MODELS must be an absolute path" >&2; exit 2 ;;
 esac
+if [ -n "$bounds" ] && { [ "$choice" != themes ] || [ "$part" != development ] || [ "$mode" != real ]; }; then
+  echo "--bounds requires development themes" >&2
+  exit 2
+fi
+if [ "$choice" = themes ] && [ "$part" = held-out ]; then
+  bounds=eval/results/themes/comparison/tuning.json
+  for parent in eval eval/results eval/results/themes eval/results/themes/comparison "$bounds"; do
+    if [ -L "$parent" ]; then echo "refused linked tuning file" >&2; exit 2; fi
+  done
+  if [ ! -f "$bounds" ]; then echo "missing tuning file" >&2; exit 2; fi
+  if [ -L "${bounds%/*}/record.json" ] || [ ! -f "${bounds%/*}/record.json" ]; then
+    echo "missing published comparison record" >&2
+    exit 2
+  fi
+fi
+if [ -n "$bounds" ] && { [ ! -f "$bounds" ] || [ -L "$bounds" ]; }; then
+  echo "missing tuning file or linked file" >&2
+  exit 2
+fi
 if ! docker info >/dev/null 2>&1; then
   if [ "$mode" = demo ] && [ "${CHECK_REQUIRE_DOCKER:-0}" != 1 ]; then
     echo "skipped: docker not found"
@@ -104,6 +138,17 @@ trap 'exit 143' TERM
 
 experiments=("$choice")
 if [ "$choice" = both ]; then experiments=(masking sentiment); fi
+if [ "$choice" = all ]; then experiments=(masking sentiment aspects themes); fi
+if [ -n "$sample" ] && { [ "$choice" != themes ] || [ "$part" != development ] || [ "$mode" != real ]; }; then
+  echo "--sample requires themes comparison" >&2
+  exit 2
+fi
+lock=core
+extra=()
+if [[ "$choice" =~ ^(themes|all)$ ]] && { [ "$mode" = real ] || [ "${CHECK_THEMES_EXTRA:-0}" = 1 ]; }; then
+  lock=bertopic
+  extra=(--extra)
+fi
 fixture=()
 demo=()
 mounts=()
@@ -134,18 +179,34 @@ else
   else
     echo "commit $commit modified=false"
   fi
-  datasets=()
-  if [ "$choice" != sentiment ]; then datasets+=(--only bridge-ner-fixtures); fi
-  if [ "$choice" != masking ]; then datasets+=(--only uci-sentiment-sentences --only amazon-polarity); fi
   data="${FEEDBACK_DATA_DIR:-$PWD/eval/data}"
-  "$PY" -B scripts/fetch_data.py fetch --data-dir "$data" "${datasets[@]}"
-  "$PY" -B scripts/fetch_data.py verify --require-all --data-dir "$data" "${datasets[@]}"
+  datasets=()
+  for experiment in "${experiments[@]}"; do
+    case "$experiment" in
+      masking) datasets+=(--only bridge-ner-fixtures) ;;
+      sentiment) datasets+=(--only uci-sentiment-sentences --only amazon-polarity) ;;
+      aspects|themes)
+        dataset=mams-atsa
+        ext=xml
+        if [ "$experiment" = themes ]; then dataset=banking77; ext=csv; fi
+        files=(train)
+        if [ "$part" = held-out ]; then files+=(test); fi
+        for split in "${files[@]}"; do
+          "$PY" -B scripts/fetch_data.py fetch --data-dir "$data" --only "$dataset" --file "$split.$ext"
+          "$PY" -B scripts/fetch_data.py verify --require-all --data-dir "$data" --only "$dataset" --file "$split.$ext"
+        done ;;
+    esac
+  done
+  if [ "${#datasets[@]}" -gt 0 ]; then
+    "$PY" -B scripts/fetch_data.py fetch --data-dir "$data" "${datasets[@]}"
+    "$PY" -B scripts/fetch_data.py verify --require-all --data-dir "$data" "${datasets[@]}"
+  fi
   mounts+=(-v "$(cd "$data" && pwd -W 2>/dev/null || pwd):/data:ro")
 fi
 
 docker build --quiet --label "$label" --build-context retrieval=packages/retrieval --tag "$app" app >/dev/null
 created_images+=("$app")
-docker build --quiet --label "$label" --build-context evaluation=packages/evaluation --tag "$tool" eval >/dev/null
+docker build --quiet --label "$label" --build-context evaluation=packages/evaluation --build-context themes=packages/themes --build-context analyst=analyst --build-arg "LOCK=$lock" --tag "$tool" eval >/dev/null
 created_images+=("$tool")
 docker network create --label "$label" "$network" >/dev/null
 created_volumes+=("$work")
@@ -156,45 +217,84 @@ offline() {
     -v "$work:/work" ${mounts[@]+"${mounts[@]}"} "$tool" "$@"
 }
 if [ "$mode" = demo ]; then
-  offline python -m unittest -q test_experiments test_questions
+  offline python -m unittest -q test_experiments test_public test_review test_questions
   offline python -m questions verify
 fi
 limit="$(docker run --rm --name "$run-limit" --label "$label" --network none --entrypoint php "$app" -r 'require "vendor/autoload.php"; echo (require "config/sentiment.php")["text_chars"];')"
 offline chown 82:82 /work
 start_bridge "$mode"
+hardware=()
+if [[ "$choice" =~ ^(aspects|all)$ ]]; then
+  processors="$(docker exec "$bridge" python -c 'import os; print(len(os.sched_getaffinity(0)))')"
+  memory="$(docker inspect --format '{{.HostConfig.Memory}}' "$bridge")"
+  hardware=(--processors "$processors" --memory "$memory")
+fi
 app_mounts=()
 if [ "$mode" = real ]; then app_mounts=(-v "$models:/bridge-models:ro"); fi
 predict() {
   local stage="$1" system="$2" group="$3" number="$4"
-  local output="/work/$group/$system-$number"
+  local output="/work/$group/$system-$number" input="/work/$group/input.jsonl"
+  if [ "$experiment" = aspects ] && [ "$stage" = sentiment ]; then input="$output-input.jsonl"; fi
   shift 4
   docker run --rm --name "$run-predict" --label "$label" --network "$network" \
     -v "$work:/work" ${app_mounts[@]+"${app_mounts[@]}"} \
     -e "BRIDGE_URL=http://$bridge:8090" -e "BRIDGE_TOKEN=$bridge_token" \
     -e BRIDGE_REQUEST_TIMEOUT_MS=10000 -e MASK_MODEL_MANIFEST_DIR=/bridge-models/models \
     --entrypoint sh "$app" -c 'date -u +%FT%TZ > "$1.date" && shift && exec php artisan evaluation:predict "$@"' sh "$output" "$stage" \
-    --input="/work/$group/input.jsonl" --output="$output.jsonl" ${demo[@]+"${demo[@]}"} "$@"
+    --input="$input" --output="$output.jsonl" ${demo[@]+"${demo[@]}"} "$@"
 
+}
+
+language_options() {
+  local labels
+  labels="$(cd "$language" && pwd -W 2>/dev/null || pwd)"
+  mounts+=(-v "$labels/$group.jsonl:/language:ro" -v "$labels/$group.json:/language-record:ro")
+  options+=(--language /language --language-record /language-record)
 }
 
 status=0
 for experiment in "${experiments[@]}"; do
-  groups="$(offline python experiments.py prepare "$experiment" --limit "$limit" --part "$part" ${fixture[@]+"${fixture[@]}"})"
+  split_options=()
+  if [ "$part" = held-out ]; then split_options=(--held-out); fi
+  groups="$(offline python experiments.py prepare "$experiment" --limit "$limit" --part "$part" ${split_options[@]+"${split_options[@]}"} ${fixture[@]+"${fixture[@]}"})"
+  if [ -n "$language" ] && [ "$experiment" != masking ]; then
+    for group in $groups; do
+      if [ "$group" = robustness ]; then continue; fi
+      base_mounts=(${mounts[@]+"${mounts[@]}"})
+      options=()
+      language_options
+      offline python experiments.py check-language "$experiment" --group "$group" --part "$part" ${split_options[@]+"${split_options[@]}"} "${options[@]}"
+      mounts=(${base_mounts[@]+"${base_mounts[@]}"})
+    done
+  fi
   for group in $groups; do
     offline chown 82:82 "/work/$group"
     for number in 1 2 3; do
       if [ "$experiment" = masking ]; then
         predict mask default "$group" "$number"
         predict mask lower "$group" "$number" --min-score=0.5
+      elif [ "$experiment" = aspects ]; then
+        for system in clauses sentences; do
+          clauses=off
+          if [ "$system" = clauses ]; then clauses=on; fi
+          predict segment "$system-segment" "$group" "$number" --clauses="$clauses"
+          offline python experiments.py segments aspects ${split_options[@]+"${split_options[@]}"} --group "$group" --system "$system" --number "$number"
+          predict sentiment "$system" "$group" "$number"
+        done
+      elif [ "$experiment" = themes ]; then
+        predict embed embed "$group" "$number"
       else
         predict sentiment classify "$group" "$number"
       fi
     done
+  done
+  for group in $groups; do
+    if [ "$group" = tuning ]; then continue; fi
     base_mounts=(${mounts[@]+"${mounts[@]}"})
     options=(--results /work/results)
     if [ "$mode" = real ]; then
       result="eval/results/$experiment"
-      if [ -d "$result/$group" ] && [ ! -L "$result/$group" ] && [ "$part" = development ]; then
+      if [ "$part" = development ] && [ -d "$result/$group" ] && [ ! -L "$result/$group" ]; then
         result="$result/$run"
       fi
       if [ "$part" = held-out ]; then result="$result/held-out"; fi
@@ -209,13 +309,34 @@ for experiment in "${experiments[@]}"; do
       options=(--results /results)
       mounts+=(-v "$(cd "$result" && pwd -W 2>/dev/null || pwd):/results")
     fi
-    if [ -n "$language" ] && [ "$experiment" = sentiment ] && [ "$group" != robustness ]; then
-      mounts+=(-v "$(cd "$language" && pwd -W 2>/dev/null || pwd)/$group.jsonl:/language:ro")
-      options+=(--language /language)
+    if [ -n "$language" ] && [ "$experiment" != masking ] && [ "$group" != robustness ]; then language_options; fi
+    if [ "$experiment" = themes ]; then
+      if [ -n "$bounds" ]; then
+        directory="$(cd "$(dirname "$bounds")" && pwd -W 2>/dev/null || pwd)"
+        mounts+=(-v "$directory/$(basename "$bounds"):/bounds:ro")
+        options+=(--bounds /bounds)
+        if [ "$part" = held-out ]; then
+          mounts+=(-v "$directory/record.json:/comparison-record:ro")
+          options+=(--comparison-record /comparison-record)
+        else
+          options+=(--reuse)
+        fi
+      else
+        tuning=/work/tuning.json
+        if [ "$mode" = real ]; then
+          saved=tuning.json
+          if [ -e "$result/$saved" ] || [ -L "$result/$saved" ]; then saved="tuning-$run.json"; fi
+          tuning="/results/$saved"
+        fi
+        offline python experiments.py tune themes --bounds "$tuning" ${extra[@]+"${extra[@]}"} --commit "$commit" ${modified[@]+"${modified[@]}"} \
+          --tool "$(docker image inspect "$tool" --format '{{.Id}}')"
+        if [ "$mode" = real ]; then echo "saved $result/$saved"; fi
+        options+=(--bounds "$tuning")
+      fi
     fi
     code=0
-    offline python experiments.py score "$experiment" --group "$group" --part "$part" \
-      --limit "$limit" "${options[@]}" ${fixture[@]+"${fixture[@]}"} --commit "$commit" ${modified[@]+"${modified[@]}"} \
+    offline python experiments.py score "$experiment" --group "$group" --part "$part" ${split_options[@]+"${split_options[@]}"} \
+      --limit "$limit" ${hardware[@]+"${hardware[@]}"} ${extra[@]+"${extra[@]}"} "${options[@]}" ${fixture[@]+"${fixture[@]}"} --commit "$commit" ${modified[@]+"${modified[@]}"} \
       --app "$(docker image inspect "$app" --format '{{.Id}}')" --bridge "$bridge_image" \
       --tool "$(docker image inspect "$tool" --format '{{.Id}}')" || code=$?
     if [ "$code" = 10 ] && [ "$mode" = real ] && [ "$group" = synthetic ]; then
@@ -225,7 +346,11 @@ for experiment in "${experiments[@]}"; do
       exit "$code"
     fi
     if [ "$mode" = real ]; then
+      if [ "$experiment" = themes ] && [ -z "$bounds" ]; then rm "$result/$saved"; fi
       echo "wrote $result/$group"
+      if [ -n "$sample" ]; then
+        offline python experiments.py sample themes --group comparison --system "$sample" --results /results/comparison --limit "$limit"
+      fi
     fi
     mounts=(${base_mounts[@]+"${base_mounts[@]}"})
   done

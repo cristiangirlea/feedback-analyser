@@ -32,6 +32,10 @@ final class StubAnalyst implements Transport
     // Run once a job is made and before it is read, as the analyst works on it.
     public ?Closure $whileRunning = null;
 
+    public ?Closure $afterSubmit = null;
+
+    public int $reads = 0;
+
     /**
      * @param  Closure(array<string, mixed>): (array<string, mixed>|string)  $answer
      */
@@ -69,6 +73,12 @@ final class StubAnalyst implements Transport
             $id = bin2hex(random_bytes(16));
             $this->jobs[$id] = ['id' => $id, 'task' => $request['task'], 'status' => 'queued', 'timeout_ms' => $request['timeout_ms'], 'result' => null, 'error' => null, 'progress' => null, 'answer' => $answer];
 
+            if ($this->afterSubmit !== null) {
+                $step = $this->afterSubmit;
+                $this->afterSubmit = null;
+                $step();
+            }
+
             return self::json(202, self::snapshot($this->jobs[$id]));
         }
 
@@ -78,6 +88,10 @@ final class StubAnalyst implements Transport
             return self::json(404, ['error' => ['code' => 'not_found', 'message' => 'Not found']]);
         }
 
+        $this->reads++;
+        if ($this->jobs[$id]['answer'] === 'unknown') {
+            return self::json(404, ['error' => ['code' => 'not_found', 'message' => 'Not found']]);
+        }
         if ($this->whileRunning !== null) {
             $step = $this->whileRunning;
             $this->whileRunning = null;
@@ -91,6 +105,8 @@ final class StubAnalyst implements Transport
             [$job['status'], $job['result']] = ['succeeded', $answer];
         } elseif ($answer === 'failed') {
             [$job['status'], $job['error']] = ['failed', ['code' => 'task_failed', 'message' => 'The task failed']];
+        } elseif ($answer === 'crashed') {
+            [$job['status'], $job['error']] = ['failed', ['code' => 'worker_crashed', 'message' => 'Worker ended']];
         } elseif ($answer === 'timed_out') {
             [$job['status'], $job['error']] = ['timed_out', ['code' => 'deadline_exceeded', 'message' => 'The job did not finish within its deadline']];
         } else {

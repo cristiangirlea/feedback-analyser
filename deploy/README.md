@@ -39,7 +39,7 @@ the proxy gets its certificate by itself from the name and port 80.
 
 1. Builds the images of the app, web, analyst, proxy and backup services and pulls the database
    and bridge images.
-2. Starts the database and makes the two roles of `app/database/roles.sql` (`db-init`).
+2. Starts the database and makes the three roles of `app/database/roles.sql` (`db-init`).
 3. Runs the migrations as the owning role (`migrate`), which then ends. Nothing that serves holds
    that role's credentials.
 4. Fetches the model files into the `bridge_models` volume (`models`, a one-off that runs the
@@ -138,6 +138,11 @@ volume when you restore on the same machine. Restored without its file, an impor
 started cannot be started (409), a queued or running one fails when its job finds no file, and a
 parsed one cannot finish its masking, which reads the rows from the file; upload the file again.
 
+A dump includes `public_checkpoints` and may hold masked evidence for unfinished runs.
+On a new machine run `db-init` first with the same role names and the new installation's
+settings. It creates the analyst login as well. Restore the whole dump so the checkpoint
+grants, foreign keys, migration record and clean-up trigger travel with the app.
+
 The dumps are on the same machine as the database. Copy them elsewhere on a schedule of your own;
 nothing here does it for you, and a dump holds comment text and personal data, so protect the
 copy as you protect the database.
@@ -145,7 +150,7 @@ copy as you protect the database.
 To restore on a running stack, stop what uses the database, restore, and start again:
 
 ```sh
-docker compose stop proxy web app worker scheduler
+docker compose stop proxy tools web app worker scheduler analyst
 docker compose exec backup restore.sh <dump> --replace=feedback
 docker compose up -d
 ```
@@ -178,27 +183,34 @@ the first.
 ## What is exposed
 
 Only the proxy publishes ports: 80, 443 (TCP and UDP). `HTTP_BIND=127.0.0.1` (the default) keeps
-even those to the machine itself. The proxy sends `/api/*` to the API and everything else to the
-front end, so one origin serves both.
+even those to the machine itself. The proxy sends `/api/*` to the API. It refuses internal tool paths on
+both listeners and sends other public requests to the front end.
 
 | Network | Members | Route out |
 | --- | --- | --- |
 | `public` | proxy | Yes: the published ports and certificate requests |
 | `front` | proxy, web | No |
-| `data` | db, db-init, migrate, app, worker, scheduler, backup | No |
+| `data` | db, db-init, migrate, app, worker, scheduler, backup, analyst | No |
 | `bridge_net` | bridge, app, worker | No |
-| `analyst_net` | analyst, app, worker | No |
+| `analyst_net` | analyst, app, worker, tools | No |
 | `llm_net` | llm (profile `llm`), app, worker, analyst | No |
 | `fetch` | models, llm-model (the one-off file fetches) | Yes |
 
 - **The API listens on no network address.** PHP-FPM listens on a Unix socket in a memory-backed
-  volume that only `app` and `proxy` mount, so no peer on any network can open a FastCGI
+  volume mounted only by `app`, `proxy` and `tools`, so no peer on any network can open a FastCGI
   connection to it. The check proves it: a connection from the analyst, from the worker and from
   the database to the API's port fails, while the same probe reaches ports that do listen.
-- The database is reachable from `app`, `worker`, `scheduler`, `migrate` and `backup` (and the
-  role set-up step). The bridge and the analyst are on separate networks, each shared only with
-  `app` and `worker`, so they cannot reach each other.
+- The database is reachable from `app`, `worker`, `analyst`, `scheduler`, `migrate` and `backup` (and the
+  role set-up step). The bridge and the analyst are on separate networks, so they cannot reach each other.
 - `web` has a route to the proxy only.
+
+**Investigation tools.** The `tools` proxy shares the front proxy's image and publishes no port.
+Only `analyst_net` reaches `tools:8080`. It matches the original request target against five exact
+POST paths under `/internal/v1/tools/`, limits the body to 64 KiB, drops client forwarding
+headers and passes the peer address to the API. Access logs are off. A run token lasts until
+the deadline of its analyst job, never longer than an hour, and grants only these reads in its workspace while the run is running and its starter
+is still a member. It cannot sign in, call the public API or approve anything. The app allows
+40 calls per run, including bad arguments and missing ids. Only investigation jobs call these tools.
 
 **Request bodies.** The proxy takes at most 21 MiB on the two upload routes (`POST` to
 `/api/v1/workspaces/<id>/sources/<id>/imports` and to the web handler `/actions/upload/<id>`), on the
@@ -267,8 +279,11 @@ from the environment that is not there; the check fails if it does.
 - `DB_MIGRATION_PASSWORD` reaches `migrate` and `db-init` only: `roles.sql` sets the owning role's
   password. No serving process holds it.
 - `BRIDGE_TOKEN` and `ANALYST_TOKEN` reach the service they belong to and `app` and `worker`,
-  which call them, and no other service. The check fails if the rendered configuration says
-  otherwise.
+  which call them. Only `db-init` also receives `ANALYST_TOKEN` to derive the checkpoint login.
+  Run it again when rotating that token and restart its callers and the analyst together.
+  The application database role has no checkpoint grants. Every holder of the service token
+  can derive the analyst password, including the app and queue worker. Treat those processes
+  as trusted for checkpoint access. A leaked database password does not reveal the token.
 - `IMPORT_DEDUP_KEY` is the key of the dedup keys and file fingerprints of imports. It reaches
   `app`, which fingerprints an upload, and `worker`, which makes the dedup keys and checks the
   fingerprint before it reads a file; the scheduler's clean-up only deletes files and does not
@@ -277,7 +292,7 @@ from the environment that is not there; the check fails if it does.
   The check fails if another service holds it.
 - `LLM_BASE_URL` is the base URL of a model server (an OpenAI-compatible chat API, with its
   `/v1`). Empty, the calling services use the `llm` profile's server when that profile runs, and no
-  model server otherwise; a value set here always wins. The analyst calls it to name themes.
+  model server otherwise; a value set here always wins. The analyst calls it to name themes and investigate them.
   `app`, `worker` and `analyst` map `host.docker.internal` to the host
   (`extra_hosts: ["host.docker.internal:host-gateway"]`), but reaching a server on the host needs a
   network with a route out, which the stack does not give by default.
@@ -396,8 +411,8 @@ Limits:
 - `llm_net` is internal, which keeps containers apart but not the host from them: on a native Linux
   host a process on the host can reach the server's address on that network (see "What Compose
   cannot close"); the key is what stands in the way, so keep it secret and the host trusted.
-- The analyst calls the server for theme naming. The deployment check exercises the server
-  directly. The analyst tests exercise naming with a stub server.
+- The analyst calls the server for naming and investigations. The deployment check exercises the server
+  directly. The analyst tests exercise both with a stub server.
 - A change of model changes the pins in `compose.yaml`; the old file stays in the volume until it
   is removed.
 
@@ -432,7 +447,7 @@ on an empty volume; the check fails on a volume that several services, or none, 
 cannot mount an ordinary disk volume `noexec` or `nosuid`; the services that mount it run with all
 capabilities dropped and `no-new-privileges`, and nothing runs a file from it.
 
-Memory limits: proxy 256 MiB, web 512, app 512, worker 512, scheduler 256, migrate 256, db 1024,
+Memory limits: proxy and tools 256 MiB each, web 512, app 512, worker 512, scheduler 256, migrate 256, db 1024,
 bridge 2048, models 1024, analyst 512, backup 256, db-init 128; with the `llm` profile, llm 4096 and
 llm-model 256.
 
@@ -453,7 +468,9 @@ The source is mounted, the API runs under `php artisan serve` and the front end 
 lock file, install inside the container (`run --rm app composer install` with the same options).
 The app and worker refuse to start on the same settings as in production (`app/docker/settings-guard.sh`).
 The API serves HTTP to the proxy on a network of its own in this stack, and trusts that
-network's range (`DEV_API_SUBNET`). Under `next dev` the front end does not read the browser's
+network's range (`DEV_API_SUBNET`). The tools proxy also uses the framework's HTTP server.
+The app accepts tool calls only from the address of `tools` and trusts that proxy for the
+forwarded peer address. Under `next dev` the front end does not read the browser's
 address, so sign-in through the front end counts as one address there.
 
 ## The check
@@ -473,6 +490,9 @@ second signal arrives during clean-up. The whole script has a deadline
 - starts the unmodified settings template against the placeholder guard and expects a refusal;
 - starts the stack, proves the API's port is on no network, registers two accounts and signs in
   through the proxy;
+- probes the internal listener from the analyst with and without a run token, checks path refusals
+  and proves the public origin refuses the same tool path;
+- loads the two development proxy files, which nothing here starts;
 - proves the forwarding and address rules above, that the model tokens must differ, and that
   the app and worker refuse a placeholder or short dedup key;
 - through the published port, creates a source, uploads a CSV file, starts it and waits until the
@@ -528,8 +548,6 @@ does that step alone. It:
 - The dumps live beside the database; copying them off the machine is yours to arrange.
 - The scheduler runs `schedule:run` once a minute; its one task is the upload clean-up
   (`imports:clean-uploads`, every ten minutes). Its health check proves the loop turns.
-- The analyst has no database access in this stack yet; it is reachable from the app and worker
-  and holds no data.
 - The proxy answers only the hosts in `SITE_ADDRESS`. A request for another host name is not
   served.
 - The check was run on Docker Desktop (Windows) and is written for the GitHub Ubuntu runners.

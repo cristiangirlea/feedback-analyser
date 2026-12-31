@@ -8,7 +8,7 @@
 # <database> must be PGDATABASE: naming it is the acknowledgement that its content is replaced.
 # The database it replaces is kept under a new name (RESTORE_DROP_OLD=1 drops it instead). A dump
 # that fails to restore or to verify leaves the original database exactly as it was.
-# It refuses while a backup runs or anything is connected to the database: stop app, worker and
+# It refuses while a backup runs or anything is connected to the database: stop app, worker, analyst and
 # scheduler first. Run it inside the running backup service so it shares that service's lock.
 # The connection comes from PGHOST, PGUSER (an administrator), PGPASSWORD and PGDATABASE;
 # DB_OWNER is the owning role of roles.sql.
@@ -77,7 +77,7 @@ SQL
 }
 others="$(connected)"
 if [ "$others" != "0" ]; then
-  echo "restore: $others other connection(s) to $PGDATABASE; stop app, worker and scheduler first" >&2
+  echo "restore: $others other connection(s) to $PGDATABASE; stop app, worker, analyst and scheduler first" >&2
   exit 1
 fi
 
@@ -105,9 +105,9 @@ if ! pg_restore --exit-on-error --single-transaction --dbname="$fresh" "$src" 2>
 fi
 
 # The new database has as many tables as the archive lists, and the migration record when it lists one.
-expected="$(grep -c -E '^[0-9]+; [0-9]+ [0-9]+ TABLE public ' "${TMPDIR:-/tmp}/restore.list" || true)"
+expected="$(grep -c -E '^[0-9]+; [0-9]+ [0-9]+ TABLE (public|public_checkpoints) ' "${TMPDIR:-/tmp}/restore.list" || true)"
 found="$(psql --dbname="$fresh" --no-psqlrc --tuples-only --no-align --set=ON_ERROR_STOP=1 \
-  --command "select count(*) from pg_tables where schemaname = 'public'")"
+  --command "select count(*) from pg_tables where schemaname in ('public', 'public_checkpoints')")"
 if [ "$expected" = "0" ] || [ "$found" != "$expected" ]; then
   echo "restore: the new database has $found tables where the archive lists $expected; $PGDATABASE is unchanged" >&2
   exit 1

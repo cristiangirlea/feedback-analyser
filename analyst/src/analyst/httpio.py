@@ -87,7 +87,7 @@ class Budget:
         return self._end - self._clock()
 
 
-@dataclass
+@dataclass(repr=False)
 class Request:
     method: str
     target: str

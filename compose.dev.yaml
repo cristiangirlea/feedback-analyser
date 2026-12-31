@@ -36,6 +36,10 @@ services:
     networks:
       api: {}
 
+  tools:
+    environment:
+      TOOLS_TRANSPORT: development
+
   web:
     build: { context: ./web, target: check }
     image: ${IMAGE_PREFIX:-feedback-analyser}/web-dev:local
@@ -66,6 +70,7 @@ services:
     command: ["sh", "-c", "settings=\"$$(sh docker/settings-guard.sh)\" || exit 1; eval \"$$settings\"; trap 'trap - TERM INT; kill 0' TERM INT; php artisan serve --host=0.0.0.0 --port=8000 2>&1 | php docker/strip-query.php & wait $$!"]
     environment:
       <<: *dev-env
+      DEV_TOOLS_PROXY: tools
       PHP_CLI_SERVER_WORKERS: "4"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/healthz"]

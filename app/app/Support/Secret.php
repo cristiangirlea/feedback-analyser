@@ -6,12 +6,14 @@ use Illuminate\Support\Str;
 use SensitiveParameter;
 
 /**
- * The shape shared by API tokens and invitation secrets: `<marker>_<prefix>_<secret>`.
+ * The shape shared by API tokens, run tokens and invitation secrets: `<marker>_<prefix>_<secret>`.
  * The prefix finds the row; the SHA-256 of the whole string proves the secret.
  */
 final class Secret
 {
     public const string TOKEN = 'fba';
+
+    public const string RUN = 'fbr';
 
     public const string INVITATION = 'fbi';
 
@@ -20,7 +22,7 @@ final class Secret
     public const int SECRET_LENGTH = 48;
 
     // Any secret of ours inside a longer text; the first group is the part that may be shown.
-    public const string ANYWHERE = '/(fb[ai]_[a-z0-9]{12})_[A-Za-z0-9]{48}/';
+    public const string ANYWHERE = '/(fb[air]_[a-z0-9]{12})_[A-Za-z0-9]{48}/';
 
     // Compared against when no row matches, so a miss costs the same as a hit.
     public const string NO_HASH = '0000000000000000000000000000000000000000000000000000000000000000';

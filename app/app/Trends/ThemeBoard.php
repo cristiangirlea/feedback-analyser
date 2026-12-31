@@ -4,16 +4,33 @@ namespace App\Trends;
 
 use App\Comments\CommentFilter;
 use App\Models\Alert;
+use App\Models\Comment;
 use App\Models\Theme;
 use App\Models\Workspace;
 use App\Themes\Mentions;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Query\Builder as Query;
 use Illuminate\Pagination\Cursor;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 final class ThemeBoard
 {
+    /**
+     * @param  Builder<Theme>  $open
+     * @param  Builder<Comment>  $comments
+     */
+    public static function ranked(Builder $open, Builder $comments): Query
+    {
+        return DB::query()->fromSub($open, 'themes')
+            ->joinSub(Mentions::totals($comments), 'counts', 'counts.theme_id', '=', 'themes.id', 'full outer')
+            ->where(fn ($query) => $query->whereNotNull('themes.id')->orWhereNull('counts.theme_id'))
+            ->select('themes.*')
+            ->selectRaw('coalesce(counts.total, 0) as mentions, coalesce(negative, 0) as negative, coalesce(mixed, 0) as mixed')
+            ->orderByRaw('themes.id is not null, mentions desc, themes.id');
+    }
+
     /** @return array<string, mixed> */
     public static function read(Workspace $workspace, CommentFilter $filter, int $size, ?string $encoded): array
     {
@@ -22,15 +39,9 @@ final class ThemeBoard
         $total = (clone $open)->count();
         $comments = $filter->comments();
         $count = (clone $comments)->count();
-        $totals = Mentions::totals($comments);
 
         // Keep the unassigned group on every page, even beyond the last theme.
-        $rows = DB::query()->fromSub($open->select('id', 'name', 'status', 'version', 'named_by'), 'themes')
-            ->joinSub($totals, 'counts', 'counts.theme_id', '=', 'themes.id', 'full outer')
-            ->where(fn ($query) => $query->whereNotNull('themes.id')->orWhereNull('counts.theme_id'))
-            ->select('themes.*')
-            ->selectRaw('coalesce(counts.total, 0) as mentions, coalesce(negative, 0) as negative, coalesce(mixed, 0) as mixed')
-            ->orderByRaw('themes.id is not null, mentions desc, themes.id')
+        $rows = self::ranked($open->select('id', 'name', 'status', 'version', 'named_by'), $comments)
             ->limit($size + 2);
         if ($cursor !== null) {
             $rows->whereRaw('(themes.id is null or (-coalesce(counts.total, 0), themes.id) > (?, ?))', [-$cursor['mentions'], $cursor['id']]);

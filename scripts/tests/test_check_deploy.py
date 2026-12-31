@@ -79,18 +79,23 @@ def one_off(**changes):
     return base
 
 
+def socket_mount(name):
+    return {"type": "volume", "source": "fpm_socket", "target": "/run/fpm", "volume": {"nocopy": name != "app"}}
+
+
 def good_config():
     return {
         "name": "feedback-analyser",
-        "networks": {"front": {"internal": True, "ipam": {"config": [{"subnet": "10.0.0.0/24"}]}}, "public": {}},
+        "networks": {"analyst_net": {"internal": True}, "front": {"internal": True, "ipam": {"config": [{"subnet": "10.0.0.0/24"}]}}, "public": {}},
         "services": {
-            "proxy": service(ports=[{"target": 80, "published": "80"}], networks={"public": None, "front": None}),
+            "tools": service(networks={"analyst_net": None}, volumes=[socket_mount("tools")]),
+            "proxy": service(volumes=[socket_mount("proxy")], ports=[{"target": 80, "published": "80"}], networks={"public": None, "front": None}),
             "web": service(networks={"front": None}),
             "app": service(
                 command=["sh", "-c", "sh docker/settings-guard.sh || exit 1\nexec php-fpm"],
                 environment={"TRUSTED_PROXIES": "10.0.0.0/24", "UPLOAD_ROOT": "/srv/uploads"},
                 networks={"data": None},
-                volumes=[{"type": "volume", "source": "uploads", "target": "/srv/uploads"}],
+                volumes=[{"type": "volume", "source": "uploads", "target": "/srv/uploads"}, socket_mount("app")],
             ),
             "migrate": one_off(),
         },
@@ -184,7 +189,7 @@ class FindingsTest(unittest.TestCase):
         config["services"]["migrate"]["volumes"] = [dict(mount, volume={"nocopy": True})]
         self.assertEqual(rules.findings(config, False), ["migrate: mounts the uploads volume, which only app, scheduler, worker may"])
         config = good_config()
-        config["services"]["app"]["volumes"] = []
+        config["services"]["app"]["volumes"] = [socket_mount("app")]
         self.assertEqual(rules.findings(config, False), ["app: does not mount the uploads volume at UPLOAD_ROOT (/srv/uploads)"])
         config = good_config()
         config["services"]["app"]["environment"]["UPLOAD_ROOT"] = "/srv/app/storage/app/uploads"
@@ -194,6 +199,29 @@ class FindingsTest(unittest.TestCase):
         self.assertEqual(rules.findings(config, False), ["scheduler: does not mount the uploads volume at UPLOAD_ROOT (/srv/uploads)"])
         config["services"]["scheduler"]["volumes"] = [dict(mount, volume={"nocopy": True})]
         self.assertEqual(rules.findings(config, False), [])
+
+    def test_only_the_app_and_both_proxies_mount_the_socket_at_its_path(self):
+        for name in ("app", "tools", "proxy"):
+            for change in (None, {"target": "/elsewhere"}, {"type": "bind"}, {"volume": {"nocopy": name == "app"}}):
+                config = good_config()
+                mounts = config["services"][name]["volumes"]
+                if change is None:
+                    mounts.pop()
+                else:
+                    mounts[-1].update(change)
+                self.assertTrue(any(line.startswith(name + ":") and "fpm_socket" in line for line in rules.findings(config, True)))
+        config = good_config()
+        config["services"]["web"]["volumes"] = [socket_mount("web")]
+        self.assertIn("web: must not mount fpm_socket", rules.findings(config, False))
+
+    def test_tools_has_only_the_internal_analyst_network(self):
+        for networks in ({}, {"front": None}, {"analyst_net": None, "front": None}):
+            config = good_config()
+            config["services"]["tools"]["networks"] = networks
+            self.assertIn("tools: must be on the internal analyst_net alone", rules.findings(config, False))
+        config = good_config()
+        config["networks"]["analyst_net"]["internal"] = False
+        self.assertIn("tools: must be on the internal analyst_net alone", rules.findings(config, True))
 
     def test_exactly_one_service_may_fill_a_named_volume_from_its_image(self):
         mount = {"type": "volume", "source": "uploads", "target": "/srv/uploads"}
@@ -217,20 +245,20 @@ class FindingsTest(unittest.TestCase):
         self.assertEqual(rules.findings(broken, False), [f"bridge_models: migrate, worker {rest}"])
         # With no service to fill it, a new volume would belong to root.
         broken = copy.deepcopy(config)
-        broken["services"]["app"]["volumes"] = [dict(mount, volume={"nocopy": True})]
+        broken["services"]["app"]["volumes"] = [socket_mount("app")] + [dict(mount, volume={"nocopy": True})]
         self.assertEqual(rules.findings(broken, False), [f"uploads: no service {rest}"])
         # A bind mount and a volume without a name are nobody else's.
         config["services"]["web"]["volumes"] = [{"type": "bind", "source": "/a", "target": "/b"}, {"type": "volume", "target": "/c"}]
-        config["services"]["proxy"]["volumes"] = [{"type": "bind", "source": "/a", "target": "/b"}, {"type": "volume", "target": "/c"}]
+        config["services"]["proxy"]["volumes"] += [{"type": "bind", "source": "/a", "target": "/b"}, {"type": "volume", "target": "/c"}]
         self.assertEqual(rules.findings(config, False), [])
 
     def test_an_uploads_mount_that_is_read_only_or_elsewhere_is_a_finding(self):
         mount = {"type": "volume", "source": "uploads", "target": "/srv/uploads"}
         config = good_config()
-        config["services"]["app"]["volumes"] = [dict(mount, read_only=True)]
+        config["services"]["app"]["volumes"] = [socket_mount("app")] + [dict(mount, read_only=True)]
         self.assertEqual(rules.findings(config, False), ["app: mounts the uploads volume read-only, so uploads cannot be stored or removed"])
         config = good_config()
-        config["services"]["app"]["volumes"] = [mount, dict(mount, target="/srv/app/storage/app/uploads")]
+        config["services"]["app"]["volumes"] = [socket_mount("app")] + [mount, dict(mount, target="/srv/app/storage/app/uploads")]
         self.assertEqual(rules.findings(config, False), ["app: mounts the uploads volume somewhere other than /srv/uploads"])
 
     def test_the_app_and_the_worker_start_through_the_settings_guard(self):
@@ -251,9 +279,27 @@ class FindingsTest(unittest.TestCase):
         config = good_config()
         config["services"]["bridge"] = service(networks={"models": None})
         config["services"]["analyst"] = service(networks={"models": None})
-        self.assertEqual(rules.findings(config, False), ["bridge and analyst share a network: models"])
-        config["services"]["analyst"]["networks"] = {"other": None}
+        self.assertEqual(rules.findings(config, False), [
+            "analyst: must join only analyst_net, data and llm_net",
+            "bridge and analyst share a network: models",
+        ])
+        config["services"]["analyst"]["networks"] = {"analyst_net": None, "data": None, "llm_net": None}
         self.assertEqual(rules.findings(config, False), [])
+
+    def test_the_analyst_reaches_just_its_three_networks(self):
+        config = with_model_server()
+        networks = config["services"]["analyst"]["networks"]
+        for change in ("data", "analyst_net", "llm_net", "front"):
+            altered = dict(networks)
+            if change == "front":
+                altered[change] = None
+            else:
+                del altered[change]
+            config["services"]["analyst"]["networks"] = altered
+            self.assertIn("analyst: must join only analyst_net, data and llm_net", rules.findings(config, True))
+        config["services"]["db"] = service(networks={"side": None})
+        config["services"]["bridge"] = service(networks={"side": None})
+        self.assertIn("bridge and database share a network", rules.findings(config, True))
 
     def test_the_bridge_keeps_the_admission_settings_of_the_design(self):
         config = good_config()
@@ -337,7 +383,7 @@ def with_model_server(config=None):
             {"type": "volume", "source": "bridge_models", "target": "/srv/bridge-models", "read_only": True},
         ],
     )
-    services["analyst"] = service(networks={"analyst_net": None, "llm_net": None}, environment={"LLM_API_KEY": "key"})
+    services["analyst"] = service(networks={"analyst_net": None, "data": None, "llm_net": None}, environment={"LLM_API_KEY": "key"})
     digest = "ghcr.io/example/server@sha256:" + "a" * 64
     services["llm"] = service(image=digest, profiles=["llm"], user="65532:65532", networks={"llm_net": None},
                               environment={"LLM_API_KEY": "key"})
@@ -411,7 +457,9 @@ class ModelServerRulesTest(unittest.TestCase):
         for name in ("app", "worker", "analyst"):
             config = with_model_server()
             del config["services"][name]["networks"]["llm_net"]
-            self.assertEqual(rules.findings(config, True), [f"{name}: must be on llm_net, or it cannot reach the model server"], name)
+            expected = ["analyst: must join only analyst_net, data and llm_net"] if name == "analyst" else []
+            expected.append(f"{name}: must be on llm_net, or it cannot reach the model server")
+            self.assertEqual(rules.findings(config, True), expected, name)
 
     def test_the_fetch_is_on_its_own_network_and_no_other(self):
         for extra in ("data", "public", "llm_net"):
@@ -506,6 +554,12 @@ def render(profile, development=False):
 @unittest.skipUnless(docker_compose_renders(), "docker compose is not available here")
 class RealDevelopmentRenderTest(unittest.TestCase):
     """What Compose makes of the development override: its web server's trace folder is in memory."""
+
+    def test_the_development_app_restricts_tool_requests_to_the_tools_proxy(self):
+        services = render(False, development=True)["services"]
+        self.assertEqual(services["app"]["environment"]["APP_ENV"], "local")
+        self.assertEqual(services["app"]["environment"]["DEV_TOOLS_PROXY"], "tools")
+        self.assertEqual(services["tools"]["environment"]["TOOLS_TRANSPORT"], "development")
 
     def test_the_web_trace_folder_is_a_capped_tmpfs_on_top_of_the_build_volume(self):
         config = render(False, development=True)
@@ -1642,7 +1696,7 @@ class CheckDeployScriptTest(unittest.TestCase):
             config["services"][name]["volumes"] = [{"type": "volume", "source": "uploads", "target": "/srv/uploads", "volume": {"nocopy": True}}]
         config["services"]["worker"]["environment"]["MASK_MODEL_MANIFEST_DIR"] = "/srv/bridge-models/models"
         config["services"]["worker"]["volumes"].append({"type": "volume", "source": "bridge_models", "target": "/srv/bridge-models", "read_only": True})
-        config["services"]["analyst"]["networks"] = {"analyst_net": None}
+        config["services"]["analyst"]["networks"] = {"analyst_net": None, "data": None, "llm_net": None}
         config["services"]["bridge"]["networks"] = {"bridge_net": None}
         config["services"]["bridge"]["environment"] = dict(rules.BRIDGE_ADMISSION)
         for name in ("db-init", "models"):
@@ -1739,7 +1793,7 @@ class CheckDeployScriptTest(unittest.TestCase):
         words = up.split()
         for left_out in ("bridge", "models"):
             self.assertNotIn(left_out, words)
-        for started in ("proxy", "web", "app", "worker", "scheduler", "db", "backup", "analyst"):
+        for started in ("proxy", "tools", "web", "app", "worker", "scheduler", "db", "backup", "analyst"):
             self.assertIn(started, words)
 
     def test_the_unmodified_template_is_run_against_the_placeholder_guard_before_the_stack_starts(self):

@@ -20,6 +20,8 @@ __pycache__/
 
 # Dataset download cache
 eval/data/
+eval/results/**/sample/
+!eval/results/masking/**/sample/
 
 .hrn/
 .hrn-in/

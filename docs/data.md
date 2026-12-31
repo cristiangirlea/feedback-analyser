@@ -21,7 +21,7 @@ python scripts/fetch_data.py table --check docs/data.md   # check the table belo
 absent file without failing; add `--require-all` to make it fail. `fetch` refuses any file whose
 size or SHA-256 differs from the pin, and refuses redirects to anything but https. Both take
 `--only ID` to work on one dataset. The cache directory is `eval/data/` (not tracked by git). Set
-`FEEDBACK_DATA_DIR` or pass `--data-dir` to put it elsewhere.
+`FEEDBACK_DATA_DIR` or pass `--data-dir` to put it elsewhere. For one pinned file, use `--only ID --file NAME` with fetch or verify.
 
 A maintainer adds a dataset by writing its entry with `bytes` and `sha256` set to `null`. Running
 `python scripts/fetch_data.py pin --only ID` then downloads the files, records both values, and never
@@ -107,7 +107,10 @@ not accept different bytes.
   offsets and a polarity (positive, negative or neutral). The raw XML files for train, validation
   and test are pinned: 4,297, 500 and 500 sentences.
 - **Use:** E3, aspect sentiment with offsets: the aspect terms and offsets are the targets, and
-  polarity is scored per aspect.
+  polarity is scored per aspect. Development uses train.xml. Validation is unused.
+  Only an explicit held-out run reads test.xml. Exclude texts seen anywhere in train
+  from test. Take up to 1,000 lowest seeded hashes after exclusions in each part.
+  See [aspect sentiment](../eval/aspects/README.md).
 - **Licence:** "Apache-2.0 license": the LICENSE file of the authors' repository
   (<https://github.com/siat-nlp/MAMS-for-ABSA>), which is the authors' statement. The repository
   says it holds "the data and code"; there is no separate grant for the data, and the origin of the
@@ -121,7 +124,9 @@ not accept different bytes.
 - **What it is:** 13,083 short customer messages to a bank (10,003 train, 3,080 test), each with
   one of 77 intents. CSV files `text,category` plus the list of categories.
 - **Use:** E4, grouping: the messages are grouped without their labels, and the intents are the
-  reference.
+  reference. Split train.csv by the seeded hash of each row id into tuning and
+  comparison. Only an explicit held-out run reads test.csv. Exclude texts seen
+  anywhere in earlier parts. See [theme grouping](../eval/themes/README.md).
 - **Licence:** Creative Commons Attribution 4.0 International: the LICENSE file of the authors'
   repository (<https://github.com/PolyAI-LDN/task-specific-datasets>), whose README says "The
   datasets shared on this repository are licensed under the license found in the LICENSE file".
@@ -230,5 +235,9 @@ and a kind per comment. Their counts and scores stand apart from both public set
 The [question set](../eval/questions/README.md) uses the pinned amazon_polarity test
 file. A maintainer splits each kind with a private key and publishes only the development
 items, counts and keyed digests. The held-out questions and key stay outside the checkout.
+
+E3 uses train.xml for development and test.xml only with --held-out. E4 tunes and
+compares on separate parts of train.csv. A held-out run uses the saved bounds on
+test.csv. These runs fetch and verify only the files they use.
 
 The UCI sentences use [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

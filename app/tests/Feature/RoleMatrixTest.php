@@ -13,6 +13,7 @@ require_once __DIR__.'/../Support/themes.php';
 function roleMatrix(): array
 {
     return [
+        'list MCP tools' => ['POST api/v1/mcp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list'], [200, 200, 200]],
         'sign out' => ['POST api/v1/logout', [], [204, 204, 204]],
         'current user' => ['GET api/v1/me', [], [200, 200, 200]],
         'list own workspaces' => ['GET api/v1/workspaces', [], [200, 200, 200]],
@@ -122,7 +123,7 @@ it('has a case for every protected route', function () {
     sort($covered);
 
     // The accept route is public for its password form; its token form is a protected route like the rest.
-    $protected = array_diff(registeredRoutes(), array_diff(PUBLIC_ROUTES, ['POST api/v1/invitations/accept']));
+    $protected = array_diff(registeredRoutes(), TOOL_ROUTES, array_diff(PUBLIC_ROUTES, ['POST api/v1/invitations/accept']));
 
     expect($covered)->toBe(array_values($protected));
 });

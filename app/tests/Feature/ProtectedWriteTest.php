@@ -111,7 +111,8 @@ it('has a case above for every route that writes with a token', function () {
     // An id in an address and a placeholder in a route both become "*".
     $covered = collect($writes)->map(fn (array $write): string => $write[0].' '.preg_replace('#(?<=/)\d+(?=/|$)#', '*', $write[1]))->unique()->sort()->values()->all();
 
-    $routes = collect(registeredRoutes())
+    // MCP uses POST for reads. The database tests cover the audit that precedes each call.
+    $routes = collect(array_diff(registeredRoutes(), TOOL_ROUTES, ['POST api/v1/mcp']))
         ->reject(fn (string $route): bool => str_starts_with($route, 'GET ') || in_array($route, ['POST api/v1/register', 'POST api/v1/login'], true))
         ->map(fn (string $route): string => preg_replace('/\{[a-z]+\}/', '*', $route))
         ->sort()->values()->all();

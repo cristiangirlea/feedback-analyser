@@ -503,12 +503,12 @@ echo "-- deploy: start the stack"
 # The bridge and its model fetch are left out; nothing in this stack calls them yet.
 up_started="$SECONDS"
 if ! cap=$((WAIT_SECONDS + 120)) compose up --detach --build --wait --wait-timeout "$WAIT_SECONDS" \
-  proxy web app worker scheduler db backup analyst >"$scratch/compose.log" 2>&1; then
+  proxy tools web app worker scheduler db backup analyst >"$scratch/compose.log" 2>&1; then
   fail "the stack did not start and become healthy"
 fi
 echo "deploy: built and healthy after $((SECONDS - up_started))s"
 
-for service in proxy web app worker scheduler db backup analyst; do
+for service in proxy tools web app worker scheduler db backup analyst; do
   id="$(compose ps -q "$service")"
   state="$(bounded 30 docker inspect --format '{{.State.Health.Status}}' "$id" 2>/dev/null || true)"
   if [ "$state" != "healthy" ]; then
@@ -646,6 +646,104 @@ print(value)' "$(native "$scratch/answer.json")" "$1"
 }
 [ "$(api "$base/api/v1/me")" = "200" ] || fail "the API did not answer who is signed in"
 workspace="$(field data.current_workspace_id)" || fail "the API's answer named no workspace"
+echo "-- deploy: the investigation tools are internal"
+for path in /internal/v1/tools/theme_stats /%69nternal/v1/tools/theme_stats /internal%2fv1%2ftools%2ftheme_stats /api/%2e%2e/internal/v1/tools/theme_stats; do
+  [ "$(status_of --path-as-is --request POST "$base$path")" = 404 ] || fail "the public origin did not refuse $path"
+done
+exec_in web node -e '
+Promise.all(["/internal/v1/tools/theme_stats", "/internal%2fv1%2ftools%2ftheme_stats"].map(async path => {
+  const response = await fetch("http://proxy:8081" + path, { method: "POST" });
+  if (response.status !== 404) process.exitCode = 1;
+}))' || fail "the private listener admitted a tool path"
+# Only a pipe carries the bearer secret between the two containers.
+tool_peer="$(exec_in app php -r '
+require "vendor/autoload.php";
+$app = require "bootstrap/app.php";
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+$app->make(App\Support\WorkspaceContext::class)->set((int) $argv[1]);
+$theme = App\Models\Theme::query()->create(["name" => "Parcel", "status" => "active", "named_by" => "person"]);
+$run = App\Models\AgentRun::query()->create(["theme_id" => $theme->id, "started_by" => App\Models\Membership::query()->firstOrFail()->user_id, "status" => "running"]);
+echo json_encode([$theme->id, $app->make(App\Services\RunTokens::class)->issue($run)->plainText]);
+' "$workspace" | compose exec -T analyst python -c '
+import json, sys, http.client
+theme, token = json.load(sys.stdin)
+def probe(path, auth=False, method="POST", size=0):
+    conn = http.client.HTTPConnection("tools", 8080, timeout=5)
+    headers = {"Content-Type": "application/json", "X-Forwarded-For": "192.0.2.111"}
+    if auth:
+        headers["Authorization"] = "Bearer " + token
+    if not auth:
+        conn.connect()
+        print(conn.sock.getsockname()[0])
+    conn.request(method, path, json.dumps({"theme_id": theme}).ljust(size), headers)
+    response = conn.getresponse()
+    return response.status, response.read()
+tool = "/internal/v1/tools/theme_stats"
+assert probe(tool)[0] == 401
+assert probe(tool, True, method="GET")[0] == 404
+assert probe(tool, True, size=65537)[0] == 413
+for path in ("/api/v1/me", tool + "?x=1", "/internal/v1/tools/../../../api/v1/me", "/internal/v1/tools%2ftheme_stats", "/internal//v1/tools/theme_stats", "/internal/v1/tools/a/%2e%2e/theme_stats"):
+    assert probe(path, True)[0] == 404
+status, body = probe(tool, True, size=65536)
+assert status == 200 and json.loads(body)["data"]["name"] == "Parcel"
+')" || fail "the internal tool check failed"
+exec_in app php -r '
+require "vendor/autoload.php";
+$app = require "bootstrap/app.php";
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+$limits = $app->make(App\Support\DatabaseRateLimiter::class);
+exit($limits->attempts("failed-auth:".$argv[1]) === 1 && !$limits->attempts("failed-auth:192.0.2.111") ? 0 : 1);
+' "$tool_peer" || fail "the tool refusal did not count against the analyst address alone"
+
+echo "-- deploy: read the planted theme through MCP at the public proxy"
+mcp="$base/api/v1/mcp"
+hello='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"check","version":"1"}}}'
+[ "$(status_of "$mcp" --header 'Content-Type: application/json' --data "$hello")" = 401 ] || fail "MCP accepted a request without a token"
+mcp_post() {
+  [ "$(api "$mcp" --header 'Content-Type: application/json' --data "$1")" = 200 ] || fail "MCP request failed"
+}
+mcp_post "$hello"
+[ "$(field result.protocolVersion)" = 2025-11-25 ] || fail "MCP handshake failed"
+mcp_post '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+"$PY" -c 'import json, sys
+assert sorted(t["name"] for t in json.load(sys.stdin)["result"]["tools"]) == ["list_themes", "search_feedback", "theme_stats"]' < "$scratch/answer.json" || fail "unexpected MCP tools"
+mcp_post '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_themes","arguments":{"words":"Parcel"}}}'
+"$PY" -c 'import json, sys
+result = json.load(sys.stdin)["result"]
+assert not result["isError"] and [t["name"] for t in result["structuredContent"]["themes"]] == ["Parcel"]' < "$scratch/answer.json" || fail "MCP did not find the planted theme"
+
+echo "-- deploy: one investigation without a model server"
+run_id="$(exec_in app php -r '
+require "vendor/autoload.php";
+$app = require "bootstrap/app.php";
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+$app->make(App\Support\WorkspaceContext::class)->set((int) $argv[1]);
+$theme = App\Models\Theme::query()->create(["name" => "Delay", "status" => "active", "named_by" => "person"]);
+$user = App\Models\User::query()->findOrFail(App\Models\Membership::query()->firstOrFail()->user_id);
+echo $app->make(App\Investigations\Investigations::class)->start($theme, $user)->id;
+' "$workspace")" || fail "could not start an investigation"
+[[ "$run_id" =~ ^[0-9]+$ ]] || fail "missing investigation id"
+# Watch in one connection so even a short pause between submission and polling is visible.
+cap=60 dbsql <<SQL || fail "investigation did not read its figures, checkpoint and stop cleanly"
+do \$\$
+declare seen boolean := false;
+begin
+  for i in 1..400 loop
+    seen := seen or exists (select from public_checkpoints.checkpoints where run_id = $run_id);
+    if exists (select from agent_runs where id = $run_id and status = 'failed') then
+      if seen and exists (select from agent_runs where id = $run_id and tool_calls = 2 and reason = 'model_not_configured')
+        and not exists (select from public_checkpoints.checkpoints where run_id = $run_id)
+        and not exists (select from public_checkpoints.checkpoint_writes where run_id = $run_id)
+        and not exists (select from public_checkpoints.checkpoint_blobs where run_id = $run_id) then return; end if;
+      exit;
+    end if;
+    perform pg_sleep(0.1);
+  end loop;
+  raise exception 'Investigation check failed';
+end
+\$\$;
+SQL
+
 v1="$base/api/v1/workspaces/$workspace"
 [ "$(api --request POST "$v1/sources" --header 'Content-Type: application/json' --data '{"name":"Deploy check"}')" = "201" ] \
   || fail "the source was not created: $(cat "$scratch/answer.json")"
@@ -978,9 +1076,18 @@ if [ "$passed" != "$per_token" ] || [ "$refused" != "$((burst - per_token))" ]; 
 fi
 echo "deploy: $passed of a burst of $burst got 200 and $refused got 429, in $(seconds_since "$burst_started" .1f)s"
 
+proxy_image="$IMAGE_PREFIX/proxy:local"
+echo "-- deploy: the development proxies' settings load"
+# Nothing here starts the development stack, so a mistake in either file would show only there.
+for file in Caddyfile.dev Caddyfile.tools; do
+  bounded 60 docker run --rm --label "$label" --network none --cap-drop ALL --security-opt no-new-privileges --memory 128m --pids-limit 64 \
+    --env FRONT_SUBNET="$subnet" --env TOOLS_TRANSPORT=development \
+    --volume "$(native "$PWD")/deploy/proxy/$file:/etc/caddy/Caddyfile:ro" "$proxy_image" \
+    caddy validate --config /etc/caddy/Caddyfile >"$scratch/caddy.log" 2>&1 || fail "$file does not load: $(tail -n 3 "$scratch/caddy.log")"
+done
+
 echo "-- deploy: forwarded headers a client writes are overwritten"
 # The real Caddyfile in front of an upstream that echoes what it received, on a network of its own.
-proxy_image="$IMAGE_PREFIX/proxy:local"
 # A range of its own, so the network takes nothing from Docker's default address pools, which a busy machine can run out of.
 header_subnet="$(printf '%s\n' "$used_subnets $subnet" | "$PY" deploy/stack_rules.py subnet)"
 bounded 60 docker network create --internal --subnet "$header_subnet" --label "$label" "$header_network" >/dev/null
@@ -1179,7 +1286,7 @@ if compose exec -T backup restore.sh "$dump" "--replace=other" >/dev/null 2>&1; 
   fail "restore ran with another database named"
 fi
 # With the API stopped: a truncated dump, whose catalogue still reads, is refused and changes nothing.
-cap=120 compose stop proxy web app worker scheduler >"$scratch/compose.log" 2>&1 || fail "the services did not stop"
+cap=120 compose stop proxy tools web app worker scheduler analyst >"$scratch/compose.log" 2>&1 || fail "the services did not stop"
 compose exec -T backup sh -c 'size=$(wc -c < "/backups/$1"); head -c $((size - 1024)) "/backups/$1" > /backups/truncated.dump' sh "$dump"
 refusal="$(compose exec -T backup restore.sh truncated.dump "--replace=feedback" 2>&1)" && fail "a truncated dump was restored"
 case "$refusal" in
@@ -1207,6 +1314,7 @@ listed="$(cap=60 compose run --rm --no-deps -T backup restore.sh | tr -d '\r' | 
 [ "$listed" = "$dump" ] || fail "the imported dump is not listed: '$listed'"
 cap=120 compose run --rm --no-deps -T backup restore.sh "$dump" "--replace=feedback" 2>&1 || fail "the restore failed"
 # Before anything migrates: what the restore made is what was dumped.
+[ "$(echo 'select count(*) from public_checkpoints.checkpoint_migrations' | dbsql)" = 10 ] || fail "checkpoint schema was not restored"
 catalogue > "$scratch/catalogue.after"
 if ! cmp -s "$scratch/catalogue.before" "$scratch/catalogue.after"; then
   diff "$scratch/catalogue.before" "$scratch/catalogue.after" >&2 || true
@@ -1215,7 +1323,7 @@ fi
 check_workspaces "restored"
 [ "$(count_users)" = "2" ] || fail "expected two accounts after the restore"
 if ! cap=$((WAIT_SECONDS + 120)) compose up --detach --wait --wait-timeout "$WAIT_SECONDS" \
-  proxy web app worker scheduler db backup analyst >"$scratch/compose.log" 2>&1; then
+  proxy tools web app worker scheduler db backup analyst >"$scratch/compose.log" 2>&1; then
   fail "the stack did not become healthy on the restored database"
 fi
 sign_in
