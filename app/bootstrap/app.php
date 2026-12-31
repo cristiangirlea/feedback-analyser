@@ -10,6 +10,7 @@ use App\Embedding\EmbeddingResume;
 use App\Http\Controllers\HealthController;
 use App\Http\Middleware\AuthenticateApiToken;
 use App\Http\Middleware\EnsureWorkspaceMatchesToken;
+use App\Http\Middleware\KeepToolPost;
 use App\Http\Middleware\ThrottleByTokenOrCredentials;
 use App\Imports\UploadCleanup;
 use App\Jobs\JobFailures;
@@ -37,12 +38,15 @@ return Application::configure(basePath: dirname(__DIR__))
         api: __DIR__.'/../routes/api.php',
         apiPrefix: 'api/v1',
         then: function (): void {
+            require __DIR__.'/../routes/tools.php';
+
             // Outside the API prefix and its middleware, so a probe is never throttled.
             Route::get('/healthz', [HealthController::class, 'live'])->name('health.live');
             Route::get('/readyz', [HealthController::class, 'ready'])->name('health.ready');
         },
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        $middleware->prepend(KeepToolPost::class);
         // The token is read before the limiter, which counts per token and per person.
         $middleware->prependToPriorityList(before: ThrottleRequests::class, prepend: AuthenticateApiToken::class);
         // An address reaches its one normaliser as it was sent, so a control character at either end is refused, not dropped.
@@ -76,6 +80,13 @@ return Application::configure(basePath: dirname(__DIR__))
         // Stripped of statement values and secrets before any logger sees it, so nothing depends
         // on which channel resolves: the framework's fallback logger gets the same safe record.
         $exceptions->report(function (Throwable $e): void {
+            // Tool errors can carry arguments or literal ids in a statement.
+            if (app()->bound('request') && request()->routeIs('tool.*')) {
+                Log::error('A tool call failed.', ['exception' => $e::class]);
+
+                return;
+            }
+
             $job = app(JobFailures::class)->jobOf($e);
 
             // What comes out of a job is named and no more: its message, a statement or its values can hold what a customer wrote.
@@ -92,6 +103,10 @@ return Application::configure(basePath: dirname(__DIR__))
         $exceptions->render(function (Throwable $e) {
             if ($e instanceof ValidationException || $e instanceof AuthenticationException || $e instanceof HttpResponseException) {
                 return null;
+            }
+
+            if ($e instanceof PDOException && (string) $e->getCode() === '57014' && request()->routeIs('tool.*')) {
+                return response()->json(['message' => 'The tool took too long.'], 503);
             }
 
             // Two writes that collide (a deadlock, a lock that could not be had) are worth a retry, not a 500.

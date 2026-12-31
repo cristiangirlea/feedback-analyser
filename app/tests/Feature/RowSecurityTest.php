@@ -77,6 +77,7 @@ function plantRows(int $workspaceId, int $userId, int $modelId): void
     $alert = $insert('alerts', ['theme_id' => $theme, 'week_start' => '2026-11-30', 'figures' => '{"mentions": 24}']);
     $insert('questions', ['masked_question' => 'Why late?', 'retrieval_mode' => 'keyword']);
     $agentRun = $insert('agent_runs', ['theme_id' => $theme, 'alert_id' => $alert, 'started_by' => $userId, 'status' => 'awaiting_approval']);
+    $insert('agent_run_tokens', ['agent_run_id' => $agentRun, 'prefix' => bin2hex(random_bytes(6)), 'token_hash' => bin2hex(random_bytes(32)), 'expires_at' => now()->addHour()]);
     $insert('drafts', ['agent_run_id' => $agentRun, 'type' => 'reply_template', 'text' => 'Sorry for the delay.', 'status' => 'pending']);
     $insert('audit_log', ['user_id' => $userId, 'action' => 'import.created', 'subject_type' => 'import', 'subject_id' => $import]);
 }
@@ -135,10 +136,10 @@ it('has a forced policy of the one shape on every workspace table', function () 
     }
 });
 
-it('opens only four tables to the lookup functions, for reading, for the owning role alone', function () {
+it('opens only five tables to the lookup functions, for reading, for the owning role alone', function () {
     $lookups = collect(DB::select("select tablename, cmd, roles::text as roles, qual from pg_policies where schemaname = current_schema() and policyname = 'lookup_by_function' order by tablename"));
 
-    expect($lookups->pluck('tablename')->all())->toBe(['api_tokens', 'invitations', 'memberships', 'workspaces'])
+    expect($lookups->pluck('tablename')->all())->toBe(['agent_run_tokens', 'api_tokens', 'invitations', 'memberships', 'workspaces'])
         ->and($lookups->pluck('cmd')->unique()->all())->toBe(['SELECT'])
         ->and($lookups->pluck('roles')->unique()->all())->toBe(['{'.config('database.connections.migration.username').'}'])
         ->and($lookups->pluck('qual')->unique()->all())->toBe(["(current_setting('app.definer_lookup'::text, true) = 'on'::text)"]);
@@ -146,6 +147,7 @@ it('opens only four tables to the lookup functions, for reading, for the owning 
     // The switch is of no use to the application's role: the policy is not for it.
     DB::select("select set_config('app.definer_lookup', 'on', false)");
     expect(DB::scalar('select count(*) from api_tokens'))->toBe(0)
+        ->and(DB::scalar('select count(*) from agent_run_tokens'))->toBe(0)
         ->and(DB::scalar('select count(*) from workspaces'))->toBe(0);
     DB::select("select set_config('app.definer_lookup', 'off', false)");
 });
@@ -281,6 +283,17 @@ it('does not let a row point at a row of another workspace', function () {
         ->toStartWith('23503');
 });
 
+it('requires both parts of the run token lookup outside a workspace', function () {
+    $row = $this->context->run($this->idA, fn () => DB::table('agent_run_tokens')->sole());
+    $lookup = fn ($prefix, $hash) => DB::select('select id from app_run_token_by_secret(?, ?)', [$prefix, $hash]);
+
+    expect(DB::table('agent_run_tokens')->count())->toBe(0)
+        ->and($lookup($row->prefix, ''))->toBe([])
+        ->and($lookup('', $row->token_hash))->toBe([])
+        ->and(array_column($lookup($row->prefix, $row->token_hash), 'id'))->toBe([$row->id])
+        ->and(DB::scalar("select current_setting('app.definer_lookup', true)"))->toBe('off');
+});
+
 it('gives the lookup functions back only what the caller already holds the secret or the person for', function () {
     $token = fn (string $prefix, string $hash): array => DB::select('select id, workspace_id from app_token_by_secret(?, ?)', [$prefix, $hash]);
     $row = $this->context->run($this->idA, fn (): object => DB::selectOne('select prefix, token_hash from api_tokens limit 1'));
@@ -312,7 +325,7 @@ it('lets nobody but the application and the owning role call the lookup function
     $owner = config('database.connections.migration.username');
     $application = config('database.connections.pgsql.username');
 
-    expect($grants->pluck('proname')->all())->toBe(['app_invitation_by_secret', 'app_memberships_of', 'app_token_by_secret', 'app_workspace_ids'])
+    expect($grants->pluck('proname')->all())->toBe(['app_invitation_by_secret', 'app_memberships_of', 'app_run_token_by_secret', 'app_token_by_secret', 'app_workspace_ids'])
         ->and($grants->pluck('prosecdef')->unique()->all())->toBe([true])
         ->and($grants->pluck('owner')->unique()->all())->toBe([$owner])
         ->and($grants->pluck('config')->unique()->all())->toBe(['{"search_path=pg_catalog, pg_temp"}'])

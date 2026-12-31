@@ -51,7 +51,15 @@ final readonly class CommentFilter
 
     public static function fromQuery(ListQuery $query, bool $board = false): self
     {
-        $values = $query->values();
+        return self::fromValues($query->values(), $query->labels, $board);
+    }
+
+    /**
+     * @param  array<string, string>  $values
+     * @param  list<array{name?: string, value?: string}>  $pairs
+     */
+    public static function fromValues(array $values, array $pairs = [], bool $board = false): self
+    {
         $given = Validator::make($values, [
             'theme' => ['sometimes', 'regex:/^(none|[1-9][0-9]{0,17})$/D'],
             'theme_sentiment' => ['sometimes', 'in:negative,mixed'],
@@ -60,7 +68,7 @@ final readonly class CommentFilter
             'from' => ['sometimes', 'date_format:Y-m-d'],
             'to' => ['sometimes', 'date_format:Y-m-d'],
             'rating' => ['sometimes', 'integer', 'between:-32768,32767'],
-            'language' => ['sometimes', 'string', 'max:35', 'regex:/^[A-Za-z0-9_-]+$/'],
+            'language' => ['sometimes', 'string', 'max:35', 'regex:/^[A-Za-z0-9_-]+$/D'],
         ])->validate();
 
         if (isset($given['from'], $given['to']) && $given['to'] < $given['from']) {
@@ -83,7 +91,7 @@ final readonly class CommentFilter
         }
 
         // Every filter field is refused before the words, whose check reads the search settings.
-        $labels = self::labels($query->labels);
+        $labels = self::labels($pairs);
         $words = isset($values['q']) ? trim(self::words($values['q'])) : null;
 
         return new self(

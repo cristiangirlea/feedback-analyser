@@ -145,7 +145,7 @@ copy as you protect the database.
 To restore on a running stack, stop what uses the database, restore, and start again:
 
 ```sh
-docker compose stop proxy web app worker scheduler
+docker compose stop proxy tools web app worker scheduler
 docker compose exec backup restore.sh <dump> --replace=feedback
 docker compose up -d
 ```
@@ -178,8 +178,8 @@ the first.
 ## What is exposed
 
 Only the proxy publishes ports: 80, 443 (TCP and UDP). `HTTP_BIND=127.0.0.1` (the default) keeps
-even those to the machine itself. The proxy sends `/api/*` to the API and everything else to the
-front end, so one origin serves both.
+even those to the machine itself. The proxy sends `/api/*` to the API. It refuses internal tool paths on
+both listeners and sends other public requests to the front end.
 
 | Network | Members | Route out |
 | --- | --- | --- |
@@ -187,18 +187,25 @@ front end, so one origin serves both.
 | `front` | proxy, web | No |
 | `data` | db, db-init, migrate, app, worker, scheduler, backup | No |
 | `bridge_net` | bridge, app, worker | No |
-| `analyst_net` | analyst, app, worker | No |
+| `analyst_net` | analyst, app, worker, tools | No |
 | `llm_net` | llm (profile `llm`), app, worker, analyst | No |
 | `fetch` | models, llm-model (the one-off file fetches) | Yes |
 
 - **The API listens on no network address.** PHP-FPM listens on a Unix socket in a memory-backed
-  volume that only `app` and `proxy` mount, so no peer on any network can open a FastCGI
+  volume mounted only by `app`, `proxy` and `tools`, so no peer on any network can open a FastCGI
   connection to it. The check proves it: a connection from the analyst, from the worker and from
   the database to the API's port fails, while the same probe reaches ports that do listen.
 - The database is reachable from `app`, `worker`, `scheduler`, `migrate` and `backup` (and the
-  role set-up step). The bridge and the analyst are on separate networks, each shared only with
-  `app` and `worker`, so they cannot reach each other.
+  role set-up step). The bridge and the analyst are on separate networks, so they cannot reach each other.
 - `web` has a route to the proxy only.
+
+**Investigation tools.** The `tools` proxy shares the front proxy's image and publishes no port.
+Only `analyst_net` reaches `tools:8080`. It matches the original request target against five exact
+POST paths under `/internal/v1/tools/`, limits the body to 64 KiB, drops client forwarding
+headers and passes the peer address to the API. Access logs are off. A run token lasts an hour
+by default and grants only these reads in its workspace while the run is running and its starter
+is still a member. It cannot sign in, call the public API or approve anything. The app allows
+40 calls per run, including bad arguments and missing ids. The analyst has no caller yet.
 
 **Request bodies.** The proxy takes at most 21 MiB on the two upload routes (`POST` to
 `/api/v1/workspaces/<id>/sources/<id>/imports` and to the web handler `/actions/upload/<id>`), on the
@@ -432,7 +439,7 @@ on an empty volume; the check fails on a volume that several services, or none, 
 cannot mount an ordinary disk volume `noexec` or `nosuid`; the services that mount it run with all
 capabilities dropped and `no-new-privileges`, and nothing runs a file from it.
 
-Memory limits: proxy 256 MiB, web 512, app 512, worker 512, scheduler 256, migrate 256, db 1024,
+Memory limits: proxy and tools 256 MiB each, web 512, app 512, worker 512, scheduler 256, migrate 256, db 1024,
 bridge 2048, models 1024, analyst 512, backup 256, db-init 128; with the `llm` profile, llm 4096 and
 llm-model 256.
 
@@ -453,7 +460,9 @@ The source is mounted, the API runs under `php artisan serve` and the front end 
 lock file, install inside the container (`run --rm app composer install` with the same options).
 The app and worker refuse to start on the same settings as in production (`app/docker/settings-guard.sh`).
 The API serves HTTP to the proxy on a network of its own in this stack, and trusts that
-network's range (`DEV_API_SUBNET`). Under `next dev` the front end does not read the browser's
+network's range (`DEV_API_SUBNET`). The tools proxy also uses the framework's HTTP server.
+The app accepts tool calls only from the address of `tools` and trusts that proxy for the
+forwarded peer address. Under `next dev` the front end does not read the browser's
 address, so sign-in through the front end counts as one address there.
 
 ## The check
@@ -473,6 +482,9 @@ second signal arrives during clean-up. The whole script has a deadline
 - starts the unmodified settings template against the placeholder guard and expects a refusal;
 - starts the stack, proves the API's port is on no network, registers two accounts and signs in
   through the proxy;
+- probes the internal listener from the analyst with and without a run token, checks path refusals
+  and proves the public origin refuses the same tool path;
+- loads the two development proxy files, which nothing here starts;
 - proves the forwarding and address rules above, that the model tokens must differ, and that
   the app and worker refuse a placeholder or short dedup key;
 - through the published port, creates a source, uploads a CSV file, starts it and waits until the

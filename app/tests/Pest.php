@@ -51,6 +51,15 @@ pest()->afterEach(function (): void {
 // Uploads go to a disk of the tests' own, emptied before each test.
 pest()->beforeEach(fn () => Storage::fake('uploads'))->in('Feature', 'Bridge');
 
+// Swept separately with run tokens, without a signed-in role or the test's outer transaction.
+const TOOL_ROUTES = [
+    'POST internal/v1/tools/compare_periods',
+    'POST internal/v1/tools/get_comment',
+    'POST internal/v1/tools/related_themes',
+    'POST internal/v1/tools/search_comments',
+    'POST internal/v1/tools/theme_stats',
+];
+
 // The routes that take no token. Every other registered route must refuse a request without one.
 const PUBLIC_ROUTES = [
     'GET healthz',

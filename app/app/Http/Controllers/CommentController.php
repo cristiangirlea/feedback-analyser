@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Comments\CommentFilter;
+use App\Comments\CommentSearch;
 use App\Comments\ListQuery;
 use App\Enums\RowStatus;
 use App\Http\Present;
@@ -15,9 +16,6 @@ use Citable\Retrieval\Exceptions\InvalidQuery;
 use Citable\Retrieval\Exceptions\SearchFailed;
 use Citable\Retrieval\Outcome;
 use Citable\Retrieval\Record\RecordSchema;
-use Citable\Retrieval\Retriever;
-use Citable\Retrieval\Scope;
-use Citable\Retrieval\SearchRequest;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Exceptions\HttpResponseException;
@@ -106,13 +104,7 @@ final class CommentController extends Controller
         // The page is a slice of that one search's ordered hits. Each row is read again, so one
         // that has gone or left the filter since is not shown, and no other moves into its place.
         $keys = $search['keys'];
-        $slice = array_slice($keys, $rank, $size);
-        [$rows, $total] = $this->rowsWithTotal(
-            $filter->comments()->whereIn('id', $slice),
-            $filter->comments()->whereIn('id', $keys),
-        );
-        $byId = $rows->keyBy('id');
-        $page = new Collection(array_values(array_filter(array_map(fn (int $key): ?Comment => $byId->get($key), $slice))));
+        [$page, $total] = CommentSearch::page($filter, $keys, $rank, $size);
         $next = $search['id'] !== null && $rank + $size < count($keys)
             ? $this->encodeSearchCursor($search['id'], $rank + $size, $filter, $workspaceId)
             : null;
@@ -151,42 +143,14 @@ final class CommentController extends Controller
         $outermost = $connection->transactionLevel() === 0;
 
         // The labelled ids and the search read one snapshot, so the ids are all the search could rank.
-        return $connection->transaction(function () use ($connection, $outermost, $filter, $workspaceId): array {
-            if ($outermost) {
-                $connection->statement('set transaction isolation level repeatable read');
-            }
-
-            return $this->searchInSnapshot($filter, $workspaceId);
-        });
-    }
-
-    /**
-     * @return array{id: string|null, keys: list<int>, outcome: string, ranking_version: string, limit: int}
-     */
-    private function searchInSnapshot(CommentFilter $filter, int $workspaceId): array
-    {
-        $labelled = null;
-        if ($filter->labels !== []) {
-            $labelled = array_map(intval(...), $filter->comments()->orderBy('id')->limit(Scope::MAX_IN_VALUES + 1)->pluck('id')->all());
-            if (count($labelled) > Scope::MAX_IN_VALUES) {
-                throw ValidationException::withMessages(['label' => [
-                    'A search with label filters looks through at most '.Scope::MAX_IN_VALUES.' comments that carry the labels; narrow the filter or search without the label filters.',
-                ]]);
-            }
-            if ($labelled === []) {
-                // Nothing to look through, so no search runs and none is recorded.
-                return ['id' => null, 'keys' => [], 'outcome' => Outcome::NoMatch->value, 'ranking_version' => CommentCorpus::ranking()->name, 'limit' => Retriever::MAX_LIMIT];
-            }
-        }
-
         try {
-            // Resolved here, so a bad search setting stops searches only, not the list.
-            $result = app(Retriever::class)->search(new CommentCorpus, new SearchRequest(
-                (string) $filter->words,
-                $filter->scope($workspaceId, $labelled),
-                limit: Retriever::MAX_LIMIT,
-                ranking: CommentCorpus::ranking()->name,
-            ));
+            return $connection->transaction(function () use ($connection, $outermost, $filter, $workspaceId): array {
+                if ($outermost) {
+                    $connection->statement('set transaction isolation level repeatable read');
+                }
+
+                return CommentSearch::run($filter, $workspaceId);
+            });
         } catch (InvalidQuery) {
             throw ValidationException::withMessages(['q' => ['The search words must be text without control characters.']]);
         } catch (InvalidConfiguration $e) {
@@ -194,14 +158,6 @@ final class CommentController extends Controller
         } catch (SearchFailed $e) {
             self::unavailable($e->timedOut() ? 'The search took too long. Narrow the filter and try again.' : 'The search could not be run. Try again.');
         }
-
-        return [
-            'id' => $result->recordId,
-            'keys' => array_map(intval(...), $result->keys()),
-            'outcome' => $result->outcome->value,
-            'ranking_version' => $result->rankingVersion,
-            'limit' => $result->limit,
-        ];
     }
 
     /**

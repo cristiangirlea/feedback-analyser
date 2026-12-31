@@ -269,7 +269,9 @@ run the product.
 | model server | Text generation | Any server with an OpenAI-compatible chat API, for example llama.cpp | Supplied by the deployment |
 
 The app also calls the model server directly, through the Laravel AI SDK, to write Ask answers.
-Not drawn: the agent's read-only tool calls, which go from the analyst back to the app (section 10).
+The internal `tools` proxy on `analyst_net` takes the five investigation calls back to the app
+through its FastCGI socket. It publishes no port. The public proxy and its private listener for
+the web server serve only the public API from that socket.
 
 Rules that hold across the parts:
 
@@ -321,7 +323,8 @@ closes that.
 | `analysis_runs` | Each pipeline run: kind, settings, model versions, timings, status |
 | `alerts` | A theme that crossed its trend rule, with the numbers behind it |
 | `questions` | Every Ask: the question (masked), filters, retrieval mode and scores, retrieved ids, answer, citations, check results, user feedback |
-| `agent_runs`, `drafts` | Each investigation and its draft: type, text, evidence ids, status, revision, reviewer. The authority on a run's status |
+| `agent_run_tokens` | One run in one workspace, a unique prefix, the hash of the whole token, expiry and revocation |
+| `agent_runs`, `drafts` | Each investigation, its tool call count and its draft: type, text, evidence ids, status, revision, reviewer. The authority on a run's status |
 | `models` | Registry of pinned models: task, name, revision, file hash |
 | `audit_log` | Who did what: imports, deletions, theme edits, approvals, token use, every agent tool call. Append-only; ids and actions, never comment text |
 
@@ -553,6 +556,19 @@ plan -> gather (tools, bounded) -> draft -> verify -> wait for approval -> expor
 | Export | On approval the resumed graph returns the final brief and the app writes it as Markdown and JSON for download; the analyst writes nothing. No message is sent and no outside system is called. |
 | Limits | A cap on steps, on tool calls and on tokens per run. Every tool call is in the audit log. |
 
+The app accepts a JSON object at `POST /internal/v1/tools/<name>`. A run token lasts an hour by
+default. It permits only these reads while the run is running and its starter is still a member.
+It signs nobody in and grants no access to the public API, drafts or approval. A run has 40 calls
+across all its tokens. The app commits the charge and the audit entry before checking arguments
+or reading evidence. Invalid arguments and missing records cost a call. At the limit the app
+records one refusal for the run and answers 429 with `call_limit`.
+
+The ten-second statement timeout covers admission and the separate repeatable snapshot used
+for the read. PostgreSQL enforces read-only access except for `search_comments`, whose keyword
+search writes a retrieval record.
+Search results contain at most 500 code points of each masked comment. Only `get_comment` returns
+the full masked text.
+
 LangGraph is used here and nowhere else. The pipeline and Ask are plain code: they are fixed
 sequences and gain nothing from a framework. The agent is a stateful flow that pauses for a person
 and resumes later, which is what the framework is for. It is confined to one module behind an
@@ -770,7 +786,9 @@ decision (decision D8).
 - Workspace isolation is enforced in the app and in the database (section 7). Background jobs
   carry their workspace explicitly and read nothing without it. An isolation sweep test calls
   every endpoint with another workspace's ids and tokens and expects a refusal.
-- The API has rate limits, so one token or one user cannot exhaust the server.
+- The API has rate limits, so one token or one user cannot exhaust the server. Failed API and
+  run authentication share a budget per address. The two token types cannot substitute for one
+  another. A tool audit entry holds the action and run id, never arguments or evidence ids.
 - Roles: a viewer reads; an editor also imports, edits themes, asks and approves drafts; an owner
   also manages members, tokens, settings, deletion and erase. An API token is bound to a
   workspace, carries a role no higher than its maker's, and lists what it may do (`read`,

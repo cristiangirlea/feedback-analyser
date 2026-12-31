@@ -13,7 +13,7 @@ use App\Http\Controllers\WorkspaceController;
 use Illuminate\Support\Facades\Route;
 
 // Public: the only API routes that take no token.
-Route::middleware('throttle:auth')->group(function (): void {
+Route::middleware(['auth.token:credentials', 'throttle:auth'])->group(function (): void {
     Route::post('/register', [AuthController::class, 'register'])->name('auth.register');
     Route::post('/login', [AuthController::class, 'login'])->name('auth.login');
 });

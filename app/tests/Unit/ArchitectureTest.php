@@ -19,6 +19,22 @@ const WAYS_ROUND_THE_MODEL = [
     'newQueryWithoutScopes(' => '/newQueryWithoutScopes?\s*\(/',
 ];
 
+// Match only the pre-workspace lookup and the two transaction settings, leaving every other call visible.
+const ALLOWED_EXPRESSIONS = [
+    'Models/AgentRunToken.php' => [
+        <<<'PHP'
+return self::query()
+            ->withoutGlobalScope(WorkspaceScope::class)
+            ->fromRaw('app_run_token_by_secret(?, ?) as agent_run_tokens', [$prefix, $hash])
+            ->first();
+PHP,
+    ],
+    'Tools/Tool.php' => [
+        "DB::statement('set transaction isolation level repeatable read'.(\$this === self::SearchComments ? '' : ', read only'));",
+        'DB::statement("set local statement_timeout = {$timeout}");',
+    ],
+];
+
 const ALLOWED_WAYS_ROUND = [
     // The builder itself: it is where the bare query is confined to the workspace.
     'Models/Builders/WorkspaceBuilder.php' => ['a bare query (getQuery, toBase)', 'the bare query property'],
@@ -68,6 +84,7 @@ function waysRoundIn(string $path, string $source): array
 {
     $found = [];
 
+    $source = str_replace(ALLOWED_EXPRESSIONS[$path] ?? [], '', $source);
     foreach (WAYS_ROUND_THE_MODEL as $name => $pattern) {
         if (preg_match($pattern, $source) === 1 && ! in_array($name, ALLOWED_WAYS_ROUND[$path] ?? [], true)) {
             $found[] = "{$path}: {$name}";
@@ -92,6 +109,12 @@ it('writes to workspace tables through the models only', function () {
 it('keeps the allow list to files that exist and still need it', function () {
     $sources = applicationSources();
 
+    foreach (ALLOWED_EXPRESSIONS as $path => $expressions) {
+        foreach ($expressions as $expression) {
+            expect(substr_count($sources[$path], $expression))->toBe(1, "{$path} needs exactly one: {$expression}");
+        }
+    }
+
     foreach (ALLOWED_WAYS_ROUND as $path => $names) {
         expect($sources)->toHaveKey($path);
 
@@ -100,6 +123,14 @@ it('keeps the allow list to files that exist and still need it', function () {
         }
     }
 });
+
+it('still catches a second bypass beside an allowed expression', function (string $path, string $code, string $expected) {
+    $source = applicationSources()[$path];
+    expect(waysRoundIn($path, $source.PHP_EOL.$code))->toBe(["{$path}: {$expected}"]);
+})->with([
+    ['Models/AgentRunToken.php', 'self::withoutGlobalScopes()->delete();', 'a scope taken off'],
+    ['Tools/Tool.php', 'DB::unprepared($sql);', 'DB::statement('],
+]);
 
 it('would catch each way round the model', function (string $code, string $expected) {
     expect(waysRoundIn('Http/Controllers/Example.php', "<?php\n".$code))->toBe(["Http/Controllers/Example.php: {$expected}"]);
