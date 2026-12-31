@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { headers } from 'next/headers';
+import { Start } from '@/components/Investigation';
 import { Alert, BUTTON, FIELD, Info, LINK } from '@/components/Notice';
 import { negativeShare, readBoard, trendText, type Counts, type Row } from '@/lib/board';
 import { commentsAddress, filterQuery, isFiltered, NO_FILTER, type CommentFilter } from '@/lib/comment-shapes';
@@ -10,7 +11,8 @@ import { first, pageCaller, unavailableText, type Params } from '@/lib/page';
 import { REQUEST_QUERY_HEADER, workspaceOf } from '@/lib/request-query';
 import { formOf, sentForm } from '@/lib/sent-filter';
 
-function BoardRow({ row, counts, workspace, filter }: {
+function BoardRow({ row, counts, workspace, filter, canEdit }: {
+  canEdit?: boolean;
   row?: Row;
   counts: Counts;
   workspace: number;
@@ -41,7 +43,14 @@ function BoardRow({ row, counts, workspace, filter }: {
         {row ? trendText(row.ratio) : '–'}
         {row?.week ? <time className="block text-xs text-slate-600" dateTime={row.week}>{row.week}</time> : null}
       </td>
-      <td className="px-2 py-3">{row?.alert ? <strong className="text-red-800">! Alert</strong> : '–'}</td>
+      <td className="px-2 py-3">
+        {row?.alert && row.week ? (
+          <>
+            <Link href={`/themes/${row.id}#alert-${row.week}`} prefetch={false} className={`${LINK} font-bold text-red-800`}>! Alert</Link>
+            {canEdit ? <Start theme={row.id} alert={{ week: row.week }} /> : null}
+          </>
+        ) : '–'}
+      </td>
     </tr>
   );
 }
@@ -151,7 +160,7 @@ export default async function ThemesPage({ searchParams }: { searchParams: Promi
               {[{ title: 'New', rows: proposed }, { title: 'Active', rows: active }].map(({ title, rows }) => rows.length ? (
                 <tbody key={title}>
                   <tr><th scope="rowgroup" colSpan={6} className="bg-slate-100 p-2 text-left">{title}</th></tr>
-                  {rows.map((row) => <BoardRow key={row.id} row={row} counts={row} workspace={workspace} filter={filter} />)}
+                  {rows.map((row) => <BoardRow key={row.id} row={row} canEdit={page.canEdit} counts={row} workspace={workspace} filter={filter} />)}
                 </tbody>
               ) : null)}
               <tfoot><BoardRow counts={board.unassigned} workspace={workspace} filter={filter} /></tfoot>

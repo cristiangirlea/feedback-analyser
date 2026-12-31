@@ -116,9 +116,10 @@ A: Most complaints mention parcels held at one depot [1][2][4], and several
 or:  "I found no comments that answer this." (the refusal path)
 ```
 
-Approval queue (0.3): a list of drafts made by the agent. Each shows the theme, the evidence, the
-proposed action and its text. A person edits, approves or rejects. Approving exports the draft;
-nothing is sent anywhere by the system.
+Approval queue (0.3). The queue lists investigations, including those that ended without a
+draft. A person checks the proposed action against both periods and the quoted comments,
+edits the draft and approves or rejects the saved revision. Once an approved investigation
+has finished or failed, anyone in the workspace can download it. The system sends nothing on their behalf.
 
 ## 4. The approach
 
@@ -833,7 +834,7 @@ decision (decision D8).
   even during a resume. Its tokens are revoked, its checkpoints disappear and a late answer
   has no effect. A pending draft is cancelled. A decision already recorded stays on the draft.
 - Downloads require a viewer in the workspace. JSON identifies people by id alone. Markdown
-  holds the theme's name and the quotes in code blocks, where no renderer makes a link, and
+  holds the theme's name and the quotes in code blocks, where CommonMark makes no link, and
   escapes the text of the draft, which cannot hold an address.
   The response forbids caching and content type detection.
 - Retention is a workspace setting, off by default: comments older than a set number of months

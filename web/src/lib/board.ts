@@ -16,7 +16,7 @@ export type Row = Counts & {
   alert: boolean;
 };
 
-function counts(value: unknown): Counts | null {
+export function counts(value: unknown): Counts | null {
   const raw = record(value);
   const mentions = count(raw?.mentions);
   const negative = count(raw?.negative);
