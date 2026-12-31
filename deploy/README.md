@@ -484,6 +484,7 @@ second signal arrives during clean-up. The whole script has a deadline
   through the proxy;
 - probes the internal listener from the analyst with and without a run token, checks path refusals
   and proves the public origin refuses the same tool path;
+- loads the two development proxy files, which nothing here starts;
 - proves the forwarding and address rules above, that the model tokens must differ, and that
   the app and worker refuse a placeholder or short dedup key;
 - through the published port, creates a source, uploads a CSV file, starts it and waits until the

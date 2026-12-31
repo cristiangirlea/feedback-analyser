@@ -68,7 +68,7 @@ final readonly class CommentFilter
             'from' => ['sometimes', 'date_format:Y-m-d'],
             'to' => ['sometimes', 'date_format:Y-m-d'],
             'rating' => ['sometimes', 'integer', 'between:-32768,32767'],
-            'language' => ['sometimes', 'string', 'max:35', 'regex:/^[A-Za-z0-9_-]+$/'],
+            'language' => ['sometimes', 'string', 'max:35', 'regex:/^[A-Za-z0-9_-]+$/D'],
         ])->validate();
 
         if (isset($given['from'], $given['to']) && $given['to'] < $given['from']) {

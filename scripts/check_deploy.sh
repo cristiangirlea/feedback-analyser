@@ -1027,9 +1027,18 @@ if [ "$passed" != "$per_token" ] || [ "$refused" != "$((burst - per_token))" ]; 
 fi
 echo "deploy: $passed of a burst of $burst got 200 and $refused got 429, in $(seconds_since "$burst_started" .1f)s"
 
+proxy_image="$IMAGE_PREFIX/proxy:local"
+echo "-- deploy: the development proxies' settings load"
+# Nothing here starts the development stack, so a mistake in either file would show only there.
+for file in Caddyfile.dev Caddyfile.tools; do
+  bounded 60 docker run --rm --label "$label" --network none --cap-drop ALL --security-opt no-new-privileges --memory 128m --pids-limit 64 \
+    --env FRONT_SUBNET="$subnet" --env TOOLS_TRANSPORT=development \
+    --volume "$(native "$PWD")/deploy/proxy/$file:/etc/caddy/Caddyfile:ro" "$proxy_image" \
+    caddy validate --config /etc/caddy/Caddyfile >"$scratch/caddy.log" 2>&1 || fail "$file does not load: $(tail -n 3 "$scratch/caddy.log")"
+done
+
 echo "-- deploy: forwarded headers a client writes are overwritten"
 # The real Caddyfile in front of an upstream that echoes what it received, on a network of its own.
-proxy_image="$IMAGE_PREFIX/proxy:local"
 # A range of its own, so the network takes nothing from Docker's default address pools, which a busy machine can run out of.
 header_subnet="$(printf '%s\n' "$used_subnets $subnet" | "$PY" deploy/stack_rules.py subnet)"
 bounded 60 docker network create --internal --subnet "$header_subnet" --label "$label" "$header_network" >/dev/null

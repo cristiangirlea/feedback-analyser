@@ -29,13 +29,23 @@ final class ToolController
             return self::invalid($field);
         } catch (InvalidQuery) {
             return self::invalid('words');
-        } catch (SearchFailed|InvalidConfiguration) {
-            return response()->json(['message' => 'Search is unavailable.'], 503);
+        } catch (SearchFailed) {
+            return self::unavailable();
+        } catch (InvalidConfiguration $e) {
+            // Only this one is for a maintainer to mend.
+            report($e);
+
+            return self::unavailable();
         }
+    }
+
+    private static function unavailable(): JsonResponse
+    {
+        return response()->json(['message' => 'Search is unavailable.'], 503);
     }
 
     private static function invalid(string $field): JsonResponse
     {
-        return response()->json(['message' => 'Invalid tool arguments.', 'errors' => [$field => ['Invalid field.']]], 422);
+        return response()->json(['message' => 'Invalid tool arguments.', 'errors' => (object) [$field => ['Invalid field.']]], 422);
     }
 }

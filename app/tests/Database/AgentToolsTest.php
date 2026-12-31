@@ -2,12 +2,18 @@
 
 use App\Enums\AgentRunStatus;
 use App\Exceptions\WorkspaceContextException;
+use App\Models\AnalysisRun;
 use App\Models\AuditEntry;
 use App\Models\Comment;
 use App\Models\Membership;
+use App\Models\Segment;
 use App\Models\Theme;
+use App\Models\ThemeAssignment;
 use App\Services\RunTokens;
 use App\Support\WorkspaceContext;
+use Citable\Retrieval\Exceptions\InvalidConfiguration;
+use Citable\Retrieval\Retriever;
+use Citable\Retrieval\Settings;
 use Illuminate\Database\QueryException;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\DB;
@@ -224,6 +230,8 @@ it('takes only a JSON object and refuses a floating point id', function () {
         ], $raw)->assertUnprocessable()->assertJsonValidationErrors(str_contains($raw, '5.0') ? 'comment_id' : 'body');
     }
     $this->post('/internal/v1/tools/get_comment', ['comment_id' => 1])->assertUnprocessable();
+    expect(invokeTool($case, 'get_comment', ['0' => 1, 'comment_id' => 1])->assertUnprocessable()->getContent())
+        ->toBe('{"message":"Invalid tool arguments.","errors":{"0":["Invalid field."]}}');
 });
 
 it('checks exclusive search choices and the comment filter types', function () {
@@ -234,7 +242,7 @@ it('checks exclusive search choices and the comment filter types', function () {
         [['words' => 'parcel', 'theme_sentiment' => 'mixed'], 'theme_sentiment'],
         [['theme_id' => $case->theme, 'theme_sentiment' => 'positive'], 'theme_sentiment'],
         [['words' => 'parcel', 'rating' => '2'], 'rating'], [['words' => 'parcel', 'rating' => 32768], 'rating'],
-        [['words' => 'parcel', 'language' => true], 'language'], [['words' => 'parcel', 'from' => '2026-02-29'], 'from'],
+        [['words' => 'parcel', 'language' => true], 'language'], [['words' => 'parcel', 'language' => "en\n"], 'language'], [['words' => 'parcel', 'from' => '2026-02-29'], 'from'],
         [['words' => 'parcel', 'to' => '2026-1-01'], 'to'], [['words' => 'parcel', 'from' => '0000-01-01'], 'from'],
         [['q' => 'parcel'], 'q'],
     ] as [$args, $field]) {
@@ -307,6 +315,19 @@ it('retains the audit on a thrown tool and logs no argument or comment id', func
         ->and(everywhere('agent_runs')->value('tool_calls'))->toBe(1)
         ->and(app(WorkspaceContext::class)->id())->toBeNull()
         ->and(DB::scalar("select current_setting('app.workspace_id')"))->toBe('');
+});
+
+it('reports a wrong search setting by class and answers without its reason', function () {
+    $logs = [];
+    Event::listen(MessageLogged::class, function ($event) use (&$logs) {
+        $logs[] = [$event->message, $event->context];
+    });
+    app()->forgetInstance(Retriever::class);
+    app()->forgetInstance(Settings::class);
+    config(['retrieval.query_digest' => true, 'retrieval.query_digest_key' => null]);
+
+    invokeTool($this->case, 'search_comments', ['words' => 'Parcel'])->assertStatus(503)->assertExactJson(['message' => 'Search is unavailable.']);
+    expect($logs)->toBe([['A tool call failed.', ['exception' => InvalidConfiguration::class]]]);
 });
 
 it('enforces a repeatable read snapshot and refuses writes in the database', function () {
@@ -388,6 +409,26 @@ it('accepts only the actual development proxy as a peer even with spoofed header
     expect(everywhere('agent_runs')->value('tool_calls'))->toBe(1);
 });
 
+it('names tool peers only for the development stack, and none when the proxy cannot be found', function () {
+    $read = function (array $environment): array {
+        $before = array_intersect_key($_SERVER, $environment);
+        $_SERVER = $environment + $_SERVER;
+        try {
+            return require config_path('trustedproxy.php');
+        } finally {
+            $_SERVER = $before + array_diff_key($_SERVER, $environment);
+        }
+    };
+    $proxies = ['TRUSTED_PROXIES' => '192.0.2.1, 192.0.2.2'];
+    $known = ['192.0.2.1', '192.0.2.2'];
+
+    // This machine has no host called tools, so nothing is a peer.
+    expect($read($proxies + ['APP_ENV' => 'local', 'DEV_TOOLS_PROXY' => 'tools']))->toBe(['tool_peers' => [], 'proxies' => $known]);
+    foreach ([['production', 'tools'], ['testing', 'tools'], ['local', ''], ['local', 'web']] as [$name, $proxy]) {
+        expect($read($proxies + ['APP_ENV' => $name, 'DEV_TOOLS_PROXY' => $proxy]))->toBe(['tool_peers' => null, 'proxies' => $known]);
+    }
+});
+
 it('bounds the admission lock wait without charging or reading', function () {
     $case = $this->case;
     config(['agent.statement_timeout_ms' => 50]);
@@ -442,8 +483,14 @@ it('orders equal distances by id and skips themes without a centre and model', f
     $tie = themeIn($case->workspace, axis(0, 0.75));
     $empty = themeIn($case->workspace, axis(0));
     inWorkspace($case->workspace, fn () => Theme::query()->whereKey($empty)->update(['centre' => null, 'centre_model_id' => null, 'member_count' => 0]));
+    // A comment that mentions the neighbour alone is not shared.
+    inWorkspace($case->workspace, function () use ($case, $tie) {
+        $part = Segment::query()->create(['comment_id' => $case->ids[3], 'ordinal' => 0, 'start_offset' => 0, 'end_offset' => 6, 'masked_text' => 'Parcel']);
+        ThemeAssignment::query()->create(['segment_id' => $part->id, 'theme_id' => $tie, 'analysis_run_id' => AnalysisRun::query()->value('id')]);
+    });
     $data = invokeTool($case, 'related_themes')->assertOk()->json('data');
-    expect(array_column($data, 'id'))->toBe([$case->other, $tie]);
+    expect(array_column($data, 'id'))->toBe([$case->other, $tie])
+        ->and(array_column($data, 'shared_comments'))->toBe([1, 0]);
     invokeTool($case, 'related_themes', ['theme_id' => $empty])->assertOk()->assertExactJson(['data' => []]);
 });
 

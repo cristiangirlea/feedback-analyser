@@ -51,6 +51,22 @@ final class Mentions
         return ['mentions' => $row->total ?? 0, 'negative' => $row->negative ?? 0, 'mixed' => $row->mixed ?? 0];
     }
 
+    /**
+     * The number of comments one theme has in common with each of the others, in one query.
+     *
+     * @param  array<int, int|string>  $others
+     * @return array<int, int>
+     */
+    public static function shared(int $theme, array $others): array
+    {
+        $placed = ThemeAssignment::query()->whereIn('theme_id', $others)->select('segment_id', 'theme_id');
+
+        return Segment::query()->joinSub($placed, 'placed', 'placed.segment_id', '=', 'segments.id')
+            ->whereIn('segments.comment_id', self::segments($theme)->select('comment_id'))
+            ->select('placed.theme_id')->selectRaw('count(distinct segments.comment_id) as comments')->groupBy('placed.theme_id')
+            ->pluck('comments', 'theme_id')->map(intval(...))->all();
+    }
+
     /** @param Builder<Comment> $comments */
     public static function totals(Builder $comments): Query
     {

@@ -26,6 +26,7 @@
 }
 
 :80 {
+	# Only an address the proxy and the framework read alike: no dot, no percent sign.
 	@api {
 		path /api /api/*
 		expression `{http.request.orig_uri}.matches('^/api(/[A-Za-z0-9_-]+)*/?([?].*)?$')`

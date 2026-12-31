@@ -24,13 +24,9 @@ final class RelatedThemes
             ->select(['id', 'name', 'status', 'description'])->selectRaw('centre <=> ?::vector as distance', [$theme->centre])
             ->orderBy('distance')->orderBy('id')->limit($arguments['limit'] ?? 5)->get();
 
-        $both = Mentions::segments($theme->id)->select('comment_id');
-        $result = [];
-        foreach ($nearest as $other) {
-            $count = Mentions::segments($other->id)->whereIn('comment_id', $both)->distinct()->count('comment_id');
-            $result[] = $other->only(['id', 'name', 'status', 'description', 'distance']) + ['shared_comments' => $count];
-        }
+        $shared = Mentions::shared($theme->id, $nearest->modelKeys());
 
-        return $result;
+        return array_values($nearest->map(fn (Theme $other): array => $other->only(['id', 'name', 'status', 'description', 'distance'])
+            + ['shared_comments' => $shared[$other->id] ?? 0])->all());
     }
 }

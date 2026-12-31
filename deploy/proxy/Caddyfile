@@ -57,6 +57,7 @@
 	@https protocol https
 	header @https Strict-Transport-Security "max-age=31536000"
 
+	# Only an address the proxy and the framework read alike: no dot, no percent sign.
 	@api {
 		path /api /api/*
 		expression `{http.request.orig_uri}.matches('^/api(/[A-Za-z0-9_-]+)*/?([?].*)?$')`
