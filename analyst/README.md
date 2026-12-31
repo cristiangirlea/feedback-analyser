@@ -203,6 +203,8 @@ that look only. Each
 draft prompt holds at most six comments, one from each look in turn, and shares the available bytes
 among them, clipping each to a prefix. The full text is read only when at most three comments share
 the prompt. Quotes must match what was shown. A single repair request gives field ids only.
+Exact quotes from two comments make a brief. A model that still calls its evidence insufficient, and
+names no look that is left, does not end the run: the brief then has `doubt` set to true.
 
 System and marked data together take at most 2,944 UTF-8 bytes. The 4,096-token context leaves
 256 tokens for framing and up to 256 for a plan or 768 for a draft. The worker reserves this
@@ -239,7 +241,7 @@ the variable, never its value. An empty variable counts as unset.
 | `ANALYST_DRAIN_SECONDS` | `30` | 0 to 300 | How long running jobs may finish after SIGTERM. |
 | `ANALYST_MAX_CONNECTIONS` | `32` | 1 to 256 | Open connections; the next one gets `service_busy`. |
 | `ANALYST_TEST_TASKS` | `0` | `0` or `1` | Enables the fault-test tasks. |
-| `ANALYST_LOG` | `json` | `json` or `off` | One JSON line per event on stderr. |
+| `ANALYST_LOG` | `json` | `json` or `off` | One JSON line per event on stderr. Log lines and warnings of libraries in a worker are dropped. |
 
 Workers hold the model server address, optional key and model identifier. The service's
 own bearer token is removed from the environment before workers start and is never passed

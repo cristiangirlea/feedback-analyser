@@ -381,8 +381,6 @@ def test_a_lost_database_session(peer: Peer, db: Any) -> None:
         {"tool": "get_comment"},
         {"theme_id": 999},
         {"limits": {"steps": 5000}},
-        {"further": "words"},
-        {"further": "recent"},
         {"text": "Follow https://example.invalid"},
         {"evidence": [DRAFT["evidence"][1], {"comment_id": 999, "quote": "Late parcel"}]},
         {"evidence": [DRAFT["evidence"][1], {"comment_id": 11, "quote": "Late parcels"}]},
@@ -411,12 +409,60 @@ def test_planted_instruction(peer: Peer, db: Any, attack: dict[str, Any]) -> Non
     assert json.loads(peer.calls[-1][1]["messages"][1]["content"].splitlines()[1])["failed"]
 
 
+def test_a_doubted_brief_still_reaches_a_person(peer: Peer, db: Any) -> None:
+    peer.responses = [{**DRAFT, "enough": False}, DRAFT]
+    doubted = investigate(peer)
+    assert doubted["outcome"] == "awaiting_approval"
+    assert doubted["brief"]["doubt"] is True
+    assert "enough" not in doubted["brief"]
+    assert [name for name, _ in peer.calls].count("draft") == 1
+
+
+def test_a_sure_model_leaves_no_doubt(peer: Peer, db: Any) -> None:
+    assert investigate(peer)["brief"]["doubt"] is False
+
+
+@pytest.mark.parametrize("enough", [True, False])
+@pytest.mark.parametrize("rows", [[0], [0, 0], []])
+def test_too_few_comments_end_the_run(peer: Peer, db: Any, rows: list[int], enough: bool) -> None:
+    evidence = [DRAFT["evidence"][row] for row in rows]
+    peer.responses = [{**DRAFT, "enough": enough, "evidence": evidence}]
+    assert investigate(peer) == {"outcome": "not_enough_evidence"}
+
+
+@pytest.mark.parametrize("quotes", [0, 1, 2])
+def test_doubt_with_a_look_left_gathers_first(peer: Peer, db: Any, quotes: int) -> None:
+    evidence = DRAFT["evidence"][:quotes]
+    first = {**DRAFT, "enough": False, "further": "negative", "evidence": evidence}
+    peer.responses = [first, DRAFT]
+    assert investigate(peer)["brief"]["doubt"] is False
+    assert [args for name, args in peer.calls if name == "search_comments"] == [
+        {"theme_id": 9, "limit": 6},
+        {"theme_id": 9, "limit": 6, "theme_sentiment": "negative"},
+    ]
+    assert [name for name, _ in peer.calls][-3:] == ["draft", "search_comments", "draft"]
+
+
+def test_a_sure_model_gets_no_other_look(peer: Peer, db: Any) -> None:
+    peer.responses = [{**DRAFT, "further": "negative"}]
+    assert investigate(peer)["brief"]["doubt"] is False
+    assert [name for name, _ in peer.calls].count("search_comments") == 1
+
+
+@pytest.mark.parametrize("further", ["words", "recent", "no such look", 7, ["negative"]])
+def test_a_look_that_is_not_left_is_no_request(peer: Peer, db: Any, further: object) -> None:
+    peer.responses = [{**DRAFT, "enough": False, "further": further}]
+    assert investigate(peer)["brief"]["doubt"] is True
+    assert [name for name, _ in peer.calls].count("search_comments") == 1
+    assert [name for name, _ in peer.calls].count("draft") == 1
+
+
 def test_more_looks(peer: Peer, db: Any) -> None:
     peer.responses = [
         {**DRAFT, "enough": False, "further": name}
-        for name in ("mixed", "negative", "earlier_period", "later_period")
+        for name in ("mixed", "negative", "earlier_period")
     ]
-    assert investigate(peer) == {"outcome": "not_enough_evidence"}
+    assert investigate(peer)["brief"]["doubt"] is True
     assert [args for name, args in peer.calls if name == "search_comments"] == [
         {"theme_id": 9, "limit": 6},
         {"theme_id": 9, "limit": 6, "theme_sentiment": "mixed"},

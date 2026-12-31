@@ -335,19 +335,20 @@ def verify(state: State) -> None:
         or answer.get("type") not in TYPES
     ):
         failed.append("shape")
+    # A look that is unknown, used or one too many is no request, so the quotes decide.
     more = answer.get("further")
-    if more is not None and (more not in LOOKS or more in state["done"] or state["rounds"] >= 2):
-        failed.append("further")
+    unused = more in LOOKS and more not in state["done"] and state["rounds"] < 2
     if failed:
         if not state.get("failed"):
             state.update(failed=failed, next="draft")
             return
-    elif not answer["enough"] and more is not None:
+    elif not answer["enough"] and unused:
         state["rounds"] += 1
         state.update(pending=[{"kind": more}], next="gather")
         return
-    elif answer["enough"] and len({row["comment_id"] for row in answer["evidence"]}) >= 2:
+    elif len({row["comment_id"] for row in answer["evidence"]}) >= 2:
         brief = {key: answer[key] for key in (*FIELDS, "type", "evidence")}
+        brief["doubt"] = not answer["enough"]
         state.update(brief={**brief, "figures": state["figures"]}, next="approval")
         return
     state["result"] = {"outcome": "not_enough_evidence"}

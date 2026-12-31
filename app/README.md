@@ -246,7 +246,8 @@ Time spent awaiting a person does not use it. A run past that limit that nothing
 is ended by the next start or decision on its theme.
 
 The app checks the returned brief and exact quotes against current masked comments before
-committing the pending draft and pause together. Call
+committing the pending draft and pause together. The brief's `doubt` says whether the model called
+its own evidence insufficient. Call
 `Investigations::resume($run, $decision, $person, $text)` for `approved` with final text or
 `rejected` without it. Changes go through masking before storage. The new job sends the decision
 without a credential. The run lock protects each transition and the audit log records the

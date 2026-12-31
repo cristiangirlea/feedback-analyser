@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import signal
 from collections.abc import Callable
@@ -27,6 +28,9 @@ def main(
         LANGCHAIN_TRACING="false",
         LANGGRAPH_STRICT_MSGPACK="true",
     )
+    # A library's log line or warning is raw text, and the service's log holds checked fields only.
+    logging.captureWarnings(True)
+    logging.disable(logging.CRITICAL)
     # A terminal's Ctrl-C reaches the whole group; the parent decides when a worker ends.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     serve(conn, test_tasks, server=server, investigation=investigation)

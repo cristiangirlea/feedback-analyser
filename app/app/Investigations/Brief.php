@@ -72,7 +72,7 @@ final class Brief
 
     public static function store(AgentRun $run, mixed $brief): bool
     {
-        if (! is_array($brief) || count($brief) !== 6 || ! self::clean($brief['changed'] ?? null, 360)
+        if (! is_array($brief) || count($brief) !== 7 || ! is_bool($brief['doubt'] ?? null) || ! self::clean($brief['changed'] ?? null, 360)
             || ! self::clean($brief['cause_guess'] ?? null, 300) || ! self::text($brief['text'] ?? null) || ! self::clean(str_replace("\n", ' ', $brief['text']), 1200)
             || ! in_array($brief['type'] ?? null, ['reply_template', 'internal_ticket', 'help_article'], true)
             || ! self::figures($brief['figures'] ?? null)) {

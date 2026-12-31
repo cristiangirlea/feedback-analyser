@@ -49,6 +49,7 @@ function exampleBrief(object $case): array
             ['comment_id' => $case->ids[0], 'quote' => 'Parcel '.$case->tag],
             ['comment_id' => $case->ids[1], 'quote' => 'Parcel '.$case->tag.' 1'],
         ],
+        'doubt' => false,
         'figures' => $counts + [
             'first' => $period + ['from' => '2025-12-08', 'to' => '2026-01-04'],
             'second' => $period + ['from' => '2026-01-05', 'to' => '2026-01-11'],
@@ -253,6 +254,18 @@ it('carries a decision through a busy analyst, a lost answer and the age limit',
     });
 })->with(['busy', 'lost', 'age']);
 
+it('keeps the doubt of the model with the draft', function (bool $doubt) {
+    $case = $this->case;
+    inWorkspace($case->workspace, function () use ($case, $doubt) {
+        stubAnalyst(fn () => ['outcome' => 'awaiting_approval', 'brief' => ['doubt' => $doubt] + exampleBrief($case)]);
+        $run = beginInvestigation($case);
+        followRun($run);
+        followRun($run);
+        expect($run->status)->toBe(Status::AwaitingApproval)
+            ->and(Draft::query()->sole()->brief['doubt'])->toBe($doubt);
+    });
+})->with([true, false]);
+
 it('waits out a lost submission before replacing it', function (bool $death) {
     inWorkspace($this->case->workspace, function () use ($death) {
         $stub = stubAnalyst(fn () => ['outcome' => 'not_enough_evidence']);
@@ -326,6 +339,9 @@ it('rejects a changed, deleted or foreign quotation and malformed briefs', funct
             ['cause_guess' => 'a@b.test'], ['text' => 'https://example.invalid'], ['text' => str_repeat('a', 1201)],
             ['figures' => ['mentions' => -1]], ['evidence' => [$brief['evidence'][0], $brief['evidence'][0]]],
             ['evidence' => [$brief['evidence'][0], ['comment_id' => $case->ids[1], 'quote' => 'parcel North']]],
+            ['doubt' => null],
+            ['doubt' => 1],
+            ['doubt' => 'false'],
             ['evidence' => [$brief['evidence'][0], ['comment_id' => $other->ids[1], 'quote' => 'Parcel South']]],
         ] as $patch) {
             expect(Brief::store($run, $patch + $brief))->toBeFalse();
