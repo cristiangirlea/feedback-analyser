@@ -31,6 +31,8 @@ volume and images on exit.
 
 `bash scripts/check_experiments.sh` uses the demo worker, templates and reviewed
 comments. It checks the files, a missed name and both outcomes of a threshold check.
+It also runs the invented [question set](../eval/questions/README.md) tests and verifies
+the public files in the same image.
 The fixture writes its files in the run volume and publishes no figures. It also
 checks invented aspect offsets and a five-part feed using the demo sentiment and
 embedding worker, the plain and own engines, and the standard engine only with
