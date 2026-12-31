@@ -1,0 +1,422 @@
+{
+  "layer-own": {
+    "themes": 147,
+    "stability": 1.0,
+    "repeatability": 1.0,
+    "edits": {
+      "merge": {
+        "held": 7,
+        "made": 7,
+        "refused": 0
+      },
+      "split": {
+        "held": 7,
+        "made": 7,
+        "refused": 0
+      },
+      "move": {
+        "held": 6,
+        "made": 6,
+        "refused": 0
+      }
+    },
+    "seconds": 0.28547637298470363,
+    "counts": [
+      62,
+      94,
+      119,
+      137,
+      147
+    ]
+  },
+  "layer-plain": {
+    "themes": 136,
+    "stability": 1.0,
+    "repeatability": 1.0,
+    "edits": {
+      "merge": {
+        "held": 7,
+        "made": 7,
+        "refused": 0
+      },
+      "split": {
+        "held": 7,
+        "made": 7,
+        "refused": 0
+      },
+      "move": {
+        "held": 6,
+        "made": 6,
+        "refused": 0
+      }
+    },
+    "seconds": 0.38106357399374247,
+    "counts": [
+      45,
+      78,
+      105,
+      125,
+      136
+    ]
+  },
+  "layer-standard": {
+    "themes": 31,
+    "stability": 1.0,
+    "repeatability": 1.0,
+    "edits": {
+      "merge": {
+        "held": 0,
+        "made": 0,
+        "refused": 0
+      },
+      "split": {
+        "held": 7,
+        "made": 7,
+        "refused": 0
+      },
+      "move": {
+        "held": 6,
+        "made": 6,
+        "refused": 0
+      }
+    },
+    "seconds": 0.9654033330152743,
+    "counts": [
+      31,
+      31,
+      31,
+      31,
+      31
+    ]
+  },
+  "app-own": {
+    "themes": 126,
+    "stability": 1.0,
+    "repeatability": 1.0,
+    "edits": {
+      "merge": {
+        "held": 7,
+        "made": 7,
+        "refused": 0
+      },
+      "split": {
+        "held": 7,
+        "made": 7,
+        "refused": 0
+      },
+      "move": {
+        "held": 6,
+        "made": 6,
+        "refused": 0
+      }
+    },
+    "seconds": 1.5535707629751414,
+    "counts": [
+      46,
+      73,
+      97,
+      115,
+      126
+    ]
+  },
+  "app-plain": {
+    "themes": 128,
+    "stability": 1.0,
+    "repeatability": 1.0,
+    "edits": {
+      "merge": {
+        "held": 7,
+        "made": 7,
+        "refused": 0
+      },
+      "split": {
+        "held": 7,
+        "made": 7,
+        "refused": 0
+      },
+      "move": {
+        "held": 6,
+        "made": 6,
+        "refused": 0
+      }
+    },
+    "seconds": 1.3443538679857738,
+    "counts": [
+      44,
+      78,
+      98,
+      113,
+      128
+    ]
+  },
+  "app-standard": {
+    "themes": 29,
+    "stability": 1.0,
+    "repeatability": 1.0,
+    "edits": {
+      "merge": {
+        "held": 0,
+        "made": 0,
+        "refused": 0
+      },
+      "split": {
+        "held": 7,
+        "made": 7,
+        "refused": 0
+      },
+      "move": {
+        "held": 5,
+        "made": 5,
+        "refused": 0
+      }
+    },
+    "seconds": 3.2876404160051607,
+    "counts": [
+      19,
+      22,
+      27,
+      28,
+      29
+    ]
+  },
+  "standard": {
+    "themes": 31,
+    "stability": 1.0,
+    "repeatability": 1.0,
+    "edits": {
+      "merge": {
+        "held": 0,
+        "made": 0,
+        "refused": 0
+      },
+      "split": {
+        "held": 0,
+        "made": 7,
+        "refused": 0
+      },
+      "move": {
+        "held": 0,
+        "made": 6,
+        "refused": 0
+      }
+    },
+    "seconds": 4.10165132896509,
+    "counts": [
+      31,
+      31,
+      31,
+      31,
+      31
+    ]
+  },
+  "kmeans-own": {
+    "themes": 147,
+    "stability": 0.6571142284569138,
+    "repeatability": 1.0,
+    "edits": {
+      "merge": {
+        "held": 0,
+        "made": 7,
+        "refused": 0
+      },
+      "split": {
+        "held": 5,
+        "made": 7,
+        "refused": 0
+      },
+      "move": {
+        "held": 1,
+        "made": 6,
+        "refused": 0
+      }
+    },
+    "seconds": 0.667278055974748,
+    "counts": [
+      62,
+      94,
+      119,
+      137,
+      147
+    ]
+  },
+  "kmeans-plain": {
+    "themes": 136,
+    "stability": 0.6667334669338677,
+    "repeatability": 1.0,
+    "edits": {
+      "merge": {
+        "held": 0,
+        "made": 7,
+        "refused": 0
+      },
+      "split": {
+        "held": 4,
+        "made": 7,
+        "refused": 0
+      },
+      "move": {
+        "held": 1,
+        "made": 6,
+        "refused": 0
+      }
+    },
+    "seconds": 0.5758281019516289,
+    "counts": [
+      45,
+      78,
+      105,
+      125,
+      136
+    ]
+  },
+  "kmeans-standard": {
+    "themes": 31,
+    "stability": 0.7486973947895792,
+    "repeatability": 1.0,
+    "edits": {
+      "merge": {
+        "held": 1,
+        "made": 1,
+        "refused": 0
+      },
+      "split": {
+        "held": 0,
+        "made": 7,
+        "refused": 0
+      },
+      "move": {
+        "held": 2,
+        "made": 6,
+        "refused": 0
+      }
+    },
+    "seconds": 0.4105560150346719,
+    "counts": [
+      31,
+      31,
+      31,
+      31,
+      31
+    ]
+  },
+  "kmeans-app-own": {
+    "themes": 126,
+    "stability": 0.656312625250501,
+    "repeatability": 1.0,
+    "edits": {
+      "merge": {
+        "held": 0,
+        "made": 7,
+        "refused": 0
+      },
+      "split": {
+        "held": 5,
+        "made": 7,
+        "refused": 0
+      },
+      "move": {
+        "held": 1,
+        "made": 6,
+        "refused": 0
+      }
+    },
+    "seconds": 0.5776354469708167,
+    "counts": [
+      46,
+      73,
+      97,
+      115,
+      126
+    ]
+  },
+  "kmeans-app-plain": {
+    "themes": 128,
+    "stability": 0.6480961923847696,
+    "repeatability": 1.0,
+    "edits": {
+      "merge": {
+        "held": 0,
+        "made": 7,
+        "refused": 0
+      },
+      "split": {
+        "held": 3,
+        "made": 7,
+        "refused": 0
+      },
+      "move": {
+        "held": 2,
+        "made": 6,
+        "refused": 0
+      }
+    },
+    "seconds": 0.9270356200286187,
+    "counts": [
+      44,
+      78,
+      98,
+      113,
+      128
+    ]
+  },
+  "kmeans-app-standard": {
+    "themes": 29,
+    "stability": 0.6663326653306614,
+    "repeatability": 1.0,
+    "edits": {
+      "merge": {
+        "held": 1,
+        "made": 1,
+        "refused": 0
+      },
+      "split": {
+        "held": 2,
+        "made": 7,
+        "refused": 0
+      },
+      "move": {
+        "held": 3,
+        "made": 4,
+        "refused": 0
+      }
+    },
+    "seconds": 0.3524457100429572,
+    "counts": [
+      19,
+      22,
+      27,
+      28,
+      29
+    ]
+  },
+  "kmeans-standard-alone": {
+    "themes": 31,
+    "stability": 0.7486973947895792,
+    "repeatability": 1.0,
+    "edits": {
+      "merge": {
+        "held": 1,
+        "made": 1,
+        "refused": 0
+      },
+      "split": {
+        "held": 0,
+        "made": 7,
+        "refused": 0
+      },
+      "move": {
+        "held": 2,
+        "made": 6,
+        "refused": 0
+      }
+    },
+    "seconds": 0.40762443299172446,
+    "counts": [
+      31,
+      31,
+      31,
+      31,
+      31
+    ]
+  }
+}

@@ -1,0 +1,297 @@
+{
+  "commit": "13525b3893705002a1ca5ecda178cf1d6d2a9890",
+  "modified": false,
+  "images": {
+    "app": "sha256:49f5db924cda7a75162e11b7f7824e4f77bd00a02b7066be0b2c5e088091a0f3",
+    "bridge": "ghcr.io/cristiangirlea/php-python-ai-bridge-worker-onnx@sha256:782f5f1ae287a61a85aa5a61a1d9562c25ebcead250f35c73b9c1ee6976eecd5",
+    "tool": "sha256:ba45dd70160b4470914a0814a956efb343692585fa4ebd0194b454dc43c01ed1"
+  },
+  "seed": "feedback-aspects-406",
+  "bootstrap": {
+    "seed": 402,
+    "repeats": 1000
+  },
+  "part": "development",
+  "counts": {
+    "items": 1000,
+    "exclusions": {
+      "in_development": 0,
+      "duplicates": 0,
+      "too_long": 0,
+      "blank": 0,
+      "eligible": 4297
+    },
+    "part": "development",
+    "experiment": "aspects",
+    "group": "aspects",
+    "outside_label_set": 0
+  },
+  "runs": {
+    "clauses-segment": {
+      "identical": true,
+      "repeats": [
+        {
+          "date": "2026-12-31T06:14:05Z",
+          "sha256": "47c3ffc8849a0914a9c230cb5a8845b6d264a92b8c25ba034df814da833a1586",
+          "seconds": 0.026947772,
+          "stage": "segment",
+          "model": null,
+          "items": 1000,
+          "settings": {
+            "clauses": true,
+            "language": "en"
+          },
+          "request_timeout_ms": 10000,
+          "retries": 3,
+          "retry_base_ms": 250,
+          "retry_max_ms": 4000,
+          "revision": "78.1",
+          "file_hash": ""
+        },
+        {
+          "date": "2026-12-31T06:14:34Z",
+          "sha256": "47c3ffc8849a0914a9c230cb5a8845b6d264a92b8c25ba034df814da833a1586",
+          "seconds": 0.026784302,
+          "stage": "segment",
+          "model": null,
+          "items": 1000,
+          "settings": {
+            "clauses": true,
+            "language": "en"
+          },
+          "request_timeout_ms": 10000,
+          "retries": 3,
+          "retry_base_ms": 250,
+          "retry_max_ms": 4000,
+          "revision": "78.1",
+          "file_hash": ""
+        },
+        {
+          "date": "2026-12-31T06:15:03Z",
+          "sha256": "47c3ffc8849a0914a9c230cb5a8845b6d264a92b8c25ba034df814da833a1586",
+          "seconds": 0.028825839,
+          "stage": "segment",
+          "model": null,
+          "items": 1000,
+          "settings": {
+            "clauses": true,
+            "language": "en"
+          },
+          "request_timeout_ms": 10000,
+          "retries": 3,
+          "retry_base_ms": 250,
+          "retry_max_ms": 4000,
+          "revision": "78.1",
+          "file_hash": ""
+        }
+      ]
+    },
+    "clauses": {
+      "identical": true,
+      "repeats": [
+        {
+          "date": "2026-12-31T06:14:07Z",
+          "sha256": "295bb8bf061307e4a1583a2c13001f24fb6e803bb852744b7651ca072fa27a01",
+          "seconds": 13.73668331,
+          "stage": "sentiment",
+          "model": "Xenova/twitter-roberta-base-sentiment-latest:int8",
+          "items": 1999,
+          "settings": {
+            "text_chars": 1020,
+            "batch_texts": 32,
+            "timeout": 20000
+          },
+          "request_timeout_ms": 10000,
+          "retries": 3,
+          "retry_base_ms": 250,
+          "retry_max_ms": 4000,
+          "revision": "Xenova/twitter-roberta-base-sentiment-latest@f3ec4d0925f90c3ca7ee7814f52d6ee7cf180445",
+          "file_hash": "classify/config.json:cdf2b36e0066bd9996e3b9fb3f7c095dc656a0e62c6e3a7327d4ff5541e55b51,classify/model.onnx:046f7e4cc46b399558fa9b2de966f6b0d42c69e4b01f582bfb4099b01a0bb5d7,classify/tokenizer.json:1e6506713f00e34406a757acb80f9f3233c1c3950857d32bbc41bcd419d5d8b6"
+        },
+        {
+          "date": "2026-12-31T06:14:36Z",
+          "sha256": "295bb8bf061307e4a1583a2c13001f24fb6e803bb852744b7651ca072fa27a01",
+          "seconds": 13.733595089,
+          "stage": "sentiment",
+          "model": "Xenova/twitter-roberta-base-sentiment-latest:int8",
+          "items": 1999,
+          "settings": {
+            "text_chars": 1020,
+            "batch_texts": 32,
+            "timeout": 20000
+          },
+          "request_timeout_ms": 10000,
+          "retries": 3,
+          "retry_base_ms": 250,
+          "retry_max_ms": 4000,
+          "revision": "Xenova/twitter-roberta-base-sentiment-latest@f3ec4d0925f90c3ca7ee7814f52d6ee7cf180445",
+          "file_hash": "classify/config.json:cdf2b36e0066bd9996e3b9fb3f7c095dc656a0e62c6e3a7327d4ff5541e55b51,classify/model.onnx:046f7e4cc46b399558fa9b2de966f6b0d42c69e4b01f582bfb4099b01a0bb5d7,classify/tokenizer.json:1e6506713f00e34406a757acb80f9f3233c1c3950857d32bbc41bcd419d5d8b6"
+        },
+        {
+          "date": "2026-12-31T06:15:04Z",
+          "sha256": "295bb8bf061307e4a1583a2c13001f24fb6e803bb852744b7651ca072fa27a01",
+          "seconds": 13.589663778,
+          "stage": "sentiment",
+          "model": "Xenova/twitter-roberta-base-sentiment-latest:int8",
+          "items": 1999,
+          "settings": {
+            "text_chars": 1020,
+            "batch_texts": 32,
+            "timeout": 20000
+          },
+          "request_timeout_ms": 10000,
+          "retries": 3,
+          "retry_base_ms": 250,
+          "retry_max_ms": 4000,
+          "revision": "Xenova/twitter-roberta-base-sentiment-latest@f3ec4d0925f90c3ca7ee7814f52d6ee7cf180445",
+          "file_hash": "classify/config.json:cdf2b36e0066bd9996e3b9fb3f7c095dc656a0e62c6e3a7327d4ff5541e55b51,classify/model.onnx:046f7e4cc46b399558fa9b2de966f6b0d42c69e4b01f582bfb4099b01a0bb5d7,classify/tokenizer.json:1e6506713f00e34406a757acb80f9f3233c1c3950857d32bbc41bcd419d5d8b6"
+        }
+      ]
+    },
+    "sentences-segment": {
+      "identical": true,
+      "repeats": [
+        {
+          "date": "2026-12-31T06:14:22Z",
+          "sha256": "6d162a2e5025bc3c24b0fd48708749a249720a13799c35003e77347ee207a4ce",
+          "seconds": 0.015189239,
+          "stage": "segment",
+          "model": null,
+          "items": 1000,
+          "settings": {
+            "clauses": false,
+            "language": "en"
+          },
+          "request_timeout_ms": 10000,
+          "retries": 3,
+          "retry_base_ms": 250,
+          "retry_max_ms": 4000,
+          "revision": "78.1",
+          "file_hash": ""
+        },
+        {
+          "date": "2026-12-31T06:14:50Z",
+          "sha256": "6d162a2e5025bc3c24b0fd48708749a249720a13799c35003e77347ee207a4ce",
+          "seconds": 0.014434309,
+          "stage": "segment",
+          "model": null,
+          "items": 1000,
+          "settings": {
+            "clauses": false,
+            "language": "en"
+          },
+          "request_timeout_ms": 10000,
+          "retries": 3,
+          "retry_base_ms": 250,
+          "retry_max_ms": 4000,
+          "revision": "78.1",
+          "file_hash": ""
+        },
+        {
+          "date": "2026-12-31T06:15:19Z",
+          "sha256": "6d162a2e5025bc3c24b0fd48708749a249720a13799c35003e77347ee207a4ce",
+          "seconds": 0.014972829,
+          "stage": "segment",
+          "model": null,
+          "items": 1000,
+          "settings": {
+            "clauses": false,
+            "language": "en"
+          },
+          "request_timeout_ms": 10000,
+          "retries": 3,
+          "retry_base_ms": 250,
+          "retry_max_ms": 4000,
+          "revision": "78.1",
+          "file_hash": ""
+        }
+      ]
+    },
+    "sentences": {
+      "identical": true,
+      "repeats": [
+        {
+          "date": "2026-12-31T06:14:23Z",
+          "sha256": "ddfb83e27c90c6b8fe4c10c861bc553e4d34c20e3c29eff5af97f6d0479de3e5",
+          "seconds": 9.811696022,
+          "stage": "sentiment",
+          "model": "Xenova/twitter-roberta-base-sentiment-latest:int8",
+          "items": 1001,
+          "settings": {
+            "text_chars": 1020,
+            "batch_texts": 32,
+            "timeout": 20000
+          },
+          "request_timeout_ms": 10000,
+          "retries": 3,
+          "retry_base_ms": 250,
+          "retry_max_ms": 4000,
+          "revision": "Xenova/twitter-roberta-base-sentiment-latest@f3ec4d0925f90c3ca7ee7814f52d6ee7cf180445",
+          "file_hash": "classify/config.json:cdf2b36e0066bd9996e3b9fb3f7c095dc656a0e62c6e3a7327d4ff5541e55b51,classify/model.onnx:046f7e4cc46b399558fa9b2de966f6b0d42c69e4b01f582bfb4099b01a0bb5d7,classify/tokenizer.json:1e6506713f00e34406a757acb80f9f3233c1c3950857d32bbc41bcd419d5d8b6"
+        },
+        {
+          "date": "2026-12-31T06:14:52Z",
+          "sha256": "ddfb83e27c90c6b8fe4c10c861bc553e4d34c20e3c29eff5af97f6d0479de3e5",
+          "seconds": 9.872391342,
+          "stage": "sentiment",
+          "model": "Xenova/twitter-roberta-base-sentiment-latest:int8",
+          "items": 1001,
+          "settings": {
+            "text_chars": 1020,
+            "batch_texts": 32,
+            "timeout": 20000
+          },
+          "request_timeout_ms": 10000,
+          "retries": 3,
+          "retry_base_ms": 250,
+          "retry_max_ms": 4000,
+          "revision": "Xenova/twitter-roberta-base-sentiment-latest@f3ec4d0925f90c3ca7ee7814f52d6ee7cf180445",
+          "file_hash": "classify/config.json:cdf2b36e0066bd9996e3b9fb3f7c095dc656a0e62c6e3a7327d4ff5541e55b51,classify/model.onnx:046f7e4cc46b399558fa9b2de966f6b0d42c69e4b01f582bfb4099b01a0bb5d7,classify/tokenizer.json:1e6506713f00e34406a757acb80f9f3233c1c3950857d32bbc41bcd419d5d8b6"
+        },
+        {
+          "date": "2026-12-31T06:15:21Z",
+          "sha256": "ddfb83e27c90c6b8fe4c10c861bc553e4d34c20e3c29eff5af97f6d0479de3e5",
+          "seconds": 9.825747207,
+          "stage": "sentiment",
+          "model": "Xenova/twitter-roberta-base-sentiment-latest:int8",
+          "items": 1001,
+          "settings": {
+            "text_chars": 1020,
+            "batch_texts": 32,
+            "timeout": 20000
+          },
+          "request_timeout_ms": 10000,
+          "retries": 3,
+          "retry_base_ms": 250,
+          "retry_max_ms": 4000,
+          "revision": "Xenova/twitter-roberta-base-sentiment-latest@f3ec4d0925f90c3ca7ee7814f52d6ee7cf180445",
+          "file_hash": "classify/config.json:cdf2b36e0066bd9996e3b9fb3f7c095dc656a0e62c6e3a7327d4ff5541e55b51,classify/model.onnx:046f7e4cc46b399558fa9b2de966f6b0d42c69e4b01f582bfb4099b01a0bb5d7,classify/tokenizer.json:1e6506713f00e34406a757acb80f9f3233c1c3950857d32bbc41bcd419d5d8b6"
+        }
+      ]
+    }
+  },
+  "language": {
+    "task": "aspects",
+    "model": "gemma4-26b-a4b",
+    "file_sha256": "d208665ab1cd3a69f7a9a4bc59430e8448c8093d9b06334f566ac59d6d504a03",
+    "prompt_version": 1,
+    "prompt_sha256": "e2f5b32db4f80d8699f5f079ad7705100d81c222cdbf94fb6242df87df856fa8",
+    "input_sha256": "be1324810098403c36b4f819dc607b087e7767fa5b00a6061a6dc7110772fe26",
+    "settings": {
+      "temperature": 0,
+      "max_tokens": 512,
+      "chat_template_kwargs": {
+        "enable_thinking": false
+      }
+    },
+    "timeout": 60,
+    "parallel": 1,
+    "answers_sha256": "d7e11d1c52f228ce3c29df9aa0c8d99586f4093b4c4756868cb072945bf612f6",
+    "requests": 1000,
+    "tokens_in": 167775,
+    "tokens_out": 31334,
+    "unusable": 0,
+    "seconds": 1229.8242634999915
+  },
+  "scored": 2634
+}

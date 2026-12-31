@@ -1,0 +1,20 @@
+{
+  "bridge": {
+    "processors": 24,
+    "memory_bytes": 2147483648
+  },
+  "seconds_per_1000": {
+    "clauses": {
+      "first": 13.763631082,
+      "median": 13.760379390999999
+    },
+    "sentences": {
+      "first": 9.826885261,
+      "median": 9.840720035999999
+    },
+    "language-model": {
+      "first": 1229.8242634999915,
+      "median": null
+    }
+  }
+}

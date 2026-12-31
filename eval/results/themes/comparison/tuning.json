@@ -1,0 +1,612 @@
+{
+  "trials": {
+    "layer-own": [
+      {
+        "bound": 0.15,
+        "themes": 318,
+        "v_measure": 0.5934101570221926,
+        "purity": 0.5413923798124876,
+        "unassigned_share": 0.4258926790345103
+      },
+      {
+        "bound": 0.2,
+        "themes": 255,
+        "v_measure": 0.6807381079583334,
+        "purity": 0.6387392778775185,
+        "unassigned_share": 0.2665070815878715
+      },
+      {
+        "bound": 0.25,
+        "themes": 189,
+        "v_measure": 0.7120870919975599,
+        "purity": 0.6187911430281269,
+        "unassigned_share": 0.1637741871135049
+      },
+      {
+        "bound": 0.3,
+        "themes": 139,
+        "v_measure": 0.7081538494439078,
+        "purity": 0.5485737083582685,
+        "unassigned_share": 0.09555156592858567
+      },
+      {
+        "bound": 0.35,
+        "themes": 95,
+        "v_measure": 0.6872812347906445,
+        "purity": 0.4679832435667265,
+        "unassigned_share": 0.06243766207859565
+      },
+      {
+        "bound": 0.4,
+        "themes": 62,
+        "v_measure": 0.6575137147765331,
+        "purity": 0.3822062637143427,
+        "unassigned_share": 0.036505086774386596
+      },
+      {
+        "bound": 0.45,
+        "themes": 48,
+        "v_measure": 0.6092329424842077,
+        "purity": 0.3000199481348494,
+        "unassigned_share": 0.02294035507680032
+      },
+      {
+        "bound": 0.5,
+        "themes": 37,
+        "v_measure": 0.5881160212777458,
+        "purity": 0.28685417913425093,
+        "unassigned_share": 0.013564731697586275
+      },
+      {
+        "bound": 0.55,
+        "themes": 23,
+        "v_measure": 0.4848741073909212,
+        "purity": 0.18591661679632954,
+        "unassigned_share": 0.009575104727707959
+      },
+      {
+        "bound": 0.6,
+        "themes": 20,
+        "v_measure": 0.4660890452030188,
+        "purity": 0.18073010173548773,
+        "unassigned_share": 0.005784959106323559
+      },
+      {
+        "bound": 0.65,
+        "themes": 13,
+        "v_measure": 0.3729206186493696,
+        "purity": 0.12407739876321563,
+        "unassigned_share": 0.004987033712347895
+      },
+      {
+        "bound": 0.7,
+        "themes": 8,
+        "v_measure": 0.29459584957244,
+        "purity": 0.07879513265509674,
+        "unassigned_share": 0.004987033712347895
+      }
+    ],
+    "layer-plain": [
+      {
+        "bound": 0.15,
+        "themes": 425,
+        "v_measure": 0.7046621198714436,
+        "purity": 0.7219230001994813,
+        "unassigned_share": 0.1779373628565729
+      },
+      {
+        "bound": 0.2,
+        "themes": 305,
+        "v_measure": 0.7453700784063787,
+        "purity": 0.7193297426690605,
+        "unassigned_share": 0.0857769798523838
+      },
+      {
+        "bound": 0.25,
+        "themes": 214,
+        "v_measure": 0.7324622233923409,
+        "purity": 0.5978456014362658,
+        "unassigned_share": 0.05525633353281468
+      },
+      {
+        "bound": 0.3,
+        "themes": 136,
+        "v_measure": 0.6896045612028483,
+        "purity": 0.4793536804308797,
+        "unassigned_share": 0.0921603830041891
+      },
+      {
+        "bound": 0.35,
+        "themes": 97,
+        "v_measure": 0.6280705739436839,
+        "purity": 0.3692399760622382,
+        "unassigned_share": 0.06961899062437663
+      },
+      {
+        "bound": 0.4,
+        "themes": 68,
+        "v_measure": 0.5918264333325972,
+        "purity": 0.31119090365050867,
+        "unassigned_share": 0.03849990025932575
+      },
+      {
+        "bound": 0.45,
+        "themes": 44,
+        "v_measure": 0.5214049821738379,
+        "purity": 0.25872730899660884,
+        "unassigned_share": 0.01476161978854977
+      },
+      {
+        "bound": 0.5,
+        "themes": 31,
+        "v_measure": 0.47236513524555707,
+        "purity": 0.20087771793337322,
+        "unassigned_share": 0.01336525034909236
+      },
+      {
+        "bound": 0.55,
+        "themes": 26,
+        "v_measure": 0.3896035124013783,
+        "purity": 0.14542190305206462,
+        "unassigned_share": 0.007580291242768801
+      },
+      {
+        "bound": 0.6,
+        "themes": 19,
+        "v_measure": 0.2834749868463693,
+        "purity": 0.09874326750448834,
+        "unassigned_share": 0.005784959106323559
+      },
+      {
+        "bound": 0.65,
+        "themes": 15,
+        "v_measure": 0.2650106662658022,
+        "purity": 0.08657490524635947,
+        "unassigned_share": 0.005585477757829643
+      },
+      {
+        "bound": 0.7,
+        "themes": 7,
+        "v_measure": 0.21608348801447533,
+        "purity": 0.07161380410931578,
+        "unassigned_share": 0.003989626969878316
+      }
+    ],
+    "layer-standard": [
+      {
+        "bound": 0.15,
+        "themes": 67,
+        "v_measure": 0.702199653990472,
+        "purity": 0.4909235986435268,
+        "unassigned_share": 0.039696788350289246
+      },
+      {
+        "bound": 0.2,
+        "themes": 57,
+        "v_measure": 0.691293570767934,
+        "purity": 0.4717733891881109,
+        "unassigned_share": 0.029323758228605626
+      },
+      {
+        "bound": 0.25,
+        "themes": 48,
+        "v_measure": 0.6739105204388282,
+        "purity": 0.42689008577697984,
+        "unassigned_share": 0.023538799122282066
+      },
+      {
+        "bound": 0.3,
+        "themes": 46,
+        "v_measure": 0.664677917830716,
+        "purity": 0.43566726511071213,
+        "unassigned_share": 0.0
+      },
+      {
+        "bound": 0.35,
+        "themes": 40,
+        "v_measure": 0.6682394371972032,
+        "purity": 0.4338719329742669,
+        "unassigned_share": 0.017155395970476762
+      },
+      {
+        "bound": 0.4,
+        "themes": 41,
+        "v_measure": 0.694837614794186,
+        "purity": 0.4528226610811889,
+        "unassigned_share": 0.004987033712347895
+      },
+      {
+        "bound": 0.45,
+        "themes": 37,
+        "v_measure": 0.6962536572005744,
+        "purity": 0.438460003989627,
+        "unassigned_share": 0.003590664272890485
+      },
+      {
+        "bound": 0.5,
+        "themes": 37,
+        "v_measure": 0.7023134063919392,
+        "purity": 0.4404548174745661,
+        "unassigned_share": 0.012367843606622781
+      },
+      {
+        "bound": 0.55,
+        "themes": 35,
+        "v_measure": 0.7042350367209811,
+        "purity": 0.4322760821863156,
+        "unassigned_share": 0.002194294833433074
+      },
+      {
+        "bound": 0.6,
+        "themes": 35,
+        "v_measure": 0.704005020003109,
+        "purity": 0.4276880111709555,
+        "unassigned_share": 0.005784959106323559
+      },
+      {
+        "bound": 0.65,
+        "themes": 35,
+        "v_measure": 0.7070915972885655,
+        "purity": 0.42689008577697984,
+        "unassigned_share": 0.002593257530420906
+      },
+      {
+        "bound": 0.7,
+        "themes": 34,
+        "v_measure": 0.7068178819503523,
+        "purity": 0.42309994015559543,
+        "unassigned_share": 0.005186515060841812
+      }
+    ],
+    "app-own": [
+      {
+        "bound": 0.15,
+        "themes": 289,
+        "v_measure": 0.5837611886321733,
+        "purity": 0.5226411330540595,
+        "unassigned_share": 0.44803510871733493
+      },
+      {
+        "bound": 0.2,
+        "themes": 223,
+        "v_measure": 0.6645876808851985,
+        "purity": 0.5988430081787353,
+        "unassigned_share": 0.29722720925593454
+      },
+      {
+        "bound": 0.25,
+        "themes": 166,
+        "v_measure": 0.7005584279306997,
+        "purity": 0.6034310791940953,
+        "unassigned_share": 0.19349690803909833
+      },
+      {
+        "bound": 0.3,
+        "themes": 124,
+        "v_measure": 0.7008390051681943,
+        "purity": 0.5364053461001397,
+        "unassigned_share": 0.11530021942948335
+      },
+      {
+        "bound": 0.35,
+        "themes": 83,
+        "v_measure": 0.6915447995888424,
+        "purity": 0.47257131458208657,
+        "unassigned_share": 0.06722521444244964
+      },
+      {
+        "bound": 0.4,
+        "themes": 59,
+        "v_measure": 0.6480931313729767,
+        "purity": 0.37382804707759826,
+        "unassigned_share": 0.036505086774386596
+      },
+      {
+        "bound": 0.45,
+        "themes": 40,
+        "v_measure": 0.6047952484657766,
+        "purity": 0.29662876521045284,
+        "unassigned_share": 0.025134649910233394
+      },
+      {
+        "bound": 0.5,
+        "themes": 31,
+        "v_measure": 0.4653579989472701,
+        "purity": 0.18471972870536604,
+        "unassigned_share": 0.015958507879513265
+      },
+      {
+        "bound": 0.55,
+        "themes": 20,
+        "v_measure": 0.43238140173189493,
+        "purity": 0.1500099740674247,
+        "unassigned_share": 0.008976660682226212
+      },
+      {
+        "bound": 0.6,
+        "themes": 16,
+        "v_measure": 0.4120484671126017,
+        "purity": 0.13085976461200877,
+        "unassigned_share": 0.006183921803311391
+      },
+      {
+        "bound": 0.65,
+        "themes": 12,
+        "v_measure": 0.37477723098560006,
+        "purity": 0.10313185717135448,
+        "unassigned_share": 0.004987033712347895
+      },
+      {
+        "bound": 0.7,
+        "themes": 6,
+        "v_measure": 0.23073384457910587,
+        "purity": 0.0630361061240774,
+        "unassigned_share": 0.0047875523638539795
+      }
+    ],
+    "app-plain": [
+      {
+        "bound": 0.15,
+        "themes": 388,
+        "v_measure": 0.6642600204604491,
+        "purity": 0.6505086774386595,
+        "unassigned_share": 0.258328346299621
+      },
+      {
+        "bound": 0.2,
+        "themes": 279,
+        "v_measure": 0.7098118164894434,
+        "purity": 0.6533014163175743,
+        "unassigned_share": 0.1362457610213445
+      },
+      {
+        "bound": 0.25,
+        "themes": 197,
+        "v_measure": 0.7240211713361908,
+        "purity": 0.6084181129064432,
+        "unassigned_share": 0.07161380410931578
+      },
+      {
+        "bound": 0.3,
+        "themes": 131,
+        "v_measure": 0.6986464567717326,
+        "purity": 0.5228406144025534,
+        "unassigned_share": 0.050468781168960704
+      },
+      {
+        "bound": 0.35,
+        "themes": 84,
+        "v_measure": 0.6729094188465492,
+        "purity": 0.41432276082186315,
+        "unassigned_share": 0.020347097546379412
+      },
+      {
+        "bound": 0.4,
+        "themes": 57,
+        "v_measure": 0.6159425673448498,
+        "purity": 0.3271494115300219,
+        "unassigned_share": 0.012567324955116697
+      },
+      {
+        "bound": 0.45,
+        "themes": 38,
+        "v_measure": 0.5631657151490168,
+        "purity": 0.24356672651107122,
+        "unassigned_share": 0.008976660682226212
+      },
+      {
+        "bound": 0.5,
+        "themes": 27,
+        "v_measure": 0.4828651119581387,
+        "purity": 0.196688609615001,
+        "unassigned_share": 0.007580291242768801
+      },
+      {
+        "bound": 0.55,
+        "themes": 19,
+        "v_measure": 0.43935374527191345,
+        "purity": 0.15878715340115698,
+        "unassigned_share": 0.0027927388789148215
+      },
+      {
+        "bound": 0.6,
+        "themes": 18,
+        "v_measure": 0.41710367399815873,
+        "purity": 0.13584679832435667,
+        "unassigned_share": 0.0007979253939756633
+      },
+      {
+        "bound": 0.65,
+        "themes": 13,
+        "v_measure": 0.3666220605223964,
+        "purity": 0.10353081986834231,
+        "unassigned_share": 0.000997406742469579
+      },
+      {
+        "bound": 0.7,
+        "themes": 9,
+        "v_measure": 0.2884051827518457,
+        "purity": 0.07799720726112108,
+        "unassigned_share": 0.002194294833433074
+      }
+    ],
+    "app-standard": [
+      {
+        "bound": 0.15,
+        "themes": 63,
+        "v_measure": 0.4814471006038356,
+        "purity": 0.27289048473967686,
+        "unassigned_share": 0.03271494115300219
+      },
+      {
+        "bound": 0.2,
+        "themes": 45,
+        "v_measure": 0.4580136568748319,
+        "purity": 0.24655894673847994,
+        "unassigned_share": 0.05026929982046679
+      },
+      {
+        "bound": 0.25,
+        "themes": 35,
+        "v_measure": 0.5037947372968292,
+        "purity": 0.2800718132854578,
+        "unassigned_share": 0.040694195092758824
+      },
+      {
+        "bound": 0.3,
+        "themes": 30,
+        "v_measure": 0.5218933140662461,
+        "purity": 0.2704967085577499,
+        "unassigned_share": 0.016955914621982846
+      },
+      {
+        "bound": 0.35,
+        "themes": 24,
+        "v_measure": 0.4938722142446749,
+        "purity": 0.2333931777378815,
+        "unassigned_share": 0.027328944743666466
+      },
+      {
+        "bound": 0.4,
+        "themes": 17,
+        "v_measure": 0.46308209367639963,
+        "purity": 0.18053062038699383,
+        "unassigned_share": 0.02294035507680032
+      },
+      {
+        "bound": 0.45,
+        "themes": 17,
+        "v_measure": 0.47876805764836516,
+        "purity": 0.18831039297825652,
+        "unassigned_share": 0.015559545182525433
+      },
+      {
+        "bound": 0.5,
+        "themes": 12,
+        "v_measure": 0.4350320772928231,
+        "purity": 0.14342708956712547,
+        "unassigned_share": 0.010373030121683623
+      },
+      {
+        "bound": 0.55,
+        "themes": 11,
+        "v_measure": 0.42708019176131146,
+        "purity": 0.12647117494514262,
+        "unassigned_share": 0.009575104727707959
+      },
+      {
+        "bound": 0.6,
+        "themes": 10,
+        "v_measure": 0.41986853876965036,
+        "purity": 0.13185717135447836,
+        "unassigned_share": 0.010771992818671455
+      },
+      {
+        "bound": 0.65,
+        "themes": 8,
+        "v_measure": 0.3485058527559308,
+        "purity": 0.0959505286255735,
+        "unassigned_share": 0.001994813484939158
+      },
+      {
+        "bound": 0.7,
+        "themes": 8,
+        "v_measure": 0.3488878599489741,
+        "purity": 0.09275882704967085,
+        "unassigned_share": 0.002992220227408737
+      }
+    ]
+  },
+  "chosen": {
+    "layer-own": 0.3,
+    "layer-plain": 0.3,
+    "layer-standard": 0.65,
+    "app-own": 0.3,
+    "app-plain": 0.3,
+    "app-standard": 0.3
+  },
+  "fallback": [],
+  "runs": {
+    "embed": {
+      "identical": true,
+      "repeats": [
+        {
+          "date": "2026-12-31T06:20:17Z",
+          "sha256": "fd716a968caada418b359404166a6c73356b6e59ab4fbd832a5e5ffe8c30d43d",
+          "seconds": 24.281000703,
+          "stage": "embed",
+          "model": "sentence-transformers/all-MiniLM-L6-v2",
+          "items": 5013,
+          "settings": {
+            "window_chars": 512,
+            "batch_texts": 32,
+            "timeout": 20000
+          },
+          "request_timeout_ms": 10000,
+          "retries": 3,
+          "retry_base_ms": 250,
+          "retry_max_ms": 4000,
+          "revision": "sentence-transformers/all-MiniLM-L6-v2@1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+          "file_hash": "embed/model.onnx:6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452,embed/tokenizer.json:be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037"
+        },
+        {
+          "date": "2026-12-31T06:20:42Z",
+          "sha256": "fd716a968caada418b359404166a6c73356b6e59ab4fbd832a5e5ffe8c30d43d",
+          "seconds": 24.238123305,
+          "stage": "embed",
+          "model": "sentence-transformers/all-MiniLM-L6-v2",
+          "items": 5013,
+          "settings": {
+            "window_chars": 512,
+            "batch_texts": 32,
+            "timeout": 20000
+          },
+          "request_timeout_ms": 10000,
+          "retries": 3,
+          "retry_base_ms": 250,
+          "retry_max_ms": 4000,
+          "revision": "sentence-transformers/all-MiniLM-L6-v2@1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+          "file_hash": "embed/model.onnx:6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452,embed/tokenizer.json:be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037"
+        },
+        {
+          "date": "2026-12-31T06:21:07Z",
+          "sha256": "fd716a968caada418b359404166a6c73356b6e59ab4fbd832a5e5ffe8c30d43d",
+          "seconds": 24.267814175,
+          "stage": "embed",
+          "model": "sentence-transformers/all-MiniLM-L6-v2",
+          "items": 5013,
+          "settings": {
+            "window_chars": 512,
+            "batch_texts": 32,
+            "timeout": 20000
+          },
+          "request_timeout_ms": 10000,
+          "retries": 3,
+          "retry_base_ms": 250,
+          "retry_max_ms": 4000,
+          "revision": "sentence-transformers/all-MiniLM-L6-v2@1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+          "file_hash": "embed/model.onnx:6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452,embed/tokenizer.json:be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037"
+        }
+      ]
+    }
+  },
+  "source": {
+    "commit": "5336d84d56c5341f5fa6119db15637bce9a43c90",
+    "modified": false,
+    "tool": "sha256:80a7617c597695a14dec3ecc39860996a54e0a27965236c0593375984a87b372"
+  },
+  "counts": {
+    "items": 5013,
+    "exclusions": {
+      "in_development": 0,
+      "duplicates": 0,
+      "too_long": 0,
+      "blank": 0
+    },
+    "part": "development",
+    "experiment": "themes",
+    "group": "tuning"
+  },
+  "input_sha256": "2094182f527b573638bc88d85c83840330d3b15110f668e696463c9597fa62d5",
+  "vectors_sha256": "fd716a968caada418b359404166a6c73356b6e59ab4fbd832a5e5ffe8c30d43d"
+}
