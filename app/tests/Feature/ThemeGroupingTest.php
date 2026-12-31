@@ -17,12 +17,14 @@ use App\Models\ThemeAssignment;
 use App\Models\ThemeRule;
 use App\Models\ThemeSuggestion;
 use App\Models\Workspace;
+use App\Support\NestedLoops;
 use App\Support\WorkspaceLocks;
 use App\Themes\GroupingProcessor;
 use App\Themes\ThemeCentres;
 use App\Themes\ThemeRequest;
 use App\Themes\ThemesSchedule;
 use App\Themes\ThemesSettings;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Queue\WorkerOptions;
@@ -893,6 +895,38 @@ it('recovers the last vector after deleting most of a theme built in batches', f
     stubAnalyst(fn () => grouped());
     expect(groupIn($this->workspace)[0])->toBe(GroupingProcessor::DONE);
 });
+
+it('joins whole themes and sources without nested loops and leaves the setting as it was', function (string $setting) {
+    $ids = [segmentIn($this->workspace, 'Parcel', axis(0)), segmentIn($this->workspace, 'Box', axis(0, 0.2)), segmentIn($this->workspace, 'Delivery', axis(0, 0.4))];
+    $theme = themeFrom($this->workspace, $ids);
+    inWorkspace($this->workspace, function () use ($theme, $ids, $setting) {
+        $model = embeddingModelOf($this->workspace);
+        $source = Source::query()->findOrFail(Comment::query()->whereKey(Segment::query()->findOrFail($ids[2])->comment_id)->value('source_id'));
+        $plans = [];
+        DB::listen(function (QueryExecuted $query) use (&$plans) {
+            if (preg_match('/^\s*(with .*\bupdate theme|select distinct "theme_id" from "theme_assignments")/s', $query->sql)) {
+                // Read before the setting is put back, so this is the plan the statement ran with.
+                $plans[] = implode("\n", array_column(DB::select('explain '.$query->sql, $query->bindings), 'QUERY PLAN'));
+            }
+        });
+        DB::select("select set_config('enable_nestloop', ?, true)", [$setting]);
+        $current = fn (): string => DB::scalar("select current_setting('enable_nestloop')");
+        ThemeCentres::placed($model, $theme->analysis_run_id);
+        expect($current())->toBe($setting);
+        ThemeCentres::edited($model, [$theme->id]);
+        ThemeCentres::rebuild($model);
+        DB::transaction(function () use ($source) {
+            app(WorkspaceLocks::class)->workspace();
+            app(SourceDeletion::class)->delete($source, null);
+        });
+        expect($current())->toBe($setting)
+            // Two each to place, edit and rebuild; the deletion looks its themes up and then takes them down.
+            ->and($plans)->toHaveCount(8)
+            ->and(implode("\n", $plans))->toContain('Join')->not->toContain('Nested Loop');
+        expect(fn () => NestedLoops::without(fn () => DB::select('select 1/0')))->toThrow(QueryException::class, 'division by zero')
+            ->and($current())->toBe($setting);
+    });
+})->with(['on', 'off']);
 
 it('takes the mean from what stays after deleting a small part of a theme', function () {
     $theme = themeIn($this->workspace, axis(5));

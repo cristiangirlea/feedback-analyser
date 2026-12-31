@@ -3,6 +3,7 @@
 namespace App\Themes;
 
 use App\Models\ThemeSuggestion;
+use App\Support\NestedLoops;
 use App\Support\WorkspaceContext;
 use Illuminate\Support\Facades\DB;
 
@@ -31,7 +32,7 @@ final class ThemeCentres
         $recalculate = $removing ? 'true' : 't.centre is null';
         $reset = $removing ? 'false' : 'true';
         $exclude = $removing ? 'and not exists (select 1 from changed x where x.segment_id = a.segment_id)' : '';
-        DB::update("
+        NestedLoops::without(fn (): int => DB::update("
             with changed as (
                 select a.theme_id, a.segment_id, e.embedding
                 from theme_assignments a
@@ -66,7 +67,7 @@ final class ThemeCentres
                 centre = case when vector_norm(totals.mean) > 0 then totals.mean end,
                 centre_model_id = case when vector_norm(totals.mean) > 0 then ?::bigint end
             from totals where t.workspace_id = ? and t.id = totals.id
-        ", [$modelId, $workspace, $id, $workspace, $modelId, $workspace, $modelId, $workspace]);
+        ", [$modelId, $workspace, $id, $workspace, $modelId, $workspace, $modelId, $workspace]));
     }
 
     /** @param list<int> $ids */
@@ -87,8 +88,8 @@ final class ThemeCentres
     private static function recount(int $modelId, array $ids): void
     {
         $workspace = app(WorkspaceContext::class)->id();
-        $filter = $ids === [] ? '' : 'and t.id in ('.implode(',', array_fill(0, count($ids), '?')).')';
-        DB::update("
+        $filter = $ids === [] ? '' : 'and t.id = any(?::bigint[])';
+        NestedLoops::without(fn (): int => DB::update("
             with totals as (
                 select t.id, count(e.embedding) as n, avg(e.embedding) as mean
                 from themes t
@@ -101,7 +102,7 @@ final class ThemeCentres
                 centre = case when vector_norm(totals.mean) > 0 then totals.mean end,
                 centre_model_id = case when vector_norm(totals.mean) > 0 then ?::bigint end
             from totals where t.workspace_id = ? and t.id = totals.id
-        ", [$modelId, $workspace, ...$ids, $modelId, $workspace]);
+        ", [$modelId, $workspace, ...self::array($ids), $modelId, $workspace]));
     }
 
     /** @param list<int> $ids */
@@ -113,11 +114,11 @@ final class ThemeCentres
             $bindings[] = $runId;
         }
         if ($ids !== []) {
-            $filter .= ' and a.theme_id in ('.implode(',', array_fill(0, count($ids), '?')).')';
-            array_push($bindings, ...$ids);
+            $filter .= ' and a.theme_id = any(?::bigint[])';
+            array_push($bindings, ...self::array($ids));
         }
         $bindings[] = app(WorkspaceContext::class)->id();
-        DB::update("
+        NestedLoops::without(fn (): int => DB::update("
             with distances as (
                 select a.id, e.embedding <=> t.centre as distance
                 from theme_assignments a
@@ -127,6 +128,17 @@ final class ThemeCentres
             )
             update theme_assignments a set distance = distances.distance
             from distances where a.workspace_id = ? and a.id = distances.id
-        ", $bindings);
+        ", $bindings));
+    }
+
+    /**
+     * As an array, since PostgreSQL turns a list of one id into a constant and joins it by a nested loop.
+     *
+     * @param  list<int>  $ids
+     * @return list<string>
+     */
+    private static function array(array $ids): array
+    {
+        return $ids === [] ? [] : ['{'.implode(',', $ids).'}'];
     }
 }

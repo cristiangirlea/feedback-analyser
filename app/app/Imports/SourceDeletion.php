@@ -16,6 +16,7 @@ use App\Models\ThemeRule;
 use App\Models\ThemeSuggestion;
 use App\Models\Workspace;
 use App\Support\Audit;
+use App\Support\NestedLoops;
 use App\Themes\ThemeCentres;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
@@ -45,7 +46,7 @@ final readonly class SourceDeletion
         $stored = Import::query()->where('source_id', $source->id)->orderBy('id')->lockForUpdate()->pluck('stored_name')->filter()->all();
 
         $segments = Segment::query()->whereIn('comment_id', Comment::query()->where('source_id', $source->id)->select('id'));
-        $affected = ThemeAssignment::query()->whereIn('segment_id', $segments->select('id'))->distinct()->pluck('theme_id')->all();
+        $affected = NestedLoops::without(fn () => ThemeAssignment::query()->whereIn('segment_id', $segments->select('id'))->distinct()->pluck('theme_id')->all());
 
         $themes = Theme::query()->where(fn ($query) => $query->whereIn('id', $affected)
             ->orWhereJsonContains('departed_source_ids', [$source->id]));
