@@ -71,6 +71,7 @@ Route::middleware(['auth.token', 'throttle:api'])->group(function (): void {
             Route::get('/alerts', [TrendController::class, 'index'])->name('alerts.index');
             Route::get('/themes/{theme}/trend', [TrendController::class, 'show'])->name('themes.trend');
             Route::get('/themes', [ThemeController::class, 'index'])->name('themes.index');
+            Route::get('/themes/board', [TrendController::class, 'board'])->name('themes.board');
             Route::get('/themes/{theme}', [ThemeController::class, 'show'])->name('themes.show');
             Route::get('/themes/{theme}/segments', [ThemeController::class, 'segments'])->name('themes.segments');
             Route::get('/themes/{theme}/split', [ThemeController::class, 'preview'])->name('themes.preview');

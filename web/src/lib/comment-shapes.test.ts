@@ -123,3 +123,21 @@ test('a list address names its workspace', () => {
   assert.equal(commentsAddress(4, NO_FILTER), '/comments?workspace=4');
   assert.equal(commentsAddress(4, { ...NO_FILTER, source: 2 }, 'c'), '/comments?workspace=4&source=2&cursor=c');
 });
+
+test('applied theme filters include unassigned sentiment and exclude search words', () => {
+  const query = { ...APPLIED, q: null, sort: 'id' };
+  assert.equal(appliedQuery({ ...query, theme: 'none' })?.filter.theme, 'none');
+  for (const theme of ['none', 7]) {
+    const filter = appliedQuery({ ...query, theme, theme_sentiment: 'mixed' })?.filter;
+    assert.equal(filter?.theme, theme);
+    assert.equal(filter?.themeSentiment, 'mixed');
+  }
+  assert.equal(appliedQuery({ ...query, theme: 7, q: 'late' }), null);
+  assert.equal(appliedQuery({ ...query, theme_sentiment: 'negative' }), null);
+});
+
+test('malformed theme ranges refuse the comment', () => {
+  for (const theme_ranges of [[{ start: 3, end: 2 }], [{ start: 1, end: 21 }], { start: 1, end: 3 }]) {
+    assert.equal(publicComment({ ...API_COMMENT, theme_ranges }), null);
+  }
+});

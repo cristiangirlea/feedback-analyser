@@ -14,7 +14,7 @@ async function pageOf<T>(caller: Caller, path: string, rebuild: (value: unknown)
   return list ? { kind: 'ok', value: list } : { kind: 'unreachable' };
 }
 
-export async function board(caller: Caller, cursors: Partial<Record<Status, string | undefined>>) {
+export async function themeList(caller: Caller, cursors: Partial<Record<Status, string | undefined>>) {
   const query = new URLSearchParams({ board: '1' });
   for (const status of STATUSES) {
     const cursor = cursors[status];

@@ -9,6 +9,7 @@ use App\Http\Present;
 use App\Models\Comment;
 use App\Models\ImportRow;
 use App\Search\CommentCorpus;
+use App\Themes\Mentions;
 use Citable\Retrieval\Exceptions\InvalidConfiguration;
 use Citable\Retrieval\Exceptions\InvalidQuery;
 use Citable\Retrieval\Exceptions\SearchFailed;
@@ -51,16 +52,18 @@ final class CommentController extends Controller
         }
 
         if ($filter->words === null) {
-            return $this->page(
+            $read = fn (): JsonResponse => $this->page(
                 $request,
                 $filter->comments(),
                 'id',
                 fn (Comment $comment): array => Present::comment($comment, null),
                 counted: $filter->comments(),
-                presentAll: $this->presentAll(...),
+                presentAll: fn (Collection $rows): array => $this->presentAll($rows, $filter->theme),
                 given: $query->values(),
                 more: fn (?string $next): array => ['query' => self::applied($filter, 'id', $next)],
             );
+
+            return is_int($filter->theme) ? $this->snapshot($read) : $read();
         }
 
         return $this->search($query, $filter, $workspaceRow->id);
@@ -276,12 +279,12 @@ final class CommentController extends Controller
     }
 
     /**
-     * Comments with their spans and the import that added each, read in two queries for a page.
+     * Comments with their spans and the import that added each, read together for a page.
      *
      * @param  Collection<int, Comment>  $comments
      * @return list<array<string, mixed>>
      */
-    private function presentAll(Collection $comments): array
+    private function presentAll(Collection $comments, int|string|null $theme = null): array
     {
         $comments->load('spans');
         $keys = $comments->pluck('dedup_key')->filter()->unique()->values()->all();
@@ -294,7 +297,17 @@ final class CommentController extends Controller
             ->mapWithKeys(fn (ImportRow $row): array => [(string) $row->dedup_key => $row->import_id])
             ->all();
 
-        return array_values($comments->map(fn (Comment $comment): array => Present::comment($comment, $imports[$comment->dedup_key] ?? null))->all());
+        $ranges = [];
+        if (is_int($theme) && $comments->isNotEmpty()) {
+            $parts = Mentions::segments($theme)->whereIn('comment_id', $comments->modelKeys())
+                ->orderBy('start_offset')->orderBy('end_offset')->get(['comment_id', 'start_offset', 'end_offset']);
+            foreach ($parts as $part) {
+                $ranges[$part->comment_id][] = ['start' => $part->start_offset, 'end' => $part->end_offset];
+            }
+        }
+
+        return array_values($comments->map(fn (Comment $comment): array => Present::comment($comment, $imports[$comment->dedup_key] ?? null)
+            + (is_int($theme) ? ['theme_ranges' => $ranges[$comment->id] ?? []] : []))->all());
     }
 
     private static function notSetUp(InvalidConfiguration $e): never

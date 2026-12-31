@@ -89,15 +89,15 @@ Four releases:
 Theme board (0.1):
 
 ```
-Workspace: Acme Store            Period: last 90 days    Source: all
+Workspace: Acme Store            Period: all dates    Source: all
 ------------------------------------------------------------------------
-Theme                    Mentions   Negative   4-week trend   Alert
-Delivery delays             1,284      71%       up 2.1x        !
-Login and password            612      64%       flat
-Product quality             2,031      18%       down
-Support response time         455      58%       up 1.3x
+Theme                    Mentions   Negative     Mixed   4-week trend   Alert
+Delivery delays             1,284    71% (912)      12   up 2.1x        !
+Login and password            612    64% (392)       9   flat
+Product quality             2,031    18% (366)      18   down 0.6x
+Support response time         455    58% (264)       6   up 1.3x
 ------------------------------------------------------------------------
-Click a row: the segments in the theme, each inside its full comment,
+Open a count to see the segments in the theme inside their full comments,
 masked parts shown as [PERSON] or [EMAIL], with date, source and rating.
 ```
 
@@ -421,7 +421,8 @@ Design notes:
   more with at least 20 mentions in the week; both are workspace settings. Weeks run from Monday
   to Sunday in UTC. The mean omits weeks without comments. With no shares there is no trend.
   A positive share after a zero mean gives `new` and meets the factor. The app checks only
-  finished weeks and keeps the original figures of each alert. The requested weeks set the
+  finished weeks and keeps the original figures of each alert. The board uses the latest finished week and shows stored alerts for the whole workspace.
+  The requested weeks set the
   period for the count, including the four weeks before the first week shown. Other filters
   still apply. The trend and alert answers tell the reader when processing is still under way.
   The latest comment dated from 1 January 1970 to now sets the last week. Alerts wait for

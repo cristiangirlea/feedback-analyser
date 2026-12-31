@@ -1,15 +1,15 @@
-import { callApi } from './api';
-import { listOf } from './import-shapes';
-import { one, type Caller, type Read } from './imports';
-import { appliedQuery, publicComment, type Comment, type CommentPage } from './comment-shapes';
-import { record } from './shape';
+import { callApi } from './api.ts';
+import { listOf } from './import-shapes.ts';
+import { one, type Caller, type Read } from './imports.ts';
+import { appliedQuery, publicComment, type Comment, type CommentPage } from './comment-shapes.ts';
+import { record } from './shape.ts';
 
 // The API's own words for each part of the query it could not read, in its order: shown as they come.
 export type FieldError = { field: string; message: string };
 
 export type ListRead = Read<CommentPage> | { kind: 'invalid'; errors: FieldError[] };
 
-function fieldErrors(value: unknown): FieldError[] {
+export function fieldErrors(value: unknown): FieldError[] {
   return Object.entries(record(value) ?? {}).flatMap(([field, messages]) => {
     const message = Array.isArray(messages) ? messages.find((item) => typeof item === 'string') : undefined;
     return typeof message === 'string' ? [{ field, message }] : [];
@@ -37,7 +37,9 @@ export async function readComments(caller: Caller, query: string): Promise<ListR
   const meta = record(result.body.meta);
   const total = meta?.total;
   const applied = appliedQuery(meta?.query);
+  if (record(meta?.query)?.sort === 'mentions') return { kind: 'unreachable' };
   if (!comments || !applied || typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) return { kind: 'unreachable' };
+  if (typeof applied.filter.theme === 'number' && comments.some((comment) => !comment.ranges?.length)) return { kind: 'unreachable' };
   const search = record(meta?.search);
   return {
     kind: 'ok',

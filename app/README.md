@@ -63,6 +63,7 @@ Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <
 | `GET /workspaces/{workspace}/comments/{comment}` | viewer | One comment: masked text, its spans, source, import, date, rating, language and labels |
 | `GET /workspaces/{workspace}/alerts` | viewer | Alerts for open themes, newest week first. Set `status` for one theme status |
 | `GET /workspaces/{workspace}/themes/{theme}/trend` | viewer | Weekly counts, shares, trends and alerts. Set `weeks` to 1 through 52, default 12 |
+| `GET /workspaces/{workspace}/themes/board` | viewer | Open themes by mentions, with sentiment, trends and alerts |
 | `GET /workspaces/{workspace}/themes` | viewer | Themes by id, optionally filtered by `status` |
 | `GET /workspaces/{workspace}/themes/{theme}` | viewer | One theme with its masked exemplars and suggestions |
 | `GET /workspaces/{workspace}/themes/{theme}/segments` | viewer | Members by id with `comment_id`, `masked_text` and `spans` |
@@ -107,6 +108,8 @@ reading of it, and every part of it is optional:
 | `rating` | That rating |
 | `language` | That language code |
 | `label[<n>][name]=<column>&label[<n>][value]=<value>` | A label column with that value; up to five, one per column, all must hold. `<n>` is a whole number written plainly (`0`, `1`, `100`; never `00`, `01` or an empty `[]`), of at most 18 digits, and each pair gives its name and its value once. The column travels as a value, so any column name (`0`, `a]b`) reads back as itself; name and value are taken exactly as sent, neither trimmed nor emptied |
+| `theme` | A theme id, including an archived theme, or `none` for at least one unassigned segment |
+| `theme_sentiment` | With a theme id or `none`, `negative` when all labelled segments in that group are negative, or `mixed` when their labels disagree |
 | `q` | Search words, at most 1,000 characters of UTF-8 without a NUL, checked as sent before a cursor or a search reads them (see below) |
 
 Each of these keys, `per_page` and `cursor` included, may be given once: a repeated key, a key
@@ -117,12 +120,17 @@ filter. A value that cannot be read answers 422 naming the parameter, never repe
 that was sent. A label column must be a name an import would read, and a label value text the
 import would take (valid UTF-8 without a NUL); anything else is that 422, never a server error. An id of another workspace's source or import matches nothing.
 
+A foreign or unknown theme id matches nothing. A theme and search words together give 422 on
+`theme`. A theme id adds `theme_ranges` to each listed comment, as pairs of `start` and `end`
+in masked code points with the end excluded. All segments in the theme are marked, including
+those without a label.
+
 **A number and its list agree.** `App\Comments\CommentFilter::comments()` builds the one query, and
 both the page and `meta.total` come from it, in the same statement (as for the rows of an
 import); `tests/Feature/CommentTest.php` follows every page of each filter and compares.
 
 **The answer says what it applied.** `meta.query` holds the filter as it was applied (`q`, the
-words or null when there were none or only blanks, `source`, `import`, `from`, `to`, `rating`,
+words or null when there were none or only blanks, `theme`, `theme_sentiment`, `source`, `import`, `from`, `to`, `rating`,
 `language`, and `label` as a list of `name` and `value` in the order of their indices), `sort`
 (`id`, or `best_match` for a search) and `cursor`, the next page's. The web page renders its form,
 captions and links from it; it reads the query itself only to refill its form after a refusal.
@@ -1280,7 +1288,7 @@ answers with ids, numbers and keywords.
   where segments wait.
 - **Not built.** Grouping every segment afresh (the package's re-grouping) needs every assigned
   vector in one request, which the protocol's size limit does not allow; it waits for the analyst
-  to read vectors from the database. The board comes later.
+  to read vectors from the database.
 - **Settings refused at boot.** An unknown engine, a bound outside 0 to 2, a group size or number
   of groups outside 1 to 1,000, a schedule that is not a cron expression, `THEMES_TASK_TIMEOUT_MS`
   outside 100 to 298,000, a `THEMES_JOB_TIMEOUT` too short to wait out one request started at the
@@ -1344,6 +1352,21 @@ may be proposed again as a new theme. Move and split pin their members to their 
 A split also keeps its parts apart. The unpicked members stay. A single picked group leaves at least one member behind. All groups may be picked together.
 The app computes deterministic k-means over the current vectors because a whole theme can
 exceed the analyst's request limit. Edits recompute the affected means from the members.
+
+## Theme board
+
+The board takes the comment filter except `q`, `theme` and `theme_sentiment`. Its `data.comments`
+counts every matching comment, including those with no segments. The `themes` page lists active
+and proposed themes by decreasing `mentions`, then increasing `id`, including zero counts.
+Each row gives `id`, `name`, `status`, `version`, `named_by`, `mentions`, `negative`, `mixed`,
+`week_start`, `ratio` and `alert`. The `unassigned` counts use the same rules for all unassigned
+segments of each comment. Archived assignments stay assigned. The page carries `meta.total` for
+open themes and `meta.query` with the applied filter and next cursor.
+
+The board reads one repeatable-read snapshot. The period applies to the counts. The ratio uses
+the latest finished week of the workspace's trend series and keeps the other filters. With no
+dated comments the week and ratio are null. The alert flag reports a stored alert for the week
+across the whole workspace. The board gives `processing` as for the trend.
 
 ## Trends
 

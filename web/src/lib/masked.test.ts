@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { labelText, maskedText, pieces } from './masked.ts';
+import { labelText, maskedText, passageBounds, pieces } from './masked.ts';
 
 // What a person would read: text as it is, and each masked part as its label in brackets.
 function shown(text: string, spans: { start: number; end: number; label: string }[]): string {
@@ -86,4 +86,30 @@ test('a label that is not a plain code is shown as a generic mark', () => {
   assert.equal(labelText('<script>'), 'MASKED');
   assert.equal(labelText('Ada Lovelace'), 'MASKED');
   assert.equal(shown('Ada', [{ start: 0, end: 3, label: 'Ada' }]), '[MASKED]');
+});
+
+test('a passage crossing a mask marks the whole label and preserves its edges', () => {
+  assert.deepEqual(pieces('😀abc####xyz', [{ start: 4, end: 8, label: 'PERSON' }], [{ start: 2, end: 6 }, { start: 7, end: 9 }]), [
+    { kind: 'text', text: '😀a' },
+    { kind: 'text', text: 'bc', marked: true },
+    { kind: 'masked', labels: ['PERSON'], marked: true },
+    { kind: 'text', text: 'x', marked: true },
+    { kind: 'text', text: 'yz' },
+  ]);
+});
+
+test('a passage across a mask has one beginning and one end', () => {
+  const spans = [{ start: 4, end: 8, label: 'PERSON' }];
+  for (const ranges of [
+    [{ start: 2, end: 9 }],
+    [{ start: 2, end: 6 }, { start: 7, end: 9 }],
+    [{ start: 2, end: 4 }, { start: 4, end: 6 }, { start: 5, end: 9 }],
+  ]) {
+    const parts = pieces('😀abc####xyz', spans, ranges);
+    assert.deepEqual(parts.flatMap((part, index) => part.marked ? [passageBounds(parts, index)] : []), [
+      { begins: true, ends: false },
+      { begins: false, ends: false },
+      { begins: false, ends: true },
+    ]);
+  }
 });

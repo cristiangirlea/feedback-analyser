@@ -77,3 +77,10 @@ test('a page\'s own form values come from the applied filter', () => {
     labels: [['channel', 'web']],
   });
 });
+
+test('a refused form keeps a valid theme without search words', () => {
+  assert.deepEqual(sentForm('theme=7&theme_sentiment=mixed&from=bad'), { ...EMPTY, theme: '7', themeSentiment: 'mixed' });
+  assert.deepEqual(sentForm('theme=7&q=late'), { ...EMPTY, q: 'late' });
+  assert.deepEqual(sentForm('theme=01&theme_sentiment=mixed'), EMPTY);
+  assert.deepEqual(sentForm('theme=none&theme_sentiment=negative'), { ...EMPTY, theme: 'none', themeSentiment: 'negative' });
+});
