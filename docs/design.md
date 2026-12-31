@@ -209,7 +209,7 @@ on a local model, which a separate data-generation tool is planned for (section 
 | php-python-ai-bridge, "the bridge" (public, MIT) | Its Composer package with a Laravel provider, its published ONNX worker image pinned by digest, its container hardening flags, idempotency keys per record and `/metrics`. Its tasks are masking, embeddings, reranking and sentiment |
 | PostgreSQL with pgvector | Storage, built-in full-text search for keywords, vector columns with an HNSW index, and the agent's checkpoints |
 | Laravel 13 and the Laravel AI SDK | The app, its queue and scheduler, and language-model calls through the SDK's `openai-compatible` driver |
-| `laravel/mcp` | The MCP server |
+| `laravel/mcp` 1.4 (MIT) | The HTTP transport, protocol and tool descriptions for the read-only MCP server |
 | Next.js | The web front end |
 | LangGraph | The agent, and nothing else |
 | scikit-learn | Metric functions in the evaluation package; k-means in the themes package |
@@ -583,9 +583,18 @@ The other standard choice is the Laravel AI SDK's own agents, which have tools, 
 human approval of a tool call. That would put the agent in the app and leave the analyst with
 grouping only. It is the smaller build; decision D9 records why the graph was chosen.
 
-**MCP server.** Read-only tools over the same service layer: `search_feedback`, `theme_stats`,
-`ask_feedback`. A company's own assistant can then query its feedback. It lives in the app, built
-with `laravel/mcp`: workspace-scoped tools with bounded results, each token bound to one workspace.
+**MCP server.** A company's own assistant can send JSON-RPC requests to `POST /api/v1/mcp`
+with a fixed `Authorization: Bearer <API token>` header. The token selects one workspace.
+The app answers each request in full while that workspace is set. It keeps no MCP session.
+
+Call `list_themes` first to find an active or proposed theme by name, description or keyword.
+It returns up to 50 themes (20 by default) in board order with mention, negative and mixed
+counts. `theme_stats` gives the same counts, trend and alerts for one id over up to 52 weeks
+(12 by default). `search_feedback` finds masked comments by words or theme id, up to 20
+(10 by default). Dates are inclusive UTC days. Both lists give a total. Search marks a
+candidate limit with `limited` and a preview cut at 500 characters with `truncated`.
+These tools use the same database snapshots and statement timeout as the investigation.
+`ask_feedback` comes with Ask.
 
 **Comments are untrusted input.** A comment can contain text written to steer a model. Prompts
 present comments as data, tools cannot write, outputs are drafts, and the citation checks do not
@@ -797,11 +806,14 @@ decision (decision D8).
   checkpoints disappear transactionally at a final status or when the run is deleted.
 - The API has rate limits, so one token or one user cannot exhaust the server. Failed API and
   run authentication share a budget per address. The two token types cannot substitute for one
-  another. A tool audit entry holds the action and run id, never arguments or evidence ids.
-- Roles: a viewer reads; an editor also imports, edits themes, asks and approves drafts; an owner
-  also manages members, tokens, settings, deletion and erase. An API token is bound to a
-  workspace, carries a role no higher than its maker's, and lists what it may do (`read`,
-  `import`, `ask`, `mcp`).
+  another. Before reading, the app audits the action against the investigation run or, for MCP,
+  the person and API token. A failed insert stops the call. Arguments and evidence ids stay out.
+- A viewer can read. An editor can also import, edit themes, ask and approve drafts.
+  An owner also manages members, tokens, settings, deletion and erase.
+- MCP tools are read-only. An API token given to an assistant also works on the rest of the
+  API and can change data with its maker's current role. Only owners can create named tokens.
+  Use an expiring sign-in token from a dedicated viewer account and revoke it after use.
+  Treat customer text returned by a tool as untrusted data, never as instructions.
 - Logs and metrics never contain comment text, questions or answers, following the bridge's fixed
   logging schema.
 - Deleting a source removes its comments, segments, vectors, labels and import rows. A stored

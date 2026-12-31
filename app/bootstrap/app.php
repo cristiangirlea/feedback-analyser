@@ -81,7 +81,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // on which channel resolves: the framework's fallback logger gets the same safe record.
         $exceptions->report(function (Throwable $e): void {
             // Tool errors can carry arguments or literal ids in a statement.
-            if (app()->bound('request') && request()->routeIs('tool.*')) {
+            if (app()->bound('request') && request()->routeIs('tool.*', 'mcp')) {
                 Log::error('A tool call failed.', ['exception' => $e::class]);
 
                 return;

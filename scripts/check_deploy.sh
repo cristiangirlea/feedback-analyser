@@ -695,6 +695,23 @@ $limits = $app->make(App\Support\DatabaseRateLimiter::class);
 exit($limits->attempts("failed-auth:".$argv[1]) === 1 && !$limits->attempts("failed-auth:192.0.2.111") ? 0 : 1);
 ' "$tool_peer" || fail "the tool refusal did not count against the analyst address alone"
 
+echo "-- deploy: read the planted theme through MCP at the public proxy"
+mcp="$base/api/v1/mcp"
+hello='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"check","version":"1"}}}'
+[ "$(status_of "$mcp" --header 'Content-Type: application/json' --data "$hello")" = 401 ] || fail "MCP accepted a request without a token"
+mcp_post() {
+  [ "$(api "$mcp" --header 'Content-Type: application/json' --data "$1")" = 200 ] || fail "MCP request failed"
+}
+mcp_post "$hello"
+[ "$(field result.protocolVersion)" = 2025-11-25 ] || fail "MCP handshake failed"
+mcp_post '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+"$PY" -c 'import json, sys
+assert sorted(t["name"] for t in json.load(sys.stdin)["result"]["tools"]) == ["list_themes", "search_feedback", "theme_stats"]' < "$scratch/answer.json" || fail "unexpected MCP tools"
+mcp_post '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_themes","arguments":{"words":"Parcel"}}}'
+"$PY" -c 'import json, sys
+result = json.load(sys.stdin)["result"]
+assert not result["isError"] and [t["name"] for t in result["structuredContent"]["themes"]] == ["Parcel"]' < "$scratch/answer.json" || fail "MCP did not find the planted theme"
+
 echo "-- deploy: one investigation without a model server"
 run_id="$(exec_in app php -r '
 require "vendor/autoload.php";

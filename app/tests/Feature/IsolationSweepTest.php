@@ -123,6 +123,8 @@ it('refuses every route to a request without a token and to another workspace', 
     // Per route: attempts as [ids for the address, body, statuses allowed].
     // A route with no id acts in the caller's own workspace, so it succeeds; the data check still applies.
     $attempts = [
+        // MCP has no workspace id in its address. The bearer token alone chooses it.
+        'POST api/v1/mcp' => [[[], ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list'], [200]]],
         'POST api/v1/logout' => [[[], [], [204]]],
         'GET api/v1/me' => [[[], [], [200]]],
         'GET api/v1/workspaces' => [[[], [], [200]]],
