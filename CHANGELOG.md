@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Vectors for comments and segments, one model per workspace, and `embeddings:rebuild` to change the model.
 - A sentiment label with its score for every comment and segment, and `sentiment:rebuild` to change the model.
 - Grouping of segments into themes on a schedule: new comments join existing themes, and a theme keeps its id from run to run.
+- Names and short descriptions for themes from an optional model server; without one a theme shows its keywords.
+- Pages to accept, archive, rename, merge and split themes and to move segments between them. Later grouping runs keep these edits.
+- Weekly trends for each theme, and an alert when a theme's share of the comments rises well above its last four weeks. A workspace owner can change both limits.
+- A theme board with filters, where every count opens the comments behind it.
 - The retrieval package: keyword, vector and fused search, with an optional rerank, usable on its own.
 - The themes package: grouping of texts with stable theme ids, and its own grouping engine.
 - The evaluation package: scores for classification, grouping, retrieval and answers, a threshold gate and a results page.
@@ -28,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Rate limits count exactly when requests arrive at the same moment.
+- A first start of the Compose stack no longer fails now and then because two services fill the same volume at once.
 
 ### Security
 
