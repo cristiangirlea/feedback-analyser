@@ -15,7 +15,9 @@ The masking is assistive: it is not anonymisation and not a compliance control.
 
 ## Status
 
-The web application runs imports, shows masked comments and lets people review and edit themes.
+The web application runs imports and shows masked comments. The theme board shows mentions,
+negative and mixed sentiment, weekly trends and alerts. People can open the comments behind a
+theme's counts, review themes and edit them.
 The [evaluation](eval/README.md) runs masking and sentiment experiments.
 Version 0.1 has yet to be released.
 

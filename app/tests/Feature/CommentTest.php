@@ -579,6 +579,8 @@ it('answers with the query it applied: the filter, the words or none, the order 
         .'label%5B3%5D%5Bvalue%5D=Shoes&label%5B3%5D%5Bname%5D=product&'.labelQuery(['channel' => 'web']))->assertOk();
     expect($list->json('meta.query'))->toBe([
         'q' => null,
+        'theme' => null,
+        'theme_sentiment' => null,
         'source' => $this->web->id,
         'import' => null,
         'from' => '2026-11-01',

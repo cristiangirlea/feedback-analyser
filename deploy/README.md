@@ -424,10 +424,13 @@ not.
 
 Uploads live in the named volume `uploads`, mounted at `/srv/uploads` (`UPLOAD_ROOT`) by `app`,
 `worker` and `scheduler` only, and not in their memory-backed storage, which each container has to
-itself and loses on a restart. A new volume takes the owner and mode of the image's mount point:
-the API's user (82), `0700`. Compose cannot mount an ordinary disk volume `noexec` or `nosuid`;
-the services that mount it run with all capabilities dropped and `no-new-privileges`, and nothing
-runs a file from it.
+itself and loses on a restart. A new volume takes the owner and mode of the `app` image's mount
+point when the `app` container is created: the API's user (82), `0700`. Until then, with `worker` or
+`scheduler` started alone, it is empty and belongs to root. One service fills each named volume in
+this way and the others mount it with `nocopy`, because two containers created at once can collide
+on an empty volume; the check fails on a volume that several services, or none, may fill. Compose
+cannot mount an ordinary disk volume `noexec` or `nosuid`; the services that mount it run with all
+capabilities dropped and `no-new-privileges`, and nothing runs a file from it.
 
 Memory limits: proxy 256 MiB, web 512, app 512, worker 512, scheduler 256, migrate 256, db 1024,
 bridge 2048, models 1024, analyst 512, backup 256, db-init 128; with the `llm` profile, llm 4096 and

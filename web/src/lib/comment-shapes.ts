@@ -10,6 +10,7 @@ export type Comment = {
   importId: number | null;
   maskedText: string;
   spans: Span[];
+  ranges?: { start: number; end: number }[];
   commentedAt: string | null;
   rating: number | null;
   language: string | null;
@@ -43,6 +44,19 @@ export function publicSpans(value: unknown): Span[] | null {
   return spans;
 }
 
+function parseRanges(value: unknown, length: number) {
+  if (!Array.isArray(value)) return null;
+  const ranges = [];
+  for (const item of value) {
+    const raw = record(item);
+    const start = offset(raw?.start);
+    const end = offset(raw?.end);
+    if (start === null || end === null || start >= end || end > length) return null;
+    ranges.push({ start, end });
+  }
+  return ranges;
+}
+
 function publicLabels(value: unknown): [string, string][] | null {
   // PHP writes an empty object as one; a list is accepted only when empty.
   if (Array.isArray(value)) return value.length === 0 ? [] : null;
@@ -60,7 +74,10 @@ export function publicComment(value: unknown): Comment | null {
   const spans = publicSpans(raw?.spans);
   const labels = publicLabels(raw?.labels);
   if (!raw || id === null || sourceId === null || typeof raw.masked_text !== 'string' || spans === null || labels === null) return null;
+  const ranges = raw.theme_ranges === undefined ? undefined : parseRanges(raw.theme_ranges, Array.from(raw.masked_text).length);
+  if (ranges === null) return null;
   return {
+    ...(ranges ? { ranges } : {}),
     id,
     sourceId,
     importId: positiveInteger(raw.import_id),
@@ -83,6 +100,8 @@ export type CommentFilter = {
   language: string | null;
   labels: [string, string][];
   q: string | null;
+  theme?: number | 'none' | null;
+  themeSentiment?: 'negative' | 'mixed' | null;
 };
 
 export const NO_FILTER: CommentFilter = { source: null, import: null, from: null, to: null, rating: null, language: null, labels: [], q: null };
@@ -101,7 +120,7 @@ function textOrNull(value: unknown): string | null | undefined {
 // Read from the API's `meta.query`; anything not as the API writes it makes the whole of it unreadable.
 export function appliedQuery(value: unknown): AppliedQuery | null {
   const raw = record(value);
-  if (!raw || !Array.isArray(raw.label) || (raw.sort !== 'id' && raw.sort !== 'best_match')) return null;
+  if (!raw || !Array.isArray(raw.label) || (raw.sort !== 'id' && raw.sort !== 'best_match' && raw.sort !== 'mentions')) return null;
   const labels: [string, string][] = [];
   for (const item of raw.label) {
     const pair = record(item);
@@ -109,7 +128,12 @@ export function appliedQuery(value: unknown): AppliedQuery | null {
     labels.push([pair.name, pair.value]);
   }
   const rating = raw.rating === null ? null : typeof raw.rating === 'number' && Number.isSafeInteger(raw.rating) ? raw.rating : undefined;
+  const theme = raw.theme === 'none' ? 'none' : idOrNull(raw.theme ?? null);
+  const sentiment = raw.theme_sentiment ?? null;
+  if (theme === undefined || (sentiment !== null && (theme === null || (sentiment !== 'negative' && sentiment !== 'mixed')))) return null;
+  if (theme && (raw.q !== null || raw.sort !== 'id')) return null;
   const filter = {
+    ...(theme ? { theme, themeSentiment: sentiment } : {}),
     q: textOrNull(raw.q),
     source: idOrNull(raw.source),
     import: idOrNull(raw.import),
@@ -128,6 +152,8 @@ export function appliedQuery(value: unknown): AppliedQuery | null {
 // The same filter written out: for the page's links and for the call to the API.
 export function filterQuery(filter: CommentFilter, cursor: string | null = null): URLSearchParams {
   const query = new URLSearchParams();
+  if (filter.theme) query.set('theme', String(filter.theme));
+  if (filter.themeSentiment) query.set('theme_sentiment', filter.themeSentiment);
   if (filter.q) query.set('q', filter.q);
   if (filter.source !== null) query.set('source', String(filter.source));
   if (filter.import !== null) query.set('import', String(filter.import));

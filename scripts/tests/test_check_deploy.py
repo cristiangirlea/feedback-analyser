@@ -181,7 +181,7 @@ class FindingsTest(unittest.TestCase):
     def test_the_uploads_volume_is_mounted_at_the_upload_root_by_its_users_only(self):
         mount = {"type": "volume", "source": "uploads", "target": "/srv/uploads"}
         config = good_config()
-        config["services"]["migrate"]["volumes"] = [mount]
+        config["services"]["migrate"]["volumes"] = [dict(mount, volume={"nocopy": True})]
         self.assertEqual(rules.findings(config, False), ["migrate: mounts the uploads volume, which only app, scheduler, worker may"])
         config = good_config()
         config["services"]["app"]["volumes"] = []
@@ -192,7 +192,36 @@ class FindingsTest(unittest.TestCase):
         config = good_config()
         config["services"]["scheduler"] = service(environment={"UPLOAD_ROOT": "/srv/uploads"})
         self.assertEqual(rules.findings(config, False), ["scheduler: does not mount the uploads volume at UPLOAD_ROOT (/srv/uploads)"])
-        config["services"]["scheduler"]["volumes"] = [mount]
+        config["services"]["scheduler"]["volumes"] = [dict(mount, volume={"nocopy": True})]
+        self.assertEqual(rules.findings(config, False), [])
+
+    def test_exactly_one_service_may_fill_a_named_volume_from_its_image(self):
+        mount = {"type": "volume", "source": "uploads", "target": "/srv/uploads"}
+        config = good_config()
+        for name in ("scheduler", "worker"):
+            command = ["sh", "-c", "sh docker/settings-guard.sh"]
+            environment = {"UPLOAD_ROOT": "/srv/uploads", "MASK_MODEL_MANIFEST_DIR": "/srv/bridge-models/models"}
+            config["services"][name] = service(command=command, environment=environment, volumes=[dict(mount, volume={"nocopy": True})])
+        config["services"]["worker"]["volumes"].append(
+            {"type": "volume", "source": "bridge_models", "target": "/srv/bridge-models", "read_only": True}
+        )
+        self.assertEqual(rules.findings(config, False), [])
+        rest = "may fill this volume; exactly one must, and the others mount it with nocopy"
+        for options in ({}, {"volume": {}}, {"volume": {"nocopy": False}}, {"read_only": False, "volume": None}):
+            broken = copy.deepcopy(config)
+            broken["services"]["scheduler"]["volumes"] = [dict(mount, **options)]
+            self.assertEqual(rules.findings(broken, False), [f"uploads: app, scheduler {rest}"], options)
+        # A read-only mount is filled as well, so it counts.
+        broken = copy.deepcopy(config)
+        broken["services"]["migrate"]["volumes"] = [{"type": "volume", "source": "bridge_models", "target": "/m", "read_only": True}]
+        self.assertEqual(rules.findings(broken, False), [f"bridge_models: migrate, worker {rest}"])
+        # With no service to fill it, a new volume would belong to root.
+        broken = copy.deepcopy(config)
+        broken["services"]["app"]["volumes"] = [dict(mount, volume={"nocopy": True})]
+        self.assertEqual(rules.findings(broken, False), [f"uploads: no service {rest}"])
+        # A bind mount and a volume without a name are nobody else's.
+        config["services"]["web"]["volumes"] = [{"type": "bind", "source": "/a", "target": "/b"}, {"type": "volume", "target": "/c"}]
+        config["services"]["proxy"]["volumes"] = [{"type": "bind", "source": "/a", "target": "/b"}, {"type": "volume", "target": "/c"}]
         self.assertEqual(rules.findings(config, False), [])
 
     def test_an_uploads_mount_that_is_read_only_or_elsewhere_is_a_finding(self):
@@ -243,8 +272,8 @@ class FindingsTest(unittest.TestCase):
 
     def test_only_the_fetch_writes_the_model_files(self):
         config = good_config()
-        mount = {"type": "volume", "source": "bridge_models", "target": "/srv/bridge-models"}
-        config["services"]["models"] = one_off(volumes=[dict(mount, target="/cache")])
+        mount = {"type": "volume", "source": "bridge_models", "target": "/srv/bridge-models", "volume": {"nocopy": True}}
+        config["services"]["models"] = one_off(volumes=[dict(mount, target="/cache", volume={})])
         config["services"]["reader"] = service(volumes=[dict(mount, read_only=True)])
         self.assertEqual(rules.findings(config, False), [])
         config["services"]["reader"]["volumes"] = [mount]
@@ -304,7 +333,7 @@ def with_model_server(config=None):
         networks={"data": None, "llm_net": None},
         environment={"LLM_API_KEY": "key", "UPLOAD_ROOT": "/srv/uploads", "MASK_MODEL_MANIFEST_DIR": "/srv/bridge-models/models"},
         volumes=[
-            {"type": "volume", "source": "uploads", "target": "/srv/uploads"},
+            {"type": "volume", "source": "uploads", "target": "/srv/uploads", "volume": {"nocopy": True}},
             {"type": "volume", "source": "bridge_models", "target": "/srv/bridge-models", "read_only": True},
         ],
     )
@@ -505,6 +534,20 @@ class RealRenderTest(unittest.TestCase):
     def test_both_renders_keep_every_rule(self):
         self.assertEqual(rules.findings(copy.deepcopy(self.off), True), [])
         self.assertEqual(rules.findings(copy.deepcopy(self.on), True), [])
+        self.assertEqual(rules.findings(render(True, development=True), False), [])
+
+    def test_the_service_that_fills_a_shared_volume_is_made_before_those_that_need_it(self):
+        expected = {"bridge_models": {"models"}, "fpm_socket": {"app"}, "llm_models": {"llm-model"}, "uploads": {"app"}}
+        for config, filled in ((self.on, expected), (render(True, development=True), expected | {"app_vendor": {"migrate"}})):
+            users, fillers = {}, {}
+            for name, service in config["services"].items():
+                for mount in service.get("volumes") or []:
+                    if mount["type"] == "volume":
+                        users.setdefault(mount["source"], set()).add(name)
+                        if not (mount.get("volume") or {}).get("nocopy"):
+                            fillers.setdefault(mount["source"], set()).add(name)
+            shared = {volume for volume, names in users.items() if len(names) > 1}
+            self.assertEqual({volume: fillers[volume] for volume in shared}, filled)
 
     def test_every_service_of_the_apps_image_gets_the_ask_rerank_setting_with_the_apps_default(self):
         for config in (self.off, self.on):
@@ -1596,7 +1639,7 @@ class CheckDeployScriptTest(unittest.TestCase):
         config["services"]["worker"]["command"] = ["sh", "-c", "sh docker/settings-guard.sh && exec php artisan queue:work"]
         for name in ("worker", "scheduler"):
             config["services"][name]["environment"] = {"UPLOAD_ROOT": "/srv/uploads"}
-            config["services"][name]["volumes"] = [{"type": "volume", "source": "uploads", "target": "/srv/uploads"}]
+            config["services"][name]["volumes"] = [{"type": "volume", "source": "uploads", "target": "/srv/uploads", "volume": {"nocopy": True}}]
         config["services"]["worker"]["environment"]["MASK_MODEL_MANIFEST_DIR"] = "/srv/bridge-models/models"
         config["services"]["worker"]["volumes"].append({"type": "volume", "source": "bridge_models", "target": "/srv/bridge-models", "read_only": True})
         config["services"]["analyst"]["networks"] = {"analyst_net": None}

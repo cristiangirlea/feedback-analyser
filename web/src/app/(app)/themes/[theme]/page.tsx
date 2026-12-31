@@ -115,7 +115,7 @@ export default async function ThemePage({ params, searchParams }: { params: Prom
   const code = first(query.error);
   const problem = formProblem(PROBLEMS, code, first(query.wait));
   const notice = first(query.notice);
-  const back = <Link href="/themes" prefetch={false} className={LINK}>All themes</Link>;
+  const back = <Link href="/themes/list" prefetch={false} className={LINK}>All themes</Link>;
   if (result.kind !== 'ok') {
     return <>{back}<h1 className="text-2xl font-semibold">Theme</h1><Alert>{unavailableText(result, MISSING)}</Alert></>;
   }

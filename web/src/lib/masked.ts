@@ -2,7 +2,8 @@
 // the API's spans, in Unicode code points with the end excluded; nothing is read from the text
 // itself to find a masked part, and the masked characters are never shown.
 export type Span = { start: number; end: number; label: string };
-export type Piece = { kind: 'text'; text: string } | { kind: 'masked'; labels: string[] };
+export type Range = { start: number; end: number };
+export type Piece = ({ kind: 'text'; text: string } | { kind: 'masked'; labels: string[] }) & { marked?: boolean };
 
 const LABEL = /^[A-Z][A-Z0-9_]{0,31}$/;
 
@@ -11,7 +12,7 @@ export function labelText(label: string): string {
   return LABEL.test(label) ? label : 'MASKED';
 }
 
-export function pieces(text: string, spans: readonly Span[]): Piece[] {
+export function pieces(text: string, spans: readonly Span[], ranges: readonly Range[] = []): Piece[] {
   // Code points, not UTF-16 units: an emoji or a letter outside the basic plane counts once.
   const points = Array.from(text);
   const usable = spans
@@ -32,14 +33,43 @@ export function pieces(text: string, spans: readonly Span[]): Piece[] {
   }
 
   const result: Piece[] = [];
+  // Cut only visible text so a mask crossed by a boundary stays a single readable label.
+  const passages: Range[] = [];
+  for (const range of [...ranges].sort((a, b) => a.start - b.start)) {
+    const previous = passages.at(-1);
+    if (previous && range.start < previous.end) previous.end = Math.max(previous.end, range.end);
+    else passages.push({ ...range });
+  }
+  let index = 0;
+  function next(at: number) {
+    while (index < passages.length && passages[index].end <= at) index++;
+    return passages[index];
+  }
+  function visible(start: number, end: number) {
+    while (start < end) {
+      const passage = next(start);
+      const marked = passage && passage.start <= start;
+      const stop = Math.min(end, marked ? passage.end : passage?.start ?? end);
+      result.push({ kind: 'text', text: points.slice(start, stop).join(''), ...(marked ? { marked } : {}) });
+      start = stop;
+    }
+  }
   let at = 0;
   for (const part of merged) {
-    if (part.start > at) result.push({ kind: 'text', text: points.slice(at, part.start).join('') });
-    result.push({ kind: 'masked', labels: part.labels });
+    visible(at, part.start);
+    const marked = (next(part.start)?.start ?? part.end) < part.end;
+    result.push({ kind: 'masked', labels: part.labels, ...(marked ? { marked } : {}) });
     at = part.end;
   }
-  if (at < points.length) result.push({ kind: 'text', text: points.slice(at).join('') });
+  visible(at, points.length);
   return result;
+}
+
+export function passageBounds(parts: Piece[], index: number) {
+  return {
+    begins: !parts[index - 1]?.marked,
+    ends: !parts[index + 1]?.marked,
+  };
 }
 
 // How a masked part reads: one label in brackets, or several joined.

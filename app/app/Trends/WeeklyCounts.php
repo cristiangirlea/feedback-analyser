@@ -5,9 +5,9 @@ namespace App\Trends;
 use App\Comments\CommentFilter;
 use App\Models\Comment;
 use App\Models\Segment;
-use App\Models\Sentiment;
 use App\Models\Theme;
 use App\Models\ThemeAssignment;
+use App\Themes\Mentions;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 
@@ -37,23 +37,21 @@ final class WeeklyCounts
         }
 
         $assignments = ThemeAssignment::query()->select('segment_id', 'theme_id')->whereIn('theme_id', $selected);
-        $labels = Sentiment::query()->ofCurrentModel()->whereNotNull('segment_id')->select('segment_id', 'label');
         // Only the requested weeks set the period so the baseline stays in the count.
         $comments = $filter?->comments(withPeriod: false) ?? Comment::query();
         if ($asOf !== null) {
             $comments->where('commented_at', '<=', $asOf);
         }
         // Keep comments without a matching segment for the weekly denominator.
-        $mentions = $comments->where('commented_at', '>=', $first)->where('commented_at', '<', $last->addWeek())
+        $mentions = Mentions::labelled($comments->where('commented_at', '>=', $first)->where('commented_at', '<', $last->addWeek())
             ->leftJoinSub(Segment::query()->select('id', 'comment_id'), 'parts', 'parts.comment_id', '=', 'comments.id')
             ->leftJoinSub($assignments, 'placed', 'placed.segment_id', '=', 'parts.id')
-            ->leftJoinSub($labels, 'labels', 'labels.segment_id', '=', 'parts.id')
-            ->selectRaw("date_trunc('week', commented_at)::date as week_start, comments.id as comment_id, placed.theme_id, min(labels.label) as low, max(labels.label) as high")
+            ->selectRaw("date_trunc('week', commented_at)::date as week_start, comments.id as comment_id, placed.theme_id"), 'parts')
             ->groupBy('week_start', 'comments.id', 'placed.theme_id');
 
         // The roll-up counts a comment shared by several themes only once.
         $rows = DB::query()->fromSub($mentions, 'mentions')
-            ->selectRaw("week_start, theme_id, count(distinct comment_id) as total, count(*) filter (where low = 'negative' and high = 'negative') as negative, count(*) filter (where low <> high) as mixed")
+            ->selectRaw('week_start, theme_id, count(distinct comment_id) as total, '.Mentions::SENTIMENT)
             ->groupByRaw('week_start, rollup(theme_id)')
             ->havingRaw('grouping(theme_id) = 1 or theme_id is not null')
             ->get();

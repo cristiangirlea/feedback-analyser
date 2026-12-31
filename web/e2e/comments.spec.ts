@@ -335,6 +335,8 @@ test('a comment that does not exist, and an address the list cannot read, say so
 });
 
 type Applied = {
+  theme: number | 'none' | null;
+  theme_sentiment: string | null;
   q: string | null;
   source: number | null;
   import: number | null;
@@ -383,9 +385,12 @@ async function pageOutcome(page: Page): Promise<Outcome> {
   const caption = await page.getByTestId('comments-total').locator('xpath=..').innerText();
   const next = page.getByRole('link', { name: 'Next comments' });
   const nextCursor = (await next.count()) > 0 ? new URL((await next.getAttribute('href')) ?? '', WEB_ORIGIN).searchParams.get('cursor') : null;
+  const theme = await form.locator('[name=theme]').count() ? await value('theme') : '';
   return {
     applied: {
-      q: orNull(await value('q')),
+      q: theme ? null : orNull(await value('q')),
+      theme: theme === 'none' ? 'none' : orNumber(theme),
+      theme_sentiment: await form.locator('[name=theme_sentiment]').count() ? await value('theme_sentiment') : null,
       source: orNumber(await value('source')),
       import: (await form.locator('[name="import"]').count()) > 0 ? orNumber(await value('import')) : null,
       from: orNull(await value('from')),
@@ -426,6 +431,9 @@ test('the page and the API read one query string the same way: the same applied 
   await signedInAsSecondReader(page);
   const six =Array.from({ length: 6 }, (_, n) => label(n, `c${n}`, 'v')).join('&');
   const cases = [
+    'theme=none',
+    'theme=99999&theme_sentiment=mixed',
+    'theme=none&q=late',
     'q=late&q=parcel',
     'q=&q=late',
     'q=%20%20%20',

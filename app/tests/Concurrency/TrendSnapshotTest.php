@@ -58,6 +58,42 @@ it('reads the trend from one snapshot while a comment arrives', function () {
     call($this->owner->token, 'GET', $url)->assertOk()->assertJsonPath('data.weeks.0.comments', 21);
 });
 
+it('reads board counts and trends from one snapshot during an import', function () {
+    judgeTrends($this->workspace);
+    $written = false;
+    DB::listen(function (QueryExecuted $query) use (&$written) {
+        if (! $written && str_contains($query->sql, 'max("commented_at")')) {
+            $written = true;
+            $this->other->insert("insert into comments (workspace_id, source_id, dedup_key, masked_text, commented_at)
+                select workspace_id, id, 'late', 'Late', '2027-02-01' from sources order by id limit 1");
+            $this->other->delete('delete from theme_assignments where theme_id = ?', [$this->theme]);
+            $this->other->delete('delete from alerts where theme_id = ?', [$this->theme]);
+        }
+    });
+    $url = "api/v1/workspaces/{$this->workspace->id}/themes/board";
+    call($this->owner->token, 'GET', $url)->assertOk()->assertJsonPath('data.comments', 21)->assertJsonPath('data.themes.0.mentions', 20)
+        ->assertJsonPath('data.themes.0.week_start', '2027-02-01')->assertJsonPath('data.themes.0.ratio', 'new')
+        ->assertJsonPath('data.themes.0.alert', true);
+    expect($written)->toBeTrue();
+    call($this->owner->token, 'GET', $url)->assertOk()->assertJsonPath('data.comments', 22)->assertJsonPath('data.themes.0.mentions', 0)
+        ->assertJsonPath('data.themes.0.ratio', null)->assertJsonPath('data.themes.0.alert', false);
+});
+
+it('keeps theme ranges with their comment page during a move', function () {
+    $changed = false;
+    DB::listen(function (QueryExecuted $query) use (&$changed) {
+        if (! $changed && str_contains($query->sql, 'list_total')) {
+            $changed = true;
+            $this->other->delete('delete from theme_assignments where theme_id = ?', [$this->theme]);
+        }
+    });
+    $url = "api/v1/workspaces/{$this->workspace->id}/comments?theme={$this->theme}";
+    call($this->owner->token, 'GET', $url)->assertOk()->assertJsonPath('meta.total', 20)
+        ->assertJsonPath('data.0.theme_ranges', [['start' => 0, 'end' => 6]]);
+    expect($changed)->toBeTrue();
+    call($this->owner->token, 'GET', $url)->assertOk()->assertJsonPath('meta.total', 0);
+});
+
 it('retries a failed trend check once and stores the alert', function () {
     config(['queue.default' => 'database']);
     inWorkspace($this->workspace, fn () => Bus::dispatch(new TrendWorkspaceJob($this->workspace->id)));
