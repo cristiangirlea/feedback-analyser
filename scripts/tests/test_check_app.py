@@ -452,10 +452,10 @@ class AppBuildFilesTest(unittest.TestCase):
     def test_the_database_image_is_the_pinned_one(self):
         self.assertIn('POSTGRES_IMAGE="pgvector/pgvector:0.8.7-pg16"', self.read("scripts", "check_app.sh"))
 
-    def test_the_roles_file_makes_two_roles_that_row_security_binds(self):
+    def test_the_roles_file_makes_three_roles_that_row_security_binds(self):
         statements = [line for line in self.read("app", "database", "roles.sql").splitlines() if not line.startswith("--")]
-        attributes = [line for line in statements if line.startswith("alter role") and "password" not in line]
-        self.assertEqual(len(attributes), 2, attributes)
+        attributes = [line for line in statements if line.startswith("alter role") and "superuser" in line]
+        self.assertEqual([line.split()[2] for line in attributes], [':"owner"', ':"app"', ':"analyst"'])
         for line in attributes:
             # Every attribute the application checks at the start of a session, set on every run.
             for attribute in ("nosuperuser", "nobypassrls", "noreplication", "nocreatedb", "nocreaterole"):
@@ -463,24 +463,30 @@ class AppBuildFilesTest(unittest.TestCase):
 
     def test_the_roles_file_gives_a_password_only_in_a_statement_that_cannot_fail_for_an_ordinary_reason(self):
         statements = [line for line in self.read("app", "database", "roles.sql").splitlines() if not line.startswith("--")]
-        with_password = [line for line in statements if "_password'" in line]
+        with_password = [line.strip() for line in statements if "_password'" in line]
         self.assertEqual(with_password, [
             "alter role :\"owner\" password :'owner_password';",
             "alter role :\"app\" password :'app_password';",
+            "alter role :\"analyst\" login password :'analyst_password';",
         ])
         creating = [line for line in statements if "create role" in line]
-        self.assertEqual(len(creating), 2, creating)
+        self.assertEqual(len(creating), 3, creating)
         for line in creating:
             # Made only when missing, so running the file again fails nowhere.
             self.assertIn("where not exists (select 1 from pg_roles", line)
             self.assertNotIn("password", line)
-        # The roles exist, with their attributes, before either password is sent.
+        # Each role exists, with its attributes, before its password is sent.
         self.assertLess(statements.index(creating[1]), statements.index(with_password[0]))
+        attributes = next(line for line in statements if line.startswith("alter role :\"analyst\" nologin"))
+        self.assertLess(statements.index(creating[2]), statements.index(attributes))
+        self.assertLess(statements.index(attributes), statements.index("    " + with_password[2]))
 
     def test_the_roles_file_takes_its_passwords_from_the_environment(self):
         text = self.read("app", "database", "roles.sql")
         self.assertIn(r"\getenv owner_password DB_MIGRATION_PASSWORD", text)
         self.assertIn(r"\getenv app_password DB_PASSWORD", text)
+        self.assertIn(r"\getenv service_token ANALYST_TOKEN", text)
+        self.assertNotIn("--set=service_token", text)
         self.assertNotIn("--set=owner_password", text)
         self.assertNotIn("--set=app_password", text)
 

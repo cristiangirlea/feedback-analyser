@@ -1,7 +1,7 @@
 # analyst
 
 The Python service of the product: theme grouping, theme naming and the agent. This folder holds
-an HTTP service that speaks the job protocol, runs theme grouping, naming and a test task in worker
+an HTTP service that speaks the job protocol, runs theme grouping, naming, investigations and test tasks in worker
 processes, and is checked and packaged. Version 0.1.0.
 
 Install the analyst through its image build. It builds `stable-themes` from this repository
@@ -15,6 +15,7 @@ because the package is on no index.
 - `themes.group`: one run of the themes package's stable layer (`packages/themes`) on the ids,
   vectors and masked texts the app sends. See "Theme grouping" below.
 - `themes.name` names one theme from masked segments. See "Theme naming" below.
+- `agent.investigate` and `agent.resume` investigate one theme and finish a decision.
 - `test.delay`, which sleeps for a bounded time and returns a small typed result. Three more tasks exist for the tests and are refused unless `ANALYST_TEST_TASKS=1`:
   `test.hold` runs until the test creates its release file, `test.die` waits the same way and
   then kills its worker, and `test.env` lists the worker's `ANALYST_` variables.
@@ -22,11 +23,9 @@ because the package is on no index.
 
 ## What is not built yet
 
-The agent, LangGraph, database access and the dependency on the evaluation package.
-The theme tasks take masked text only. Persistence of
-jobs (they live in memory and a restart loses them), several tokens, owners, an instance prefix on
+Persistence of protocol jobs (they live in memory and a restart loses them), several tokens, owners, an instance prefix on
 job ids, the `models_loading` readiness reason and the warning for a non-loopback host are not
-built either.
+built yet.
 
 ## Endpoints
 
@@ -178,6 +177,45 @@ are refused. A short model identifier may be included as `model`. A failure give
 400, 413 or 422) or `model_invalid_answer` (including empty, incomplete and oversized
 replies). The worker checks for the bearer key in answers when it has at least 16 characters.
 
+## Investigations
+
+`agent.investigate` takes `run_id`, `theme_id`, `alert_week` (an ISO Monday or null), the run
+`token` and `limits` for `steps`, `tool_calls` and `tokens`. The worker caps these at 64, 40 and
+32,768. A session lock on the run id excludes another worker. A busy run answers `busy`.
+At most `max(1, workers - 1)` investigation and resume jobs together can run or queue. Further
+submissions receive the protocol's busy response. With one worker a single investigation can
+occupy it and grouping and naming have to wait.
+
+Only a worker handling its first agent task loads LangGraph. It uses the run id as its thread id
+and the migrated PostgreSQL tables. State contains JSON values. The one framework interrupt
+has a separate checked tag. No pickle loader, tracing or database setup runs in the worker.
+The run credential lives on the direct tools client, outside the graph and its configuration.
+It follows no redirects and reads at most 256 KiB within 15 seconds and the remaining deadline.
+A 429 with `call_limit` stops immediately. When the tools (no connection, 502, 503 or 504), the model
+server (unreachable or busy) or the database cannot be reached, the job ends with `unfinished` and a
+`reason`, so the app sends it again after a wait.
+
+The first model call sees figures and theme details only. It fixes a list of one to five of
+`recent`, `negative`, `mixed`, `earlier_period`, `later_period`, `related_themes` and `words`.
+Only `words` accepts search text. The model can later ask for up to two extra unused looks,
+one at a time, excluding `words`. In the plan, a repeated look or unusable search text costs
+that look only. Each
+draft prompt holds at most six comments, one from each look in turn, and shares the available bytes
+among them, clipping each to a prefix. The full text is read only when at most three comments share
+the prompt. Quotes must match what was shown. A single repair request gives field ids only.
+
+System and marked data together take at most 2,944 UTF-8 bytes. The 4,096-token context leaves
+256 tokens for framing and up to 256 for a plan or 768 for a draft. The worker reserves this
+byte estimate plus framing and answer allowance before the call and settles against valid usage.
+A cut answer is discarded. Every call starts with a saved debit, including a repeated call
+after a crash. A job of at most 300 seconds can return `unfinished` and continue from the last
+saved step. The app supplies a fresh token each time. The saved limits stay in force.
+
+A result has an `outcome`. A checked brief returns with `awaiting_approval`. Other outcomes
+are `not_enough_evidence`, `stopped` with the exhausted limit, or `failed` with a code.
+`agent.resume` takes only `run_id`, `decision` and, for `approved`, the final masked `text`.
+It returns the approved brief or `rejected` without any model or tool call.
+
 ## Settings
 
 Read once at start. A missing token or an invalid value refuses the start with a message naming
@@ -190,6 +228,8 @@ the variable, never its value. An empty variable counts as unset.
 | `LLM_BASE_URL` | none | HTTP(S) base URL, at most 2048 characters | Model server for names. Without it grouping still runs |
 | `LLM_API_KEY` | none | Up to 4096 printable ASCII characters without spaces | Optional bearer credential for that server |
 | `LLM_MODEL` | `default` | Up to 255 letters, digits or `._:/+-` in ASCII | Model identifier sent in the request. The Compose stack does not pass this setting yet |
+| `ANALYST_TOOLS_URL` | none | HTTP(S) origin | The app's internal tools listener |
+| `ANALYST_DB_HOST`, `ANALYST_DB_NAME`, `ANALYST_DB_USER` | none | PostgreSQL host, database and app role name | The worker adds `_analyst` to the role and derives its password from the service token as in `app/database/roles.sql` |
 | `ANALYST_HOST` | `127.0.0.1` | An IPv4 or IPv6 address | Bind address; the socket takes the address's family, and `::` listens on IPv6 only. An IPv4-mapped IPv6 address is refused: give the IPv4 address. The image sets `0.0.0.0`. |
 | `ANALYST_PORT` | `8080` | 1 to 65535 | Port. |
 | `ANALYST_CONCURRENCY` | `2` | 1 to 32 | Worker processes. |
@@ -240,8 +280,7 @@ docker run --detach --name analyst \
 
 `--read-only` covers the root file system only. `--ipc none` leaves out the shared-memory mount
 and the read-only mount hides the message-queue directory, so `/tmp` is the one place that takes
-writes. The memory and process limits are sized for the skeleton; raise them with the work the
-service is given.
+writes. The default two workers share the 512 MiB limit.
 
 The image runs as user 10001, has an exec-form entrypoint (no shell), precompiled bytecode, and a
 `HEALTHCHECK` that calls `/healthz` with the service's own token at the configured host and port
@@ -252,7 +291,7 @@ regular file, not a link, readable by that user and by nobody else.
 
 `bash scripts/check_analyst.sh` (also run by `scripts/check.sh`) first tests its own clean-up
 against a stand-in for docker, then builds a check image from this folder and the themes package, runs `ruff check`,
-`ruff format --check`, `mypy` (strict) and `pytest` in it with no network, then builds the
+`ruff format --check`, `mypy` (strict) and `pytest` beside a temporary PostgreSQL on isolated loopback, then builds the
 production image, starts it with the flags above, waits for health, checks from inside the
 container that it runs as 10001 with no capabilities and that only `/tmp` takes a write, runs one
 `test.delay` job, then two `themes.group` jobs at once with the plain engine (so both workers load
@@ -271,12 +310,15 @@ monitor one pass at a time, with the test playing the workers on real pipes and 
 `test_connection.py` serves one connection from a scripted peer on such a clock, so budgets,
 drains and deadlines are checked to the second without waiting.
 
-`requirements.txt` (the service's runtime dependencies: those of the themes package),
+`requirements.txt` (the themes package and investigation dependencies),
 `requirements-build.txt` (the build backend that turns the package into a wheel, in a build stage
 only) and `requirements-dev.txt` are locked with hashes and installed with `--require-hashes` and
 `--only-binary=:all:`. The themes package is built from `packages/themes`, given to the image
 build as the context `themes`: `docker build --build-context themes=packages/themes analyst`. The
-base image is pinned by digest.
+base image is pinned by digest. To update the investigation pins resolve the graph, PostgreSQL
+checkpointer and binary psycopg requirements in `pyproject.toml` with `uv pip compile` using
+`--python-version 3.12 --python-platform x86_64-manylinux_2_36 --only-binary=:all: --generate-hashes`.
+Keep the themes package pins and compare the migrated schema with the new library before use.
 
 ## Licence
 

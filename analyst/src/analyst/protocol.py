@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass
 
@@ -75,14 +76,26 @@ def _no_constant(_: str) -> object:
     raise ValueError("not JSON")
 
 
+def _finite(text: str) -> float:
+    number = float(text)
+    if not math.isfinite(number):
+        raise ValueError("not finite")
+    return number
+
+
+def strict_json(body: bytes) -> object:
+    return json.loads(
+        body.decode("utf-8"),
+        object_pairs_hook=_no_duplicates,
+        parse_constant=_no_constant,
+        parse_float=_finite,
+    )
+
+
 def parse_object(body: bytes) -> dict[str, object]:
     """Strict UTF-8 JSON with unique keys; anything but an object is refused."""
     try:
-        value = json.loads(
-            body.decode("utf-8"),
-            object_pairs_hook=_no_duplicates,
-            parse_constant=_no_constant,
-        )
+        value = strict_json(body)
     except (ValueError, RecursionError):
         raise HttpError("invalid_request") from None
     if not isinstance(value, dict):
@@ -90,7 +103,7 @@ def parse_object(body: bytes) -> dict[str, object]:
     return value
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class Submission:
     task: str
     payload: tasks.JsonObject

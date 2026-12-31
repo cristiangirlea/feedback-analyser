@@ -279,9 +279,27 @@ class FindingsTest(unittest.TestCase):
         config = good_config()
         config["services"]["bridge"] = service(networks={"models": None})
         config["services"]["analyst"] = service(networks={"models": None})
-        self.assertEqual(rules.findings(config, False), ["bridge and analyst share a network: models"])
-        config["services"]["analyst"]["networks"] = {"other": None}
+        self.assertEqual(rules.findings(config, False), [
+            "analyst: must join only analyst_net, data and llm_net",
+            "bridge and analyst share a network: models",
+        ])
+        config["services"]["analyst"]["networks"] = {"analyst_net": None, "data": None, "llm_net": None}
         self.assertEqual(rules.findings(config, False), [])
+
+    def test_the_analyst_reaches_just_its_three_networks(self):
+        config = with_model_server()
+        networks = config["services"]["analyst"]["networks"]
+        for change in ("data", "analyst_net", "llm_net", "front"):
+            altered = dict(networks)
+            if change == "front":
+                altered[change] = None
+            else:
+                del altered[change]
+            config["services"]["analyst"]["networks"] = altered
+            self.assertIn("analyst: must join only analyst_net, data and llm_net", rules.findings(config, True))
+        config["services"]["db"] = service(networks={"side": None})
+        config["services"]["bridge"] = service(networks={"side": None})
+        self.assertIn("bridge and database share a network", rules.findings(config, True))
 
     def test_the_bridge_keeps_the_admission_settings_of_the_design(self):
         config = good_config()
@@ -365,7 +383,7 @@ def with_model_server(config=None):
             {"type": "volume", "source": "bridge_models", "target": "/srv/bridge-models", "read_only": True},
         ],
     )
-    services["analyst"] = service(networks={"analyst_net": None, "llm_net": None}, environment={"LLM_API_KEY": "key"})
+    services["analyst"] = service(networks={"analyst_net": None, "data": None, "llm_net": None}, environment={"LLM_API_KEY": "key"})
     digest = "ghcr.io/example/server@sha256:" + "a" * 64
     services["llm"] = service(image=digest, profiles=["llm"], user="65532:65532", networks={"llm_net": None},
                               environment={"LLM_API_KEY": "key"})
@@ -439,7 +457,9 @@ class ModelServerRulesTest(unittest.TestCase):
         for name in ("app", "worker", "analyst"):
             config = with_model_server()
             del config["services"][name]["networks"]["llm_net"]
-            self.assertEqual(rules.findings(config, True), [f"{name}: must be on llm_net, or it cannot reach the model server"], name)
+            expected = ["analyst: must join only analyst_net, data and llm_net"] if name == "analyst" else []
+            expected.append(f"{name}: must be on llm_net, or it cannot reach the model server")
+            self.assertEqual(rules.findings(config, True), expected, name)
 
     def test_the_fetch_is_on_its_own_network_and_no_other(self):
         for extra in ("data", "public", "llm_net"):
@@ -1676,7 +1696,7 @@ class CheckDeployScriptTest(unittest.TestCase):
             config["services"][name]["volumes"] = [{"type": "volume", "source": "uploads", "target": "/srv/uploads", "volume": {"nocopy": True}}]
         config["services"]["worker"]["environment"]["MASK_MODEL_MANIFEST_DIR"] = "/srv/bridge-models/models"
         config["services"]["worker"]["volumes"].append({"type": "volume", "source": "bridge_models", "target": "/srv/bridge-models", "read_only": True})
-        config["services"]["analyst"]["networks"] = {"analyst_net": None}
+        config["services"]["analyst"]["networks"] = {"analyst_net": None, "data": None, "llm_net": None}
         config["services"]["bridge"]["networks"] = {"bridge_net": None}
         config["services"]["bridge"]["environment"] = dict(rules.BRIDGE_ADMISSION)
         for name in ("db-init", "models"):

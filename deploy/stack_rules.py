@@ -34,7 +34,7 @@ LLM_CALLERS = {"app", "worker", "analyst"}
 SECRET_HOLDERS = {
     "DB_MIGRATION_PASSWORD": {"migrate", "db-init"},
     "BRIDGE_TOKEN": {"app", "worker", "bridge"},
-    "ANALYST_TOKEN": {"app", "worker", "analyst"},
+    "ANALYST_TOKEN": {"app", "worker", "analyst", "db-init"},
     "LLM_API_KEY": {"llm"} | LLM_CALLERS,
     # The installation's key for dedup keys and file fingerprints.
     "IMPORT_DEDUP_KEY": {"app", "worker"},
@@ -318,6 +318,10 @@ def _isolation(config, services):
     found = []
     if _networks(services.get("tools", {})) != {"analyst_net"} or not ((config.get("networks") or {}).get("analyst_net") or {}).get("internal"):
         found.append("tools: must be on the internal analyst_net alone")
+    if "analyst" in services and _networks(services["analyst"]) != {"analyst_net", "data", LLM_NET}:
+        found.append("analyst: must join only analyst_net, data and llm_net")
+    if "bridge" in services and "db" in services and _networks(services["bridge"]) & _networks(services["db"]):
+        found.append("bridge and database share a network")
     if "bridge" in services and "analyst" in services:
         shared = _networks(services["bridge"]) & _networks(services["analyst"])
         if shared:

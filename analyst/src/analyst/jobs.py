@@ -10,7 +10,7 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from analyst import grouping, tasks
 from analyst.log import JsonLog
@@ -48,7 +48,7 @@ class Job:
     key: str | None
     created: float
     deadline: float
-    payload: tasks.JsonObject | None
+    payload: tasks.JsonObject | None = field(repr=False)
     status: str = "queued"
     started: float | None = None
     result: bytes | None = None
@@ -103,7 +103,11 @@ class JobTable:
                 raise HttpError("draining", 1)
             if key is not None and key in self._keys:
                 return self._jobs[self._keys[key]].snapshot(), False
-            if len(self._active) >= self._settings.capacity:
+            full = len(self._active) >= self._settings.capacity
+            if task.startswith("agent."):
+                agents = sum(job.task.startswith("agent.") for job in self._active.values())
+                full |= agents >= max(1, self._settings.concurrency - 1)
+            if full:
                 self.counters.rejected += 1
                 raise HttpError("capacity_exceeded", self._retry_for_active())
             if len(self._expiry) >= self._settings.result_capacity:

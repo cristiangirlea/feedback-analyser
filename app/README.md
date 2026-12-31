@@ -221,6 +221,37 @@ No mail is sent by this slice.
   unverified:** an account proves nothing about who owns its address, and registration tells
   whether an address is taken.
 
+## Investigations
+
+In the current workspace call `Investigations::start($theme, $person, $alert)` as an editor.
+The alert is optional and must belong to the theme. A partial unique index allows only one
+queued or running run per theme. The run, audit entry and database job commit together.
+Each job carries just the workspace and run ids. It submits one analyst job or asks once for
+its state. Polls are three seconds apart. No database transaction spans the request.
+
+Before submitting, the worker commits a deadline covering the request, the 300-second job
+and a polling margin. It revokes earlier credentials and issues one for `agent.investigate`
+only. It stores the returned job id and queues the next check together. A lost reply leaves
+a deadline without an id. A worker killed in that gap leaves the same record and the database
+queue redelivers its reserved job. Both paths wait out that deadline before replacing the
+submission. A session lock excludes another check during HTTP. The analyst separately locks
+each thread. The token ends on termination or expiry of the job's deadline.
+
+The defaults in `config/agent.php` allow 48 steps, 40 tool calls and 24,000 model tokens.
+An unfinished, expired, unknown or crashed job can continue four times, ten seconds apart. The same
+goes for one that could not reach the tools, the model server or its database; the last such reason
+is kept when the continuations are used up. A look after the deadline still asks for the answer once.
+Busy responses cost no continuation. Each active phase has an overall 1,800-second limit.
+Time spent awaiting a person does not use it. A run past that limit that nothing follows any more
+is ended by the next start or decision on its theme.
+
+The app checks the returned brief and exact quotes against current masked comments before
+committing the pending draft and pause together. Call
+`Investigations::resume($run, $decision, $person, $text)` for `approved` with final text or
+`rejected` without it. Changes go through masking before storage. The new job sends the decision
+without a credential. The run lock protects each transition and the audit log records the
+person who started or decided it. These methods have no route or command.
+
 ## Investigation tools
 
 The internal listener accepts `POST /internal/v1/tools/<name>` with a JSON object and
@@ -302,9 +333,9 @@ or foreign id gives the same 404.
 
 ## The database
 
-### Two roles
+### Three roles
 
-A database administrator makes two roles once, before the first migration, and adds the pgvector
+A database administrator makes three roles, before the first migration, and adds the pgvector
 extension; `database/roles.sql` is the script. It reads the two passwords from the environment
 (`DB_MIGRATION_PASSWORD`, `DB_PASSWORD`) and stops when one is missing, so neither is ever part
 of a command line, where any user of the machine could read it:
@@ -315,8 +346,8 @@ psql --set=ON_ERROR_STOP=1 --dbname="$DATABASE" \
   --set=owner="$OWNING_ROLE" --set=app="$APPLICATION_ROLE" --file=database/roles.sql
 ```
 
-Neither role is a superuser, neither has `BYPASSRLS` and neither may replicate. The script can be
-run again: it then sets the two passwords, the roles' attributes and the owner of the database
+None is a superuser, has `BYPASSRLS` or may replicate. The script can be
+run again: it then sets the passwords, the roles' attributes and the owner of the database
 once more, so a role that was given more in the meantime loses it, and makes nothing new. A
 server logs the statements that fail, so the script makes
 each role without a password, and only if it is missing, and gives the password in a statement of
@@ -328,6 +359,11 @@ or the role that runs the script.
 | --- | --- | --- | --- |
 | Owning role | `DB_MIGRATION_USERNAME`, `DB_MIGRATION_PASSWORD` | `php artisan migrate --database=migration` and nothing else | Owns the database, so its schema, and every table, sequence and function the migrations make |
 | Application role | `DB_USERNAME`, `DB_PASSWORD` | The web process, the queue worker and every other console command | What the migrations grant, below. It owns nothing and cannot change the structure |
+| Analyst role | `DB_USERNAME` with `_analyst` appended | Investigation workers | Usage on the checkpoint schema and only the row grants needed to save and resume runs |
+
+The database administrator supplies `ANALYST_TOKEN` to enable the analyst login. Its password
+is the hexadecimal SHA-256 digest of `feedback-analyst-db:` followed by the token, hashed
+together. Without that setting the script disables the login and clears its password.
 
 Nothing reaches the application role by default: there are no default privileges. Each migration
 grants its own tables through one helper, `RowSecurity::grant()`, after the policy is in place;
@@ -514,13 +550,20 @@ policy. Timestamps without a time zone hold UTC.
 | `theme_suggestions` | A merge (two themes, their distance) or a split (a theme, its parts as lists of segment ids) a grouping run suggested, and the run | Never applied by the stage. Ids and a number only, by constraint |
 | `alerts` | Theme, Monday of the week and the figures at the time of the alert (JSON) | One per workspace, theme and week. Removed with the theme |
 | `questions` | Masked question, filters, retrieval mode, ranking version, scores, retrieved ids, answer, citations, check results, model, feedback (up, down) | |
-| `agent_runs` | Theme, alert if started from one, who started it, status and tool calls | Queued, running or awaiting approval |
+| `agent_runs` | Theme, alert, starter, status, reason code, tool calls, analyst job, deadline, next check, start, continuations and decision | Queued, running, awaiting approval, approved, rejected, not enough evidence, stopped or failed |
 | `agent_run_tokens` | Run, prefix, hash, expiry and revocation | Removed with the run |
-| `drafts` | Agent run, type, text, evidence ids (JSON), status, revision, reviewer | |
+| `drafts` | Agent run, type, text, evidence ids and the rest of the brief (JSON), status, revision, reviewer | One per run |
 | `models` | Task, name, revision, file hash | Above a workspace, unique as a whole |
 | `audit_log` | Workspace, person if one acted, action, subject type and id, time | Append-only for the application. No content, by shape: the action and the subject type are at most four lower-case segments joined by dots or underscores, each starting with a letter (`import.created`, `agent.v2.tool_call`). The constraint stops free text by its shape (no spaces, capitals or punctuation); it is not a vocabulary, and the application writes these values from constants only. No foreign key to the subject, so the row outlives it |
 | `jobs` | The queue of the database driver | Above a workspace; the payload carries the workspace id |
 | `failed_jobs` | Job class, the workspace it was for, attempts, exception class, time | Above a workspace. Never the payload, the message or the trace; both class columns take class names only |
+
+The checkpoint schema is the exception to workspace row security. Its `checkpoint_migrations`
+records the library version steps. Its `checkpoints`, `checkpoint_blobs` and `checkpoint_writes`
+have no workspace column. Each derives a foreign key from the thread id to a key present only
+on live runs. Deletion cascades and a definer trigger removes the rows on a final transition.
+Late writes fail in either case. The application database role cannot access this schema and the analyst
+cannot access domain tables or call the app's definer functions.
 
 Every migration has a working `down`. `tests/Database/MigrationRoundTripTest.php` migrates up,
 down to nothing and up again in a schema of its own, and compares columns, indexes, constraints,
@@ -532,7 +575,7 @@ Models, routes and a job exist for `sources`, `imports` and `import_rows`; a mod
 writes, and read routes for `comments` and `mask_spans`; models for `segments`, `embeddings`,
 `sentiments` and `analysis_runs`, used by embedding and sentiment; models for `themes`,
 `theme_assignments`, `theme_rules` and `theme_suggestions`, which the grouping stage reads and
-writes. The trend stage reads those assignments and writes `alerts`. The other tables have none yet.
+writes. The trend stage reads those assignments and writes `alerts`. Investigations use the run, token and draft models.
 
 ### Left out, and why
 
@@ -542,7 +585,7 @@ Each of these is decided by the work that first uses it.
   encrypted copy of original text and its column (decision D6). The dedup key of a workspace is
   derived from one installation setting for now (see "Imports"); a stored key per workspace, which
   erasing the workspace destroys, comes with workspace settings.
-- **Value lists** of `analysis_runs.kind` and `status`, `agent_runs.status`,
+- **Value lists** of `analysis_runs.kind` and `status`,
   `drafts.type` and `status`, and `questions.retrieval_mode`: the design names the columns, not
   all their values. They are bounded strings without a check constraint for now.
 - **The shape inside the JSON columns** (`labels`, `settings`, `model_versions`,
@@ -551,9 +594,7 @@ Each of these is decided by the work that first uses it.
 - **A vector index** on `embeddings` and `themes`: its kind and parameters wait for measurement.
 - **Who asked a question, and when a draft was decided**: the audit log records both; a column
   is added if a screen needs one.
-- **Other limits of an agent run**, and the text of a brief beyond the draft.
 - **Roles and abilities of an API token** (the design's `read`, `import`, `ask`, `mcp`).
-- **The agent framework's checkpoint tables**: the analyst owns them in a schema of its own.
 - **Retrying a failed job from its record**: the record keeps no payload, so the code that owns
   the work dispatches it again.
 
@@ -1778,7 +1819,7 @@ its container picks up a change to the package.
 
 The app's part is `scripts/check_app.sh`. It builds the `check` target of the `Dockerfile` and
 runs `composer validate`, `composer audit`, Pint, PHPStan with Larastan, and the Pest suite against
-a throwaway PostgreSQL, in which it first makes the two roles from `database/roles.sql`: the tests
+a throwaway PostgreSQL, in which it first makes the three roles from `database/roles.sql`: the tests
 migrate as the owning role and run as the application role. It then builds the production image
 and boots it against that PostgreSQL. As the web process: the migrations run as the owning role,
 the configuration and routes are cached, `/healthz` and `/readyz` must answer 200 as the
@@ -1807,15 +1848,15 @@ the container and image when it ends.
 
 The tests drop every table, so they refuse to run unless the database is named `*_test`.
 `migrate:fresh` drops tables but not functions, and the retrieval package refuses to take over a
-function of its name, so the tests drop its `retrieval_searches_refuse_update()` first; do the
-same before running `migrate:fresh` by hand on a development database. They
+function of its name, so the tests drop its `retrieval_searches_refuse_update()` first. It leaves other schemas alone too,
+so they drop `public_checkpoints`. Do both before running `migrate:fresh` by hand on a development database. They
 write through the default connection, through `migration` (which drops and rebuilds the tables)
 and through their own copy of it, and each can be pointed elsewhere by its own settings; so the
 server behind each is asked, and the suite refuses to start unless all name the one database. In
 a test database only, a policy on `workspaces` lets the tests list the workspace ids while a
 test-only setting is on, so a test can look for rows in every workspace. A
 skipped, incomplete or risky test, or a warning, fails the run. To run them outside the check,
-the database needs the two roles and the extension, and the environment `DB_USERNAME`,
+the database needs the three roles and the extension, and the environment `DB_USERNAME`,
 `DB_PASSWORD`, `DB_MIGRATION_USERNAME` and `DB_MIGRATION_PASSWORD`; `phpunit.xml` has the names
 the check uses. One test also needs a third role, named by `DB_DEFAULTED_USERNAME`: a member of
 the application role, with the same password, whose own default sets `app.workspace_id` (only a

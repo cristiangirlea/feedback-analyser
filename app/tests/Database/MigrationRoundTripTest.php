@@ -85,6 +85,7 @@ beforeEach(function () {
     // The schema comes first on the path, so the migrations build there; the vector type is found in the one after it.
     config(['database.connections.round_trip' => ['search_path' => ROUND_TRIP_SCHEMA.',public'] + config('database.connections.migration')]);
 
+    asOwner()->statement('drop schema if exists '.ROUND_TRIP_SCHEMA.'_checkpoints cascade');
     asOwner()->statement('drop schema if exists '.ROUND_TRIP_SCHEMA.' cascade');
     asOwner()->statement('create schema '.ROUND_TRIP_SCHEMA);
 });
@@ -95,6 +96,7 @@ afterEach(function () {
     asOwner()->statement("set lock_timeout = '10s'");
 
     try {
+        asOwner()->statement('drop schema if exists '.ROUND_TRIP_SCHEMA.'_checkpoints cascade');
         asOwner()->statement('drop schema if exists '.ROUND_TRIP_SCHEMA.' cascade');
     } finally {
         asOwner()->statement('reset lock_timeout');
