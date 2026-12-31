@@ -77,6 +77,7 @@ function plantRows(int $workspaceId, int $userId, int $modelId): void
     $alert = $insert('alerts', ['theme_id' => $theme, 'week_start' => '2026-11-30', 'figures' => '{"mentions": 24}']);
     $insert('questions', ['masked_question' => 'Why late?', 'retrieval_mode' => 'keyword']);
     $agentRun = $insert('agent_runs', ['theme_id' => $theme, 'alert_id' => $alert, 'started_by' => $userId, 'status' => 'awaiting_approval']);
+    $insert('agent_run_sources', ['agent_run_id' => $agentRun, 'source_id' => $source]);
     $insert('agent_run_tokens', ['agent_run_id' => $agentRun, 'prefix' => bin2hex(random_bytes(6)), 'token_hash' => bin2hex(random_bytes(32)), 'expires_at' => now()->addHour()]);
     $insert('drafts', ['agent_run_id' => $agentRun, 'type' => 'reply_template', 'text' => 'Sorry for the delay.', 'status' => 'pending']);
     $insert('audit_log', ['user_id' => $userId, 'action' => 'import.created', 'subject_type' => 'import', 'subject_id' => $import]);
@@ -283,8 +284,16 @@ it('keeps the audit log append-only for the application, even inside its own wor
 });
 
 it('does not let a row point at a row of another workspace', function () {
+    $runOfB = $this->context->run($this->idB, fn () => DB::scalar('select id from agent_runs'));
     $sourceOfB = $this->context->run($this->idB, fn (): int => DB::scalar('select id from sources limit 1'));
     $this->context->set($this->idA);
+
+    $insert = 'insert into agent_run_sources (workspace_id, agent_run_id, source_id) values (?, ?, ?)';
+    $source = DB::scalar('select id from sources');
+    $run = DB::scalar('select id from agent_runs');
+    expect(attempt($insert, [$this->idA, $runOfB, $source]))->toStartWith('23503')
+        ->and(attempt($insert, [$this->idA, $run, $sourceOfB]))->toStartWith('23503')
+        ->and(attempt($insert, [$this->idA, $run, $source]))->toStartWith('23505');
 
     // The policy passes, since the row names the workspace that is set; the foreign key does not.
     expect(attempt('insert into comments (workspace_id, source_id, masked_text, dedup_key) values (?, ?, ?, ?)', [$this->idA, $sourceOfB, 'Text', str_repeat('d', 64)]))

@@ -1,9 +1,12 @@
 <?php
 
 use App\Enums\AgentRunStatus;
+use App\Investigations\Brief;
 use App\Models\AgentRun;
 use App\Models\Alert;
 use App\Models\AnalysisRun;
+use App\Models\Comment;
+use App\Models\Draft;
 use App\Models\RegisteredModel;
 use App\Models\Segment;
 use App\Models\Sentiment;
@@ -11,6 +14,7 @@ use App\Models\Theme;
 use App\Models\ThemeAssignment;
 use App\Models\Workspace;
 use App\Services\RunTokens;
+use App\Themes\Mentions;
 use Illuminate\Testing\TestResponse;
 
 require_once __DIR__.'/themes.php';
@@ -82,4 +86,45 @@ function toolArguments(object $case): array
 function invokeTool(object $case, string $tool, ?array $arguments = null): TestResponse
 {
     return call($case->issued->plainText, 'POST', 'internal/v1/tools/'.$tool, $arguments ?? toolArguments($case)[$tool]);
+}
+
+function exampleBrief(object $case): array
+{
+    $counts = ['mentions' => 2, 'negative' => 1, 'mixed' => 0];
+    $period = $counts + ['comments' => 4, 'share' => 0.5];
+
+    return [
+        'changed' => 'More delays', 'cause_guess' => 'Possibly a shortage', 'text' => 'Review deliveries', 'type' => 'internal_ticket',
+        'evidence' => [
+            ['comment_id' => $case->ids[0], 'quote' => 'Parcel '.$case->tag],
+            ['comment_id' => $case->ids[1], 'quote' => 'Parcel '.$case->tag.' 1'],
+        ],
+        'doubt' => false,
+        'figures' => $counts + [
+            'first' => $period + ['from' => '2025-12-08', 'to' => '2026-01-04'],
+            'second' => $period + ['from' => '2026-01-05', 'to' => '2026-01-11'],
+        ],
+    ];
+}
+
+function reviewFixture(object $owner, int $theme, string $status = 'awaiting_approval'): int
+{
+    return inWorkspace($owner->workspace, function () use ($owner, $theme, $status) {
+        $run = AgentRun::query()->create(['theme_id' => $theme, 'started_by' => $owner->user->id, 'status' => $status]);
+        $comments = Comment::query()->whereIn('id', Mentions::matching($theme, null))->orderBy('id')->get();
+        $brief = exampleBrief((object) ['ids' => $comments->modelKeys(), 'tag' => '']);
+        foreach ($comments->take(2) as $index => $comment) {
+            $brief['evidence'][$index]['quote'] = $comment->masked_text;
+        }
+        expect(Brief::store($run, $brief))->toBeTrue();
+        if ($status === 'approved') {
+            $run->decision = 'approved';
+            $run->save();
+            Draft::query()->where('agent_run_id', $run->id)->update([
+                'status' => 'approved', 'reviewer_id' => $owner->user->id, 'reviewed_at' => now(),
+            ]);
+        }
+
+        return $run->id;
+    });
 }

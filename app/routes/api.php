@@ -3,6 +3,7 @@
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\CommentController;
 use App\Http\Controllers\ImportController;
+use App\Http\Controllers\InvestigationController;
 use App\Http\Controllers\InvitationController;
 use App\Http\Controllers\McpController;
 use App\Http\Controllers\MemberController;
@@ -38,7 +39,7 @@ Route::middleware(['auth.token', 'throttle:api'])->group(function (): void {
     // Ids are bounded so an oversized number is a 404, not a database error.
     Route::prefix('/workspaces/{workspace}')
         ->middleware('workspace.match')
-        ->where(['workspace' => '[0-9]{1,18}', 'user' => '[0-9]{1,18}', 'token' => '[0-9]{1,18}', 'invitation' => '[0-9]{1,18}', 'source' => '[0-9]{1,18}', 'import' => '[0-9]{1,18}', 'comment' => '[0-9]{1,18}', 'theme' => '[0-9]{1,18}'])
+        ->where(['workspace' => '[0-9]{1,18}', 'user' => '[0-9]{1,18}', 'token' => '[0-9]{1,18}', 'invitation' => '[0-9]{1,18}', 'source' => '[0-9]{1,18}', 'import' => '[0-9]{1,18}', 'comment' => '[0-9]{1,18}', 'theme' => '[0-9]{1,18}', 'investigation' => '[0-9]{1,18}'])
         ->group(function (): void {
             Route::get('/', [WorkspaceController::class, 'show'])->name('workspaces.show');
             Route::patch('/', [WorkspaceController::class, 'update'])->name('workspaces.update');
@@ -81,6 +82,15 @@ Route::middleware(['auth.token', 'throttle:api'])->group(function (): void {
             foreach (['accept', 'rename', 'archive', 'merge', 'split', 'move'] as $action) {
                 Route::post('/themes/{theme}/'.$action, [ThemeController::class, 'edit'])->defaults('action', $action)->name('themes.'.$action);
             }
+
+            Route::post('/themes/{theme}/investigations', [InvestigationController::class, 'start'])->name('investigations.start');
+            Route::get('/investigations', [InvestigationController::class, 'index'])->name('investigations.index');
+            Route::get('/investigations/{investigation}', [InvestigationController::class, 'show'])->name('investigations.show');
+            Route::patch('/investigations/{investigation}/draft', [InvestigationController::class, 'edit'])->name('investigations.edit');
+            foreach (['approve', 'reject'] as $action) {
+                Route::post('/investigations/{investigation}/'.$action, [InvestigationController::class, 'decide'])->defaults('action', $action)->name('investigations.'.$action);
+            }
+            Route::get('/investigations/{investigation}/export', [InvestigationController::class, 'export'])->name('investigations.export');
 
             Route::get('/comments', [CommentController::class, 'index'])->name('comments.index');
             Route::get('/comments/{comment}', [CommentController::class, 'show'])->name('comments.show');

@@ -7,7 +7,7 @@ use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
-require_once __DIR__.'/../Support/themes.php';
+require_once __DIR__.'/../Support/tools.php';
 
 /**
  * Every protected write of one workspace, by name, for an owner, a member to act on, a token
@@ -53,7 +53,18 @@ function writeFixture(): array
 
     stubBridge();
 
-    return [$owner, themeWriteCases($owner) + protectedWrites($owner, $target, $pending['invitation']->id, $forOwner['plainText'], $source->id, $import)];
+    $themes = themeWriteCases($owner);
+    $theme = (int) explode('/', $themes['accept theme'][1])[5];
+    $run = reviewFixture($owner, $theme);
+    $base = "api/v1/workspaces/{$owner->workspace->id}";
+    $writes = [
+        'start investigation' => ['POST', "{$base}/themes/{$theme}/investigations", []],
+        'edit draft' => ['PATCH', "{$base}/investigations/{$run}/draft", ['revision' => 1, 'type' => 'help_article']],
+        'approve draft' => ['POST', "{$base}/investigations/{$run}/approve", ['revision' => 1]],
+        'reject draft' => ['POST', "{$base}/investigations/{$run}/reject", ['revision' => 1]],
+    ];
+
+    return [$owner, $writes + $themes + protectedWrites($owner, $target, $pending['invitation']->id, $forOwner['plainText'], $source->id, $import)];
 }
 
 /**
@@ -73,6 +84,8 @@ function rowCounts(): array
         'sources' => everywhere('sources')->pluck('name', 'id')->all(),
         'imports' => everywhere('imports')->pluck('status', 'id')->all(),
         'import rows' => everywhere('import_rows')->count(),
+        'runs' => everywhere('agent_runs')->pluck('status', 'id')->all(),
+        'drafts' => everywhere('drafts')->pluck('revision', 'id')->all(),
         'audit entries' => everywhere('audit_log')->count(),
         'uploads' => count(Storage::disk('uploads')->allFiles()),
     ];
@@ -103,6 +116,7 @@ it('writes nothing when the bearer token was revoked after the request was authe
     'remove a member', 'revoke an invitation', 'create a token', 'revoke a token',
     'create a source', 'rename a source', 'delete a source', 'upload a file', 'start an import',
     'skip a held row', 'resume a held import',
+    'start investigation', 'edit draft', 'approve draft', 'reject draft',
     'accept theme', 'archive theme', 'rename theme', 'move segments', 'merge themes', 'split theme',
 ])->with(['revoked', 'expired']);
 
@@ -158,6 +172,7 @@ it('takes its locks in one order: memberships in a single query by id, then toke
     'remove a member', 'revoke an invitation', 'create a token', 'revoke a token',
     'create a source', 'rename a source', 'delete a source', 'upload a file', 'start an import',
     'skip a held row', 'resume a held import',
+    'start investigation', 'edit draft', 'approve draft', 'reject draft',
     'accept theme', 'archive theme', 'rename theme', 'move segments', 'merge themes', 'split theme',
 ]);
 

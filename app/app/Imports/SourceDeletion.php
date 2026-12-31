@@ -2,6 +2,9 @@
 
 namespace App\Imports;
 
+use App\Investigations\Investigations;
+use App\Models\AgentRun;
+use App\Models\AgentRunSource;
 use App\Models\Comment;
 use App\Models\Import;
 use App\Models\Segment;
@@ -27,6 +30,7 @@ final readonly class SourceDeletion
 {
     /** @var array<string, class-string<Model>> table => model, in the order they are emptied */
     public const array REMOVES = [
+        'agent_run_sources' => AgentRunSource::class,
         'comments' => Comment::class,
         'imports' => Import::class,
     ];
@@ -43,6 +47,10 @@ final readonly class SourceDeletion
         $segments = Segment::query()->whereIn('comment_id', Comment::query()->where('source_id', $source->id)->select('id'));
         $affected = ThemeAssignment::query()->whereIn('segment_id', $segments->select('id'))->distinct()->pluck('theme_id')->all();
 
+        $themes = Theme::query()->where(fn ($query) => $query->whereIn('id', $affected)
+            ->orWhereJsonContains('departed_source_ids', [$source->id]));
+        app(Investigations::class)->forgetSource($source->id, (clone $themes)->select('id'), $userId);
+
         $modelId = Workspace::query()->whereKey($workspaceId)->value('embedding_model_id');
         if ($affected !== [] && is_int($modelId)) {
             ThemeCentres::removing($modelId, $source->id);
@@ -55,8 +63,6 @@ final readonly class SourceDeletion
         $source->delete();
         ThemeSuggestion::query()->where(fn ($query) => $query->whereIn('theme_id', $affected)->orWhereIn('other_theme_id', $affected))->delete();
         // An edit can leave words behind after the last member of a source moves away.
-        $themes = Theme::query()->where(fn ($query) => $query->whereIn('id', $affected)
-            ->orWhereJsonContains('departed_source_ids', [$source->id]));
         foreach ($themes->lazyById() as $theme) {
             $theme->departed_source_ids = array_values(array_diff($theme->departed_source_ids, [$source->id]));
             $this->retainWords($theme, in_array($theme->id, $affected, true));
@@ -76,7 +82,8 @@ final readonly class SourceDeletion
     {
         $members = Segment::query()->whereIn('id', ThemeAssignment::query()->where('theme_id', $theme->id)->select('segment_id'));
         if ($affected && ! $members->exists() && $theme->named_by === 'model' && ! ThemeRule::query()->where('theme_id', $theme->id)->exists()
-            && ! Theme::query()->where('merged_into_id', $theme->id)->exists()) {
+            && ! Theme::query()->where('merged_into_id', $theme->id)->exists()
+            && ! AgentRun::query()->where('theme_id', $theme->id)->exists()) {
             $theme->delete();
 
             return;

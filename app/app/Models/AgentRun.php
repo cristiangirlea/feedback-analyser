@@ -14,6 +14,12 @@ use Illuminate\Support\Facades\Config;
  * @property int $theme_id
  * @property int|null $alert_id
  * @property int $started_by
+ * @property string $starter_name
+ * @property string $theme_name
+ * @property string $theme_status
+ * @property string|null $alert_week
+ * @property int|null $reviewer_id
+ * @property string|null $reviewer_name
  * @property AgentRunStatus $status
  * @property int $tool_calls
  * @property string|null $reason
@@ -22,6 +28,7 @@ use Illuminate\Support\Facades\Config;
  * @property int $continuations
  * @property Carbon|null $deadline
  * @property Carbon|null $next_check
+ * @property Carbon|null $created_at
  * @property Carbon|null $started_at
  */
 class AgentRun extends Model

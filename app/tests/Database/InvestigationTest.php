@@ -15,8 +15,10 @@ use App\Models\Membership;
 use App\Models\Theme;
 use App\Models\Workspace;
 use App\Services\RunTokens;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -37,25 +39,6 @@ beforeEach(function () {
 afterEach(function () {
     asOwner()->statement('truncate table users, workspaces, models, jobs, failed_jobs restart identity cascade');
 });
-
-function exampleBrief(object $case): array
-{
-    $counts = ['mentions' => 2, 'negative' => 1, 'mixed' => 0];
-    $period = $counts + ['comments' => 4, 'share' => 0.5];
-
-    return [
-        'changed' => 'More delays', 'cause_guess' => 'Possibly a shortage', 'text' => 'Review deliveries', 'type' => 'internal_ticket',
-        'evidence' => [
-            ['comment_id' => $case->ids[0], 'quote' => 'Parcel '.$case->tag],
-            ['comment_id' => $case->ids[1], 'quote' => 'Parcel '.$case->tag.' 1'],
-        ],
-        'doubt' => false,
-        'figures' => $counts + [
-            'first' => $period + ['from' => '2025-12-08', 'to' => '2026-01-04'],
-            'second' => $period + ['from' => '2026-01-05', 'to' => '2026-01-11'],
-        ],
-    ];
-}
 
 function beginInvestigation(object $case): AgentRun
 {
@@ -94,7 +77,7 @@ it('queues the ids, pauses with checked evidence and resumes without a credentia
         $run = beginInvestigation($case);
         expect($run->status)->toBe(Status::Queued)->and(DB::table('jobs')->count())->toBe(1)
             ->and(AgentRunToken::query()->count())->toBe(0)
-            ->and(fn () => app(Investigations::class)->start(Theme::query()->findOrFail($case->theme), $case->owner->user))->toThrow(DomainException::class);
+            ->and(fn () => app(Investigations::class)->start(Theme::query()->findOrFail($case->theme), $case->owner->user))->toThrow(HttpResponseException::class);
         $job = unserialize(json_decode(DB::table('jobs')->value('payload'), true)['data']['command']);
         expect([$job->workspaceId, $job->runId])->toBe([$case->workspace->id, $run->id]);
 
@@ -110,15 +93,14 @@ it('queues the ids, pauses with checked evidence and resumes without a credentia
         expect($run->status)->toBe(Status::AwaitingApproval)->and($draft->status)->toBe('pending')
             ->and($draft->brief['changed'])->toBe($brief['changed'])->and($draft->evidence_ids)->toBe(array_slice($case->ids, 0, 2))
             ->and(app(RunTokens::class)->resolve($secret))->toBeNull();
-        stubBridge();
-        app(Investigations::class)->resume($run, $decision, $case->owner->user, $decision === 'approved' ? 'Contact Ada Lovelace' : null);
+        app(Investigations::class)->resume($run, $decision, $case->owner->user, 1);
         followRun($run);
-        expect($stub->inputs[1])->toBe(['run_id' => $run->id, 'decision' => $decision] + ($decision === 'approved' ? ['text' => 'Contact [PER]'] : []));
+        expect($stub->inputs[1])->toBe(['run_id' => $run->id, 'decision' => $decision] + ($decision === 'approved' ? ['text' => $brief['text']] : []));
         expect(AgentRunToken::query()->whereNull('revoked_at')->count())->toBe(0);
         followRun($run);
         expect($run->status->value)->toBe($decision)->and($draft->refresh()->reviewer_id)->toBe($case->owner->user->id);
         $log = AuditEntry::query()->where('subject_type', 'agent_run')->orderBy('id')->get();
-        expect($log->pluck('action')->all())->toBe(['investigation.queued', 'investigation.running', 'investigation.awaiting_approval', 'investigation.resumed', 'investigation.'.$decision])
+        expect($log->pluck('action')->all())->toBe(['investigation.queued', 'investigation.running', 'investigation.awaiting_approval', 'investigation.'.($decision === 'approved' ? 'approve' : 'reject'), 'investigation.'.$decision])
             ->and($log->pluck('user_id')->all())->toBe([$case->owner->user->id, null, null, $case->owner->user->id, null]);
         noCredential($secret, $this->logs);
     });
@@ -126,9 +108,9 @@ it('queues the ids, pauses with checked evidence and resumes without a credentia
 
 it('checks every transition and the database vocabulary', function () {
     $allowed = [
-        'queued' => ['running', 'failed'],
-        'running' => ['awaiting_approval', 'approved', 'rejected', 'not_enough_evidence', 'stopped', 'failed'],
-        'awaiting_approval' => ['running'],
+        'queued' => ['running', 'failed', 'cancelled'],
+        'running' => ['awaiting_approval', 'approved', 'rejected', 'not_enough_evidence', 'stopped', 'failed', 'cancelled'],
+        'awaiting_approval' => ['running', 'cancelled'],
     ];
     $constraint = DB::scalar("select pg_get_constraintdef(oid) from pg_constraint where conrelid='agent_runs'::regclass and conname='investigation_status'");
     preg_match_all("/'([a-z_]+)'/", $constraint, $names);
@@ -224,7 +206,7 @@ it('ends a run nothing follows any more when its theme is started again', functi
         $run = beginInvestigation($case);
         DB::table('jobs')->delete();
         $again = fn () => app(Investigations::class)->start(Theme::query()->findOrFail($case->theme), $case->owner->user);
-        expect($again)->toThrow(DomainException::class);
+        expect($again)->toThrow(HttpResponseException::class);
         $this->travel(1801)->seconds();
         expect($again()->status)->toBe(Status::Queued)
             ->and([$run->refresh()->status, $run->reason])->toBe([Status::Failed, 'age_limit']);
@@ -241,7 +223,7 @@ it('carries a decision through a busy analyst, a lost answer and the age limit',
         $run = beginInvestigation($case);
         followRun($run);
         followRun($run);
-        app(Investigations::class)->resume($run, 'rejected', $case->owner->user);
+        app(Investigations::class)->resume($run, 'rejected', $case->owner->user, 1);
         if ($event === 'lost') {
             $stub->afterSubmit = fn () => throw new BridgeException('lost', 'transport_error');
         }
@@ -382,7 +364,7 @@ it('finishes an approval after the person who started the run has left', functio
         followRun($run);
         followRun($run);
         Membership::query()->where('user_id', $case->owner->user->id)->delete();
-        app(Investigations::class)->resume($run, 'approved', $editor->user, $brief['text']);
+        app(Investigations::class)->resume($run, 'approved', $editor->user, 1);
         followRun($run);
         followRun($run);
         expect([$run->status, $run->reason])->toBe([Status::Approved, null]);
@@ -441,18 +423,18 @@ it('keeps the submitted credential out of a real failed job and logs', function 
     });
 });
 
-it('refuses a changed type in a returned approval', function () {
+it('refuses a changed text in a returned approval', function () {
     inWorkspace($this->case->workspace, function () {
         $brief = exampleBrief($this->case);
         $changed = $brief;
-        $changed['figures']['mixed'] = false;
+        $changed['text'] = 'Unapproved replacement';
         stubAnalyst(fn ($input) => isset($input['token'])
             ? ['outcome' => 'awaiting_approval', 'brief' => $brief]
             : ['outcome' => 'approved', 'brief' => $changed]);
         $run = beginInvestigation($this->case);
         followRun($run);
         followRun($run);
-        app(Investigations::class)->resume($run, 'approved', $this->case->owner->user, $brief['text']);
+        app(Investigations::class)->resume($run, 'approved', $this->case->owner->user, 1);
         followRun($run);
         followRun($run);
         expect($run->reason)->toBe('invalid_answer');
@@ -528,7 +510,7 @@ it('refuses echoed credentials in generated fields', function (string $field) {
     });
 })->with(['text', 'changed', 'cause_guess', 'secret']);
 
-it('checks editors, alert ownership, masking and stale decisions', function () {
+it('checks editors, alert ownership and stale decisions', function () {
     $case = $this->case;
     $viewer = actor(Role::Viewer, $case->workspace);
     $other = investigation('South');
@@ -536,18 +518,17 @@ it('checks editors, alert ownership, masking and stale decisions', function () {
     inWorkspace($case->workspace, function () use ($case, $viewer, $foreign) {
         $runs = app(Investigations::class);
         $theme = Theme::query()->findOrFail($case->other);
-        expect(fn () => $runs->start($theme, $viewer->user))->toThrow(DomainException::class)
+        expect(fn () => $runs->start($theme, $viewer->user))->toThrow(AuthorizationException::class)
             ->and(fn () => $runs->start($foreign, $case->owner->user))->toThrow(ModelNotFoundException::class)
             ->and(fn () => $runs->start($theme, $case->owner->user, Alert::query()->sole()))->toThrow(ModelNotFoundException::class);
         stubAnalyst(fn () => ['outcome' => 'awaiting_approval', 'brief' => exampleBrief($case)]);
         $run = beginInvestigation($case);
         followRun($run);
         followRun($run);
-        stubBridge()->otherwise('refuse');
-        expect(fn () => $runs->resume($run, 'rejected', $viewer->user))->toThrow(DomainException::class)
-            ->and(fn () => $runs->resume($run, 'approved', $case->owner->user, 'Edit'))->toThrow(DomainException::class);
+        expect(fn () => $runs->resume($run, 'rejected', $viewer->user, 1))->toThrow(AuthorizationException::class)
+            ->and(fn () => $runs->resume($run, 'approved', $case->owner->user, 2))->toThrow(HttpResponseException::class);
         expect($run->refresh()->status)->toBe(Status::AwaitingApproval);
-        $runs->resume($run, 'rejected', $case->owner->user);
-        expect(fn () => $runs->resume($run, 'rejected', $case->owner->user))->toThrow(DomainException::class);
+        $runs->resume($run, 'rejected', $case->owner->user, 1);
+        expect(fn () => $runs->resume($run, 'rejected', $case->owner->user, 1))->toThrow(HttpResponseException::class);
     });
 });

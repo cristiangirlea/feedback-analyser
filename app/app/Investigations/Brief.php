@@ -8,6 +8,7 @@ use App\Models\AgentRunToken;
 use App\Models\Comment;
 use App\Models\Draft;
 use App\Support\Secret;
+use App\Themes\Mentions;
 use App\Themes\ThemeName;
 
 final class Brief
@@ -70,30 +71,42 @@ final class Brief
         return self::counts($figures, false);
     }
 
-    public static function store(AgentRun $run, mixed $brief): bool
+    /**
+     * @param  list<int>|null  $previous  A reviewer may keep keyword hits from outside the theme.
+     * @return array{code: string, index?: int}|null
+     */
+    public static function problem(AgentRun $run, mixed $brief, ?array $previous = null): ?array
     {
-        if (! is_array($brief) || count($brief) !== 7 || ! is_bool($brief['doubt'] ?? null) || ! self::clean($brief['changed'] ?? null, 360)
-            || ! self::clean($brief['cause_guess'] ?? null, 300) || ! self::text($brief['text'] ?? null) || ! self::clean(str_replace("\n", ' ', $brief['text']), 1200)
-            || ! in_array($brief['type'] ?? null, ['reply_template', 'internal_ticket', 'help_article'], true)
-            || ! self::figures($brief['figures'] ?? null)) {
-            return false;
+        if (! is_array($brief) || count($brief) !== 7 || ! is_bool($brief['doubt'] ?? null) || ! self::figures($brief['figures'] ?? null)) {
+            return ['code' => 'invalid_brief', 'field' => null];
+        }
+        $text = is_string($brief['text'] ?? null) ? str_replace("\n", ' ', $brief['text']) : null;
+        foreach ([
+            'changed' => self::clean($brief['changed'] ?? null, 360),
+            'cause_guess' => self::clean($brief['cause_guess'] ?? null, 300),
+            'text' => self::clean($text, 1200),
+            'type' => in_array($brief['type'] ?? null, ['reply_template', 'internal_ticket', 'help_article'], true),
+        ] as $field => $valid) {
+            if (! $valid) {
+                return ['code' => 'invalid_brief', 'field' => $field];
+            }
         }
 
         $rows = $brief['evidence'] ?? null;
         if (! is_array($rows) || ! array_is_list($rows) || count($rows) < 2 || count($rows) > 6) {
-            return false;
+            return ['code' => 'invalid_evidence'];
         }
 
         $ids = [];
-        foreach ($rows as $row) {
+        foreach ($rows as $index => $row) {
             if (! is_array($row) || count($row) !== 2 || ! is_int($row['comment_id'] ?? null) || $row['comment_id'] <= 0
                 || ! is_string($row['quote'] ?? null) || BridgeCalls::blank($row['quote']) || mb_strlen($row['quote'], 'UTF-8') > 200) {
-                return false;
+                return ['code' => 'invalid_quote', 'index' => $index];
             }
             $ids[$row['comment_id']] = true;
         }
         if (count($ids) < 2) {
-            return false;
+            return ['code' => 'invalid_evidence'];
         }
 
         // Compare a bare secret against the stored digests without retaining the submitted token.
@@ -102,25 +115,45 @@ final class Brief
             foreach (AgentRunToken::query()->where('agent_run_id', $run->id)->get() as $token) {
                 foreach ($matches[1] as $part) {
                     if (Secret::matches($token->token_hash, Secret::RUN.'_'.$token->prefix.'_'.$part)) {
-                        return false;
+                        return ['code' => 'invalid_brief', 'field' => null];
                     }
                 }
             }
         }
 
-        $comments = Comment::query()->whereKey(array_keys($ids))->orderBy('id')->sharedLock()->pluck('masked_text', 'id');
-        foreach ($rows as $row) {
+        $query = Comment::query()->whereKey(array_keys($ids));
+        if ($previous !== null) {
+            $query->where(fn ($q) => $q->whereIn('id', $previous)->orWhereIn('id', Mentions::matching($run->theme_id, null)));
+        }
+        $comments = $query->orderBy('id')->sharedLock()->pluck('masked_text', 'id');
+        foreach ($rows as $index => $row) {
             if (! str_contains($comments->get($row['comment_id'], ''), $row['quote'])) {
-                return false;
+                return ['code' => 'invalid_quote', 'index' => $index];
             }
         }
 
-        $draft = Draft::query()->create([
-            'agent_run_id' => $run->id, 'type' => $brief['type'], 'text' => $brief['text'],
-            'evidence_ids' => array_keys($ids), 'brief' => array_diff_key($brief, ['type' => true, 'text' => true]),
-            'status' => 'pending',
-        ]);
+        return null;
+    }
 
-        return $draft->exists;
+    /**
+     * @param  array<string, mixed>  $brief
+     * @return array<string, mixed>
+     */
+    public static function fields(array $brief): array
+    {
+        return [
+            'type' => $brief['type'], 'text' => $brief['text'],
+            'evidence_ids' => array_values(array_unique(array_column($brief['evidence'], 'comment_id'))),
+            'brief' => array_diff_key($brief, ['type' => true, 'text' => true]),
+        ];
+    }
+
+    public static function store(AgentRun $run, mixed $brief): bool
+    {
+        if (self::problem($run, $brief) !== null) {
+            return false;
+        }
+
+        return Draft::query()->create(self::fields($brief) + ['agent_run_id' => $run->id, 'status' => 'pending'])->exists;
     }
 }

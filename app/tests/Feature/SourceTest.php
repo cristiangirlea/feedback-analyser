@@ -79,7 +79,7 @@ it('names every table that points at a source in the one deletion path, read fro
     $direct = array_column(tablesPointingAt(['sources']), 0);
 
     // A table added later with a reference to a source fails here until the deletion path names it.
-    expect($direct)->not->toBeEmpty()
+    expect($direct)->toContain('agent_run_sources')
         ->and($direct)->toEqualCanonicalizing(array_keys(SourceDeletion::REMOVES));
 
     foreach (SourceDeletion::REMOVES as $table => $model) {
