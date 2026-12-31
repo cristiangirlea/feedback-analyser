@@ -252,6 +252,22 @@ it('moves a member back and removes the empty pin', function () {
     checkEditedThemes($this->workspace);
 });
 
+it('moves the comments of a merged theme to its target on the board and in the list', function () {
+    $base = "api/v1/workspaces/{$this->workspace->id}";
+    $read = fn (string $path) => call($this->editor->token, 'GET', $base.$path)->assertOk();
+    $comments = fn (int $theme) => array_column($read('/comments?theme='.$theme)->json('data'), 'id');
+    $source = $this->source->id;
+    $target = $this->target->id;
+    $before = [...$comments($source), ...$comments($target)];
+    expect($before)->toHaveCount(4);
+    ($this->edit)('merge', $this->to)->assertOk();
+    $rows = $read('/themes/board')->json('data.themes');
+    expect(array_column($rows, 'id'))->toBe([$target])
+        ->and($rows[0]['mentions'])->toBe(4)
+        ->and($comments($source))->toBe([])
+        ->and($comments($target))->toBe($before);
+});
+
 it('merges twice with the exact mean and count', function () {
     $third = themeFrom($this->workspace, [segmentIn($this->workspace, 'Another', axis(2))]);
     editCurrent($this->editor, $this->source->id, 'merge', [], $this->target->id);

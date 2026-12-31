@@ -1,9 +1,10 @@
 {
-  "commit": "a4145d135fdfc83cff3d403eea46c72d56a9722d",
+  "commit": "08783f9c7084b82a27178cb19e1e3670c484cdf8",
+  "modified": false,
   "images": {
-    "app": "sha256:d33d7771ab60d9387ac8cf638a6198becdf87cf61b2200c994410b13a776757a",
+    "app": "sha256:5a0472ebb318801650ea41065851aa5bf2977036a5e544eda2f29d2ce6efa68c",
     "bridge": "ghcr.io/cristiangirlea/php-python-ai-bridge-worker-onnx@sha256:782f5f1ae287a61a85aa5a61a1d9562c25ebcead250f35c73b9c1ee6976eecd5",
-    "tool": "sha256:a8b340f06fe46f396d2a8c0f1051eaf9bd040cb76128553d40e6de3d345553ee"
+    "tool": "sha256:3e13567869a4d7f91acb6a315f00fee483329d654fe638aa87cd48841564f550"
   },
   "seed": 401,
   "bootstrap": {
@@ -12,7 +13,7 @@
   },
   "part": "development",
   "counts": {
-    "items": 364,
+    "items": 400,
     "exclusions": {}
   },
   "runs": {
@@ -20,11 +21,11 @@
       "identical": true,
       "repeats": [
         {
-          "date": "2026-12-30T23:24:23Z",
-          "sha256": "ff1b10ec27b5d71cf79366b83655e7e50251ec8c96aa0b13732e05d898909eb2",
+          "date": "2026-12-31T01:33:19Z",
+          "sha256": "43f1004de8cba0113ed04cc6eafc85e093024398376fcdd2b5dd95c7d107b101",
           "stage": "mask",
           "model": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
-          "items": 364,
+          "items": 400,
           "settings": {
             "entities": [
               "PER"
@@ -42,11 +43,11 @@
           "file_hash": "redact/model.onnx:7de0a4606c65b60da275a72f37b76a102c41e2b79c6463096a9d0cb800bf3f2c,redact/tokenizer.json:343989712a36cd8b253efeaf8baf6a08b9d2583f78e395e83832e8ee9f8d8ee1,redact-uncased/model.onnx:37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7,redact-uncased/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
         },
         {
-          "date": "2026-12-30T23:24:36Z",
-          "sha256": "ff1b10ec27b5d71cf79366b83655e7e50251ec8c96aa0b13732e05d898909eb2",
+          "date": "2026-12-31T01:33:33Z",
+          "sha256": "43f1004de8cba0113ed04cc6eafc85e093024398376fcdd2b5dd95c7d107b101",
           "stage": "mask",
           "model": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
-          "items": 364,
+          "items": 400,
           "settings": {
             "entities": [
               "PER"
@@ -64,11 +65,11 @@
           "file_hash": "redact/model.onnx:7de0a4606c65b60da275a72f37b76a102c41e2b79c6463096a9d0cb800bf3f2c,redact/tokenizer.json:343989712a36cd8b253efeaf8baf6a08b9d2583f78e395e83832e8ee9f8d8ee1,redact-uncased/model.onnx:37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7,redact-uncased/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
         },
         {
-          "date": "2026-12-30T23:24:49Z",
-          "sha256": "ff1b10ec27b5d71cf79366b83655e7e50251ec8c96aa0b13732e05d898909eb2",
+          "date": "2026-12-31T01:33:47Z",
+          "sha256": "43f1004de8cba0113ed04cc6eafc85e093024398376fcdd2b5dd95c7d107b101",
           "stage": "mask",
           "model": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
-          "items": 364,
+          "items": 400,
           "settings": {
             "entities": [
               "PER"
@@ -91,11 +92,11 @@
       "identical": true,
       "repeats": [
         {
-          "date": "2026-12-30T23:24:30Z",
-          "sha256": "2ec7eff5e047b8c8ffe501e0a3dafad79b9acef659cadb1a6884bab5fb7c9ddc",
+          "date": "2026-12-31T01:33:26Z",
+          "sha256": "7dad02a4f1b3a46dad559494fdafeafa813bd31c1cd468fa1560a84e43dc1db6",
           "stage": "mask",
           "model": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
-          "items": 364,
+          "items": 400,
           "settings": {
             "entities": [
               "PER"
@@ -113,11 +114,11 @@
           "file_hash": "redact/model.onnx:7de0a4606c65b60da275a72f37b76a102c41e2b79c6463096a9d0cb800bf3f2c,redact/tokenizer.json:343989712a36cd8b253efeaf8baf6a08b9d2583f78e395e83832e8ee9f8d8ee1,redact-uncased/model.onnx:37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7,redact-uncased/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
         },
         {
-          "date": "2026-12-30T23:24:43Z",
-          "sha256": "2ec7eff5e047b8c8ffe501e0a3dafad79b9acef659cadb1a6884bab5fb7c9ddc",
+          "date": "2026-12-31T01:33:40Z",
+          "sha256": "7dad02a4f1b3a46dad559494fdafeafa813bd31c1cd468fa1560a84e43dc1db6",
           "stage": "mask",
           "model": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
-          "items": 364,
+          "items": 400,
           "settings": {
             "entities": [
               "PER"
@@ -135,11 +136,11 @@
           "file_hash": "redact/model.onnx:7de0a4606c65b60da275a72f37b76a102c41e2b79c6463096a9d0cb800bf3f2c,redact/tokenizer.json:343989712a36cd8b253efeaf8baf6a08b9d2583f78e395e83832e8ee9f8d8ee1,redact-uncased/model.onnx:37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7,redact-uncased/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
         },
         {
-          "date": "2026-12-30T23:24:56Z",
-          "sha256": "2ec7eff5e047b8c8ffe501e0a3dafad79b9acef659cadb1a6884bab5fb7c9ddc",
+          "date": "2026-12-31T01:33:53Z",
+          "sha256": "7dad02a4f1b3a46dad559494fdafeafa813bd31c1cd468fa1560a84e43dc1db6",
           "stage": "mask",
           "model": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
-          "items": 364,
+          "items": 400,
           "settings": {
             "entities": [
               "PER"
@@ -159,5 +160,5 @@
       ]
     }
   },
-  "scored": 1974
+  "scored": 2186
 }

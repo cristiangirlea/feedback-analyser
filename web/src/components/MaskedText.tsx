@@ -1,15 +1,15 @@
-import { maskedText, pieces, type Span } from '@/lib/masked';
+import { maskedText, passageBounds, pieces, type Range, type Span } from '@/lib/masked';
 
 // Masked text with each masked part shown as its label, from the spans the API gave.
-export function MaskedText({ text, spans }: { text: string; spans: Span[] }) {
+export function MaskedText({ text, spans, ranges }: { text: string; spans: Span[]; ranges?: Range[] }) {
+  const parts = pieces(text, spans, ranges);
   return (
     <span data-testid="masked-text" className="whitespace-pre-wrap">
-      {pieces(text, spans).map((piece, index) =>
-        piece.kind === 'text' ? (
-          <span key={index}>{piece.text}</span>
+      {parts.map((piece, index) => {
+        const part = piece.kind === 'text' ? (
+          <span>{piece.text}</span>
         ) : (
           <span
-            key={index}
             data-testid="masked-label"
             data-labels={piece.labels.join(' ')}
             title="A masked part; the original is not kept"
@@ -17,8 +17,16 @@ export function MaskedText({ text, spans }: { text: string; spans: Span[] }) {
           >
             {maskedText(piece.labels)}
           </span>
-        ),
-      )}
+        );
+        const { begins, ends } = passageBounds(parts, index);
+        return piece.marked ? (
+          <mark key={index} className="bg-amber-100 text-slate-950 underline decoration-amber-700 underline-offset-4">
+            {begins && <span className="sr-only">Theme passage begins. </span>}
+            {part}
+            {ends && <span className="sr-only"> Theme passage ends.</span>}
+          </mark>
+        ) : <span key={index}>{part}</span>;
+      })}
     </span>
   );
 }

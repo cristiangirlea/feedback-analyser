@@ -1,5 +1,5 @@
-import { callApi } from './api';
-import type { Failure } from './failure';
+import { callApi } from './api.ts';
+import type { Failure } from './failure.ts';
 import {
   listOf,
   publicImport,
@@ -11,8 +11,8 @@ import {
   type Row,
   type Shown,
   type Source,
-} from './import-shapes';
-import { record } from './shape';
+} from './import-shapes.ts';
+import { record } from './shape.ts';
 
 // Why something asked of the API for a page is not there to show.
 export type Missing = { kind: 'missing' } | { kind: 'forbidden' } | { kind: 'gone' };
@@ -62,6 +62,15 @@ async function all<T>(caller: Caller, path: string, rebuild: (value: unknown) =>
 }
 
 export const listSources = (caller: Caller) => all<Source>(caller, '/sources', publicSource);
+
+export async function sourcePage(caller: Caller, cursor?: string): Promise<Read<{ items: Source[]; next: string | null }>> {
+  const answer = await get(caller, cursor ? `/sources?cursor=${encodeURIComponent(cursor)}` : '/sources');
+  if (answer.kind !== 'ok') return answer;
+  const items = listOf(answer.value.data, publicSource);
+  const next = record(answer.value.meta)?.next_cursor;
+  if (!items || (next !== null && (typeof next !== 'string' || !next))) return { kind: 'unreachable' };
+  return { kind: 'ok', value: { items, next } };
+}
 export const readSource = (caller: Caller, id: number) => one<Source>(caller, `/sources/${id}`, publicSource);
 export const listImports = (caller: Caller, sourceId: number) => all<Import>(caller, `/sources/${sourceId}/imports`, publicImport);
 export const readImport = (caller: Caller, id: number) => one<Import>(caller, `/imports/${id}`, publicImport);

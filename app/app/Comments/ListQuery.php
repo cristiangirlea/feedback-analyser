@@ -17,7 +17,7 @@ final readonly class ListQuery
     // Kept exactly as sent; the others lose surrounding white space, and an empty one is no value.
     public const array AS_SENT = ['q'];
 
-    public const array SCALARS = ['q', 'source', 'import', 'from', 'to', 'rating', 'language', 'cursor', 'per_page'];
+    public const array SCALARS = ['q', 'theme', 'theme_sentiment', 'source', 'import', 'from', 'to', 'rating', 'language', 'cursor', 'per_page'];
 
     // An index written one way only, and short enough to be a number on every platform.
     private const string LABEL_KEY = '/^label\[(0|[1-9][0-9]{0,17})\]\[(name|value)\]$/D';

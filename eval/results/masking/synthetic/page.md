@@ -10,7 +10,7 @@ Every figure on this page is read from the results file. Figures are rounded to 
 | Task | `classification` |
 | Design file | `design.json` |
 | Design file `sha256` | `1590acaa31cb438a2a86dba2aed22d9e3fe9fcf0c8b29bfdd236f8e5f1c95252` |
-| Items | 1974 |
+| Items | 2186 |
 | Systems | 2 |
 | Interval method | `percentile` bootstrap over items |
 | Interval level | 0.950 |
@@ -24,27 +24,27 @@ Every figure on this page is read from the results file. Figures are rounded to 
 
 | Role | System | Path | Records | `sha256` |
 | --- | --- | --- | --- | --- |
-| `reference` |  | `reference.jsonl` | 1974 | `4a0d0d0aaa10db1d688d7523cee55fffc4bc88ecbb5c65975adcb737abcfb9c2` |
-| `predictions` | `default` | `default.jsonl` | 1974 | `657b642c9af9d087cb53b4fa1a0c6e1d47f4b39ede1d7d3813e8e5904311ce49` |
-| `predictions` | `lower` | `lower.jsonl` | 1974 | `7aef59b980280aa998edbf13922cd1644abdc2d28719929d17e74e9672c63df0` |
+| `reference` |  | `reference.jsonl` | 2186 | `f9a80c696992f20a9f692f4210fdc2a2269e7d51d730bac4aa9a86083d2ca73f` |
+| `predictions` | `default` | `default.jsonl` | 2186 | `a56b78fdd9a652cbdc2fc6432d0e29d8d20f196c3c856570cb1eab1e0376a063` |
+| `predictions` | `lower` | `lower.jsonl` | 2186 | `bc3fd95fb79d1af23840a48e58d976210f77d29813283b85df9e79d9e6bb25f9` |
 
 ## System `default`
 
 | Measure | Figure | Interval low | Interval high | Items | Status |
 | --- | --- | --- | --- | --- | --- |
-| `recall:EMAIL` | 1.000 | 1.000 | 1.000 | 1974 | `measured` |
-| `recall:PHONE` | 1.000 | 1.000 | 1.000 | 1974 | `measured` |
-| `recall:IP` | 1.000 | 1.000 | 1.000 | 1974 | `measured` |
-| `recall:CARD` | 1.000 | 1.000 | 1.000 | 1974 | `measured` |
-| `recall:IBAN` | 1.000 | 1.000 | 1.000 | 1974 | `measured` |
-| `recall:NAME` | 0.783 | 0.674 | 0.887 | 1974 | `measured` |
-| `recall:WORD` | 1.000 | 1.000 | 1.000 | 1974 | `measured` |
+| `recall:EMAIL` | 1.000 | 1.000 | 1.000 | 2186 | `measured` |
+| `recall:PHONE` | 1.000 | 1.000 | 1.000 | 2186 | `measured` |
+| `recall:IP` | 1.000 | 1.000 | 1.000 | 2186 | `measured` |
+| `recall:CARD` | 1.000 | 1.000 | 1.000 | 2186 | `measured` |
+| `recall:IBAN` | 1.000 | 1.000 | 1.000 | 2186 | `measured` |
+| `recall:NAME` | 0.800 | 0.694 | 0.897 | 2186 | `measured` |
+| `recall:WORD` | 1.000 | 1.000 | 1.000 | 2186 | `measured` |
 
 | Count | Value |
 | --- | --- |
-| `items` | 1974 |
-| `correct` | 1961 |
-| `outside_label_set` | 13 |
+| `items` | 2186 |
+| `correct` | 2174 |
+| `outside_label_set` | 12 |
 
 | Reference | Predicted | Count |
 | --- | --- | --- |
@@ -93,35 +93,35 @@ Every figure on this page is read from the results file. Figures are rounded to 
 | `NAME` | `IP` | 0 |
 | `NAME` | `CARD` | 0 |
 | `NAME` | `IBAN` | 0 |
-| `NAME` | `NAME` | 47 |
+| `NAME` | `NAME` | 48 |
 | `NAME` | `WORD` | 0 |
-| `NAME` | none | 13 |
+| `NAME` | none | 12 |
 | `WORD` | `EMAIL` | 0 |
 | `WORD` | `PHONE` | 0 |
 | `WORD` | `IP` | 0 |
 | `WORD` | `CARD` | 0 |
 | `WORD` | `IBAN` | 0 |
 | `WORD` | `NAME` | 0 |
-| `WORD` | `WORD` | 1614 |
+| `WORD` | `WORD` | 1826 |
 | `WORD` | none | 0 |
 
 ## System `lower`
 
 | Measure | Figure | Interval low | Interval high | Items | Status |
 | --- | --- | --- | --- | --- | --- |
-| `recall:EMAIL` | 1.000 | 1.000 | 1.000 | 1974 | `measured` |
-| `recall:PHONE` | 1.000 | 1.000 | 1.000 | 1974 | `measured` |
-| `recall:IP` | 1.000 | 1.000 | 1.000 | 1974 | `measured` |
-| `recall:CARD` | 1.000 | 1.000 | 1.000 | 1974 | `measured` |
-| `recall:IBAN` | 1.000 | 1.000 | 1.000 | 1974 | `measured` |
-| `recall:NAME` | 0.917 | 0.839 | 0.983 | 1974 | `measured` |
-| `recall:WORD` | 1.000 | 1.000 | 1.000 | 1974 | `measured` |
+| `recall:EMAIL` | 1.000 | 1.000 | 1.000 | 2186 | `measured` |
+| `recall:PHONE` | 1.000 | 1.000 | 1.000 | 2186 | `measured` |
+| `recall:IP` | 1.000 | 1.000 | 1.000 | 2186 | `measured` |
+| `recall:CARD` | 1.000 | 1.000 | 1.000 | 2186 | `measured` |
+| `recall:IBAN` | 1.000 | 1.000 | 1.000 | 2186 | `measured` |
+| `recall:NAME` | 0.883 | 0.796 | 0.953 | 2186 | `measured` |
+| `recall:WORD` | 1.000 | 1.000 | 1.000 | 2186 | `measured` |
 
 | Count | Value |
 | --- | --- |
-| `items` | 1974 |
-| `correct` | 1969 |
-| `outside_label_set` | 5 |
+| `items` | 2186 |
+| `correct` | 2179 |
+| `outside_label_set` | 7 |
 
 | Reference | Predicted | Count |
 | --- | --- | --- |
@@ -170,16 +170,16 @@ Every figure on this page is read from the results file. Figures are rounded to 
 | `NAME` | `IP` | 0 |
 | `NAME` | `CARD` | 0 |
 | `NAME` | `IBAN` | 0 |
-| `NAME` | `NAME` | 55 |
+| `NAME` | `NAME` | 53 |
 | `NAME` | `WORD` | 0 |
-| `NAME` | none | 5 |
+| `NAME` | none | 7 |
 | `WORD` | `EMAIL` | 0 |
 | `WORD` | `PHONE` | 0 |
 | `WORD` | `IP` | 0 |
 | `WORD` | `CARD` | 0 |
 | `WORD` | `IBAN` | 0 |
 | `WORD` | `NAME` | 0 |
-| `WORD` | `WORD` | 1614 |
+| `WORD` | `WORD` | 1826 |
 | `WORD` | none | 0 |
 
 ## Difference: `lower` minus `default`
@@ -188,10 +188,10 @@ Paired bootstrap on the same items.
 
 | Measure | Difference | Interval low | Interval high | Items | Status | Reading |
 | --- | --- | --- | --- | --- | --- | --- |
-| `recall:EMAIL` | 0.000 | 0.000 | 0.000 | 1974 | `measured` | did not establish a difference |
-| `recall:PHONE` | 0.000 | 0.000 | 0.000 | 1974 | `measured` | did not establish a difference |
-| `recall:IP` | 0.000 | 0.000 | 0.000 | 1974 | `measured` | did not establish a difference |
-| `recall:CARD` | 0.000 | 0.000 | 0.000 | 1974 | `measured` | did not establish a difference |
-| `recall:IBAN` | 0.000 | 0.000 | 0.000 | 1974 | `measured` | did not establish a difference |
-| `recall:NAME` | 0.133 | 0.049 | 0.226 | 1974 | `measured` | the interval excludes zero |
-| `recall:WORD` | 0.000 | 0.000 | 0.000 | 1974 | `measured` | did not establish a difference |
+| `recall:EMAIL` | 0.000 | 0.000 | 0.000 | 2186 | `measured` | did not establish a difference |
+| `recall:PHONE` | 0.000 | 0.000 | 0.000 | 2186 | `measured` | did not establish a difference |
+| `recall:IP` | 0.000 | 0.000 | 0.000 | 2186 | `measured` | did not establish a difference |
+| `recall:CARD` | 0.000 | 0.000 | 0.000 | 2186 | `measured` | did not establish a difference |
+| `recall:IBAN` | 0.000 | 0.000 | 0.000 | 2186 | `measured` | did not establish a difference |
+| `recall:NAME` | 0.083 | 0.020 | 0.164 | 2186 | `measured` | the interval excludes zero |
+| `recall:WORD` | 0.000 | 0.000 | 0.000 | 2186 | `measured` | did not establish a difference |

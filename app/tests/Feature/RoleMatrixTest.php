@@ -46,6 +46,7 @@ function roleMatrix(): array
         'list bad rows' => ['GET api/v1/workspaces/{workspace}/imports/{import}/rows', [], [200, 200, 200]],
         'list alerts' => ['GET api/v1/workspaces/{workspace}/alerts', [], [200, 200, 200]],
         'show trend' => ['GET api/v1/workspaces/{workspace}/themes/{theme}/trend', [], [200, 200, 200]],
+        'read board' => ['GET api/v1/workspaces/{workspace}/themes/board', [], [200, 200, 200]],
         'list themes' => ['GET api/v1/workspaces/{workspace}/themes', [], [200, 200, 200]],
         'show theme' => ['GET api/v1/workspaces/{workspace}/themes/{theme}', [], [200, 200, 200]],
         'show segments' => ['GET api/v1/workspaces/{workspace}/themes/{theme}/segments', [], [200, 200, 200]],

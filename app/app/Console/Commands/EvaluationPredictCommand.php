@@ -94,7 +94,9 @@ final class EvaluationPredictCommand extends Command
                 'batch_texts' => Config::integer('sentiment.batch_texts'),
                 'timeout' => Config::integer('sentiment.task_timeout_ms'),
             ];
-            $limit = $stage === 'mask' ? Config::integer('masking.batch_rows') : Config::integer('sentiment.batch_texts');
+            $limit = $stage === 'mask'
+                ? Config::integer('masking.batch_rows')
+                : min(Client::MAX_TEXTS, Config::integer('sentiment.batch_texts'));
             foreach ($this->batches($source, max(1, $limit)) as $items) {
                 $this->item = $items[0]['id'];
                 if ($provenance === null) {
@@ -216,7 +218,9 @@ final class EvaluationPredictCommand extends Command
         foreach ($items as $item) {
             $rows[] = new MaskRow($item['text'], [], $this->key.'-'.(++$this->sent), $identity, new MemorySubmissions);
         }
-        $stop = $masker->maskRows($rows, PHP_FLOAT_MAX, $this->deadline($clock), function (int $index, MaskOutcome $answer) use ($items, $rows, $clock): bool {
+        $offset = 0;
+        $settle = function (int $index, MaskOutcome $answer) use ($items, $rows, $clock, &$offset): bool {
+            $index += $offset;
             $this->item = $items[$index]['id'];
             for ($retry = 0; $answer->kind === MaskOutcome::FAULTED && $retry < Config::integer('masking.retries'); $retry++) {
                 $row = $rows[$index];
@@ -236,7 +240,16 @@ final class EvaluationPredictCommand extends Command
             $this->item = $items[$index + 1]['id'] ?? $this->item;
 
             return true;
-        });
+        };
+
+        // Keep the submissions for rows whose jobs are still in flight.
+        do {
+            $before = $this->count;
+            $stop = $masker->maskRows(array_slice($rows, $offset), PHP_FLOAT_MAX, $this->deadline($clock), $settle);
+            $answered = $this->count - $before;
+            $offset += $answered;
+        } while ($stop?->kind === MaskOutcome::LATER && $answered > 0);
+
         if ($stop !== null) {
             throw new RuntimeException($stop->pauseReason ?? $stop->kind);
         }
@@ -254,7 +267,7 @@ final class EvaluationPredictCommand extends Command
             $batch = Batch::fill($pending, Config::integer('sentiment.task_timeout_ms'), task: 'classify');
             $this->item = $items[$batch[0]['id']]['id'];
             $answer = $this->submit($classifier, $client, $clock, array_column($batch, 'text'));
-            if ($answer->kind === BatchOutcome::WRONG && count($batch) > 1) {
+            if (in_array($answer->kind, [BatchOutcome::WRONG, BatchOutcome::FAULTED], true) && count($batch) > 1) {
                 // A rejected batch gives no index, so ask separately before naming a failing item.
                 foreach ($batch as $entry) {
                     $this->item = $items[$entry['id']]['id'];
