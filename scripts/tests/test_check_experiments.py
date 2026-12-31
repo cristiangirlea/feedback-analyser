@@ -1,4 +1,5 @@
 """Run the experiments script with a docker that records calls."""
+import ast
 import os
 import re
 from pathlib import Path
@@ -8,6 +9,20 @@ import tempfile
 import unittest
 
 from test_check_app import BASH, ROOT, STUB
+
+SETS = ("sentences.jsonl", "sentences.json", "reviews.jsonl", "reviews.json")
+
+
+class ThemeRequestTest(unittest.TestCase):
+    def test_request_limits(self):
+        php = Path(ROOT, "app/app/Themes/ThemeRequest.php").read_text(encoding="utf-8")
+        module = ast.parse(Path(ROOT, "eval/grouping.py").read_text(encoding="utf-8"))
+        constants = {node.targets[0].id: node.value.value for node in module.body
+                     if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)}
+        self.assertIn("$budget = self::BUDGET_BYTES - 512;", php)
+        for name in ("BUDGET_BYTES", "CANDIDATES", "VECTOR_BYTES", "ENTRY_BYTES", "TEXT_CHARS"):
+            value = re.search(rf"const int {name} = ([0-9]+);", php)
+            self.assertEqual(constants[name], int(value[1]))
 
 
 @unittest.skipIf(BASH is None, "no bash that can run the script here")
@@ -23,6 +38,24 @@ class ExperimentsScriptTest(unittest.TestCase):
         *--fixture*) echo robustness ;;
         *) echo "robustness sentences reviews" ;;
       esac ;;
+      *"experiments.py prepare aspects"*) echo aspects ;;
+      *"experiments.py prepare themes"*) case "$*" in
+        *--held-out*) echo held-out ;;
+        *) echo "tuning comparison" ;;
+      esac ;;
+      *"experiments.py tune themes"*) case "$*" in
+        *"--bounds /results/tuning.json"*) echo saved > eval/results/themes/tuning.json ;;
+      esac ;;
+      *"experiments.py score themes"*)
+        if [ "${STUB_SCORE:-0}" != 0 ]; then exit "$STUB_SCORE"; fi
+        if [[ "$*" != *"--held-out"* ]]; then
+          mkdir -p eval/results/themes/comparison
+          if [[ "$*" == *"--reuse"* ]]; then
+            cp eval/results/themes/tuning.json eval/results/themes/comparison/tuning.json
+          fi
+          echo "{}" > eval/results/themes/comparison/record.json
+        fi ;;
+      *"experiments.py check-language"*) exit "${STUB_LANGUAGE:-0}" ;;
       *"experiments.py score masking"*) exit "${STUB_SCORE:-0}" ;;
     esac""")
             stub = stub.replace(
@@ -84,6 +117,13 @@ fi
                 env.setdefault("STUB_FETCH", "0")
             if existing:
                 (checkout / "eval/results/sentiment/robustness").mkdir(parents=True)
+            if settings.get("STUB_BOUNDS"):
+                published = checkout / "eval/results/themes/comparison"
+                published.mkdir(parents=True)
+                (published / "tuning.json").write_text("saved")
+                (published / "record.json").write_text("{}")
+                (checkout / "bounds.json").write_text("saved")
+                (checkout / "eval/results/themes/tuning.json").write_text("saved")
             for name in labels:
                 path = checkout / "labels" / name
                 path.parent.mkdir(exist_ok=True)
@@ -97,18 +137,125 @@ fi
             result = subprocess.run([BASH, script, *args], cwd=checkout, env=env,
                                     capture_output=True, text=True, timeout=60)
             calls = log.read_text().splitlines() if log.exists() else []
+            self.saved = (checkout / "eval/results/themes/tuning.json").exists()
+            if settings.get("STUB_SCORE") == "2" and args == ("themes",):
+                saved = checkout / "eval/results/themes/tuning.json"
+                self.assertEqual(saved.read_text().strip(), "saved")
+                env["STUB_SCORE"] = "0"
+                retry = subprocess.run([BASH, script, "themes", "--bounds", "eval/results/themes/tuning.json"],
+                                       cwd=checkout, env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(retry.returncode, 0, retry.stderr)
+                self.assertIn("wrote eval/results/themes/comparison", retry.stdout)
+                self.assertTrue(saved.exists())
+                held = subprocess.run([BASH, script, "themes", "--held-out"], cwd=checkout, env=env,
+                                      capture_output=True, text=True, timeout=60)
+                self.assertEqual(held.returncode, 0, held.stderr)
             return result, calls
 
     def test_fixture(self):
-        result, calls = self.run_check()
+        result, calls = self.run_check(CHECK_EXPERIMENT_APP="stale-image")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(sum("evaluation:predict" in call for call in calls), 9)
-        self.assertEqual(sum("experiments.py score" in call for call in calls), 2)
+        self.assertTrue(any("build" in call and "--build-context retrieval=" in call for call in calls))
+        self.assertFalse(any("stale-image" in call for call in calls))
+        self.assertEqual(sum("evaluation:predict" in call for call in calls), 27)
+        self.assertEqual(sum("experiments.py score" in call for call in calls), 4)
         self.assertFalse(any(" fetch" in call or "scripts/fetch_data.py" in call or
                              call.startswith("host-python ") for call in calls))
         self.assertTrue(any("volume rm" in call for call in calls))
         self.assertTrue(any("network rm" in call for call in calls))
         self.assertEqual(sum("image rm" in call for call in calls), 3)
+
+    def test_bridge_settings(self):
+        stack = Path(ROOT, "compose.yaml").read_text(encoding="utf-8")
+        _, calls = self.run_check()
+        bridge = next(call for call in calls if "-bridge" in call and "BRIDGE_TRUST_NETWORK" in call)
+        for name in ("BRIDGE_RETENTION_SECONDS", "BRIDGE_RESULT_CAPACITY"):
+            value = re.search(rf'{name}: "([0-9]+)"', stack)[1]
+            self.assertIn(f"--env {name}={value} ", bridge)
+
+    def test_development_files(self):
+        for name in ("aspects", "themes"):
+            result, calls = self.run_check(real=True, args=(name,))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            fetched = [call for call in calls if "scripts/fetch_data.py fetch" in call]
+            self.assertEqual(len(fetched), 1)
+            self.assertIn("--file train.", fetched[0])
+            self.assertNotIn("test.", fetched[0])
+            self.assertNotIn("val.", fetched[0])
+            verified = [call for call in calls if "scripts/fetch_data.py verify" in call]
+            self.assertEqual(len(verified), 1)
+            self.assertIn("--file train.", verified[0])
+            self.assertFalse(any("--held-out" in call for call in calls))
+
+    def test_themes(self):
+        result, calls = self.run_check(real=True, args=("themes",), STUB_SCORE="2")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        stages = [call for call in calls if "evaluation:predict" in call or "experiments.py tune" in call
+                  or "experiments.py score" in call]
+        self.assertEqual(len(stages), 8)
+        self.assertTrue(all("evaluation:predict" in call for call in stages[:6]))
+        self.assertIn("tune themes", stages[6])
+        self.assertIn("score themes", stages[7])
+        self.assertTrue(all("--extra" in call for call in stages[6:]))
+        self.assertIn("eval/results/themes:/results", stages[6])
+        self.assertIn("--bounds /results/tuning.json", stages[7])
+
+    def test_tuning_moved(self):
+        result, calls = self.run_check(real=True, args=("themes",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--commit fixture", next(call for call in calls if "experiments.py tune" in call))
+        self.assertFalse(self.saved)
+
+    def test_bounds(self):
+        result, calls = self.run_check(real=True, args=("themes", "--bounds", "bounds.json", "--sample", "layer-own"),
+                                       STUB_BOUNDS="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any("experiments.py tune" in call for call in calls))
+        score = next(call for call in calls if "experiments.py score" in call)
+        self.assertIn("bounds.json:/bounds:ro", score)
+        self.assertIn("--bounds /bounds", score)
+        self.assertIn("--reuse", score)
+        sample = next(call for call in calls if "experiments.py sample" in call)
+        self.assertIn("--results /results/comparison", sample)
+        self.assertIn("--system layer-own", sample)
+        self.assertGreater(calls.index(sample), calls.index(score))
+
+    def test_themes_held_out(self):
+        args = ("themes", "--held-out")
+        result, calls = self.run_check(real=True, args=args)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("missing tuning", result.stderr)
+        self.assertEqual(calls, [])
+        result, calls = self.run_check(real=True, args=args, STUB_BOUNDS="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        score = next(call for call in calls if "experiments.py score" in call)
+        self.assertIn("themes/comparison/tuning.json:/bounds:ro", score)
+        self.assertIn("--held-out", score)
+        self.assertFalse(any("experiments.py tune" in call for call in calls))
+        for options in (args, ("themes", "--fixture"), ("aspects",)):
+            result, calls = self.run_check(real=True, args=(*options, "--bounds", "bounds.json"), STUB_BOUNDS="1")
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(calls, [])
+
+    def test_language_before_prediction(self):
+        for experiment, labels in (("aspects", ("aspects.jsonl", "aspects.json")),
+                                   ("sentiment", SETS)):
+            result, calls = self.run_check(real=True, args=(experiment, "--language", "labels"),
+                                           labels=labels, STUB_LANGUAGE="2")
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertTrue(any("experiments.py check-language" in call for call in calls))
+            self.assertFalse(any("evaluation:predict" in call for call in calls))
+
+    def test_aspect_holdout(self):
+        result, calls = self.run_check(real=True, args=("aspects", "--held-out", "--language", "labels"),
+                                       labels=("aspects.jsonl", "aspects.json"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        check = next(call for call in calls if "experiments.py check-language" in call)
+        self.assertIn("--held-out", check)
+        prepared = [call for call in calls if "experiments.py segments" in call]
+        self.assertEqual(len(prepared), 6)
+        self.assertTrue(all("--held-out" in call for call in prepared))
+        self.assertTrue(any("--file test.xml" in call for call in calls))
 
     def test_python_names(self):
         for name in ("python3", "python"):
@@ -139,7 +286,7 @@ fi
 
     def test_held_language(self):
         result, calls = self.run_check(real=True, args=("sentiment", "--held-out", "--language", "labels"),
-                                       labels=("sentences.jsonl", "reviews.jsonl"))
+                                       labels=SETS)
         self.assertEqual(result.returncode, 0, result.stderr)
         prepare = next(call for call in calls if "experiments.py prepare sentiment" in call)
         self.assertIn("--part held-out", prepare)
@@ -152,17 +299,29 @@ fi
                 self.assertNotIn("--language", call)
             else:
                 self.assertIn(f"labels/{group}.jsonl:/language:ro", call)
-                self.assertIn("--language /language", call)
+                self.assertIn(f"labels/{group}.json:/language-record:ro", call)
+                self.assertIn("--language /language --language-record /language-record", call)
+
+    def test_both_language(self):
+        for choice in ((), ("both",)):
+            result, calls = self.run_check(real=True, args=(*choice, "--language", "labels"),
+                                           labels=SETS)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            checks = [call for call in calls if "experiments.py check-language" in call]
+            self.assertEqual(len(checks), 2)
+            self.assertTrue(all("sentiment" in call for call in checks))
+            masking = next(call for call in calls if "experiments.py score masking" in call)
+            self.assertNotIn("--language", masking)
 
     def test_missing_labels(self):
-        cases = [("reviews.jsonl",), ("sentences.jsonl",), ("sentences.jsonl", "reviews.jsonl/")]
+        cases = [SETS[2:], SETS[:2], SETS[:3], (*SETS[:2], "reviews.jsonl/", "reviews.json")]
         if os.name != "nt":
-            cases.append(("sentences.jsonl", "link"))
+            cases.append((*SETS[:2], "link", "reviews.json"))
         for labels in cases:
             with self.subTest(labels=labels):
                 result, calls = self.run_check(real=True, args=("sentiment", "--language", "labels"), labels=labels)
                 self.assertEqual(result.returncode, 2)
-                self.assertIn("sentences.jsonl and reviews.jsonl", result.stderr)
+                self.assertIn("plain .jsonl and .json files", result.stderr)
                 self.assertEqual(calls, [])
 
     def test_refused_options(self):

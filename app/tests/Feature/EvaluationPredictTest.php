@@ -236,3 +236,54 @@ it('reads standard input across batches', function () {
     $process->mustRun();
     expect(($this->rows)())->toBe([['id' => 'z', 'label' => 'positive'], ['id' => 'a', 'label' => 'negative']]);
 });
+
+it('predicts segment offsets with a local clause setting', function () {
+    config(['segments.clauses' => false]);
+    $line = '{"id":"a","text":"🙂 Good but bad"}';
+    expect(($this->predict)('segment', $line, ['--clauses' => 'on']))->toBe(0)
+        ->and(($this->rows)())->toBe([['id' => 'a', 'segments' => [['start' => 0, 'end' => 7], ['start' => 7, 'end' => 14]]]])
+        ->and(config('segments.clauses'))->toBeFalse()
+        ->and($this->transport->bodies)->toBe([])
+        ->and(Artisan::output())->not->toContain('Good');
+    unlink($this->output);
+    unlink($this->output.'.json');
+    expect(($this->predict)('segment', $line))->toBe(0)
+        ->and(($this->rows)()[0]['segments'])->toBe([['start' => 0, 'end' => 14]])
+        ->and(($this->predict)('segment', $line, ['--clauses' => 'yes']))->toBe(2)
+        ->and(($this->predict)('embed', $line, ['--clauses' => 'off']))->toBe(2);
+});
+
+it('predicts packed embedding windows in input order', function () {
+    config(['embedding.model_manifest_dir' => embeddingManifest(), 'embedding.window_chars' => 5, 'embedding.batch_texts' => 2]);
+    $this->bridge->embedScript(['wrong_dimensions', 'ok']);
+    $line = '{"id":"a","text":"One. Two."}'."\n".'{"id":"b","text":"Other"}';
+    expect(($this->predict)('embed', $line))->toBe(0)
+        ->and($this->bridge->embedBatches())->toBe([2, 2, 1])
+        ->and(($this->rows)())->toBe([
+            ['id' => 'a', 'vector' => base64_encode(pack('g*', ...StubBridge::vectorOf('One. ')))],
+            ['id' => 'b', 'vector' => base64_encode(pack('g*', ...StubBridge::vectorOf('Other')))],
+        ])
+        ->and(bin2hex(substr(base64_decode(($this->rows)()[0]['vector'], true), 0, 16)))->toBe('397ea8bbc87c80bdbff496bdab040b3d')
+        ->and(json_decode(Artisan::output(), true))->toMatchArray(ModelProvenance::embed() + ['model' => StubBridge::EMBED_MODEL])
+        ->and(Artisan::output())->not->toContain('Other');
+});
+
+it('refuses invalid embedding answers without a partial file', function () {
+    config(['embedding.model_manifest_dir' => embeddingManifest(), 'embedding.batch_texts' => 1]);
+    $this->bridge->embedScript(['ok', 'zero_vector', 'zero_vector']);
+    expect(($this->predict)('embed', '{"id":"a","text":"First"}'."\n".'{"id":"b","text":"Private"}'))->toBe(1)
+        ->and(Artisan::output())->toContain('bridge_invalid_answer b')->not->toContain('Private')
+        ->and(file_exists($this->output))->toBeFalse()
+        ->and(file_exists($this->output.'.json'))->toBeFalse();
+});
+
+it('records prediction seconds for every stage', function () {
+    config(['embedding.model_manifest_dir' => embeddingManifest()]);
+    foreach (['mask', 'sentiment', 'segment', 'embed'] as $stage) {
+        expect(($this->predict)($stage, '{"id":"a","text":"Good"}'))->toBe(0);
+        $record = json_decode(file_get_contents($this->output.'.json'), true);
+        expect($record['seconds'])->toBeGreaterThan(0);
+        unlink($this->output);
+        unlink($this->output.'.json');
+    }
+});

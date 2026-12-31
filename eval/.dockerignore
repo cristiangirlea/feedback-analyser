@@ -1,8 +1,11 @@
 *
-!experiments.py
-!test_experiments.py
+!*.py
 !masking/
 !sentiment/
+!aspects/
+!themes/
+!fixtures/
 !gold/sentiment-robustness.jsonl
 !thresholds/masking.json
+!pins/datasets.json
 !requirements.txt

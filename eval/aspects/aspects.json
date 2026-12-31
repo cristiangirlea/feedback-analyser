@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "name": "aspect sentiment",
+  "task": "classification",
+  "reference": "reference.jsonl",
+  "systems": [
+    {
+      "name": "clauses",
+      "predictions": "clauses.jsonl"
+    },
+    {
+      "name": "sentences",
+      "predictions": "sentences.jsonl"
+    }
+  ],
+  "labels": [
+    "positive",
+    "negative",
+    "neutral"
+  ],
+  "unknown_label": "wrong",
+  "measures": [
+    "macro_f1",
+    "accuracy",
+    "precision",
+    "recall"
+  ],
+  "bootstrap": {
+    "seed": 402,
+    "repeats": 1000
+  },
+  "comparisons": [
+    {
+      "system": "clauses",
+      "baseline": "sentences"
+    }
+  ]
+}

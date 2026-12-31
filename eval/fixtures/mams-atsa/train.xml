@@ -1,0 +1,14 @@
+<sentences>
+  <sentence><text>🙂 Soup is good but bread is bad</text><aspectTerms>
+    <aspectTerm term="Soup" from="2" to="6" polarity="positive"/>
+    <aspectTerm term="bread" from="19" to="24" polarity="negative"/>
+  </aspectTerms></sentence>
+  <sentence><text>Tea is bad but tea is great</text><aspectTerms>
+    <aspectTerm term="Tea" from="0" to="3" polarity="negative"/>
+    <aspectTerm term="tea" from="15" to="18" polarity="positive"/>
+  </aspectTerms></sentence>
+  <sentence><text>Good rice but bad beans</text><aspectTerms>
+    <aspectTerm term="rice but" from="5" to="13" polarity="positive"/>
+    <aspectTerm term="beans" from="18" to="23" polarity="negative"/>
+  </aspectTerms></sentence>
+</sentences>

@@ -55,9 +55,10 @@ start_bridge() {
     bridge_mount=(--volume "$models:/cache:ro")
   fi
   created_containers+=("$bridge")
-  # As the stack runs it: read-only, no capabilities, its memory limit, on the run's network.
+  # As the stack runs it: read-only, no capabilities, its memory limit and kept results, on the run's network.
   docker run --detach --name "$bridge" --label "$label" --network "$network" \
     --env BRIDGE_TOKEN="$bridge_token" --env BRIDGE_TRUST_NETWORK=1 \
+    --env BRIDGE_RETENTION_SECONDS=120 --env BRIDGE_RESULT_CAPACITY=1024 \
     ${bridge_mount[@]+"${bridge_mount[@]}"} --read-only --cap-drop ALL --security-opt no-new-privileges:true \
     --memory 2048m --pids-limit 128 \
     --tmpfs /tmp:rw,noexec,nosuid,size=64m,uid=65532,gid=65532 \

@@ -632,6 +632,12 @@ Rules:
   | Retrieval, fused modes | A fused mode is ahead of vector-only on hit rate at 10 with the interval above zero, on the question set and on the public set, and returns something for fewer no-answer questions | Vector-only is the default mode, and the results page says so |
   | Evaluation, judged metrics | Its agreement with the hand scores is higher than the baseline's, with the interval above zero | The baseline's figure is the headline and ours is a second column. With 50 hand-scored answers and no public labelled set, this is the likely outcome |
 
+  Added after the first run of E4, and not part of the rules fixed above: a grouping engine, ours or
+  the standard one, must also have a V-measure above that of k-means at the same number of groups,
+  with the interval above zero, under the stable layer and in requests of the app's size. Otherwise
+  plain is the default. This condition decides the first run's outcome; `eval/themes/README.md` gives
+  what each rule picks and where the condition comes from.
+
   The checks that need no model have no baseline and are ours in every case. The stable layer and
   the citation checks are product requirements and ship whatever the figures say.
 - **E4's configurations.** The public set is scored in one pass, then fed in five parts in a
