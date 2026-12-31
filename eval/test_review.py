@@ -254,6 +254,25 @@ class HandOff(unittest.TestCase):
                 grouping.run_repeat(args, folder)
         self.assertRegex(log.getvalue().strip(), r"^FileNotFoundError at (files|grouping)[.]py:[0-9]+ [(](pathlib|_local|_abc)[.]py:[0-9]+[)]$")
 
+    def test_repeat_encoding(self):
+        folder = self.root / "comparison"
+        folder.mkdir()
+        (folder / "notes.json").write_text("private marker", encoding="utf-16")
+        args = SimpleNamespace(part="development", bounds=self.root / "bounds")
+        with patch.object(sys, "stderr", io.StringIO()) as log:
+            with self.assertRaisesRegex(ExperimentError, "repeat feed failed"):
+                grouping.run_repeat(args, folder)
+        self.assertRegex(log.getvalue(), r"^UnicodeDecodeError at files[.]py:[0-9]+ [(]<frozen codecs>:[0-9]+[)]\n$")
+
+    def test_repeat_words(self):
+        lines = b"Error at x:1 (private marker:5)\nError at x:1 (<private marker/words>:5)\nError at x:1 private marker\n"
+        args = SimpleNamespace(part="development", bounds=self.root / "bounds")
+        answer = SimpleNamespace(returncode=1, stderr=lines)
+        with (patch.object(sys, "stderr", io.StringIO()) as log, patch.object(grouping.subprocess, "run", return_value=answer),
+              self.assertRaisesRegex(ExperimentError, "repeat feed failed")):
+            grouping.run_repeat(args, self.root)
+        self.assertEqual(log.getvalue(), "")
+
     def test_partition(self):
         for group in ("tuning", "comparison", "held-out"):
             folder = self.root / group

@@ -128,7 +128,8 @@ app-plain. Two rules were set before the run, and they point to different engine
   the interval of the paired difference above zero. Otherwise the default is plain.
   Requiring this in app-*, the size of the app's requests, as well as in layer-* was our
   own addition, also made before the run. No engine meets it in app-*. Without the
-  addition layer-standard would be the only engine to meet it, at 0.018 (0.012 to 0.026).
+  addition layer-standard would be the only engine to meet it, at 0.018 (0.012 to 0.026),
+  and this rule would pick standard.
 
 The second rule decides, so the default did not change. It was added to the design after
 the run. The stable layer stays in either case: it keeps each item in its theme and holds
