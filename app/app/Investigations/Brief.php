@@ -25,9 +25,12 @@ final class Brief
 
     private static function clean(mixed $value, int $size): bool
     {
+        // A bracket after a mask label, as in "[PER] (manager)", is no link.
+        $words = is_string($value) ? (string) preg_replace('/\[[A-Z][A-Z0-9_]*\]/', ' ', $value) : '';
+
         return is_string($value) && ThemeName::valid($value, $size) && ! BridgeCalls::blank($value)
             && preg_match(Secret::ANYWHERE, $value) === 0
-            && preg_match('~@|://|\b(?:https?|mailto|ftp|tel|sms|file|data|javascript):(?=\S)|\]\s*\(|www\.|[\w-]+[.\x{2024}](?:[^\W\d_]{2,}|xn--[\w-]+)\b|[\w-]+[\x{3002}\x{ff0e}\x{ff61}][a-z]{2,}|(?:\d+\.){3}\d+~iu', $value) === 0;
+            && preg_match('~@|://|\b(?:https?|mailto|ftp|tel|sms|file|data|javascript):(?=\S)|\]\s*\(|www\.|[\w-]+[.\x{2024}](?:[^\W\d_]{2,}|xn--[\w-]+)\b|[\w-]+[\x{3002}\x{ff0e}\x{ff61}][a-z]{2,}|(?:\d+\.){3}\d+~iu', $words) === 0;
     }
 
     private static function counts(mixed $row, bool $period): bool

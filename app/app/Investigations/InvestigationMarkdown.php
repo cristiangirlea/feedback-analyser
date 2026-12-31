@@ -8,12 +8,21 @@ final class InvestigationMarkdown
     private static function plain(string $text): string
     {
         $reference = fn (array $match): string => '&#'.ord($match[0]).';';
-        $text = (string) preg_replace('/[\\\\`*_\[\]<>|~&@]|:(?=\S)|(?<=www)\.|^[#+=-]/im', '\\\\$0', $text);
+        $text = (string) preg_replace('/[\\\\`*_\[\]<>|~&@]|:(?=\S)|(?<=www)\.|^[#+=:-]/im', '\\\\$0', $text);
         $text = (string) preg_replace('/^(\d+)([.)])/m', '$1\\\\$2', $text);
         // Spaces at the edge of a line, or in a row, would be dropped or make a code block.
         $text = (string) preg_replace_callback('/(?:^|(?<=\s))[ \t]|[ \t]$|[\x00-\x08\x0b-\x1f\x7f]|\n\z/m', $reference, $text);
 
         return str_replace("\n", "\\\n", $text);
+    }
+
+    // Some renderers make links after they resolve escapes. A fence keeps words from comments out of their reach.
+    private static function block(string $text): string
+    {
+        preg_match_all('/`+/', $text, $ticks);
+        $fence = str_repeat('`', max([2, ...array_map(strlen(...), $ticks[0])]) + 1);
+
+        return $fence."\n".$text."\n".$fence;
     }
 
     private static function share(int|float|null $share): string
@@ -27,7 +36,7 @@ final class InvestigationMarkdown
         $draft = $data['draft'];
         $figures = $draft['figures'];
         $blocks = [
-            '# Investigation '.$data['id'], self::plain($data['theme']['name']),
+            '# Investigation '.$data['id'], self::block($data['theme']['name']),
             'Approved on '.$draft['reviewed_at'].' at revision '.$draft['revision'].'.',
             '## What changed', self::plain($draft['changed']),
             '## Possible cause', self::plain($draft['cause_guess']),
@@ -47,7 +56,7 @@ final class InvestigationMarkdown
             $blocks[] = 'Comment '.$row['comment_id'].($row['deleted'] ? ' (source deleted)' :
                 ', '.($row['date'] ?? 'undated').', rating '.($row['rating'] ?? 'unknown').'.');
             if (! $row['deleted']) {
-                $blocks[] = self::plain($row['quote']);
+                $blocks[] = self::block($row['quote']);
             }
         }
 

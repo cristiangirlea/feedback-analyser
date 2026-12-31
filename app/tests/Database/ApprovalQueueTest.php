@@ -1,14 +1,17 @@
 <?php
 
 use App\Enums\Role;
+use App\Imports\SourceDeletion;
 use App\Jobs\InvestigationJob;
 use App\Models\Alert;
 use App\Models\AnalysisRun;
 use App\Models\Comment;
 use App\Models\Draft;
 use App\Models\Segment;
+use App\Models\Source;
 use App\Models\Theme;
 use App\Models\ThemeAssignment;
+use App\Support\WorkspaceLocks;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -16,6 +19,7 @@ use League\CommonMark\Environment\Environment;
 use League\CommonMark\Extension\Autolink\AutolinkExtension;
 use League\CommonMark\Extension\CommonMark\CommonMarkCoreExtension;
 use League\CommonMark\Extension\Footnote\FootnoteExtension;
+use League\CommonMark\Extension\Strikethrough\StrikethroughExtension;
 use League\CommonMark\Extension\Table\TableExtension;
 use League\CommonMark\MarkdownConverter;
 
@@ -304,32 +308,39 @@ https://a.test www.a.test user@a.test
 two  spaces and an end 
 	tab
 ===
+~~struck~~ $20 or 30$
+: term
 &amp; **bold** 猫
 TEXT;
-    inWorkspace($case->workspace, function () use ($case, $trap) {
+    $quote = "\n\r\n ".$trap."\n````\n\r".'tail \\';
+    inWorkspace($case->workspace, function () use ($case, $trap, $quote) {
         Theme::query()->whereKey($case->theme)->update(['name' => mb_substr($trap, 0, 255)]);
         $draft = Draft::query()->sole();
         $brief = $draft->brief;
         $brief['changed'] = $brief['cause_guess'] = $draft->text = $trap;
         foreach ($brief['evidence'] as $index => $citation) {
-            $brief['evidence'][$index]['quote'] = $trap;
-            Comment::query()->whereKey($citation['comment_id'])->update(['masked_text' => $trap]);
+            $brief['evidence'][$index]['quote'] = $quote;
+            Comment::query()->whereKey($citation['comment_id'])->update(['masked_text' => $quote]);
         }
         $draft->brief = $brief;
         $draft->save();
     });
     $environment = new Environment;
-    foreach ([new CommonMarkCoreExtension, new TableExtension, new AutolinkExtension, new FootnoteExtension] as $extension) {
+    foreach ([new CommonMarkCoreExtension, new TableExtension, new AutolinkExtension, new FootnoteExtension, new StrikethroughExtension] as $extension) {
         $environment->addExtension($extension);
     }
     $markdown = call($case->owner->token, 'GET', $url.'/export?format=markdown')->assertOk()->getContent();
     $html = (new MarkdownConverter($environment))->convert($markdown)->getContent();
     preg_match_all('~<h[12]>(.*?)</h[12]>~', $html, $headings);
     expect($headings[1])->toBe(['Investigation '.basename($url), 'What changed', 'Possible cause', 'Action', 'Figures', 'Evidence']);
-    expect(preg_replace('~</?(?:h1|h2|p)>|<br />~', '', $html))->not->toContain('<');
+    preg_match_all('~<pre><code>(.*?)\n</code></pre>~s', $html, $blocks);
+    $decode = fn ($value) => html_entity_decode($value, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    $lines = fn ($value) => str_replace(["\r\n", "\r"], "\n", $value);
+    expect(array_map($decode, $blocks[1]))->toBe([mb_substr($trap, 0, 255), $lines($quote), $lines($quote)]);
+    expect(preg_replace('~</?(?:h1|h2|p|pre|code)>|<br />~', '', $html))->not->toContain('<');
     preg_match_all('~<p>(.*?)</p>~s', $html, $paragraphs);
     $texts = array_map(fn ($value) => html_entity_decode(str_replace("<br />\n", "\n", $value), ENT_QUOTES | ENT_HTML5, 'UTF-8'), $paragraphs[1]);
-    expect(array_keys($texts, $trap, true))->toBe([2, 3, 5, 11, 13])->and($texts[0])->toBe(mb_substr($trap, 0, 255));
+    expect(array_keys($texts, $trap, true))->toBe([1, 2, 4]);
 });
 
 it('writes ordinary text into the document as a person would read it', function () {
@@ -344,6 +355,53 @@ it('writes ordinary text into the document as a person would read it', function 
     expect($markdown)->toContain("\n\nReply template.\n\n".str_replace("\n", "\\\n", $text)."\n\n")
         ->toContain('mentions ', '%.')->not->toContain('&#');
 });
+
+it('keeps a masked name with a bracket after it and still refuses a link', function () {
+    $url = requestReview();
+    stubBridge();
+    $edit = fn ($revision, $text) => call($this->editor->token, 'PATCH', $url.'/draft', ['revision' => $revision, 'text' => $text]);
+    $edit(1, 'Ask Ada Lovelace (depot manager) to call back')->assertOk()->assertJsonPath('data.draft.text', 'Ask [PER] (depot manager) to call back');
+    foreach (['[label](page)', '[Ada Lovelace](https://a.test)', 'Ada Lovelace (www.a.test)'] as $link) {
+        $edit(2, $link)->assertUnprocessable()->assertExactJson(['code' => 'invalid_brief', 'field' => 'text']);
+    }
+});
+
+it('refuses an edit whose source was deleted while its text was being masked', function () {
+    $case = $this->case;
+    $url = requestReview();
+    stubBridge($transport);
+    $deleted = false;
+    $transport->beforeSend(function () use (&$deleted, $case) {
+        if (! $deleted) {
+            $deleted = true;
+            $source = everywhere('comments')->where('id', $case->ids[0])->value('source_id');
+            DB::transaction(function () use ($case, $source) {
+                app(WorkspaceLocks::class)->workspace();
+                app(SourceDeletion::class)->delete(Source::query()->lockForUpdate()->findOrFail($source), $case->owner->user->id);
+            });
+        }
+    });
+    call($this->editor->token, 'PATCH', $url.'/draft', ['revision' => 1, 'text' => 'Late words', 'evidence' => exampleBrief($case)['evidence']])
+        ->assertConflict()->assertExactJson(['code' => 'not_awaiting_approval']);
+    $draft = everywhere('drafts')->get()->sole();
+    expect($deleted)->toBeTrue()->and($draft->status)->toBe('cancelled')->and($draft->text)->toBe('Review deliveries')
+        ->and($draft->revision)->toBe(1)->and(array_column(json_decode($draft->brief, true)['evidence'], 'quote'))->toBe([null, null])
+        ->and(everywhere('agent_runs')->value('status'))->toBe('cancelled');
+});
+
+it('still offers the approved draft when the run fails after the decision', function (string $action) {
+    $url = requestReview();
+    $token = $this->editor->token;
+    call($token, 'POST', $url.'/'.$action, ['revision' => 1])->assertOk();
+    call($token, 'GET', $url.'/export')->assertConflict();
+    $this->travel(2)->days();
+    $id = (int) basename($url);
+    inWorkspace($this->case->workspace, fn () => app()->call([new InvestigationJob($this->case->workspace->id, $id), 'handle']));
+    call($token, 'GET', $url)->assertOk()->assertJsonPath('data.status', 'failed');
+    $download = call($token, 'GET', $url.'/export');
+    $action === 'approve' ? $download->assertOk()->assertJsonPath('draft.text', 'Review deliveries')
+        : $download->assertConflict()->assertExactJson(['code' => 'not_approved']);
+})->with(['approve', 'reject']);
 
 it('saves other fields while the masking is out, also when a client sends the unchanged texts along', function () {
     $url = requestReview();

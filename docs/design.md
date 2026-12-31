@@ -324,7 +324,7 @@ closes that.
 | `analysis_runs` | Each pipeline run: kind, settings, model versions, timings, status |
 | `alerts` | A theme that crossed its trend rule, with the numbers behind it |
 | `questions` | Every Ask: the question (masked), filters, retrieval mode and scores, retrieved ids, answer, citations, check results, user feedback |
-| `agent_run_sources` | Which sources supplied comments to a run. One row per workspace, run and source, removed with either parent |
+| `agent_run_sources` | Which sources supplied comments or the names of related themes to a run. One row per workspace, run and source, removed with either parent |
 | `agent_run_tokens` | One run in one workspace, a unique prefix, the hash of the whole token, expiry and revocation |
 | `agent_runs`, `drafts` | Each investigation, its job, deadline, counters, decision, status and reason code. Its draft holds the action, text, evidence ids, brief, revision, reviewer and review time. The authority on a run's status |
 | `models` | Registry of pinned models: task, name, revision, file hash |
@@ -561,7 +561,8 @@ figures -> plan -> gather -> draft -> verify -> approval -> finish
 
 The queue lists runs newest first, with a status filter and the number awaiting approval.
 An old revision or a decision already made gives a conflict. An approved draft becomes
-available for download in Markdown or JSON once its run finishes. No worker waits for a decision.
+available for download in Markdown or JSON once its run finishes, also when the run
+failed after the decision. No worker waits for a decision.
 
 Steps, tool calls and model tokens have separate budgets. A worker saves a debit before a call.
 If it dies before saving the answer, repeating the call costs another debit. Near the deadline
@@ -579,9 +580,9 @@ The ten-second statement timeout covers admission and the separate repeatable sn
 for the read. PostgreSQL enforces read-only access except for `search_comments`, whose keyword
 search writes a retrieval record.
 Search results contain at most 500 code points of each masked comment. Only `get_comment` returns
-the full masked text. Before returning comments, the app records their sources in a short
-transaction with a key share on each source. A source that disappeared since the read gives
-the same response as a missing comment.
+the full masked text. Before returning comments or the names of related themes, the app records
+the sources behind them in a short transaction with a key share on each source. A source that
+disappeared since the read gives the same response as a missing comment.
 
 LangGraph is used here and nowhere else. The pipeline and Ask are plain code: they are fixed
 sequences and gain nothing from a framework. The agent is a stateful flow that pauses for a person
@@ -832,7 +833,8 @@ decision (decision D8).
   even during a resume. Its tokens are revoked, its checkpoints disappear and a late answer
   has no effect. A pending draft is cancelled. A decision already recorded stays on the draft.
 - Downloads require a viewer in the workspace. JSON identifies people by id alone. Markdown
-  treats every free text field as plain text, including line breaks and bare addresses.
+  holds the theme's name and the quotes in code blocks, where no renderer makes a link, and
+  escapes the text of the draft, which cannot hold an address.
   The response forbids caching and content type detection.
 - Retention is a workspace setting, off by default: comments older than a set number of months
   are deleted the same way.

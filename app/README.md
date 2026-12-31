@@ -293,10 +293,12 @@ competing run when resuming), `not_awaiting_approval`, `stale_revision` (with th
 usual validation errors. Masking failure gives 503 `masking_failed`. Foreign or missing
 resources give 404, including an alert outside the selected theme.
 
+An approved draft stays available for download when the run fails after the decision.
+
 Downloads are named `investigation-<id>.json` or `investigation-<id>.md`. JSON contains
-the detail object with ids in place of people. Markdown uses fixed headings and quotes
-free text literally. Deleted citations have a null quote and `deleted` set to true.
-Markdown shows “source deleted” in their place and JSON adds the same words as a `note`.
+the detail object with ids in place of people. Markdown uses fixed headings, puts the
+theme's name and the quotes in code blocks and escapes the rest. Deleted citations have a
+null quote and `deleted` set to true. Markdown shows “source deleted” in their place and JSON adds the same words as a `note`.
 With no remaining quote, `lost_evidence` is true.
 
 ## Connecting an MCP client
@@ -362,9 +364,10 @@ and records `tool.refused` once. The audit never holds a tool argument or a comm
 Admission and the tool each have a 10,000 ms statement timeout. The tool uses a separate
 repeatable-read transaction. PostgreSQL makes it read-only except for search, which records
 the retrieval. Before answering, a separate short transaction records each source
-behind a full comment or preview. It takes a key share on the workspace and the sources
-in id order, then checks the run under a shared lock. If deletion won, the missing
-comment or source gives 404. Otherwise deletion sees the committed record. A timeout answers 503.
+behind a full comment, a preview or the name of a related theme. It takes a key share on the
+workspace and the sources in id order, then checks the run under a shared lock. If deletion won, the missing
+comment or source, or a changed theme name, gives 404. Otherwise deletion sees the committed
+record. A timeout answers 503.
 Ids are positive JSON integers of at most 18 digits. Dates use `Y-m-d`. A missing, deleted
 or foreign id gives the same 404.
 

@@ -582,7 +582,11 @@ it('rolls cancellation back to a final failure under forced row security', funct
     $database->select("select set_config('app.workspace_id', '7', false)");
     expect($database->scalar('select status from agent_runs'))->toBe('failed')
         ->and($database->scalar('select reason from agent_runs'))->toBe('source_deleted');
+    $database->insert("insert into drafts (workspace_id, agent_run_id, type, text, status, reviewer_id, updated_at) select 7, id, 'help_article', 'T', 'approved', 8, '2026-12-01 10:00:00' from agent_runs");
+    $database->select("select set_config('app.workspace_id', '', false)");
     $this->artisan('migrate', $options)->assertSuccessful();
+    $database->select("select set_config('app.workspace_id', '7', false)");
+    expect($database->scalar('select reviewed_at from drafts'))->toBe('2026-12-01 10:00:00');
     expect($database->scalar("select bool_and(relforcerowsecurity) from pg_class where oid in ('agent_runs'::regclass, 'drafts'::regclass, 'agent_run_sources'::regclass)"))->toBeTrue();
     expect($database->scalar(<<<'SQL'
         select count(*) from pg_constraint where conrelid = 'agent_run_sources'::regclass

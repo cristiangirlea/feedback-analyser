@@ -234,7 +234,8 @@ final class InvestigationController extends Controller
         if (! in_array($format, ['json', 'markdown'], true)) {
             Investigations::refuse('invalid_format');
         }
-        if ($data['status'] !== 'approved' || ($data['draft']['status'] ?? null) !== 'approved') {
+        // The approved draft is the app's own record, so it stands when the run failed after the decision.
+        if (! in_array($data['status'], ['approved', 'failed'], true) || ($data['draft']['status'] ?? null) !== 'approved') {
             Investigations::refuse('not_approved', 409);
         }
         $data['started_by'] = $data['started_by']['id'];

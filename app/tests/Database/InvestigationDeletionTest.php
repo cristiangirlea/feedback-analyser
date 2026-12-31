@@ -7,13 +7,18 @@ use App\Jobs\InvestigationJob;
 use App\Models\AgentRun;
 use App\Models\AgentRunSource;
 use App\Models\AgentRunToken;
+use App\Models\AnalysisRun;
 use App\Models\Comment;
 use App\Models\Draft;
+use App\Models\Segment;
 use App\Models\Source;
 use App\Models\Theme;
+use App\Models\ThemeAssignment;
 use App\Services\RunTokens;
 use App\Support\WorkspaceLocks;
+use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 
 require_once __DIR__.'/../Support/tools.php';
 
@@ -87,6 +92,51 @@ it('records each source behind returned previews and full comments only once', f
     invokeTool($case, 'search_comments')->assertOk();
     expect(everywhere('agent_run_sources')->where('agent_run_id', $case->run->id)->pluck('source_id')->all())
         ->toEqualCanonicalizing(everywhere('sources')->pluck('id')->all());
+});
+
+it('cancels a run that read the name of a related theme from another source', function (string $why) {
+    $case = $this->case;
+    $extra = sourceIn($case->workspace, 'Another file');
+    inWorkspace($case->workspace, function () use ($case, $extra, $why) {
+        if ($why === 'departed') {
+            Theme::query()->findOrFail($case->other)->forceFill(['departed_source_ids' => [$extra->id]])->save();
+        } else {
+            $comment = commentIn($case->workspace, $extra, 'Slow');
+            $segment = Segment::query()->create(['comment_id' => $comment->id, 'ordinal' => 0, 'start_offset' => 0, 'end_offset' => 4, 'masked_text' => 'Slow']);
+            ThemeAssignment::query()->create(['segment_id' => $segment->id, 'theme_id' => $case->other, 'analysis_run_id' => AnalysisRun::query()->sole()->id]);
+        }
+    });
+    invokeTool($case, 'related_themes')->assertOk()->assertJsonCount(1, 'data');
+    expect(everywhere('agent_run_sources')->pluck('source_id')->all())->toContain($extra->id);
+    asOwner()->insert("insert into public_checkpoints.checkpoints (thread_id,checkpoint_id,checkpoint) values (?, 'a','{}')", [$case->run->id]);
+    call($case->owner->token, 'DELETE', $this->base.'/sources/'.$extra->id)->assertNoContent();
+    expect(everywhere('agent_runs')->value('status'))->toBe('cancelled')
+        ->and(asOwner()->scalar('select count(*) from public_checkpoints.checkpoints'))->toBe(0);
+})->with(['member', 'departed']);
+
+it('gives no related name when its source goes between the read and the record', function () {
+    $case = $this->case;
+    $extra = sourceIn($case->workspace, 'Another file');
+    inWorkspace($case->workspace, function () use ($case, $extra) {
+        Theme::query()->findOrFail($case->other)->forceFill(['named_by' => 'model', 'departed_source_ids' => [$extra->id], 'keywords' => [['term' => 'late', 'weight' => 1]]])->save();
+    });
+    $read = false;
+    DB::listen(function ($query) use (&$read) {
+        $read = $read || str_contains($query->sql, 'centre <=>');
+    });
+    Event::listen(TransactionCommitted::class, function () use (&$read, $case, $extra) {
+        if ($read) {
+            $read = false;
+            DB::transaction(function () use ($case, $extra) {
+                app(WorkspaceLocks::class)->workspace();
+                app(SourceDeletion::class)->delete(Source::query()->lockForUpdate()->findOrFail($extra->id), $case->owner->user->id);
+            });
+        }
+    });
+    invokeTool($case, 'related_themes')->assertNotFound()->assertExactJson(['message' => 'Not found.']);
+    expect(everywhere('sources')->where('id', $extra->id)->exists())->toBeFalse()
+        ->and(everywhere('themes')->where('id', $case->other)->value('name'))->toBe('Unnamed theme')
+        ->and(everywhere('agent_run_sources')->count())->toBe(0);
 });
 
 it('keeps final drafts and removes just the deleted quotes even when the last theme member goes', function (string $status) {
