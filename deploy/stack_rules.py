@@ -155,6 +155,7 @@ def findings(config, production):
         options = (service.get("logging") or {}).get("options") or {}
         if "max-size" not in options:
             found.append(f"{name}: no log size limit")
+    found.extend(_filled_once(services))
     found.extend(_uploads(services))
     found.extend(_guarded(services))
     found.extend(_web_dev_trace(services))
@@ -201,6 +202,22 @@ def _manifest_mount(service):
     if not all(m.get("read_only") for m in inside):
         return [f"{MODELS_READER}: the {MODELS_VOLUME} mount at {MANIFEST_SETTING} is not read-only"]
     return []
+
+
+def _filled_once(services):
+    """One service fills each named volume from its image: two that do so at once can collide on a first start."""
+    fillers = {}
+    for name, service in sorted(services.items()):
+        for mount in service.get("volumes") or []:
+            if isinstance(mount, dict) and mount.get("type") == "volume" and mount.get("source"):
+                names = fillers.setdefault(mount["source"], set())
+                if not (mount.get("volume") or {}).get("nocopy"):
+                    names.add(name)
+    return [
+        f"{volume}: {', '.join(sorted(names)) if names else 'no service'} may fill this volume; exactly one must, and the others mount it with nocopy"
+        for volume, names in sorted(fillers.items())
+        if len(names) != 1
+    ]
 
 
 def _uploads(services):

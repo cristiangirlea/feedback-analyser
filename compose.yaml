@@ -116,7 +116,7 @@ services:
       - ./deploy/proxy/Caddyfile:/etc/caddy/Caddyfile:ro
       - proxy_data:/data
       - proxy_config:/config
-      - fpm_socket:/run/fpm
+      - fpm_socket:/run/fpm:nocopy
     read_only: true
     tmpfs: ["/tmp:rw,noexec,nosuid,size=16m,uid=65532,gid=65532"]
     mem_limit: 256m
@@ -233,7 +233,7 @@ services:
       # The manifests the model fetch wrote after checking each file: the registry records them for every span.
       MASK_MODEL_MANIFEST_DIR: /srv/bridge-models/models
     volumes:
-      - uploads:/srv/uploads
+      - uploads:/srv/uploads:nocopy
       - type: volume
         source: bridge_models
         target: /srv/bridge-models
@@ -276,7 +276,7 @@ services:
     environment:
       <<: [*app-env, *upload-env]
     volumes:
-      - uploads:/srv/uploads
+      - uploads:/srv/uploads:nocopy
     read_only: true
     tmpfs: *app-tmpfs
     mem_limit: 256m
@@ -372,7 +372,7 @@ services:
       BRIDGE_RETENTION_SECONDS: "120"
       BRIDGE_RESULT_CAPACITY: "1024"
     volumes:
-      - bridge_models:/cache:ro
+      - bridge_models:/cache:ro,nocopy
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=64m,uid=65532,gid=65532
@@ -477,7 +477,7 @@ services:
       LLM_THREADS: ${LLM_THREADS:-4}
       LLM_CONTEXT: ${LLM_CONTEXT:-4096}
     volumes:
-      - llm_models:/models:ro
+      - llm_models:/models:ro,nocopy
     read_only: true
     tmpfs: ["/tmp:rw,noexec,nosuid,size=64m,uid=65532,gid=65532"]
     stop_grace_period: 30s
@@ -596,6 +596,8 @@ networks:
   # The model fetches only.
   fetch: {}
 
+# Docker copies the image's folder into an empty volume when it creates a container, and two copies
+# at once can collide. So one service fills each volume and every other mount of it says nocopy.
 volumes:
   db_data:
   backups:
@@ -604,7 +606,7 @@ volumes:
   proxy_data:
   proxy_config:
   # Uploads waiting for their import, mounted by app, worker and scheduler only. Owned by the API's
-  # user from the image's mount point; a disk volume takes no noexec or nosuid from Compose. Not in the dumps.
+  # user from the app image's mount point; a disk volume takes no noexec or nosuid from Compose. Not in the dumps.
   uploads:
   # The API's FastCGI socket: memory only, owned by the API's user, mounted by the app and the proxy.
   fpm_socket:
