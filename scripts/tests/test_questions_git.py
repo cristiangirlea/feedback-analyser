@@ -16,11 +16,12 @@ class QuestionFiles(unittest.TestCase):
         patterns = (EVAL / ".dockerignore").read_text(encoding="utf-8").splitlines()
 
         def included(name):
+            # A pattern matches at its own depth only, the file itself or a folder above it.
             allowed = True
+            parts = name.split("/")
             for pattern in patterns:
-                rule = pattern.lstrip("!").rstrip("/")
-                if rule == "*" or name == rule or name.startswith(rule + "/") or (
-                        name.count("/") == rule.count("/") and fnmatch.fnmatchcase(name, rule)):
+                rule = pattern.lstrip("!").rstrip("/").split("/")
+                if len(rule) <= len(parts) and all(map(fnmatch.fnmatchcase, parts, rule)):
                     allowed = pattern.startswith("!")
             return allowed
 
