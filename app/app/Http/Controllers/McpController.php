@@ -10,11 +10,19 @@ use Laravel\Mcp\Server\Transport\HttpTransport;
 use stdClass;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 final class McpController
 {
+    private const int MAX_BODY_BYTES = 65536;
+
     public function __invoke(Request $request, ValidateMcpHeaders $headers): Response
     {
+        // The body is decoded more than once, so a large one would multiply in memory.
+        if (strlen($request->getContent()) > self::MAX_BODY_BYTES) {
+            throw new HttpException(413, 'The request is too large.');
+        }
+
         // Associative decoding in the transport cannot distinguish an empty array from an object.
         $body = $request->isJson() ? json_decode($request->getContent()) : null;
         if (! $request->isJson() || json_last_error() !== JSON_ERROR_NONE) {
@@ -52,10 +60,14 @@ final class McpController
         // Protocol errors can quote a header, method, tool name or other caller input.
         $error = json_decode((string) $response->getContent(), true)['error'];
 
-        return self::error(ErrorCode::from($error['code']), $id);
+        $code = ErrorCode::from($error['code']);
+
+        // A client picks the version for its next try from this list.
+        return self::error($code, $id, $code === ErrorCode::UNSUPPORTED_PROTOCOL_VERSION ? $error['data'] : null);
     }
 
-    private static function error(ErrorCode $code, int|string|null $id = null): Response
+    /** @param array<string, mixed>|null $data */
+    private static function error(ErrorCode $code, int|string|null $id = null, ?array $data = null): Response
     {
         $message = match ($code) {
             ErrorCode::PARSE_ERROR => 'Parse error.',
@@ -63,10 +75,16 @@ final class McpController
             ErrorCode::METHOD_NOT_FOUND => 'Method not found.',
             ErrorCode::HEADER_MISMATCH => 'Header mismatch.',
             ErrorCode::UNSUPPORTED_PROTOCOL_VERSION => 'Unsupported protocol version.',
+            ErrorCode::INTERNAL_ERROR => 'Server error.',
             default => 'Invalid params.',
         };
+        $status = match ($code) {
+            ErrorCode::METHOD_NOT_FOUND => 404,
+            ErrorCode::INTERNAL_ERROR => 500,
+            default => 400,
+        };
+        $error = ['code' => $code->value, 'message' => $message] + ($data === null ? [] : ['data' => $data]);
 
-        return response()->json(['jsonrpc' => '2.0', 'id' => $id, 'error' => ['code' => $code->value, 'message' => $message]],
-            $code === ErrorCode::METHOD_NOT_FOUND ? 404 : 400);
+        return response()->json(['jsonrpc' => '2.0', 'id' => $id, 'error' => $error], $status);
     }
 }

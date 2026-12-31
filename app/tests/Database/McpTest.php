@@ -18,6 +18,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Testing\TestResponse;
+use Laravel\Mcp\Enums\ProtocolVersion;
 use Laravel\Mcp\Server\Methods\CallTool;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -64,12 +65,65 @@ it('advertises only the three closed read tools and keeps discovery stateless', 
     foreach ($tools as $tool) {
         expect($tool['annotations'])->toMatchArray(['readOnlyHint' => true, 'openWorldHint' => false, 'destructiveHint' => false])
             ->and($tool['description'])->not->toBeEmpty()
-            ->and($tool['inputSchema']['additionalProperties'])->toBeFalse();
+            ->and($tool['inputSchema']['additionalProperties'])->toBeFalse()
+            // Model providers refuse a whole tool list over one of these at the top of a schema.
+            ->and(array_intersect_key($tool['inputSchema'], array_flip(['oneOf', 'anyOf', 'allOf', 'not', 'enum'])))->toBe([]);
     }
     expect($tools[0]['inputSchema']['properties']['limit'])->toMatchArray(['minimum' => 1, 'maximum' => 50, 'default' => 20])
-        ->and($tools[1]['inputSchema']['oneOf'])->toBe([['required' => ['words']], ['required' => ['theme_id']]])
+        ->and($tools[1]['description'])->toContain('exactly one of words')
         ->and($tools[2]['inputSchema']['required'])->toBe(['theme_id'])
         ->and(everywhere('audit_log')->count())->toBe(0);
+});
+
+it('serves clients of both protocol generations with their own headers', function () {
+    $case = investigation();
+    $post = function (array $body, array $headers) use ($case) {
+        $this->flushHeaders();
+
+        return $this->withHeaders($headers + ['Accept' => 'application/json, text/event-stream', 'Authorization' => 'Bearer '.$case->owner->token])
+            ->postJson('/api/v1/mcp', ['jsonrpc' => '2.0', 'id' => 'a'] + $body);
+    };
+    $listed = ['name' => 'list_themes', 'arguments' => (object) ['words' => 'Delivery']];
+
+    $older = ['MCP-Protocol-Version' => '2025-11-25'];
+    $post(['method' => 'tools/list', 'params' => (object) []], $older)->assertOk()->assertJsonCount(3, 'result.tools');
+    $post(['method' => 'tools/call', 'params' => $listed + ['_meta' => ['progressToken' => 4]]], $older)
+        ->assertOk()->assertHeader('Content-Type', 'application/json')->assertJsonPath('result.structuredContent.themes.0.id', $case->theme);
+
+    $version = ProtocolVersion::serverSupported()[0];
+    $meta = ['_meta' => ['io.modelcontextprotocol/protocolVersion' => $version, 'io.modelcontextprotocol/clientCapabilities' => (object) []]];
+    $newer = fn ($method, $params = [], $name = []) => $post(['method' => $method, 'params' => $params + $meta], ['MCP-Protocol-Version' => $version, 'Mcp-Method' => $method] + $name);
+    $newer('server/discover')->assertOk()->assertJsonPath('result.resultType', 'complete');
+    $newer('tools/list')->assertOk()->assertJsonCount(3, 'result.tools');
+    $newer('tools/call', $listed, ['Mcp-Name' => 'list_themes'])->assertOk()->assertJsonPath('result.structuredContent.themes.0.id', $case->theme);
+});
+
+it('tells a client of an unknown protocol version which ones it can use', function () {
+    $token = actor()->token;
+    $ping = ['jsonrpc' => '2.0', 'id' => 7, 'method' => 'tools/list'];
+    $this->withHeaders(['MCP-Protocol-Version' => '1999-01-01', 'Mcp-Method' => 'tools/list']);
+    call($token, 'POST', 'api/v1/mcp', $ping)->assertStatus(400)->assertJsonPath('error.code', -32022)
+        ->assertJsonPath('error.data', ['supported' => ProtocolVersion::initializeSupported(), 'requested' => '1999-01-01']);
+    call($token, 'POST', 'api/v1/mcp', $ping + ['params' => ['_meta' => [
+        'io.modelcontextprotocol/protocolVersion' => '1999-01-01', 'io.modelcontextprotocol/clientCapabilities' => (object) [],
+    ]]])->assertStatus(400)->assertJsonPath('error.code', -32022)->assertJsonPath('error.data.supported', ProtocolVersion::serverSupported());
+});
+
+it('answers its own failure as a server error, not as a bad request', function () {
+    config(['app.debug' => false]);
+    $method = $this->createStub(CallTool::class);
+    $method->method('handle')->willThrowException(new RuntimeException('private-sentinel'));
+    app()->instance(CallTool::class, $method);
+    mcpCall(actor()->token, 'list_themes')->assertStatus(500)->assertJsonPath('id', 7)
+        ->assertJsonPath('error', ['code' => -32603, 'message' => 'Server error.']);
+});
+
+it('refuses a body over the limit before it reads it', function () {
+    $case = investigation();
+    $body = fn (int $bytes) => str_pad('{"jsonrpc":"2.0","id":7,"method":"tools/list"}', $bytes);
+    $send = fn (int $bytes) => $this->call('POST', '/api/v1/mcp', [], [], [], ['CONTENT_TYPE' => 'application/json', 'HTTP_AUTHORIZATION' => 'Bearer '.$case->owner->token], $body($bytes));
+    $send(65536)->assertOk()->assertJsonCount(3, 'result.tools');
+    $send(65537)->assertStatus(413)->assertExactJson(['message' => 'The request is too large.']);
 });
 
 it('limits the address to actual posts and refuses foreign origins', function () {
@@ -342,7 +396,7 @@ it('keeps strict JSON types, bounds and unknown fields for each tool', function 
     $invalid = function ($name, $args, $field) use ($token) {
         $raw = json_encode(['jsonrpc' => '2.0', 'id' => 12, 'method' => 'tools/call', 'params' => ['name' => $name, 'arguments' => (object) $args]], JSON_PRESERVE_ZERO_FRACTION);
         test()->call('POST', '/api/v1/mcp?limit=1', [], [], [], ['CONTENT_TYPE' => 'application/json', 'HTTP_AUTHORIZATION' => 'Bearer '.$token], $raw)
-            ->assertOk()->assertJsonPath('result.isError', true)->assertJsonPath('result.content.0.text', "Invalid field: {$field}.")
+            ->assertOk()->assertJsonPath('result.isError', true)->assertJsonPath('result.content.0.text', $field === null ? 'Unknown field.' : "Invalid field: {$field}.")
             ->assertDontSee('private-sentinel')->assertJsonMissingPath('result.structuredContent');
     };
     foreach ([
@@ -353,7 +407,7 @@ it('keeps strict JSON types, bounds and unknown fields for each tool', function 
         foreach ([0, $max + 1, '1', 1.0, null, false, [], ['x' => 1]] as $value) {
             $invalid($name, [$field => $value] + $valid, $field);
         }
-        $invalid($name, ['unexpected' => 'private-sentinel'] + $valid, 'unexpected');
+        $invalid($name, ['private-sentinel' => 'private-sentinel'] + $valid, null);
         mcpAnswer($token, $name, [$field => $max] + $valid);
         if ($valid !== []) {
             foreach ([true, 1.0, '1', 0, 1000000000000000000] as $value) {
@@ -366,7 +420,7 @@ it('keeps strict JSON types, bounds and unknown fields for each tool', function 
     }
     mcpAnswer($token, 'list_themes', ['words' => str_repeat('猫', 80)]);
     $audits = everywhere('audit_log')->count();
-    $invalid('list_themes', [0 => 'private-sentinel'], '0');
+    $invalid('list_themes', [0 => 'private-sentinel'], null);
     expect(everywhere('audit_log')->count())->toBe($audits + 1);
     $invalid('theme_stats', [], 'theme_id');
     $invalid('search_feedback', [], 'words');
@@ -445,7 +499,7 @@ it('runs each read in a repeatable snapshot and the database refuses writes', fu
     expect(everywhere('audit_log')->count())->toBe(3);
 });
 
-it('returns a plain unavailable result for a failed or timed out search', function () {
+it('answers a slow tool and a failed search in plain words', function () {
     $case = investigation();
     $before = DB::scalar('show statement_timeout');
     config(['agent.statement_timeout_ms' => 25, 'retrieval.timeout_ms' => 5000]);
@@ -456,6 +510,15 @@ it('returns a plain unavailable result for a failed or timed out search', functi
             DB::select('select pg_sleep(0.2)');
         }
     });
+    DB::beforeExecuting(function ($sql) {
+        if (str_contains($sql, 'from "themes"')) {
+            DB::select('select pg_sleep(0.2)');
+        }
+    });
+    foreach (['list_themes' => [], 'theme_stats' => ['theme_id' => $case->theme]] as $name => $args) {
+        mcpCall($case->owner->token, $name, $args)->assertOk()->assertJsonPath('result.isError', true)
+            ->assertJsonPath('result.content.0.text', 'The tool took too long.');
+    }
     $search = fn () => mcpCall($case->owner->token, 'search_feedback', ['words' => 'private-sentinel'])
         ->assertOk()->assertJsonPath('result.isError', true)->assertJsonPath('result.content.0.text', 'Search is unavailable.')
         ->assertDontSee('private-sentinel')->getContent();
@@ -469,7 +532,7 @@ it('returns a plain unavailable result for a failed or timed out search', functi
     $slow = false;
     app()->forgetInstance(Settings::class);
     config(['retrieval.query_digest' => true, 'retrieval.query_digest_key' => null]);
-    expect($search())->toBe($timeout)->and($slow)->toBeFalse()->and(everywhere('audit_log')->count())->toBe(2)
+    expect($search())->toBe($timeout)->and($slow)->toBeFalse()->and(everywhere('audit_log')->count())->toBe(4)
         ->and($logged)->toBe([['A tool call failed.', ['exception' => InvalidConfiguration::class]]]);
 });
 

@@ -53,7 +53,10 @@ abstract class FeedbackTool extends McpTool
 
             return Response::structured($this->tool->call($request->get('fields')));
         } catch (ValidationException $e) {
-            return Response::error('Invalid field: '.array_key_first($e->errors()).'.');
+            $field = (string) array_key_first($e->errors());
+
+            // An unknown name is the caller's own words, so it is not repeated.
+            return Response::error(isset($this->toArray()['inputSchema']['properties'][$field]) ? "Invalid field: {$field}." : 'Unknown field.');
         } catch (InvalidQuery) {
             return Response::error('Invalid field: words.');
         } catch (ModelNotFoundException) {
@@ -66,14 +69,15 @@ abstract class FeedbackTool extends McpTool
 
             return Response::error('Search is unavailable.');
         } catch (Throwable $e) {
-            if ($this->tool === Tool::SearchComments && $e instanceof PDOException && (string) $e->getCode() === '57014') {
+            $slow = $e instanceof PDOException && (string) $e->getCode() === '57014';
+            if ($slow && $this->tool === Tool::SearchComments) {
                 return Response::error('Search is unavailable.');
             }
 
             // The package would expose the message in debug mode.
             Log::error('A tool call failed.', ['exception' => $e::class]);
 
-            return Response::error('Server error.');
+            return Response::error($slow ? 'The tool took too long.' : 'Server error.');
         }
     }
 }
