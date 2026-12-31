@@ -679,6 +679,17 @@ class Questions(unittest.TestCase):
         self.assertFalse((self.folder / q.HELD).exists())
         self.assertFalse((self.folder / build.SPLIT_FILE).exists())
 
+    def test_overlap_forms(self):
+        short, long = "The shade is a blue.", "The    shade is blue."
+        self.assertEqual((len(short), len(long)), (20, 21))
+        for first, second, found in (
+                (dict(question=long, answer=None), dict(question="Why?", answer="Yes, THE shade is blue."), True),
+                (dict(question="Why?", answer="Yes, the shade is blue."), dict(question="How?", answer=long), True),
+                (dict(question=long, answer=None), dict(question="The shade is blue. Why?", answer=None), True),
+                (dict(question=short, answer=None), dict(question="Why?", answer="Yes. " + short), False)):
+            rows = [dict(first, id="a"), dict(second, id="b")]
+            self.assertEqual(list(build.overlaps(rows)), [("a", "b")] if found else [])
+
     def test_one_item_per_review(self):
         self.fixture()
         (self.folder / sheets.CHECK).unlink()

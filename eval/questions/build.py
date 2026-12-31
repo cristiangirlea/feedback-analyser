@@ -86,10 +86,11 @@ def handwritten(folder, corpus, items):
 
 
 def overlaps(rows):
-    texts = [(row["id"], [normal(text) for text in (row["question"], row["answer"]) if text]) for row in rows]
+    texts = [(row["id"], [(len(text) > 20, normal(text)) for text in (row["question"], row["answer"]) if text])
+             for row in rows]
     for index, (first, left) in enumerate(texts):
         for second, right in texts[index + 1:]:
-            if any(len(min(a, b, key=len)) > 20 and (a in b or b in a) for a in left for b in right):
+            if any(long and a in b or other and b in a for long, a in left for other, b in right):
                 yield first, second
 
 
