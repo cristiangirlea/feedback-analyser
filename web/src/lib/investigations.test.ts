@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { draftProblem, readDecision, readEdit } from './draft.ts';
+import { draftProblem, exactQuote, readDecision, readEdit } from './draft.ts';
 import { publicInvestigation, publicQueue, themeAlerts } from './investigation-shapes.ts';
 import { canDownload, queueQuery, stateText } from './investigations.ts';
 import { UNREACHABLE_TEXT } from './messages.ts';
@@ -104,6 +104,13 @@ test('an edit keeps exact Unicode quotes and only the editable fields', () => {
     const bad = readEdit({ ...input, evidence: [evidence[0], { ...evidence[1], ...change }] });
     assert.ok('problem' in bad && bad.problem.index === 1);
   }
+});
+
+test('an edited quote gets its line ends back and an untouched one is left alone', () => {
+  assert.equal(exactQuote('a\nb', 'a\r\nb\r\nc'), 'a\r\nb');
+  assert.equal(exactQuote('a\nb\r\nc', 'a\nb\r\nc'), 'a\nb\r\nc');
+  assert.equal(exactQuote('a\nb', 'a\nb\nc'), 'a\nb');
+  assert.equal(exactQuote('a\nb'), 'a\nb');
 });
 
 test('a decision needs one confirmation and can send only the revision', () => {

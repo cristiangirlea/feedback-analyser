@@ -3,7 +3,7 @@
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { Source } from './Evidence';
 import { Alert, BUTTON, FIELD, Info, LINK } from './Notice';
-import { LABELS, LIMITS, type Problem } from '@/lib/draft';
+import { exactQuote, LABELS, LIMITS, type Problem } from '@/lib/draft';
 import { KINDS, publicInvestigation, type Draft } from '@/lib/investigation-shapes';
 import { UNREACHABLE_TEXT } from '@/lib/messages';
 
@@ -75,9 +75,7 @@ export function DraftForm({ id, initial }: { id: number; initial: Draft }) {
     setNotice('');
     const { rows, ...brief } = values;
     const kept = rows.flatMap((row, i) => row.drop || (i === newRow && !row.comment_id && !row.quote) ? [] : [i]);
-    // A text box turns the line ends of a stored quote into plain ones, and the quote has to match exactly.
-    const exact = (i: number) => saved.evidence[i]?.quote?.includes('\r\n') ? rows[i].quote.replace(/\r?\n/g, '\r\n') : rows[i].quote;
-    const evidence = kept.map((i) => ({ comment_id: rows[i].comment_id, quote: exact(i) }));
+    const evidence = kept.map((i) => ({ comment_id: rows[i].comment_id, quote: exactQuote(rows[i].quote, saved.evidence[i]?.quote) }));
     const body = action === 'draft' ? { ...brief, evidence, revision: saved.revision } : { revision: saved.revision, confirm: 'yes' };
     try {
       const response = await fetch(`${base}/${action}`, {

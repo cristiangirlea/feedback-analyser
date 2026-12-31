@@ -11,6 +11,11 @@ const INVALID = { message: 'Check the draft fields and try again.' };
 const EVIDENCE = { field: 'evidence', message: 'Use two to six quotes from at least two different comments.' };
 const REVISION = { message: 'Open the latest draft to check its revision.', current: true };
 
+// A text box turns the line ends of a stored quote into plain ones, and an edited quote still has to match the comment.
+export function exactQuote(quote: string, stored?: string | null) {
+  return quote !== stored && stored?.includes('\r\n') ? quote.replace(/\r?\n/g, '\r\n') : quote;
+}
+
 export function readEdit(input: Record<string, unknown>): { edit: Edit } | { problem: Problem } {
   const { type, changed, cause_guess, text } = input;
   const revision = positiveInteger(input.revision);

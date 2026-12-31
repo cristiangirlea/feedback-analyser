@@ -73,7 +73,7 @@ export default async function InvestigationPage({ params, searchParams }: {
   const query = await searchParams;
   const workspace = page.caller.workspaceId;
   const filter = queueQuery(workspace, first(query.status), first(query.cursor));
-  const back = <Link href={`/investigations?${filter}`} prefetch={false} className={LINK}>Back to the queue</Link>;
+  const back = <a href={`/investigations?${filter}`} className={LINK}>Back to the queue</a>;
   if (query.workspace !== undefined && query.workspace !== String(workspace)) return <>{back}<Alert>{OTHER_WORKSPACE_TEXT}</Alert></>;
   const result = id ? await one(page.caller, `/investigations/${id}`, (value) => publicInvestigation(value, id)) : NO_SUCH;
   if (result.kind !== 'ok') return <>{back}<h1 className="text-2xl font-semibold">Investigation</h1>
