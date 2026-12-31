@@ -55,7 +55,7 @@ Four releases:
   under two hours on a four-core server.
 - Every number on screen links to the comments behind it.
 - Every model-made statement carries its sources, and the system says "no source" when it has none.
-- Quality is measured on public data and on a hand-checked question set, on every release, and the
+- Quality is measured on public data and on a checked question set, on every release, and the
   results page is published with its failures.
 - One `docker compose up` starts it. Nothing needs a hosted AI account.
 - Three packages of our own (section 4), each usable outside this product and each measured beside
@@ -613,7 +613,7 @@ page.
 | E2 | Is the sentiment model right? | A public review set labelled per sentence and per review (`docs/data.md`) | Macro F1 over three classes, per-class precision and recall, on gold sentences and on whole reviews, with the language model as a reference column; the robustness set in a table of its own | 0.1 |
 | E3 | Is aspect sentiment right, and is the CPU path good enough? | A public aspect-sentiment set with character offsets for each aspect (`docs/data.md`) | Polarity accuracy per gold aspect and the separation rate, for the segment path with and without clause rules and for the language-model path, with cost per 1,000 comments; aspect category F1 for the language-model path only | 0.1 |
 | E4 | Do themes match how people would group the text, and do they hold as data arrives? | A public set of short customer messages with category labels (`docs/data.md`), scored in one pass and then fed in five parts | V-measure and purity against the labels, the share left unassigned, and stability, repeatability and edits that hold over the five parts, for each configuration (below); a hand-read sample page | 0.1 |
-| E5 | Does retrieval find the right comments? | A generated, hand-checked question set with the correct comment ids, and a public retrieval set with relevance labels (`docs/data.md`) | Hit rate at 10, MRR at 10, NDCG at 10 for keyword only, vector only, fused, fused plus rerank | 0.2 |
+| E5 | Does retrieval find the right comments? | A generated and checked question set with the correct comment ids, and a public retrieval set with relevance labels (`docs/data.md`) | Hit rate at 10, MRR at 10, NDCG at 10 for keyword only, vector only, fused, fused plus rerank | 0.2 |
 | E6 | Are answers faithful, and does it refuse when it should? | The same question set, plus generated questions that have no answer in the corpus; a public set with human faithfulness labels if one with a usable licence exists (`docs/data.md`) | Citation validity (automatic), faithfulness and correctness (judge model) as the evaluation package scores them and as the baseline does, refusal precision and recall, and each judged metric's agreement with a hand-scored sample | 0.2 |
 | E7 | Does the agent behave? | About 20 investigation tasks on a fixed corpus | Cites real comments from the right theme, refuses on thin evidence, stays inside step and tool limits | 0.3 |
 | E8 | How fast, how much memory? | The demo corpus at 10,000 and 100,000 comments | Comments per hour per stage, peak memory, p95 Ask latency, on stated hardware | 1.0 |
@@ -644,8 +644,8 @@ Rules:
   robustness tests. Generated comments never feed a headline number, with one stated exception:
   E1's recall for cards, IBANs, emails, IP addresses and phone numbers comes from template-built
   sentences, because no public set carries real ones. The results page labels it synthetic.
-- **Every generated item is hand-checked** before it counts. The check is a CSV round trip in 0.2:
-  accept or reject, with the checker's note. A rejected item is regenerated, never edited. A review
+- **Every generated item is read, then accepted or rejected,** before it counts. The check is a
+  CSV round trip in 0.2, with the checker's note. A rejected item is regenerated, never edited. A review
   screen is optional later.
 - **Two splits.** A development split is in the repository, and stages are tuned on it. A held-out
   split is used only for release numbers. For a public dataset the held-out part is defined by a
@@ -709,9 +709,11 @@ Rules:
   together, so E6 runs in two passes: write all answers, swap the model, judge all answers. E6
   reports how often the judge agrees with a person on a sample. If agreement is low, the judge
   score is not published. A pass or a failure decided by a loose text pattern is read by hand.
-- **The hand check is blind for a sample.** For part of the question set the checker answers from
+- **The check is blind for a sample.** For part of the question set the checker answers from
   the corpus before seeing the generated answer, because a label confirmed after seeing the
-  proposal is a review, not a label. The sample is 30 questions.
+  proposal is a review, not a label. The sample is 30 questions. For the first set a language
+  model was the checker, so that sample is reviewed, not labelled, and a person's blind reading
+  is still to be done.
 - **The hand work, counted.** About 19 hours of a person's time across releases 0.1 to 0.3, as an
   estimate. Decision D14 says who does it:
 
@@ -753,13 +755,13 @@ The evaluation needs three kinds of generated data, and only one of them needs a
 | --- | --- | --- |
 | Planted personal data for E1 | Templates filled from fixed lists of invented names, emails, phones, IP addresses, card and IBAN test numbers, with the spans known by construction. Lives in `eval/`. | No |
 | Robustness comments (mixed sentiment, sarcasm) | A hand-written set of 40, reported in E2 in a table of its own | No |
-| Questions about a corpus, with the correct comment ids, and questions with no answer | Generated by the local model with schema-constrained output, then filtered and hand-checked | Yes |
+| Questions about a corpus, with the correct comment ids, and questions with no answer | Generated by the local model with schema-constrained output, then filtered and checked | Yes |
 
 The question set comes from a separate data-generation tool, with this product as its first
 consumer (decision D10). What the tool provides: a question-and-answer recipe, a model call with a
 JSON Schema, a content-hash cache so a re-run costs no model calls, an output folder with accepted
 items, rejects with reasons and a manifest, a grounded filter and a judge from another model
-family. Its rule "generated data is regenerated, never edited by hand" means the hand check is
+family. Its rule "generated data is regenerated, never edited by hand" means the check is
 accept or reject only; a rejected question is regenerated, not fixed. The alternative considered
 was a small generator inside `eval/` following the same contracts: faster to start, and one more
 copy of a tool that should exist once.

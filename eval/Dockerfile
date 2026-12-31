@@ -19,6 +19,7 @@ COPY pins/datasets.json pins/
 COPY aspects aspects
 COPY themes themes
 COPY fixtures fixtures
+COPY questions questions
 COPY masking masking
 COPY sentiment sentiment
 COPY gold gold

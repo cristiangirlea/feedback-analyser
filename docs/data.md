@@ -224,13 +224,18 @@ levels and three classes. Both stand-ins carry the status `open` in the manifest
 
 ## Held-out use
 
-Release figures use a split defined by a published rule over item ids, described with each
+For masking and sentiment, release figures use a split defined by a published rule over item ids, described with each
 experiment's design.
 
 E2 uses the development part by default. A maintainer requests the held-out part by name
 for release figures. The [sentiment design](../eval/sentiment/README.md) gives the seed,
 id rule and exclusions. The 40 reviewed comments in the robustness set have three labels
 and a kind per comment. Their counts and scores stand apart from both public sets.
+
+The [question set](../eval/questions/README.md) uses the pinned amazon_polarity test
+file. A maintainer splits each kind with a private key and publishes only the development
+items, counts and keyed digests. The held-out questions and key stay outside the checkout.
+Language models wrote and checked the first set, its blind sample included.
 
 E3 uses train.xml for development and test.xml only with --held-out. E4 tunes and
 compares on separate parts of train.csv. A held-out run uses the saved bounds on

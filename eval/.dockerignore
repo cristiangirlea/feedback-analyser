@@ -1,5 +1,14 @@
 *
 !*.py
+!questions/__init__.py
+!questions/__main__.py
+!questions/build.py
+!questions/prepare.py
+!questions/sheets.py
+!questions/verify.py
+!questions/recipe.json
+!gold/questions/development.jsonl
+!gold/questions/held-out.json
 !masking/
 !sentiment/
 !aspects/
