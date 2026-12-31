@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Compose stack with backups, a restore and a check of the whole deployment.
 - An optional `llm` profile that runs a small language model on the CPU.
 - `demo:seed`, which loads a demo workspace from a public data set.
+- A `tools` service in the Compose stack: five read-only calls on one workspace's themes and comments, for the investigations that come later. It publishes no port, every call is in the audit log, and nothing uses it yet. Before a restore on a running stack, stop it together with the other services.
 
 ### Fixed
 
