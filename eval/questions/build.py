@@ -3,6 +3,7 @@ from collections import Counter
 
 from . import (DEVELOPMENT, HELD, KINDS, MANIFEST, RECIPES, SEED, Invalid, available,
                canonical, item_id, jsonl, mac, nonempty, normal, publish, records, sha)
+from .prepare import review_hash
 from .sheets import BLIND, CHECK, blind_reviews, blind_sample, candidates, responses
 
 SPLIT_FILE = "split.bin"
@@ -35,8 +36,8 @@ def checked(folder, items):
         item = items[identifier]
         also = extra.replace(",", " ").split()
         if (decision not in ("accept", "reject") or len(set(also)) != len(also)
-                or not set(also) <= set(item["nearby"][:5])
-                or (decision == "accept" and also and item["kind"] != "answered")):
+                or not set(also) <= set(item["nearby"])
+                or (also and item["kind"] != "answered")):
             raise Invalid(identifier)
         if decision == "accept":
             kept[identifier] = accepted(identifier, item, also)
@@ -45,7 +46,7 @@ def checked(folder, items):
 
 def agreement(folder, items, kept):
     sample = blind_sample(items)
-    counts, matches = Counter(), Counter()
+    counts, matches, exact = Counter(), Counter(), Counter()
     for alias, answer, reviews in responses(folder, BLIND, sample):
         identifier = sample[alias]
         item = items[identifier]
@@ -53,7 +54,7 @@ def agreement(folder, items, kept):
         if not answer.strip():
             raise Invalid(alias)
         if answer.strip().casefold() == "none":
-            if named and named != ["none"]:
+            if named and reviews.strip().casefold() != "none":
                 raise Invalid(alias)
             named = []
         elif not named or not set(named) <= set(blind_reviews(identifier, item)):
@@ -61,10 +62,13 @@ def agreement(folder, items, kept):
         if identifier in kept:
             kind = item["kind"]
             counts[kind] += 1
-            if set(named) == set(kept[identifier]["relevant"]):
+            relevant = kept[identifier]["relevant"]
+            if (relevant[0] in named if relevant else not named):
                 matches[kind] += 1
+            if set(named) == set(relevant):
+                exact[kind] += 1
     for kind in RECIPES:
-        print("blind", kind, matches[kind], "of", counts[kind])
+        print("blind", kind, matches[kind], "of", counts[kind], "exact", exact[kind])
     print("blind rejected", len(sample) - sum(counts.values()))
 
 
@@ -78,7 +82,14 @@ def handwritten(folder, corpus, items):
                 or any(not isinstance(i, str) or i not in corpus for i in ids) or len(set(ids)) != len(ids)):
             raise Invalid(f"written.jsonl line {number}")
         seen.add(normal(row["question"]))
-        yield dict(row, id=item_id("several", row["question"], ids), quote=None)
+        yield dict(row, id=item_id("several", row["question"], ids, row["answer"], None), quote=None)
+
+
+def needles(held):
+    for row in held:
+        for text in (row["question"], row["answer"]):
+            if text and len(text) > 20:
+                yield row["id"], normal(text)
 
 
 def split(rows, key):
@@ -94,7 +105,7 @@ def split(rows, key):
 
 def manifest(folder, held, key):
     counts = Counter(row["kind"] for row in held)
-    return dict(seed=SEED, corpus=sha((folder / "corpus.jsonl").read_bytes()),
+    return dict(seed=SEED, corpus=review_hash(row for _, row in records(folder / "corpus.jsonl")),
                 recipes={kind: sha((folder / f"{kind}.json").read_bytes()) for kind in RECIPES},
                 counts={kind: counts[kind] for kind in KINDS},
                 digests=sorted(mac(key, canonical(row)) for row in held))
@@ -125,8 +136,12 @@ def build(args):
         key = secrets.token_bytes(32)
         files[key_path] = key
     development, held = split(rows, key)
+    for identifier, needle in needles(held):
+        for row in development:
+            if any(needle in normal(text) for text in (row["question"], row["answer"]) if text):
+                raise Invalid(f"overlap {identifier} {row['id']}")
     files[folder / HELD] = jsonl(held)
     files[out / DEVELOPMENT] = jsonl(development)
     files[out / MANIFEST] = canonical(manifest(folder, held, key))
     out.mkdir(parents=True, exist_ok=True)
-    publish(files)
+    publish(files, keep=key_path)

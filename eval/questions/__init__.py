@@ -1,14 +1,13 @@
 """Prepare and check the feedback question set."""
+import ctypes
+import errno
 import hashlib
 import hmac
 import json
 import os
 import re
-import sys
 import tempfile
 from pathlib import Path
-
-from experiments import publish as rename_noreplace
 
 SEED = "feedback-questions-403"
 RECIPES = {"answered": ("corpus", 220), "left-out": ("left-out", 60), "invented": ("corpus", 60)}
@@ -37,22 +36,61 @@ def available(paths):
             raise Invalid(f"{path.name} already exists")
 
 
-def publish(files):
+def rename_noreplace(source, target):
+    if os.name == "nt":
+        source.rename(target)
+        return
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if rename is None:
+        raise OSError(errno.ENOSYS, "renameat2 unavailable")
+    if rename(-100, os.fsencode(source), -100, os.fsencode(target), 1):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
+def install(staged, path, data):
+    try:
+        rename_noreplace(staged, path)
+        return
+    except OSError as error:
+        if error.errno not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
+            raise
+    try:
+        path.hardlink_to(staged)
+        return
+    except OSError as error:
+        if error.errno not in (errno.EPERM, errno.EACCES, errno.EXDEV, errno.ENOSYS,
+                               errno.EOPNOTSUPP, errno.EINVAL, errno.EMLINK):
+            raise
+    # Match the staged file's private permissions when links are unavailable.
+    target = open(path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600))
+    try:
+        with target:
+            target.write(data)
+    except BaseException:
+        path.unlink()
+        raise
+
+
+def publish(files, keep=None):
     available(files)
-    for path, data in files.items():
-        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
+    published = []
+    try:
+        for path, data in files.items():
+            temporary = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
             staged = Path(temporary.name)
-            temporary.write(data)
-        try:
-            if os.name == "nt":
-                staged.rename(path)
-            elif sys.platform == "linux":
-                rename_noreplace(staged, path)
-            else:
-                # A competing writer must never replace a finished file.
-                path.hardlink_to(staged)
-        finally:
-            staged.unlink(missing_ok=True)
+            try:
+                with temporary:
+                    temporary.write(data)
+                install(staged, path, data)
+                published.append(path)
+            finally:
+                staged.unlink(missing_ok=True)
+    except BaseException:
+        for path in reversed(published):
+            if path != keep:
+                path.unlink()
+        raise
 
 
 def canonical(row):
@@ -98,8 +136,8 @@ def normal(text):
     return " ".join(text.casefold().split())
 
 
-def item_id(kind, question, ids):
-    return kind + "-" + sha(canonical([kind, question, ids]))[:12]
+def item_id(kind, question, ids, answer, quote):
+    return kind + "-" + sha(canonical([kind, question, ids, answer, quote]))[:12]
 
 
 def safe_id(value, number):

@@ -78,11 +78,18 @@ def public_manifest(path, development):
 
 
 def leaks(held):
-    needles = [(row["id"], normal(text)) for row in held for text in (row["question"], row["answer"])
-               if text and len(text) > 20]
+    needles = set()
+    for row in held:
+        for text in (row["question"], row["answer"]):
+            if text and len(text) > 20:
+                forms = [text, text.replace('"', '""')]
+                forms.extend(json.dumps(text, ensure_ascii=ascii_only)[1:-1] for ascii_only in (False, True))
+                needles.update((row["id"], normal(form)) for form in forms)
     root = Path(os.fsdecode(subprocess.check_output(
         ["git", "rev-parse", "--show-toplevel"], stderr=subprocess.DEVNULL).rstrip(b"\r\n")))
-    paths = subprocess.check_output(["git", "ls-files", "-z"], cwd=root, stderr=subprocess.DEVNULL)
+    paths = subprocess.check_output(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        cwd=root, stderr=subprocess.DEVNULL)
     found = set()
     for name in paths.split(b"\0"):
         if not name:
@@ -91,7 +98,10 @@ def leaks(held):
         if path.is_symlink():
             content = os.readlink(path)
         else:
-            content = path.read_bytes().decode("utf-8", errors="replace")
+            try:
+                content = path.read_bytes().decode("utf-8", errors="replace")
+            except FileNotFoundError:
+                continue
         text = normal(content)
         found.update(identifier for identifier, needle in needles if needle in text)
     return sorted(found)

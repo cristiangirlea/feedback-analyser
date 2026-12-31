@@ -1,11 +1,12 @@
 import csv
 import io
+import json
 import math
 import re
 from collections import Counter
 
 from . import (RECIPES, SEED, Invalid, available, item_id, nonempty, normal,
-               publish, records, safe_id, sha)
+               publish, records, safe_id, sha, unique_fields)
 
 CHECK = "check.csv"
 BLIND = "blind.csv"
@@ -39,14 +40,30 @@ def index(corpus):
     return terms, weights
 
 
-def closest(question, source, search):
+def closest(question, excluded, search):
     terms, weights = search
     query = words(question)
 
     def score(review):
         return -math.fsum(weights[word] for word in query & terms[review]), review
 
-    return sorted((review for review in terms if review != source), key=score)[:6]
+    return sorted((review for review in terms if review not in excluded), key=score)[:6]
+
+
+def check_manifest(folder, kind):
+    dataset = folder / f"{kind}-judged"
+    source = RECIPES[kind][0]
+    try:
+        manifest = json.loads((dataset / "manifest.json").read_bytes(), object_pairs_hook=unique_fields)
+        inputs = (
+            (manifest["recipe"], folder / f"{kind}.json"),
+            (manifest["corpus"], folder / f"{source}.jsonl"),
+            (manifest["files"]["data.jsonl"], dataset / "data.jsonl"),
+        )
+        if any(entry["sha256"] != sha(path.read_bytes()) for entry, path in inputs):
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        raise Invalid(f"{kind} manifest mismatch") from None
 
 
 def generated(folder, kind, texts):
@@ -63,7 +80,7 @@ def generated(folder, kind, texts):
                                   or row["quote"] not in texts[ids[0]]))
                 or (not answered and ("quote" in row or "answer" in row))):
             raise Invalid(f"{kind} line {number}")
-        yield item_id(kind, row["question"], ids), row
+        yield item_id(kind, row["question"], ids, row.get("answer"), row.get("quote")), row
 
 
 def order(*parts):
@@ -71,6 +88,8 @@ def order(*parts):
 
 
 def candidates(folder):
+    for kind in RECIPES:
+        check_manifest(folder, kind)
     corpus = reviews(folder / "corpus.jsonl")
     outside = reviews(folder / "left-out.jsonl")
     if corpus.keys() & outside.keys() or set(corpus.values()) & set(outside.values()):
@@ -92,9 +111,9 @@ def candidates(folder):
             if identifier in items:
                 raise Invalid(identifier)
             seen.add(question)
-            source = row["document_id"]
-            nearby = closest(row["question"], source, search)
-            items[identifier] = dict(kind=kind, row=row, nearby=nearby, texts=texts)
+            nearby = closest(row["question"], row["document_ids"], search)
+            blind = closest(row["question"], [], search) if kind == "invented" else nearby
+            items[identifier] = dict(kind=kind, row=row, nearby=nearby[:5], blind=blind, texts=texts)
     print("judge rejects", refused, "duplicates", duplicates)
     return corpus, items
 
@@ -107,7 +126,7 @@ def blind_sample(items):
             raise Invalid(f"blind sample needs {count}, found {len(pool)}")
         for identifier in sorted(pool, key=lambda i: order("sample", i))[:count]:
             # The kind prefix would disclose the answer to the reader.
-            alias = order("blind", identifier)[:12]
+            alias = "blind-" + order("blind", identifier)[:12]
             if alias in selected:
                 raise Invalid("duplicate blind id")
             selected[alias] = identifier
@@ -115,7 +134,7 @@ def blind_sample(items):
 
 
 def blind_reviews(identifier, item):
-    ids = item["nearby"][:6]
+    ids = item["blind"]
     if item["kind"] == "answered":
         ids = [item["row"]["document_id"], *ids[:5]]
     return sorted(ids, key=lambda review: order("review", identifier, review))
@@ -131,7 +150,7 @@ def csv_bytes(name, rows):
     writer.writerow(COLUMNS[name])
     for row in rows:
         writer.writerow(map(cell, row))
-    return buffer.getvalue().encode()
+    return buffer.getvalue().encode("utf-8-sig")
 
 
 def sheet(args):
@@ -148,7 +167,7 @@ def sheet(args):
         row = item["row"]
         source = "\n\n".join(f"{i}\n{item['texts'][i]}" for i in row["document_ids"])
         check.append([identifier, item["kind"], row["question"], source, row.get("answer", ""),
-                      row.get("quote", ""), *map(display, item["nearby"][:5]), "", "", ""])
+                      row.get("quote", ""), *map(display, item["nearby"]), "", "", ""])
     sample = blind_sample(items)
     blind = []
     for alias in sorted(sample, key=lambda i: order("order", i)):
@@ -162,17 +181,26 @@ def sheet(args):
 
 def responses(folder, name, expected):
     seen = set()
-    with (folder / name).open(encoding="utf-8-sig", newline="") as source:
-        reader = csv.reader(source, strict=True)
-        header = COLUMNS[name]
-        if next(reader, None) != header:
-            raise Invalid(f"{name} line 1")
-        for number, row in enumerate(reader, 2):
-            identifier = row[0] if row else ""
-            if len(row) != len(header) or identifier not in expected or identifier in seen:
-                label = identifier if re.fullmatch("[0-9a-f]{12}", identifier) else safe_id(identifier, number)
-                raise Invalid(f"{name} {label}")
-            seen.add(identifier)
-            yield identifier, row[-3], row[-2]
+    try:
+        data = (folder / name).read_bytes().decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise Invalid(f"{name} invalid UTF-8") from None
+    source = io.StringIO(data, newline="")
+    first = source.readline()
+    source.seek(0)
+    reader = csv.reader(source, delimiter=";" if ";" in first else ",", strict=True)
+    header = COLUMNS[name]
+    if next(reader, None) != header:
+        raise Invalid(f"{name} line 1")
+    for number, row in enumerate(reader, 2):
+        if not any(row):
+            continue
+        row.extend([""] * (len(header) - len(row)))
+        identifier = row[0]
+        if len(row) != len(header) or identifier not in expected or identifier in seen:
+            label = identifier if re.fullmatch("blind-[0-9a-f]{12}", identifier) else safe_id(identifier, number)
+            raise Invalid(f"{name} {label}")
+        seen.add(identifier)
+        yield identifier, row[-3], row[-2]
     for missing in sorted(expected.keys() - seen):
         raise Invalid(f"{name} missing {missing}")

@@ -1,11 +1,14 @@
 *
 !experiments.py
 !test_experiments.py
-!questions/
-!questions/*.py
+!questions/__init__.py
+!questions/__main__.py
+!questions/build.py
+!questions/prepare.py
+!questions/sheets.py
+!questions/verify.py
 !questions/recipe.json
 !test_questions.py
-!gold/questions/
 !gold/questions/development.jsonl
 !gold/questions/held-out.json
 !masking/

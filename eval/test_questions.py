@@ -1,10 +1,10 @@
 import csv
+import errno
 import hashlib
 import hmac
 import io
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -39,11 +39,11 @@ class Questions(unittest.TestCase):
         self.assertEqual(result, status, output.getvalue())
         return output.getvalue()
 
-    def recipe(self, family="reader", status=0):
-        self.run_step("recipes", "--endpoint", "https://example.invalid/a",
+    def recipe(self, family="reader", status=0, name="reader", digest="b" * 64, endpoint="https://example.invalid/a"):
+        self.run_step("recipes", "--endpoint", endpoint,
                       "--generator", "writer", "a" * 64, "writer",
                       "--judge-endpoint", "https://example.invalid/b",
-                      "--judge", "reader", "b" * 64, family, status=status)
+                      "--judge", name, digest, family, status=status)
 
     def test_corpus(self):
         import pyarrow as pa
@@ -61,8 +61,11 @@ class Questions(unittest.TestCase):
         for name, numbers in (("corpus", expected[:2000]), ("left-out", expected[2000:2200])):
             file = self.folder / f"{name}.jsonl"
             rows = [json.loads(line) for line in file.read_bytes().splitlines()]
-            self.assertEqual(rows, [dict(id=f"review-{n}", text="\n" + bodies[n - 1]) for n in numbers])
-            self.assertIn(f"{name} {len(numbers)} {hashlib.sha256(file.read_bytes()).hexdigest()}", report)
+            ordered = sorted(rows, key=lambda row: row["id"])
+            self.assertEqual(ordered, sorted([dict(id=f"review-{n}", text="\n" + bodies[n - 1]) for n in numbers],
+                                             key=lambda row: row["id"]))
+            digest = hashlib.sha256(q.jsonl(ordered)).hexdigest()
+            self.assertIn(f"{name} {len(numbers)} {digest}", report)
             if os.name == "posix":
                 self.assertEqual(file.stat().st_mode & 0o777, 0o600)
         self.assertNotIn("lamp", report)
@@ -86,7 +89,9 @@ class Questions(unittest.TestCase):
             self.assertEqual(row["judge"]["model"]["file_sha256"], "b" * 64)
             self.assertEqual(row["model"]["family"], "writer")
             self.assertEqual([c["name"] for c in row["categories"]], ["type", "persona", "phrasing"])
-            for prompt in ("prompt", "unanswerable_prompt"):
+            self.assertEqual("unanswerable_prompt" in row, "unanswerable" in row)
+            self.assertEqual(row["seed"], {"answered": 403, "left-out": 404, "invented": 405}[kind])
+            for prompt in ("prompt", "unanswerable_prompt") if kind == "invented" else ("prompt",):
                 for word in ("type", "persona", "phrasing", "document"):
                     self.assertIn("{{" + word + "}}", row[prompt])
 
@@ -112,12 +117,12 @@ class Questions(unittest.TestCase):
 
     def test_overlap(self):
         search = sheets.index({"a": "lamp glass", "b": "lamp", "c": "lamp", "d": "glass"})
-        self.assertEqual(sheets.closest("LAMP glass", "a", search), ["d", "b", "c"])
+        self.assertEqual(sheets.closest("LAMP glass", ["a"], search), ["d", "b", "c"])
 
     def test_formulas(self):
         values = [char + "test" for char in "=+-@\t\r"] + ["normal"]
         data = sheets.csv_bytes(sheets.CHECK, [values])
-        self.assertEqual(list(csv.reader(io.StringIO(data.decode(), newline="")))[1],
+        self.assertEqual(list(csv.reader(io.StringIO(data.decode("utf-8-sig"), newline="")))[1],
                          ["'" + value for value in values[:-1]] + ["normal"])
 
     def fixture(self, sizes=(101, 15, 16), status=0):
@@ -132,17 +137,20 @@ class Questions(unittest.TestCase):
             rows = []
             for n in range(size):
                 ids = [f"review-{n % 40 + 1 + (100 if kind == 'left-out' else 0)}"]
-                row = dict(index=n, document_ids=ids, question=f"What is the colour of {kind} lamp {n}?")
+                row = dict(index=n, document_ids=ids, question=f"What is the colour of {kind} lamp {n}?",
+                           categories=dict(type="a factual question", persona="a support adviser",
+                                           phrasing="plain conversational English"))
                 if kind == "invented":
                     ids.extend(["review-41", "review-42", "review-43"])
                     row.update(document_id=None, answerable=False)
                 else:
-                    row.update(answerable=True, document_id=ids[0], answer="The shade is blue.",
+                    row.update(answerable=True, document_id=ids[0], answer=f"The shade is blue for {kind} lamp {n}.",
                                quote="shade is blue")
                 rows.append(row)
             if kind == "left-out":
-                rows.append(dict(rows[0], question="WHAT  is the colour of answered lamp 0?"))
+                rows.append(dict(rows[0], index=size, question="WHAT  is the colour of answered lamp 0?"))
             (folder / "data.jsonl").write_bytes(q.jsonl(rows))
+            self.write_manifest(kind)
             (folder / "rejects.jsonl").write_bytes(q.jsonl([
                 dict(filter="judge", raw="refused text"), dict(filter="schema", raw="failed text")]))
         (self.folder / "written.jsonl").write_bytes(q.jsonl([
@@ -150,8 +158,19 @@ class Questions(unittest.TestCase):
                  relevant=["review-1", "review-2"], answer=f"Both lamp shades are blue in pair {n}.") for n in range(3)]))
         return self.run_step("sheet", status=status)
 
+    def write_manifest(self, kind):
+        folder = self.folder / f"{kind}-judged"
+        recipe = self.folder / f"{kind}.json"
+        source = self.folder / json.loads(recipe.read_bytes())["corpus"]
+        manifest = {
+            "recipe": dict(name=kind, kind="qa", sha256=q.sha(recipe.read_bytes())),
+            "corpus": dict(documents=45, sha256=q.sha(source.read_bytes())),
+            "files": {"data.jsonl": dict(sha256=q.sha((folder / "data.jsonl").read_bytes()))},
+        }
+        (folder / "manifest.json").write_bytes(q.canonical(manifest))
+
     def read_sheet(self, name):
-        with (self.folder / name).open(encoding="utf-8", newline="") as stream:
+        with (self.folder / name).open(encoding="utf-8-sig", newline="") as stream:
             return list(csv.reader(stream))
 
     def save_sheet(self, name, rows):
@@ -184,7 +203,7 @@ class Questions(unittest.TestCase):
         self.assertNotIn("refused text", str(check))
         self.assertNotEqual([r[1] for r in check[1:]], sorted(r[1] for r in check[1:]))
         first = next(row for row in check if row[2] == "What is the colour of answered lamp 0?")
-        self.assertEqual(first[0], q.item_id("answered", first[2], ["review-1"]))
+        self.assertEqual(first[0], q.item_id("answered", first[2], ["review-1"], first[4], first[5]))
         self.assertNotIn("review-1", [cell.splitlines()[0] for cell in first[6:11]])
         for name in (sheets.CHECK, sheets.BLIND):
             path = self.folder / name
@@ -202,13 +221,14 @@ class Questions(unittest.TestCase):
         positions = set()
         for row in blind[1:]:
             self.assertEqual(len(row), len(blind[0]))
-            self.assertRegex(row[0], "^[0-9a-f]{12}$")
+            self.assertRegex(row[0], "^blind-[0-9a-f]{12}$")
             self.assertEqual(row[-3:], ["", "", ""])
             ids = [cell.splitlines()[0] for cell in row[2:8]]
             self.assertEqual(len(set(ids)), 6)
             self.assertTrue(all(int(i.split("-")[1]) <= 45 for i in ids))
             source = check[row[1]]
-            self.assertTrue(set(source[6:11]) <= set(row[2:8]))
+            if source[1] != "invented":
+                self.assertTrue(set(source[6:11]) <= set(row[2:8]))
             if source[1] == "answered":
                 positions.add(ids.index(source[3].splitlines()[0]))
         self.assertGreater(len(positions), 1)
@@ -218,7 +238,7 @@ class Questions(unittest.TestCase):
         check, blind = self.fill()
         for name, rows in ((sheets.CHECK, check), (sheets.BLIND, blind)):
             identifier = rows[1][0]
-            unknown = ("answered-" if name == sheets.CHECK else "") + "f" * 12
+            unknown = ("answered-" if name == sheets.CHECK else "blind-") + "f" * 12
             for bad, label in ((rows[:-1], rows[-1][0]), (rows + [rows[1]], identifier),
                                (rows + [[unknown, *rows[1][1:]]], unknown)):
                 self.save_sheet(name, bad)
@@ -318,7 +338,8 @@ class Questions(unittest.TestCase):
         key = (self.folder / build.SPLIT_FILE).read_bytes()
         self.assertEqual(len(key), 32)
         self.assertEqual(manifest["counts"], dict(answered=51, several=2, invented=8, **{"left-out": 8}))
-        self.assertEqual(manifest["corpus"], q.sha((self.folder / "corpus.jsonl").read_bytes()))
+        corpus = [row for _, row in q.records(self.folder / "corpus.jsonl")]
+        self.assertEqual(manifest["corpus"], q.sha(q.jsonl(sorted(corpus, key=lambda row: row["id"]))))
         self.assertEqual(manifest["recipes"], {k: q.sha((self.folder / f"{k}.json").read_bytes()) for k in q.RECIPES})
         self.assertEqual(manifest["digests"], sorted(hmac.digest(key, q.canonical(r), "sha256").hex() for r in held))
         for item in held:
@@ -372,32 +393,358 @@ class Questions(unittest.TestCase):
             self.assertIn(held[0]["id"], self.run_step("verify", status=1))
 
     def test_leaks(self):
+        row = dict(id="item", question='Which "caf\u00e9"\n sells the blue lamps?', answer=None)
+        path = self.root / "notes.txt"
+        with patch.object(subprocess, "check_output", side_effect=[os.fsencode(self.root), b"notes.txt\0"] * 4):
+            for form in (row["question"], row["question"].replace('"', '""'),
+                         json.dumps(row["question"], ensure_ascii=False), json.dumps(row["question"])):
+                path.write_text(form.upper().replace(" ", "\t  "), encoding="utf-8")
+                self.assertEqual(verify.leaks([row]), ["item"])
+
+
+    def test_recipe_conflicts(self):
+        self.recipe(name="WRITER", status=1)
+        self.recipe(digest="A" * 64, status=1)
+        self.recipe(endpoint="https://user@example.invalid", status=1)
+        self.recipe(endpoint="https://example.invalid/?option=1", status=1)
+        self.assertFalse(any(self.folder.iterdir()))
+
+    def test_random_corpus(self):
+        rows = [(f"review-{i}", f"lamp {i}".ljust(200), 1) for i in range(1, 2201)]
+        with patch.object(prepare, "reviews", return_value=rows):
+            first = self.run_step("corpus", "--data", self.root)
+            original = {p.name: p.read_bytes() for p in self.folder.iterdir()}
+            self.folder = self.root / "second"
+            self.folder.mkdir()
+            second = self.run_step("corpus", "--data", self.root)
+        self.assertEqual(first, second)
+        for name, data in original.items():
+            other = (self.folder / name).read_bytes()
+            self.assertNotEqual(data, other)
+            self.assertEqual(sorted(data.splitlines()), sorted(other.splitlines()))
+            self.assertNotIn(q.sha(data), first)
+            self.assertNotIn(q.sha(other), second)
+
+    def test_order_independent(self):
+        self.fill()
+        (self.folder / build.SPLIT_FILE).write_bytes(b"x" * 32)
+        self.run_step("build")
+        paths = [self.out / q.MANIFEST, self.out / q.DEVELOPMENT, self.folder / q.HELD]
+        before = [p.read_bytes() for p in paths]
+        for path in paths:
+            path.unlink()
+        for name in ("corpus", "left-out"):
+            path = self.folder / f"{name}.jsonl"
+            path.write_bytes(b"".join(reversed(path.read_bytes().splitlines(keepends=True))))
+        for kind in q.RECIPES:
+            self.write_manifest(kind)
+        self.run_step("build")
+        self.assertEqual([p.read_bytes() for p in paths], before)
+
+    def test_manifest(self):
+        self.fill()
+        for kind, source in q.RECIPES.items():
+            dataset = self.folder / f"{kind}-judged"
+            paths = [self.folder / f"{kind}.json", dataset / "data.jsonl"]
+            if kind != "invented":
+                paths.append(self.folder / f"{source[0]}.jsonl")
+            for path in paths:
+                original = path.read_bytes()
+                path.write_bytes(original.replace(b"\n", b"\r\n"))
+                self.assertIn(f"{kind} manifest", self.run_step("build", status=1))
+                path.write_bytes(original)
+            manifest = dataset / "manifest.json"
+            original = manifest.read_bytes()
+            manifest.unlink()
+            self.assertIn(f"{kind} manifest", self.run_step("build", status=1))
+            manifest.write_bytes(original)
+        self.assertFalse(self.out.exists())
+
+    def test_item_id(self):
+        self.fill()
+        path = self.folder / "answered-judged/data.jsonl"
+        rows = [r for _, r in q.records(path)]
+        base = rows[0]
+        ids = set()
+        for change in ({}, {"answer": "Blue"}, {"quote": "shade"}, {"question": "Which colour?"},
+                       {"document_ids": ["review-2"], "document_id": "review-2"}):
+            path.write_bytes(q.jsonl([dict(base, **change), *rows[1:]]))
+            self.write_manifest("answered")
+            with redirect_stdout(io.StringIO()):
+                items = sheets.candidates(self.folder)[1]
+            ids.add(next(i for i, item in items.items() if item["row"] == dict(base, **change)))
+            if change:
+                self.assertIn("check.csv", self.run_step("build", status=1))
+        self.assertEqual(len(ids), 5)
+        self.assertIn("answered-" + q.sha(q.canonical(["answered", base["question"], base["document_ids"],
+                                                        base["answer"], base["quote"]]))[:12], ids)
+
+    def test_invalid_record(self):
+        self.fill()
+        path = self.folder / "answered-judged/data.jsonl"
+        rows = [r for _, r in q.records(path)]
+        for change in (dict(quote="green"), dict(answerable=False)):
+            path.write_bytes(q.jsonl([dict(rows[0], **change), *rows[1:]]))
+            self.write_manifest("answered")
+            self.assertIn("answered line 1", self.run_step("build", status=1))
+
+    def test_review_overlap(self):
+        self.fill()
+        path = self.folder / "left-out.jsonl"
+        original = path.read_bytes()
+        for change in (dict(id="review-1"), dict(text="\U0001f4a1 Lamp 1\nThe shade is blue.")):
+            rows = [json.loads(line) for line in original.splitlines()]
+            rows[0].update(change)
+            path.write_bytes(q.jsonl(rows))
+            self.write_manifest("left-out")
+            self.assertIn("overlapping reviews", self.run_step("build", status=1))
+
+    def test_written_duplicate(self):
+        self.fill()
+        path = self.folder / "written.jsonl"
+        rows = [r for _, r in q.records(path)]
+        for question in (rows[0]["question"], "WHAT  is the colour of answered lamp 0?"):
+            path.write_bytes(q.jsonl([rows[0], dict(rows[1], question=question)]))
+            self.assertIn("written.jsonl line 2", self.run_step("build", status=1))
+
+    def test_neighbours(self):
+        self.fixture()
+        check = {r[2]: r for r in self.read_sheet(sheets.CHECK)[1:]}
+        blind = self.read_sheet(sheets.BLIND)[1:]
+        for row in check.values():
+            if row[1] == "invented":
+                sources = {part.splitlines()[0] for part in row[3].split("\n\n")}
+                self.assertEqual(len(sources), 4)
+                self.assertFalse(sources & {cell.splitlines()[0] for cell in row[6:11]})
+        corpus = sheets.reviews(self.folder / "corpus.jsonl")
+        invented = [r for r in blind if check[r[1]][1] == "invented"]
+        self.assertTrue(invented)
+        for row in invented:
+            expected = sheets.closest(row[1], [], sheets.index(corpus))
+            self.assertCountEqual([c.splitlines()[0] for c in row[2:8]], expected)
+
+    def test_blind_order(self):
+        self.fixture()
+        check = {r[2]: r for r in self.read_sheet(sheets.CHECK)[1:]}
+        blind = self.read_sheet(sheets.BLIND)[1:]
+
+        def rank(*parts):
+            return hashlib.sha256(":".join(("feedback-questions-403", *parts)).encode()).hexdigest()
+
+        expected = {}
+        for answered, count in ((True, 20), (False, 10)):
+            pool = [r for r in check.values() if (r[1] == "answered") == answered]
+            for row in sorted(pool, key=lambda r: rank("sample", r[0]))[:count]:
+                expected["blind-" + rank("blind", row[0])[:12]] = row[2]
+        order = sorted(expected, key=lambda alias: rank("order", alias))
+        self.assertEqual([(r[0], r[1]) for r in blind], [(i, expected[i]) for i in order])
+        kinds = [check[r[1]][1] for r in blind]
+        self.assertGreater(sum(a != b for a, b in zip(kinds, kinds[1:])), 2)
+        positions = set()
+        for row in blind:
+            source = check[row[1]]
+            ids = [cell.splitlines()[0] for cell in row[2:8]]
+            self.assertEqual(ids, sorted(ids, key=lambda i: rank("review", source[0], i)))
+            if source[1] == "answered":
+                positions.add(ids.index(source[3].splitlines()[0]))
+        self.assertTrue(positions & {1, 2, 3, 4})
+        self.assertGreater(len(positions), 1)
+
+
+    def test_blind_formulas(self):
+        self.fixture()
+        path = self.folder / "answered-judged/data.jsonl"
+        rows = [r for _, r in q.records(path)]
+        for row in rows:
+            row["question"] = '="Caf\u00e9"\n' + row["question"]
+        path.write_bytes(q.jsonl(rows))
+        self.write_manifest("answered")
+        for name in (sheets.BLIND, sheets.CHECK):
+            (self.folder / name).unlink()
+        self.run_step("sheet")
+        cells = [r[1] for r in self.read_sheet(sheets.BLIND)[1:] if "Caf" in r[1]]
+        self.assertEqual(len(cells), 20)
+        self.assertTrue(all(c.startswith("'=") for c in cells))
+
+    def test_round_trip(self):
+        check, blind = self.fill()
+        for name, rows in ((sheets.CHECK, check), (sheets.BLIND, blind)):
+            path = self.folder / name
+            self.assertTrue(sheets.csv_bytes(name, rows[1:]).startswith(b"\xef\xbb\xbf"))
+            with path.open("w", encoding="utf-8-sig", newline="") as stream:
+                writer = csv.writer(stream, delimiter=";")
+                writer.writerow(rows[0])
+                writer.writerow([])
+                writer.writerow([""] * len(rows[0]))
+                for row in reversed(rows[1:]):
+                    row[2] = 'Caf\u00e9, "lamps"\nblue; white'
+                    writer.writerow(row[:-1] if row[-2] else row[:-2])
+        self.assertIn("accepted with answer 104", self.run_step("build"))
+
+    def test_decode(self):
+        self.fill()
+        for name in (sheets.CHECK, sheets.BLIND):
+            path = self.folder / name
+            original = path.read_bytes()
+            path.write_bytes(original + b"\xff")
+            self.assertIn(name, self.run_step("build", status=1))
+            path.write_bytes(original)
+
+    def test_also(self):
+        check, _ = self.fill()
+        for kind in q.RECIPES:
+            row = next(r for r in check if r[1] == kind)
+            row[-2] = "review-45" if kind == "answered" else row[6].splitlines()[0]
+            self.assertNotIn("review-45", [c.splitlines()[0] for c in row[6:11]])
+            self.save_sheet(sheets.CHECK, check)
+            self.assertIn(row[0], self.run_step("build", status=1))
+            row[-2] = ""
+
+    def test_agreement(self):
+        check, blind = self.fill()
+        answered = [r for r in blind[1:] if r[-3] != "none"]
+        for row in blind[1:]:
+            if row[-3] == "none":
+                row[-3:-1] = ["NoNe", "NONE"]
+        for row in answered[:2]:
+            other = next(c.splitlines()[0] for c in row[2:8] if c.splitlines()[0] != row[-2])
+            row[-2] = other if row is answered[0] else row[-2] + ", " + other
+        self.save_sheet(sheets.BLIND, blind)
+        output = self.run_step("build")
+        self.assertIn("blind answered 19 of 20 exact 18", output)
+        self.assertEqual(sum(int(line.split()[2]) for line in output.splitlines()
+                             if line.startswith(("blind invented", "blind left-out"))), 10)
+
+    def test_blind_refusals(self):
+        _, blind = self.fill()
+        row = next(r for r in blind if r[-3] == "blue")
+        source = row[-2]
+        for answer, ids in (("none", source), ("blue", ""), ("blue", "none")):
+            row[-3:-1] = [answer, ids]
+            self.save_sheet(sheets.BLIND, blind)
+            self.assertIn(row[0], self.run_step("build", status=1))
+
+    def test_left_out(self):
+        self.fill()
+        check = [row for _, row in q.records(self.folder / "left-out-judged/data.jsonl")]
+        self.run_step("build")
+        items = {r["id"]: r for p in (self.folder / q.HELD, self.out / q.DEVELOPMENT)
+                 for _, r in q.records(p)}
+        for row in check[:-1]:
+            identifier = q.item_id("left-out", row["question"], row["document_ids"], row["answer"], row["quote"])
+            self.assertEqual(items[identifier]["left_out"], row["document_id"])
+
+    def test_split_verify(self):
         self.fill()
         self.run_step("build")
-        held = [r for _, r in q.records(self.folder / q.HELD)]
-        repo = self.root / "checkout"
-        repo.mkdir()
-        if shutil.which("git"):
-            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-        else:
-            # The offline image has no Git executable.
-            git = patch.object(subprocess, "check_output", side_effect=[os.fsencode(repo), b"notes.txt" + bytes(1)] * 3)
-            git.start()
-            self.addCleanup(git.stop)
-        tracked = repo / "notes.txt"
-        tracked.write_text("clean", encoding="utf-8")
-        if shutil.which("git"):
-            subprocess.run(["git", "add", "notes.txt"], cwd=repo, check=True)
-        (repo / "untracked").write_text(held[0]["question"], encoding="utf-8")
-        original = Path.cwd()
-        try:
-            os.chdir(repo)
-            self.run_step("verify")
-            for row, field in ((held[0], "question"), (held[-1], "answer")):
-                tracked.write_text(row[field].upper().replace(" ", "\n\t "), encoding="utf-8")
-                self.assertEqual(self.run_step("verify", status=1), row["id"] + "\n")
-        finally:
-            os.chdir(original)
+        public = self.out / q.DEVELOPMENT
+        private = self.folder / q.HELD
+        dev = [r for _, r in q.records(public)]
+        held = [r for _, r in q.records(private)]
+        dev[0], held[0] = held[0], dev[0]
+        public.write_bytes(q.jsonl(dev))
+        private.write_bytes(q.jsonl(held))
+        key = build.read_key(self.folder)
+        (self.out / q.MANIFEST).write_bytes(q.canonical(build.manifest(self.folder, held, key)))
+        with patch.object(verify, "leaks", return_value=[]):
+            self.assertIn("invalid split", self.run_step("verify", status=1))
+
+    def test_public_minimum(self):
+        self.fill()
+        self.run_step("build")
+        original = (self.out / q.DEVELOPMENT).read_bytes()
+        for kind, count in (("answered", 3), ("invented", 1)):
+            dev = [json.loads(line) for line in original.splitlines()]
+            held = [r for _, r in q.records(self.folder / q.HELD)]
+            for rows in (dev, held):
+                for _ in range(count):
+                    rows.remove(next(r for r in rows if r["kind"] == kind))
+            (self.out / q.DEVELOPMENT).write_bytes(q.jsonl(dev))
+            manifest = build.manifest(self.folder, held, build.read_key(self.folder))
+            (self.out / q.MANIFEST).write_bytes(q.canonical(manifest))
+            self.assertIn("too few questions", self.run_step("verify", private=False, status=1))
+
+    def test_development_overlap(self):
+        self.fill()
+        split = build.split
+
+        def overlap(rows, key):
+            dev, held = split(rows, key)
+            dev[0]["answer"] = "Prefix " + held[0]["question"].upper().replace(" ", "\n ")
+            return dev, held
+
+        with patch.object(build, "split", overlap):
+            output = self.run_step("build", status=1)
+        self.assertRegex(output, r"overlap answered-\w{12} answered-\w{12}")
+        self.assertFalse(self.out.exists())
+        self.assertFalse((self.folder / q.HELD).exists())
+        self.assertFalse((self.folder / build.SPLIT_FILE).exists())
+
+
+    def test_publish_fallback(self):
+        path = self.folder / "result"
+        for code in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
+            with patch.object(q, "rename_noreplace", side_effect=OSError(code, "unsupported")), \
+                    patch.object(Path, "hardlink_to", autospec=True, side_effect=Path.hardlink_to) as link:
+                q.publish({path: b"first"})
+                link.assert_called_once()
+            self.assertEqual(path.read_bytes(), b"first")
+            self.assertEqual(list(self.folder.iterdir()), [path])
+            path.unlink()
+
+    def test_exclusive_fallback(self):
+        path = self.folder / "result"
+        with patch.object(q, "rename_noreplace", side_effect=OSError(errno.EINVAL, "unsupported")), \
+                patch.object(Path, "hardlink_to", side_effect=OSError(errno.EPERM, "unsupported")):
+            q.publish({path: b"first"})
+            self.assertEqual(path.read_bytes(), b"first")
+            if os.name == "posix":
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            path.unlink()
+            with patch.object(q, "available", side_effect=lambda paths: path.write_bytes(b"other")):
+                with self.assertRaises(FileExistsError):
+                    q.publish({path: b"second"})
+            self.assertEqual(path.read_bytes(), b"other")
+            self.assertEqual(list(self.folder.iterdir()), [path])
+
+    def test_failed_write(self):
+        path = self.folder / "result"
+        def partial(target, mode, **kwargs):
+            stream = open(target, mode, **kwargs)
+            write = stream.write
+
+            def fail(data):
+                write(data[:1])
+                raise OSError("failed")
+
+            stream.write = fail
+            return stream
+
+        with patch.object(q, "rename_noreplace", side_effect=OSError(errno.EINVAL, "unsupported")), \
+                patch.object(Path, "hardlink_to", side_effect=OSError(errno.EPERM, "unsupported")), \
+                patch.object(q, "open", partial, create=True):
+            with self.assertRaises(OSError):
+                q.publish({path: b"first"})
+        self.assertFalse(any(self.folder.iterdir()))
+
+    def test_publish_failure(self):
+        self.fill()
+        original = q.install
+
+        def fail(staged, path, data):
+            if path.name == q.MANIFEST:
+                path.write_bytes(b"other")
+                raise FileExistsError
+            original(staged, path, data)
+
+        before = set(self.folder.iterdir())
+        with patch.object(q, "install", fail):
+            self.run_step("build", status=1)
+        key = self.folder / build.SPLIT_FILE
+        self.assertEqual(set(self.folder.iterdir()), before | {key})
+        self.assertEqual(len(key.read_bytes()), 32)
+        self.assertEqual(list(self.out.iterdir()), [self.out / q.MANIFEST])
+        self.assertEqual((self.out / q.MANIFEST).read_bytes(), b"other")
 
 
 if __name__ == "__main__":

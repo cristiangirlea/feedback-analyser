@@ -18,11 +18,30 @@ Use the verified [amazon_polarity test file](../../docs/data.md) in the data cac
 python -m questions corpus --data "$DATA" --private "$PRIVATE"
 ```
 
+To run this step in the evaluation image, build it from the checkout root. Set
+`DATA` to the absolute path of the data cache and `PRIVATE` to the absolute path of
+the private folder. The experiment script removes its own image.
+
+```sh
+export MSYS_NO_PATHCONV=1
+docker build --build-context evaluation=packages/evaluation -t fa-questions eval
+docker run --rm --network none -v "$DATA:/data:ro" -v "$PRIVATE:/private" \
+  fa-questions python -m questions corpus --data /data --private /private
+docker image rm fa-questions
+```
+
 The title, line feed and body form the text. Keep the first occurrence of each non-blank text
 of 200 to 1,000 code points inclusive. Sort by SHA-256 of the UTF-8 string
 `feedback-questions-403:` followed by the review id. The first 2,000 go into `corpus.jsonl`
-and the next 200 into `left-out.jsonl`. Each line holds an id and text. The command prints
-the counts and file hashes.
+and the next 200 into `left-out.jsonl`. Each line holds an id and text. The command
+shuffles each file independently with the platform's secure random source. The generator
+uses line positions to choose reviews. Keep both files in the private folder until a new
+set replaces this one, then publish them with the held-out part. No public file or command
+output gives the order.
+
+The command prints the counts and a reproducible SHA-256 for each group. Sort the records
+by review id as strings and hash the compact UTF-8 JSON lines with sorted keys and a final
+line feed on each line. The public manifest uses this hash for the corpus.
 
 ## Prepare the recipes
 
@@ -34,7 +53,9 @@ python -m questions recipes --private "$PRIVATE" \
 
 Supply the model ids, SHA-256 hashes of their files and distinct families. The three recipes
 ask for 220 questions answered by one corpus review, 60 answered by a left-out review and
-60 invented questions that four sampled corpus reviews cannot answer.
+60 invented questions that four sampled corpus reviews cannot answer. The public recipe
+seeds are 403 for answered, 404 for left-out and 405 for invented. Only the invented
+recipe includes the unanswerable prompt and settings.
 
 A maintainer runs generation and judging separately. From the private folder, use the
 following commands for each kind in turn, setting `KIND` to `answered`, `left-out` or
@@ -52,21 +73,25 @@ python -m questions sheet --private "$PRIVATE"
 ```
 
 The command reads each judged folder's `data.jsonl` and counts judge refusals in
-`rejects.jsonl`. It keeps the first question across the three kinds in recipe order, ignoring
+`rejects.jsonl`. Both sheet and build check the judged manifest against the bytes of
+the recipe, its private corpus file and the judged data. The sheet keeps the first question across the three kinds in recipe order, ignoring
 case and runs of white space. It ranks other reviews by the sum of log corpus size over
 document frequency for each distinct shared word. Ties follow review id order.
 
-Read `blind.csv` first. The 30 rows mix 20 answered and 10 unanswered questions. Each has
-an opaque id and six shuffled corpus reviews. Give an answer and the supporting ids in
+Read `blind.csv` first. Each of the 30 rows has an opaque id and six shuffled corpus
+reviews. Give an answer and the supporting ids in
 `reviews`, separated by spaces or commas. Use `none` for an unanswered question and leave
-the ids blank or enter `none`.
+the ids blank or enter `none`. Either column accepts any capitalisation of `none`.
 
 Then read `check.csv`. Check the question, source, answer and quote against the five nearby
-reviews. Enter `accept` or `reject` in `decision`. For an accepted answered question, put
+reviews. These exclude every review sampled for that question. Enter
+`accept` or `reject` in `decision`. For an accepted answered question, put
 any other supporting ids from those five in `also`. Reject an unanswered question if a
 corpus review answers it. Notes are optional. Keep all ids and headers intact. The sheets
 prefix formula-like cells with an apostrophe. Build reads the decisions and blind responses
-against the original inputs.
+against the original inputs. The sheets use UTF-8 with a byte order mark. Save as UTF-8
+with commas or semicolons throughout. The item id covers the kind, question, document ids,
+answer and quote. A change to any of these requires a fresh decision.
 
 ## Build and verify
 
@@ -75,15 +100,21 @@ Write `written.jsonl` in the private folder. Each line has `kind` set to `severa
 
 ```sh
 python -m questions build --private "$PRIVATE"
+git add gold/questions/development.jsonl gold/questions/held-out.json
 python -m questions verify --private "$PRIVATE"
 python -m questions verify
+git commit -m "Add the checked question set"
 ```
 
-Build reports blind agreement by kind among accepted rows. It requires at least 100 questions
-with answers and 30 without. It makes a random 32-byte key once in `split.bin` and orders each
+Build reports blind agreement by kind among accepted rows. Agreement means the reader
+named the source review for an answered question or found no answer for an unanswered
+one. The exact count requires the full accepted set of ids and no others. Build requires
+at least 100 questions with answers and 30 without. It makes a random 32-byte key once in `split.bin` and orders each
 kind by HMAC-SHA-256 of the item id. The first half goes to development, with an odd remainder
 in the held-out half. Keep the key and `held-out.jsonl` together. Existing outputs stop a
-second build.
+second build. Before writing, build refuses any held-out question or answer over 20
+characters that occurs in a development question or answer. It gives both ids so a
+maintainer can reject one.
 
 The public folder defaults to `eval/gold/questions/`. Use the same `--out` for build and
 verify to change it. Only `development.jsonl` and `held-out.json` belong in the repository.
@@ -92,13 +123,16 @@ the held-out lines. Each digest covers compact UTF-8 JSON with sorted keys and a
 feed. Quote offsets count code points from zero, with the end excluded.
 
 Public verification checks the two files and passes before either exists. Private verification
-also checks the split and digests and searches tracked files for held-out questions and answers
-over 20 characters, ignoring case and collapsing white space. It reports matching ids.
+also checks the split and digests and searches files on disk, including untracked files
+that Git does not ignore. It skips deleted files. It searches for held-out questions and
+answers over 20 characters as plain text, JSON with or without ASCII escapes and CSV with
+doubled quotes. Both searches ignore case and collapse white space. Verification reports
+matching ids.
 
 ## Limits
 
 The five neighbours are a reading aid. Other reviews may also answer a question, including
 an invented one. The blind sample measures agreement on named evidence, without judging prose.
-The search covers literal text in tracked files at the time of the check. It misses short
+The search covers the files present at the time of the check. It misses short
 phrases, paraphrases and material in other revisions. These product reviews and generated
 questions give no estimate of the mix of questions staff ask in practice.
