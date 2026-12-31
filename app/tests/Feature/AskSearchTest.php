@@ -4,6 +4,7 @@ use App\Bridge\BridgeCalls;
 use App\Embedding\EmbeddingProcessor;
 use App\Enums\Role;
 use App\Masking\MaskingClock;
+use App\Models\RegisteredModel;
 use App\Search\AskSearch;
 use App\Search\BridgeReranker;
 use App\Search\CommentCorpus;
@@ -15,8 +16,6 @@ use Citable\Retrieval\Operator;
 use Citable\Retrieval\QueryVector;
 use Citable\Retrieval\Ranking\FusionVersion;
 use Citable\Retrieval\Ranking\RankingRegistry;
-use Citable\Retrieval\Ranking\ShippedRankings;
-use Citable\Retrieval\Ranking\VectorRankingVersion;
 use Citable\Retrieval\Rerank\Candidate;
 use Citable\Retrieval\Rerank\Reranker;
 use Citable\Retrieval\Retriever;
@@ -24,7 +23,6 @@ use Citable\Retrieval\Scope;
 use Citable\Retrieval\SearchRequest;
 use Citable\Retrieval\SearchResult;
 use Citable\Retrieval\Settings;
-use Citable\Retrieval\VectorCorpus;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -35,82 +33,13 @@ use Tests\Support\StubBridge;
 /*
  * Ask's retrieval step against the real database and the stub bridge: the fused search with and
  * without reranking, the record of each, a bridge that fails while reranking, and what the bridge
- * is sent. The comments' vectors come from the embedding stage; a temporary view gives each
- * comment its first window's vector, as a corpus the package can search.
+ * is sent. The embedding stage stores the vectors the search reads.
  */
 
-const ASK_VIEW = 'ask_comment_vectors';
-const ASK_FUSED = 'ask-test-fused';
 const ASK_QUESTION = 'Was the parcel late?';
 
 // Words found only in the comments' text, so a copy of a text anywhere would show.
 const ASK_MARKERS = ['quokka', 'pangolin', 'axolotl', 'wombat', 'numbat'];
-
-function askCorpus(): VectorCorpus
-{
-    return new class implements VectorCorpus
-    {
-        public function name(): string
-        {
-            return CommentCorpus::NAME;
-        }
-
-        public function table(): string
-        {
-            return ASK_VIEW;
-        }
-
-        public function keyColumn(): string
-        {
-            return 'id';
-        }
-
-        public function textColumn(): string
-        {
-            return 'masked_text';
-        }
-
-        public function searchVectorColumn(): string
-        {
-            return 'search_vector';
-        }
-
-        public function weightedFields(): array
-        {
-            return [];
-        }
-
-        public function requiredScopeColumns(): array
-        {
-            return [CommentCorpus::SCOPE_COLUMN];
-        }
-
-        public function optionalScopeColumns(): array
-        {
-            return [];
-        }
-
-        public function filterColumns(): array
-        {
-            return ['rating'];
-        }
-
-        public function floatFilterColumns(): array
-        {
-            return [];
-        }
-
-        public function vectorColumn(): string
-        {
-            return 'embedding';
-        }
-
-        public function vectorDimensions(): int
-        {
-            return 384;
-        }
-    };
-}
 
 beforeEach(function () {
     $this->editor = actor(Role::Editor);
@@ -136,40 +65,34 @@ beforeEach(function () {
     $embedded = app(WorkspaceContext::class)->run($this->workspace, fn (): array => app(EmbeddingProcessor::class)->run($this->workspace, microtime(true) + 30, microtime(true) + 50));
     expect($embedded[0])->toBe(EmbeddingProcessor::DONE);
 
-    // The tests run as the application's role, so the policies of both tables apply under the view.
-    DB::statement('create temporary view '.ASK_VIEW.' as select c.id, c.workspace_id, c.masked_text, c.search_vector, c.rating, e.embedding'
-        .' from comments c join embeddings e on e.workspace_id = c.workspace_id and e.comment_id = c.id and e.window_ordinal = 0');
-
     // A rerank budget of the tests' own, so a RETRIEVAL_RERANK_TIMEOUT_MS in the environment changes no outcome.
     config(['retrieval.rerank_timeout_ms' => 5000]);
     app()->forgetInstance(Settings::class);
     app()->forgetInstance(Retriever::class);
     app()->forgetInstance(AskSearch::class);
 
-    $rankings = app(RankingRegistry::class);
-    $rankings->register(new VectorRankingVersion('ask-test-vector', StubBridge::EMBED_MODEL, 384, -1.0));
-    $rankings->register(new FusionVersion(ASK_FUSED, ShippedRankings::KEYWORD_ENGLISH_V1, 'ask-test-vector'));
+    $model = RegisteredModel::query()->where('task', EmbeddingProcessor::TASK)->sole();
+    $this->vector = new QueryVector(StubBridge::vectorOf(ASK_QUESTION), CommentCorpus::model($model));
+    $this->fusion = fn (): FusionVersion => CommentCorpus::fusion($model, app(RankingRegistry::class));
 
     $this->ask = fn (bool $rerank, int $limit = AskSearch::KEPT, ?Scope $scope = null): SearchResult => app(WorkspaceContext::class)->run($this->workspace, function () use ($rerank, $limit, $scope): SearchResult {
         config(['ask.rerank' => $rerank]);
 
         return app(AskSearch::class)->search(
-            askCorpus(),
             ASK_QUESTION,
             $scope ?? Scope::where(CommentCorpus::SCOPE_COLUMN, $this->workspace),
-            new QueryVector(StubBridge::vectorOf(ASK_QUESTION), StubBridge::EMBED_MODEL),
-            ASK_FUSED,
+            $this->vector,
             $limit,
         );
     });
     // The whole fused list, past Ask's ten, straight from the package.
-    $this->fused = fn (): SearchResult => app(WorkspaceContext::class)->run($this->workspace, fn (): SearchResult => app(Retriever::class)->search(askCorpus(), new SearchRequest(
+    $this->fused = fn (): SearchResult => app(WorkspaceContext::class)->run($this->workspace, fn (): SearchResult => app(Retriever::class)->search(new CommentCorpus, new SearchRequest(
         ASK_QUESTION,
         Scope::where(CommentCorpus::SCOPE_COLUMN, $this->workspace),
         100,
         Mode::Fused,
-        ASK_FUSED,
-        new QueryVector(StubBridge::vectorOf(ASK_QUESTION), StubBridge::EMBED_MODEL),
+        ($this->fusion)()->name,
+        $this->vector,
     )));
     $this->record = fn (string $id): array => (array) app(WorkspaceContext::class)->run($this->workspace, fn (): ?object => DB::table('retrieval_searches')->where('id', $id)->first());
     $this->records = fn (): int => app(WorkspaceContext::class)->run($this->workspace, fn (): int => DB::table('retrieval_searches')->count());
@@ -216,7 +139,7 @@ it('with reranking on runs the fused mode with rerank and keeps the hits in the 
 
     // The stub ranks the documents it was sent last first, with the score (index + 1) / count.
     expect($result->mode)->toBe(Mode::FusedRerank)
-        ->and($result->rankingVersion)->toBe(ASK_FUSED)
+        ->and($result->rankingVersion)->toBe(($this->fusion)()->name)
         ->and($result->reranker)->toBe(StubBridge::RERANK_MODEL)
         ->and($result->keys())->toBe([$fused[4], $fused[3]])
         ->and(array_map(fn ($hit): float => $hit->score, $result->hits))->toBe([1.0, 0.8])
@@ -227,7 +150,7 @@ it('with reranking on runs the fused mode with rerank and keeps the hits in the 
     $record = ($this->record)($result->recordId);
     $results = json_decode($record['results'], true);
     expect($record['mode'])->toBe('fused_rerank')
-        ->and($record['ranking_version'])->toBe(ASK_FUSED)
+        ->and($record['ranking_version'])->toBe(($this->fusion)()->name)
         ->and($record['reranker'])->toBe(StubBridge::RERANK_MODEL)
         ->and(array_column($results, 'key'))->toBe($result->keys())
         // jsonb writes 1.0 as 1.
@@ -348,17 +271,17 @@ it('turns a bridge that is not configured into the typed failure', function () {
 
 it('builds the request with the mode the setting names, and refuses a setting that is not a boolean', function () {
     $scope = Scope::where(CommentCorpus::SCOPE_COLUMN, $this->workspace);
-    $vector = new QueryVector(StubBridge::vectorOf(ASK_QUESTION), StubBridge::EMBED_MODEL);
+    $vector = $this->vector;
 
     config(['ask.rerank' => true]);
-    $on = app(AskSearch::class)->request(ASK_QUESTION, $scope, $vector, ASK_FUSED);
+    $on = app(AskSearch::class)->request(ASK_QUESTION, $scope, $vector, ($this->fusion)()->name);
     config(['ask.rerank' => false]);
-    $off = app(AskSearch::class)->request(ASK_QUESTION, $scope, $vector, ASK_FUSED);
+    $off = app(AskSearch::class)->request(ASK_QUESTION, $scope, $vector, ($this->fusion)()->name);
 
     expect($on->mode)->toBe(Mode::FusedRerank)
         ->and($off->mode)->toBe(Mode::Fused)
         ->and($on->limit)->toBe(10)
-        ->and($on->ranking)->toBe(ASK_FUSED)
+        ->and($on->ranking)->toBe(($this->fusion)()->name)
         ->and($on->query)->toBe(ASK_QUESTION);
 
     config(['ask.rerank' => null]);
@@ -400,7 +323,7 @@ function askCandidates(array $texts): array
 
 it('keeps ten of more than ten candidates, and the fused mode its best ten', function () {
     foreach (range(1, 7) as $n) {
-        commentIn($this->editor->workspace, $this->source, "Another word about the parcel, number {$n}.");
+        commentIn($this->editor->workspace, $this->source, "Parcel {$n}.");
     }
     $embedded = app(WorkspaceContext::class)->run($this->workspace, fn (): array => app(EmbeddingProcessor::class)->run($this->workspace, microtime(true) + 30, microtime(true) + 50));
     expect($embedded[0])->toBe(EmbeddingProcessor::DONE);

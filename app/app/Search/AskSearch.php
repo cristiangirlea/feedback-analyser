@@ -2,15 +2,20 @@
 
 namespace App\Search;
 
+use App\Embedding\EmbeddingProcessor;
+use App\Models\RegisteredModel;
+use App\Support\WorkspaceContext;
+use Citable\Retrieval\Exceptions\InvalidScope;
+use Citable\Retrieval\Exceptions\InvalidVector;
 use Citable\Retrieval\Exceptions\LimitOutOfBounds;
 use Citable\Retrieval\Exceptions\RetrievalException;
 use Citable\Retrieval\Mode;
 use Citable\Retrieval\QueryVector;
+use Citable\Retrieval\Ranking\RankingRegistry;
 use Citable\Retrieval\Retriever;
 use Citable\Retrieval\Scope;
 use Citable\Retrieval\SearchRequest;
 use Citable\Retrieval\SearchResult;
-use Citable\Retrieval\VectorCorpus;
 use Illuminate\Support\Facades\Config;
 
 /**
@@ -23,7 +28,7 @@ final readonly class AskSearch
     // The comments that reach the writer.
     public const int KEPT = 10;
 
-    public function __construct(private Retriever $retriever) {}
+    public function __construct(private Retriever $retriever, private RankingRegistry $rankings) {}
 
     public static function mode(): Mode
     {
@@ -47,8 +52,31 @@ final readonly class AskSearch
     /**
      * @throws RetrievalException a RerankFailed when the bridge could not rerank
      */
-    public function search(VectorCorpus $corpus, #[\SensitiveParameter] string $maskedQuestion, Scope $scope, #[\SensitiveParameter] QueryVector $vector, string $fusion, int $limit = self::KEPT): SearchResult
+    public function search(#[\SensitiveParameter] string $maskedQuestion, Scope $scope, #[\SensitiveParameter] QueryVector $vector, int $limit = self::KEPT): SearchResult
     {
-        return $this->retriever->search($corpus, $this->request($maskedQuestion, $scope, $vector, $fusion, $limit));
+        $workspace = app(WorkspaceContext::class)->id();
+        if ($workspace === null || ($scope->constraints[CommentCorpus::SCOPE_COLUMN] ?? null) !== $workspace) {
+            throw new InvalidScope('Ask needs the current workspace in its scope.');
+        }
+
+        $connection = (new RegisteredModel)->getConnection();
+        $outermost = $connection->transactionLevel() === 0;
+
+        return $connection->transaction(function () use ($connection, $outermost, $workspace, $maskedQuestion, $scope, $vector, $limit): SearchResult {
+            $models = RegisteredModel::query()->join('workspaces', 'workspaces.embedding_model_id', '=', 'models.id')
+                ->where('workspaces.id', $workspace)->where('models.task', EmbeddingProcessor::TASK);
+
+            // A rebuild must not switch models between choosing the ranking and reading the vectors.
+            if ($outermost) {
+                $connection->statement('set transaction isolation level repeatable read');
+            } else {
+                $models->lock('for share of workspaces');
+            }
+
+            $model = $models->first(['models.*']) ?? throw new InvalidVector('Ask needs a current embedding model.');
+            $fusion = CommentCorpus::fusion($model, $this->rankings);
+
+            return $this->retriever->search(new CommentCorpus, $this->request($maskedQuestion, $scope, $vector, $fusion->name, $limit));
+        });
     }
 }

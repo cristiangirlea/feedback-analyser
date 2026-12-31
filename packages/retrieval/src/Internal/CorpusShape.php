@@ -6,6 +6,8 @@ namespace Citable\Retrieval\Internal;
 
 use Citable\Retrieval\Corpus;
 use Citable\Retrieval\Exceptions\InvalidCorpus;
+use Citable\Retrieval\Exceptions\InvalidIdentifier;
+use Citable\Retrieval\MultiVectorCorpus;
 use Citable\Retrieval\Ranking\VectorRankingVersion;
 use Citable\Retrieval\Ranking\Weights;
 use Citable\Retrieval\VectorCorpus;
@@ -39,6 +41,8 @@ final readonly class CorpusShape
         public array $weightedFields,
         public ?string $vector = null,
         public ?int $vectorDimensions = null,
+        public ?string $vectorTable = null,
+        public ?string $vectorKey = null,
     ) {}
 
     public static function of(Corpus $corpus): self
@@ -90,7 +94,7 @@ final readonly class CorpusShape
     }
 
     /**
-     * @return array{?string, ?int}
+     * @return array{?string, ?int, 2?: string, 3?: string}
      */
     private static function vector(Corpus $corpus, string $name): array
     {
@@ -102,7 +106,22 @@ final readonly class CorpusShape
             throw new InvalidCorpus("Corpus {$name} declares a vector dimension count outside 1 to ".VectorRankingVersion::MAX_DIMENSIONS.'.');
         }
 
-        return [Identifier::quote($corpus->vectorColumn()), $dimensions];
+        if (! $corpus instanceof MultiVectorCorpus) {
+            return [Identifier::quote($corpus->vectorColumn()), $dimensions];
+        }
+
+        try {
+            $table = Identifier::quoteTable($corpus->vectorTable());
+            $key = Identifier::quote($corpus->vectorKeyColumn());
+            $column = Identifier::quote($corpus->vectorColumn());
+        } catch (InvalidIdentifier) {
+            throw new InvalidCorpus("Corpus {$name} declares an invalid vector table or column name.");
+        }
+        if ($key === $column) {
+            throw new InvalidCorpus("Corpus {$name} uses the vector column as its own key.");
+        }
+
+        return [$column, $dimensions, $table, $key];
     }
 
     /**

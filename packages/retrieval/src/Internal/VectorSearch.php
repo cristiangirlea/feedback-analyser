@@ -84,12 +84,17 @@ final class VectorSearch
         int $limit,
     ): array {
         $vectorColumn = $corpus->vector ?? throw new UnexpectedValueException('The vector mode reached a corpus without a vector column.');
+        $from = "{$corpus->table} AS d";
         $column = Sql::checked("d.{$vectorColumn}");
+        if ($corpus->vectorTable !== null) {
+            $from .= " JOIN {$corpus->vectorTable} AS v ON v.{$corpus->vectorKey} = d.{$corpus->key}";
+            $column = Sql::checked("v.{$vectorColumn}");
+        }
 
         // Laravel encodes the vector as JSON; full precision whatever the host set.
         $precision = ini_set('serialize_precision', '-1');
         try {
-            $scoped = (new Builder($connection))->from(Sql::checked("{$corpus->table} AS d"))
+            $scoped = (new Builder($connection))->from(Sql::checked($from))
                 ->select([
                     Sql::checked("d.{$corpus->key} AS k"),
                     Sql::checked("left(coalesce(d.{$corpus->text}, ''), ".self::EXCERPT_LENGTH.') AS excerpt'),
@@ -104,12 +109,18 @@ final class VectorSearch
             }
         }
 
+        $rows = $scoped->toSql();
+        if ($corpus->vectorTable !== null) {
+            // PostgreSQL sorts NaN above every distance, so a zero vector cannot hide a usable one.
+            $rows = "SELECT k, min(excerpt) AS excerpt, min(distance) AS distance FROM ({$rows}) AS vectors GROUP BY k";
+        }
+
         [$admitted, $floor] = $version->admits('similarity');
 
         // A stored vector of zeros has no cosine (NaN); it is never a candidate.
         $sql = <<<SQL
             WITH scoped AS MATERIALIZED (
-                {$scoped->toSql()}
+                {$rows}
             ),
             nearest AS MATERIALIZED (
                 SELECT k, excerpt, distance FROM scoped ORDER BY distance ASC, k ASC LIMIT {$limit}

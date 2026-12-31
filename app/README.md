@@ -148,9 +148,10 @@ A later page is the next slice of the same hits, read again through the filter: 
 been deleted or no longer passes the filter is left out, and nothing moves into its place or
 repeats. `meta.total` is then the number of that search's hits still in the filter.
 
-**Search** goes through the retrieval package's keyword mode (`citable/retrieval`, required from
-`../packages/retrieval` through a Composer path repository). `App\Search\CommentCorpus` describes
-the view `comment_search` to it: the comments with the import each came from as a column
+**Search** in the comment list and investigation tools uses the retrieval package's keyword
+mode (`citable/retrieval`, required from `../packages/retrieval` through a Composer path
+repository). `App\Search\CommentCorpus` describes the view `comment_search` to it: the comments
+with the import each came from as a column
 (`import_id`, the first import that stored its row). The view runs with the caller's rights
 (`security_invoker`), so the policies of `comments` and `import_rows` bind it, and the application
 may only read it. Key `id`, text `masked_text`, vector `search_vector`, the required scope column
@@ -190,6 +191,28 @@ that names the column is overruled, so the vector can only hold the masked text.
 version with another text search configuration comes with a migration that replaces the
 trigger's function and rewrites the column in batches, without the table rewrite a generated
 column would need; for that reason the ranking version is not a setting.
+
+**Ask** uses the same `CommentCorpus` and the same keyword ranking. Only vector and fused
+searches join `comment_vectors`, a read-only view with the caller's rights. It exposes the
+workspace id, comment id and each comment window's vector from the workspace's current model.
+The policies on `embeddings` and `workspaces` apply. Segment vectors never enter the view.
+Deleting a comment, its source or its workspace removes its vectors by cascade.
+
+In the current workspace, call `app(AskSearch::class)->search($maskedQuestion, $scope, $vector)`.
+The scope must name that workspace by its integer id. The caller supplies a `QueryVector`
+with the values it computed and `CommentCorpus::model($model)` for the registered model that
+made them. The identity is the SHA-224 digest of the JSON list of name, revision and file hash.
+Ask registers `vec-v1-` and `fuse-v1-` followed by that digest, once per model in the worker. A different
+definition under either name is refused. A query from another model, or a workspace with no
+current model, raises `InvalidVector`. Both Ask modes need comparable vectors.
+
+A search reads the model and the windows in one repeatable-read transaction. Inside an existing
+transaction it takes a shared lock on the workspace row to prevent a switch between reads.
+The nearest window gives the comment its cosine similarity. The floor is zero until measured.
+A comment without a vector can still match by words. Each list contributes up to 100 comments.
+With `ASK_RERANK` on, the bridge scores up to 100 fused candidates. With it off, fusion sets the
+final order. Ask keeps up to ten comments and records the fusion version and each returned id
+once, with its scores and ranks.
 
 ## How people join
 
@@ -1238,10 +1261,9 @@ from an upload.
   another run's lease (then it stops and says so). A rebuild that stops part-way (a bridge problem,
   a run that stored nothing) leaves the old model current and its new vectors stored; run it again
   and it goes on from them. It exits non-zero, with the pause code, whenever it has not switched.
-- **Reading vectors.** Anything that reads vectors reads them through
-  `Embedding::query()->ofCurrentModel()`: the current workspace's current model's vectors only,
-  and none while the workspace has no current model. So nothing reads two models' vectors at once,
-  also during a rebuild.
+- **Reading vectors.** `Embedding::query()->ofCurrentModel()` and the `comment_vectors` view for
+  Ask both read only the workspace's current model, and neither returns vectors before it has one.
+  During a rebuild they read the old model until the switch.
 - **Pause.** A bridge problem pauses the stage and never marks a text as failed. The workspace
   keeps the end of the pause (`workspaces.embed_paused_until`); the log line `Embedding paused.`
   carries the workspace id, the code and the seconds. The waits between retries are masking's
