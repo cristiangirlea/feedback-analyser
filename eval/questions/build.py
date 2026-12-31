@@ -4,7 +4,8 @@ from collections import Counter
 from . import (DEVELOPMENT, HELD, KINDS, MANIFEST, RECIPES, SEED, Invalid, available,
                canonical, item_id, jsonl, mac, nonempty, normal, publish, records, sha)
 from .prepare import review_hash
-from .sheets import BLIND, CHECK, blind_reviews, blind_sample, candidates, responses
+from .sheets import (BLIND, CHECK, blind_reviews, blind_sample, candidates, csv_bytes, order,
+                     responses)
 
 SPLIT_FILE = "split.bin"
 
@@ -44,8 +45,24 @@ def checked(folder, items):
     return kept
 
 
+def blind(args):
+    folder = args.private
+    available([folder / BLIND])
+    corpus, items = candidates(folder)
+    kept = checked(folder, items)
+    sample = blind_sample({identifier: items[identifier] for identifier in kept})
+    rows = []
+    for alias in sorted(sample, key=lambda i: order("order", i)):
+        identifier = sample[alias]
+        item = items[identifier]
+        rows.append([alias, item["row"]["question"],
+                     *(f"{i}\n{corpus[i]}" for i in blind_reviews(identifier, item)), "", "", ""])
+    publish({folder / BLIND: csv_bytes(BLIND, rows)})
+    print("blind", len(rows))
+
+
 def agreement(folder, items, kept):
-    sample = blind_sample(items)
+    sample = blind_sample({identifier: items[identifier] for identifier in kept})
     counts, matches, exact = Counter(), Counter(), Counter()
     for alias, answer, reviews in responses(folder, BLIND, sample):
         identifier = sample[alias]
@@ -59,17 +76,15 @@ def agreement(folder, items, kept):
             named = []
         elif not named or not set(named) <= set(blind_reviews(identifier, item)):
             raise Invalid(alias)
-        if identifier in kept:
-            kind = item["kind"]
-            counts[kind] += 1
-            relevant = kept[identifier]["relevant"]
-            if (relevant[0] in named if relevant else not named):
-                matches[kind] += 1
-            if set(named) == set(relevant):
-                exact[kind] += 1
+        kind = item["kind"]
+        counts[kind] += 1
+        relevant = kept[identifier]["relevant"]
+        if (relevant[0] in named if relevant else not named):
+            matches[kind] += 1
+        if set(named) == set(relevant):
+            exact[kind] += 1
     for kind in RECIPES:
         print("blind", kind, matches[kind], "of", counts[kind], "exact", exact[kind])
-    print("blind rejected", len(sample) - sum(counts.values()))
 
 
 def handwritten(folder, corpus, items):

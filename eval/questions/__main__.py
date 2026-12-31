@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 from . import DEFAULT_OUT, Invalid, private_folder
-from .build import build
+from .build import blind, build
 from .prepare import corpus, recipes
 from .sheets import sheet
 from .verify import verify
@@ -19,7 +19,7 @@ class Parser(argparse.ArgumentParser):
 def main(argv=None):
     parser = Parser()
     steps = parser.add_subparsers(required=True)
-    for step in (corpus, recipes, sheet, build, verify):
+    for step in (corpus, recipes, sheet, blind, build, verify):
         command = steps.add_parser(step.__name__)
         command.set_defaults(step=step)
         command.add_argument("--private", type=Path, required=step is not verify)

@@ -80,20 +80,29 @@ It also keeps only the first question about each review: the public seed tells w
 questions share one, so a second could be guessed from the first. It ranks other reviews by the sum of log corpus size over
 document frequency for each distinct shared word. Ties follow review id order.
 
-Read `blind.csv` first. Each of the 30 rows has an opaque id and six shuffled corpus
-reviews. Give an answer and the supporting ids in
-`reviews`, separated by spaces or commas. Use `none` for an unanswered question and leave
-the ids blank or enter `none`. Either column accepts any capitalisation of `none`.
-
-Then read `check.csv`. Check the question, source, answer and quote against the five nearby
+Read `check.csv`. Check the question, source, answer and quote against the five nearby
 reviews. These exclude every review sampled for that question. Enter
 `accept` or `reject` in `decision`. For an accepted answered question, put
 any other supporting ids from those five in `also`. Reject an unanswered question if a
-corpus review answers it. Notes are optional. Keep all ids and headers intact. The sheets
+corpus review answers it. Reject a question that does not name its subject well enough to find
+the review. Notes are optional. A decision belongs to the item id, which covers the kind,
+question, document ids, answer and quote. A change to any of these requires a fresh decision.
+
+```sh
+python -m questions blind --private "$PRIVATE"
+```
+
+This draws 20 accepted questions with an answer and 10 without, and writes `blind.csv`. Give it to
+a person who has not read `check.csv`. Each row has an opaque id and six shuffled corpus
+reviews. Give an answer and the supporting ids in
+`reviews`, separated by spaces or commas. Use `none` for an unanswered question and leave
+the ids blank or enter `none`. Either column accepts any capitalisation of `none`. The sample
+depends on the decisions: delete an unread `blind.csv` and draw it again after changing one.
+
+Keep all ids and headers intact. The sheets
 prefix formula-like cells with an apostrophe. Build reads the decisions and blind responses
 against the original inputs. The sheets use UTF-8 with a byte order mark. Save as UTF-8
-with commas or semicolons throughout. The item id covers the kind, question, document ids,
-answer and quote. A change to any of these requires a fresh decision.
+with commas or semicolons throughout.
 
 ## Build and verify
 
@@ -108,7 +117,7 @@ python -m questions verify
 git commit -m "Add the checked question set"
 ```
 
-Build reports blind agreement by kind among accepted rows. Agreement means the reader
+Build reports blind agreement by kind. Agreement means the reader
 named the source review for an answered question or found no answer for an unanswered
 one. The exact count requires the full accepted set of ids and no others. Build requires
 at least 100 questions with answers and 30 without. It makes a random 32-byte key once in `split.bin` and orders each
@@ -135,6 +144,8 @@ ignore case and collapse white space. Verification reports matching ids.
 
 The five neighbours are a reading aid. Other reviews may also answer a question, including
 an invented one. The blind sample measures agreement on named evidence, without judging prose.
+The decisions in `check.csv` may come from a language model of a third family; such items are
+reviewed, and only the blind sample is labelled by a person.
 The search covers the files present at the time of the check. It misses short
 phrases, paraphrases and material in other revisions. These product reviews and generated
 questions give no estimate of the mix of questions staff ask in practice.

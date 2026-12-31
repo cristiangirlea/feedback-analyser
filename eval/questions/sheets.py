@@ -162,28 +162,17 @@ def csv_bytes(name, rows):
 
 def sheet(args):
     folder = args.private
-    available([folder / CHECK, folder / BLIND])
+    available([folder / CHECK])
     corpus, items = candidates(folder)
-
-    def display(review):
-        return f"{review}\n{corpus[review]}"
-
     check = []
     for identifier in sorted(items, key=lambda i: order("check", i)):
         item = items[identifier]
         row = item["row"]
         source = "\n\n".join(f"{i}\n{item['texts'][i]}" for i in row["document_ids"])
         check.append([identifier, item["kind"], row["question"], source, row.get("answer", ""),
-                      row.get("quote", ""), *map(display, item["nearby"]), "", "", ""])
-    sample = blind_sample(items)
-    blind = []
-    for alias in sorted(sample, key=lambda i: order("order", i)):
-        identifier = sample[alias]
-        item = items[identifier]
-        blind.append([alias, item["row"]["question"], *map(display, blind_reviews(identifier, item)),
-                      "", "", ""])
-    publish({folder / CHECK: csv_bytes(CHECK, check), folder / BLIND: csv_bytes(BLIND, blind)})
-    print("check", len(check), "blind", len(blind))
+                      row.get("quote", ""), *(f"{i}\n{corpus[i]}" for i in item["nearby"]), "", "", ""])
+    publish({folder / CHECK: csv_bytes(CHECK, check)})
+    print("check", len(check))
 
 
 def responses(folder, name, expected):

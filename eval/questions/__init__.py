@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 SEED = "feedback-questions-403"
-RECIPES = {"answered": ("corpus", 220), "left-out": ("left-out", 60), "invented": ("corpus", 60)}
+RECIPES = {"answered": ("corpus", 340), "left-out": ("left-out", 60), "invented": ("corpus", 60)}
 KINDS = (*RECIPES, "several")
 DEFAULT_OUT = Path(__file__).resolve().parents[1] / "gold/questions"
 DEVELOPMENT = "development.jsonl"

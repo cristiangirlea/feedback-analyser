@@ -81,7 +81,7 @@ class Questions(unittest.TestCase):
     def test_recipes(self):
         self.recipe("WRITER", status=1)
         self.recipe()
-        for kind, source, count in (("answered", "corpus", 220), ("left-out", "left-out", 60),
+        for kind, source, count in (("answered", "corpus", 340), ("left-out", "left-out", 60),
                                     ("invented", "corpus", 60)):
             row = json.loads((self.folder / f"{kind}.json").read_bytes())
             self.assertEqual((row["kind"], row["corpus"], row["count"]), ("qa", source + ".jsonl", count))
@@ -177,13 +177,26 @@ class Questions(unittest.TestCase):
         with (self.folder / name).open("w", encoding="utf-8", newline="") as stream:
             csv.writer(stream).writerows(rows)
 
-    def fill(self, sizes=(101, 15, 16)):
+    def decide(self, rejected=()):
+        rows = self.read_sheet(sheets.CHECK)
+        for row in rows[1:]:
+            row[-3] = "reject" if row[0] in rejected else "accept"
+        self.save_sheet(sheets.CHECK, rows)
+        return self.run_step("blind")
+
+    def sampled(self):
+        with redirect_stdout(io.StringIO()):
+            items = sheets.candidates(self.folder)[1]
+        return set(sheets.blind_sample(items).values()), items
+
+    def fill(self, sizes=(101, 15, 16), reject=False):
         self.fixture(sizes)
         check = self.read_sheet(sheets.CHECK)
-        sources = {}
+        sources = {row[2]: row[3].splitlines()[0] if row[1] == "answered" else "none" for row in check[1:]}
+        sample, items = self.sampled() if reject else ((), {})
+        self.decide([i for i in sorted(sample) if items[i]["kind"] == "answered"][:1])
+        check = self.read_sheet(sheets.CHECK)
         for row in check[1:]:
-            sources[row[2]] = row[3].splitlines()[0] if row[1] == "answered" else "none"
-            row[-3] = "accept"
             row[2:6] = ["changed"] * 4
         self.save_sheet(sheets.CHECK, check)
         blind = self.read_sheet(sheets.BLIND)
@@ -205,15 +218,31 @@ class Questions(unittest.TestCase):
         first = next(row for row in check if row[2] == "What is the colour of answered lamp 0?")
         self.assertEqual(first[0], q.item_id("answered", first[2], ["review-1"], first[4], first[5]))
         self.assertNotIn("review-1", [cell.splitlines()[0] for cell in first[6:11]])
-        for name in (sheets.CHECK, sheets.BLIND):
+        self.assertFalse((self.folder / sheets.BLIND).exists())
+        self.decide()
+        for name, step in ((sheets.CHECK, "sheet"), (sheets.BLIND, "blind")):
             path = self.folder / name
             original = path.read_bytes()
-            self.run_step("sheet", status=1)
+            self.run_step(step, status=1)
             self.assertEqual(path.read_bytes(), original)
-            path.unlink()
+
+    def test_blind_needs_decisions(self):
+        self.fixture()
+        self.assertRegex(self.run_step("blind", status=1), "(?m)^(answered|left-out|invented)-[0-9a-f]+$")
+        self.assertFalse((self.folder / sheets.BLIND).exists())
+
+    def test_blind_accepted_only(self):
+        self.fixture()
+        items = {row[0]: row for row in self.read_sheet(sheets.CHECK)[1:]}
+        rejected, _ = self.sampled()
+        self.assertIn("blind 30", self.decide(rejected))
+        questions = {row[1] for row in self.read_sheet(sheets.BLIND)[1:]}
+        self.assertEqual(len(questions), 30)
+        self.assertFalse(questions & {items[identifier][2] for identifier in rejected})
 
     def test_blind(self):
         self.fixture()
+        self.decide()
         check = {row[2]: row for row in self.read_sheet(sheets.CHECK)[1:]}
         blind = self.read_sheet(sheets.BLIND)
         self.assertEqual(len(blind), 31)
@@ -254,12 +283,11 @@ class Questions(unittest.TestCase):
         self.assertFalse(self.out.exists())
 
     def test_reject(self):
-        check, blind = self.fill()
-        row = next(r for r in check if r[1] == "answered")
-        row[-3] = "reject"
-        self.save_sheet(sheets.CHECK, check)
+        check, _ = self.fill(reject=True)
+        row = next(r for r in check if r[-3] == "reject")
         report = self.run_step("build")
         self.assertIn("accepted with answer 103 without answer 31", report)
+        self.assertIn("blind answered 20 of 20 exact 20", report)
         for path in (self.out / q.DEVELOPMENT, self.folder / q.HELD):
             self.assertNotIn(row[0].encode(), path.read_bytes())
 
@@ -267,8 +295,13 @@ class Questions(unittest.TestCase):
         for sizes in ((19, 10, 10), (20, 4, 5)):
             self.folder = self.root / str(sizes)
             self.folder.mkdir()
-            self.fixture(sizes, status=1)
-            self.assertFalse((self.folder / sheets.CHECK).exists())
+            self.fixture(sizes)
+            rows = self.read_sheet(sheets.CHECK)
+            for row in rows[1:]:
+                row[-3] = "accept"
+            self.save_sheet(sheets.CHECK, rows)
+            self.assertIn("blind sample needs", self.run_step("blind", status=1))
+            self.assertFalse((self.folder / sheets.BLIND).exists())
 
     def test_minimum(self):
         for sizes in ((96, 15, 15), (101, 14, 15)):
@@ -305,8 +338,7 @@ class Questions(unittest.TestCase):
 
     def test_build(self):
         check, blind = self.fill()
-        with redirect_stdout(io.StringIO()):
-            sampled = set(sheets.blind_sample(sheets.candidates(self.folder)[1]).values())
+        sampled, _ = self.sampled()
         row = next(r for r in check if r[1] == "answered" and r[0] not in sampled)
         row[-2] = row[6].splitlines()[0]
         self.save_sheet(sheets.CHECK, check)
@@ -521,6 +553,7 @@ class Questions(unittest.TestCase):
 
     def test_neighbours(self):
         self.fixture()
+        self.decide()
         check = {r[2]: r for r in self.read_sheet(sheets.CHECK)[1:]}
         blind = self.read_sheet(sheets.BLIND)[1:]
         for row in check.values():
@@ -537,6 +570,7 @@ class Questions(unittest.TestCase):
 
     def test_blind_order(self):
         self.fixture()
+        self.decide()
         check = {r[2]: r for r in self.read_sheet(sheets.CHECK)[1:]}
         blind = self.read_sheet(sheets.BLIND)[1:]
 
@@ -571,9 +605,9 @@ class Questions(unittest.TestCase):
             row["question"] = '="Caf\u00e9"\n' + row["question"]
         path.write_bytes(q.jsonl(rows))
         self.write_manifest("answered")
-        for name in (sheets.BLIND, sheets.CHECK):
-            (self.folder / name).unlink()
+        (self.folder / sheets.CHECK).unlink()
         self.run_step("sheet")
+        self.decide()
         cells = [r[1] for r in self.read_sheet(sheets.BLIND)[1:] if "Caf" in r[1]]
         self.assertEqual(len(cells), 20)
         self.assertTrue(all(c.startswith("'=") for c in cells))
@@ -705,7 +739,6 @@ class Questions(unittest.TestCase):
     def test_one_item_per_review(self):
         self.fixture()
         (self.folder / sheets.CHECK).unlink()
-        (self.folder / sheets.BLIND).unlink()
         for kind in ("answered", "left-out"):
             path = self.folder / f"{kind}-judged/data.jsonl"
             rows = [r for _, r in q.records(path)]
