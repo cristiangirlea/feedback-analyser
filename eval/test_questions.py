@@ -392,6 +392,18 @@ class Questions(unittest.TestCase):
             public.write_bytes(public.read_bytes() + q.canonical(held[0]))
             self.assertIn(held[0]["id"], self.run_step("verify", status=1))
 
+    def test_no_written_items(self):
+        self.fill()
+        (self.folder / "written.jsonl").write_bytes(b"")
+        self.run_step("build")
+        manifest = json.loads((self.out / q.MANIFEST).read_bytes())
+        self.assertEqual(manifest["counts"]["several"], 0)
+        with patch.object(verify, "leaks", return_value=[]):
+            self.run_step("verify")
+            manifest["counts"]["several"] = 1
+            (self.out / q.MANIFEST).write_bytes(q.canonical(manifest))
+            self.run_step("verify", status=1)
+
     def test_leaks(self):
         row = dict(id="item", question='Which "caf\u00e9"\n sells the blue lamps?', answer=None)
         path = self.root / "notes.txt"

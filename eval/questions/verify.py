@@ -121,7 +121,7 @@ def verify(args):
         return
     held = load(args.private / HELD, seen, questions)
     key = read_key(args.private)
-    if (Counter(row["kind"] for row in held) != data["counts"]
+    if (Counter(row["kind"] for row in held) != Counter(data["counts"])
             or sorted(mac(key, canonical(row)) for row in held) != data["digests"]):
         raise Invalid("held-out digest or count mismatch")
     expected, _ = split(development + held, key)
