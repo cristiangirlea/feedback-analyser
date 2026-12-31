@@ -151,11 +151,11 @@ class HandOff(unittest.TestCase):
         jsonl(args.input, [dict(id="a", text="one"), dict(id="b", text="two")])
         reply = dict(choices=[dict(message=dict(content='{"label":"neutral"}'))])
         with patch.object(language, "send", side_effect=[reply, OSError(), reply]), \
-                patch.object(language.time, "monotonic", side_effect=[1, 2, 3, 6, 8, 10, 11]):
+                patch.object(language.time, "monotonic", side_effect=[1, 2, 6, 8, 10]):
             with self.assertRaises(ValueError):
                 language.run(args)
             language.run(args)
-        self.assertEqual(read(args.out / "sentiment.json")["seconds"], 6)
+        self.assertEqual(read(args.out / "sentiment.json")["seconds"], 7)
         for field, value in (("file_sha256", "c" * 64), ("model", "other")):
             with self.assertRaises(ValueError):
                 language.run(SimpleNamespace(**{**vars(args), field: value}))
