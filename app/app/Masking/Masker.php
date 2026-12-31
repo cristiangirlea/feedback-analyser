@@ -534,7 +534,7 @@ final class Masker
      *
      * @return Settings|null
      */
-    private static function settings(): ?array
+    public static function settings(): ?array
     {
         $entities = Config::array('masking.entities');
         $minScore = Config::float('masking.min_score');

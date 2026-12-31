@@ -34,6 +34,8 @@ below.
 
 | Dataset file | Use | Licence | Status | Bytes | SHA-256 | URL |
 | --- | --- | --- | --- | --- | --- | --- |
+| `bridge-ner-fixtures/ner-sample.json` | E1 | MIT | pinned | 8295 | `74988a31a7d6327fe5c9f48cc912dabedf792ef12021090ba8ba5cff5d3e98a6` | https://raw.githubusercontent.com/cristiangirlea/php-python-ai-bridge/571ea2093712f4cefb776a35b81ea8d0b8962659/tests/fixtures/ner-sample.json |
+| `bridge-ner-fixtures/ner-dev.json` | E1 | MIT | pinned | 6717 | `c8bcde608b5a12b2aa0235eabfdf077004c5f95374dab915ac6c32ab25750754` | https://raw.githubusercontent.com/cristiangirlea/php-python-ai-bridge/571ea2093712f4cefb776a35b81ea8d0b8962659/tests/fixtures/ner-dev.json |
 | `uci-sentiment-sentences/sentiment_labelled_sentences.zip` | E2-sentence | CC-BY-4.0 | open | 84188 | `afc26626d710899948693e1a61405dce197f57ffa719fa1130d346b4cc095343` | https://archive.ics.uci.edu/static/public/331/sentiment+labelled+sentences.zip |
 | `amazon-polarity/test-00000-of-00001.parquet` | E2-review | Apache-2.0 | open | 117422360 | `65613cc6ec1ab30e19c4dcb8d8fa5612159d77bfa493704b4a9a9c167424992e` | https://huggingface.co/datasets/fancyzhx/amazon_polarity/resolve/9d9c45c18f8c3cf1b23a3c27917b60cbf28f3289/amazon_polarity/test-00000-of-00001.parquet |
 | `mams-atsa/train.xml` | E3 | Apache-2.0 | pinned | 1641623 | `26ba39142b28169ebc80408294f4e27493bd1e127c6aa2e85ab4bc750bf8017a` | https://raw.githubusercontent.com/siat-nlp/MAMS-for-ABSA/cddcdb0f423b3fdb2c76b70744737abed3a00d17/data/MAMS-ATSA/raw/train.xml |
@@ -58,6 +60,18 @@ SHA-256 is the only guarantee of the content: if the file upstream changes, `fet
 not accept different bytes.
 
 ## The datasets
+
+### The bridge's labelled name samples
+
+- **What it is:** two JSON files of short invented sentences, each with the people, companies and
+  places in it: a sample whose figures the bridge publishes, and a development set. News-style,
+  informal and terse registers.
+- **Use:** E1, names: which of the people named in a sentence masking replaces.
+- **Licence:** MIT: the LICENSE file of the bridge's repository
+  (<https://github.com/cristiangirlea/php-python-ai-bridge>), which holds the files.
+- **Attribution:** keep the MIT notice.
+- **Caveat:** invented and small. The model's settings in the bridge were tuned on the development
+  set, so its figures are shown apart from the sample's.
 
 ### UCI Sentiment Labelled Sentences
 
@@ -207,3 +221,10 @@ levels and three classes. Both stand-ins carry the status `open` in the manifest
 
 Release figures use a split defined by a published rule over item ids, described with each
 experiment's design.
+
+E2 uses the development part by default. A maintainer requests the held-out part by name
+for release figures. The [sentiment design](../eval/sentiment/README.md) gives the seed,
+id rule and exclusions. The 40 reviewed comments in the robustness set have three labels
+and a kind per comment. Their counts and scores stand apart from both public sets.
+
+The UCI sentences use [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

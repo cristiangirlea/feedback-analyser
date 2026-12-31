@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "thresholds": [
+    {
+      "measure": "recall:EMAIL",
+      "comparison": ">=",
+      "value": 0.99,
+      "system": "default"
+    },
+    {
+      "measure": "recall:PHONE",
+      "comparison": ">=",
+      "value": 0.99,
+      "system": "default"
+    },
+    {
+      "measure": "recall:IP",
+      "comparison": ">=",
+      "value": 0.99,
+      "system": "default"
+    },
+    {
+      "measure": "recall:CARD",
+      "comparison": ">=",
+      "value": 0.99,
+      "system": "default"
+    },
+    {
+      "measure": "recall:IBAN",
+      "comparison": ">=",
+      "value": 0.99,
+      "system": "default"
+    }
+  ]
+}

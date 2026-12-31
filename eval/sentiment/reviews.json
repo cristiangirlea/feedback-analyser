@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "name": "sentiment reviews",
+  "task": "classification",
+  "reference": "reference.jsonl",
+  "systems": [
+    {
+      "name": "classify",
+      "predictions": "classify.jsonl"
+    }
+  ],
+  "labels": [
+    "positive",
+    "negative"
+  ],
+  "unknown_label": "wrong",
+  "measures": [
+    "macro_f1",
+    "accuracy",
+    "precision",
+    "recall"
+  ],
+  "bootstrap": {
+    "seed": 402,
+    "repeats": 1000
+  }
+}

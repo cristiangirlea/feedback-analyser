@@ -1,0 +1,40 @@
+{"id": "r01", "kind": "sarcasm", "label": "negative", "text": "Oh great, another update that logs me out every ten minutes. Just what I needed."}
+{"id": "r02", "kind": "sarcasm", "label": "negative", "text": "Three weeks for a pair of socks. At this speed they should be here for my retirement."}
+{"id": "r03", "kind": "sarcasm", "label": "negative", "text": "Wonderful customer service: I now know all of your hold music by heart."}
+{"id": "r04", "kind": "sarcasm", "label": "negative", "text": "I love paying extra for express delivery and then collecting the parcel from the depot myself."}
+{"id": "r05", "kind": "sarcasm", "label": "negative", "text": "Well done, you managed to send me the wrong size twice in a row. Impressive consistency."}
+{"id": "r06", "kind": "sarcasm", "label": "negative", "text": "The battery lasts a full forty minutes, so I can watch almost half a film. Amazing."}
+{"id": "r07", "kind": "sarcasm", "label": "negative", "text": "Thanks for the free scratches on the screen, they really complete the look."}
+{"id": "r08", "kind": "sarcasm", "label": "negative", "text": "Brilliant idea to hide the cancel button. I only needed an hour to find it."}
+{"id": "r09", "kind": "sarcasm", "label": "negative", "text": "Five stars for whoever decided that a waterproof jacket needs holes in the pockets."}
+{"id": "r10", "kind": "sarcasm", "label": "negative", "text": "Sure, I have nothing better to do than fill in the same form four times."}
+{"id": "r11", "kind": "sarcasm", "label": "positive", "text": "Terrible news for my old vacuum cleaner: this one actually picks things up. It is going in the bin today."}
+{"id": "r12", "kind": "sarcasm", "label": "positive", "text": "I hate this shop. I came in for one candle and left with six, and I would do it again."}
+{"id": "r13", "kind": "sarcasm", "label": "positive", "text": "Warning: do not buy this coffee unless you are ready to never enjoy any other coffee again."}
+{"id": "r14", "kind": "mixed", "label": "positive", "text": "The box was crushed and the manual is a joke, but the speaker sounds superb and I would buy it again tomorrow."}
+{"id": "r15", "kind": "mixed", "label": "positive", "text": "Setting it up took all evening. Since then it has worked perfectly, and I am very happy with it."}
+{"id": "r16", "kind": "mixed", "label": "positive", "text": "It is not cheap and the colour is a bit dull, yet it is the best chair I have ever owned."}
+{"id": "r17", "kind": "mixed", "label": "positive", "text": "Delivery was two days late, which annoyed me, but the staff sorted it out at once and the cake was delicious. Thank you!"}
+{"id": "r18", "kind": "mixed", "label": "positive", "text": "The app crashed once in the first week. Apart from that I love it and use it every day."}
+{"id": "r19", "kind": "mixed", "label": "negative", "text": "The room was lovely and the view even better, but we did not sleep at all because of the noise. We will not come back."}
+{"id": "r20", "kind": "mixed", "label": "negative", "text": "Friendly driver, fast delivery, and the phone inside was broken. I want my money back."}
+{"id": "r21", "kind": "mixed", "label": "negative", "text": "It looks beautiful. It also stopped working after nine days, and nobody answers my emails. Very disappointed."}
+{"id": "r22", "kind": "mixed", "label": "negative", "text": "I liked the old version a lot. The new one is slower and half of what I used is gone, so I am leaving."}
+{"id": "r23", "kind": "mixed", "label": "negative", "text": "Good price, nice packaging, awful taste. The whole bag went in the bin."}
+{"id": "r24", "kind": "mixed", "label": "negative", "text": "The first support agent was kind, the next three were rude, and my problem is still not solved."}
+{"id": "r25", "kind": "mixed", "label": "neutral", "text": "The camera is better than on my last phone and the battery is worse. Overall it comes out about the same."}
+{"id": "r26", "kind": "mixed", "label": "neutral", "text": "Some things improved, some got worse. I have no strong feelings about the new menu either way."}
+{"id": "r27", "kind": "mixed", "label": "neutral", "text": "The soup was good, the bread was stale. An average lunch, neither here nor there."}
+{"id": "r28", "kind": "negation", "label": "positive", "text": "Not bad at all. I expected much less for this price."}
+{"id": "r29", "kind": "negation", "label": "positive", "text": "I have no complaints whatsoever, everything arrived as described."}
+{"id": "r30", "kind": "negation", "label": "positive", "text": "I cannot recommend this place highly enough."}
+{"id": "r31", "kind": "negation", "label": "positive", "text": "You will not regret buying this one."}
+{"id": "r32", "kind": "negation", "label": "negative", "text": "I would not call this a success. Nothing we ordered was actually in the box."}
+{"id": "r33", "kind": "negation", "label": "negative", "text": "It never worked the way the advert promised, not even once."}
+{"id": "r34", "kind": "negation", "label": "negative", "text": "Not worth the money, and not worth the wait."}
+{"id": "r35", "kind": "no opinion", "label": "neutral", "text": "The parcel arrived on Tuesday at the address I gave."}
+{"id": "r36", "kind": "no opinion", "label": "neutral", "text": "Which cable do I need to connect this to a second monitor?"}
+{"id": "r37", "kind": "no opinion", "label": "neutral", "text": "I ordered the blue one in size 42 and paid by card."}
+{"id": "r38", "kind": "no opinion", "label": "neutral", "text": "Please change the delivery address on my order to the office."}
+{"id": "r39", "kind": "no opinion", "label": "neutral", "text": "The shop is open from nine to six and closed on Sundays."}
+{"id": "r40", "kind": "no opinion", "label": "neutral", "text": "I have used the product for two weeks and am filling in this form because you asked me to."}

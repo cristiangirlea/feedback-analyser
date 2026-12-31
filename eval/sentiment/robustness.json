@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "name": "sentiment robustness reviewed",
+  "task": "classification",
+  "reference": "reference.jsonl",
+  "systems": [
+    {
+      "name": "classify",
+      "predictions": "classify.jsonl"
+    }
+  ],
+  "labels": [
+    "positive",
+    "negative",
+    "neutral"
+  ],
+  "unknown_label": "error",
+  "measures": [
+    "macro_f1",
+    "accuracy",
+    "precision",
+    "recall"
+  ],
+  "bootstrap": {
+    "seed": 402,
+    "repeats": 1000
+  }
+}

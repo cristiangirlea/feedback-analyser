@@ -5,6 +5,33 @@
 - `fetch_data.py` fetches and verifies the pinned public datasets (see `docs/data.md`).
 - `demo_seed.sh` loads the demo workspace into a running stack (below).
 
+## Experiments
+
+Run `bash scripts/run_experiments.sh [masking|sentiment|both]` from a checkout with
+Docker, Git and Python 3.10 or later. The default runs both on development data.
+`--held-out` requires an explicit sentiment run and requests the release split.
+Set `CHECK_BRIDGE_MODELS` to an absolute
+directory to keep model files between runs.
+Pass `--language DIR` with `sentences.jsonl` and `reviews.jsonl` of id and label pairs
+as plain files to include the language-model column. The script fetches and verifies the
+datasets, builds the app and scorer images and starts the bridge. The tool installs
+the hashed scorer dependencies and Parquet reader in its image.
+
+Each system predicts three times. The first file supplies the scores. The record
+gives the three hashes and whether they match. It marks the commit as modified
+when Git reports changes outside `eval/results/`, including untracked files.
+The script prints each results path. The first development run writes to
+`eval/results/<experiment>/<set>/`. When that set already exists, the next run
+writes to `eval/results/<experiment>/<run>/<set>/`. Held-out results go under
+`eval/results/sentiment/held-out/`. The script checks the template figures against
+`eval/thresholds/masking.json` and exits 1 after writing the results if a bound
+is missed. A failed step stops the run. The script removes its containers, network,
+volume and images on exit.
+
+`bash scripts/check_experiments.sh` uses the demo worker, templates and reviewed
+comments. It checks the files, a missed name and both outcomes of a threshold check.
+The fixture writes its files in the run volume and publishes no figures.
+
 ## The demo seed
 
 ```sh

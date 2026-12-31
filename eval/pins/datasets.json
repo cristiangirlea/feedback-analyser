@@ -2,6 +2,32 @@
   "version": 1,
   "datasets": [
     {
+      "id": "bridge-ner-fixtures",
+      "name": "The bridge's labelled name samples",
+      "use": [
+        "E1"
+      ],
+      "homepage": "https://github.com/cristiangirlea/php-python-ai-bridge",
+      "licence": "MIT",
+      "licence_source": "https://github.com/cristiangirlea/php-python-ai-bridge/blob/571ea2093712f4cefb776a35b81ea8d0b8962659/LICENSE",
+      "licence_note": "The LICENSE file of the repository that holds the files is the MIT licence.",
+      "status": "pinned",
+      "files": [
+        {
+          "path": "bridge-ner-fixtures/ner-sample.json",
+          "url": "https://raw.githubusercontent.com/cristiangirlea/php-python-ai-bridge/571ea2093712f4cefb776a35b81ea8d0b8962659/tests/fixtures/ner-sample.json",
+          "bytes": 8295,
+          "sha256": "74988a31a7d6327fe5c9f48cc912dabedf792ef12021090ba8ba5cff5d3e98a6"
+        },
+        {
+          "path": "bridge-ner-fixtures/ner-dev.json",
+          "url": "https://raw.githubusercontent.com/cristiangirlea/php-python-ai-bridge/571ea2093712f4cefb776a35b81ea8d0b8962659/tests/fixtures/ner-dev.json",
+          "bytes": 6717,
+          "sha256": "c8bcde608b5a12b2aa0235eabfdf077004c5f95374dab915ac6c32ab25750754"
+        }
+      ]
+    },
+    {
       "id": "uci-sentiment-sentences",
       "name": "UCI Sentiment Labelled Sentences",
       "use": [

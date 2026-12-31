@@ -1,0 +1,6159 @@
+{
+  "format": 1,
+  "package": {
+    "name": "scorefiles",
+    "version": "0.1.0"
+  },
+  "design": {
+    "name": "sentiment sentences",
+    "path": "design.json",
+    "sha256": "d645cb78ea93271b1ae1b5fd684658a09477627d0a2eee01ae7724de2f3b540e",
+    "task": "classification",
+    "measures": [
+      "macro_f1",
+      "accuracy",
+      "precision",
+      "recall"
+    ],
+    "options": {
+      "labels": [
+        "positive",
+        "negative"
+      ],
+      "unknown_label": "wrong"
+    }
+  },
+  "bootstrap": {
+    "method": "percentile",
+    "level": 0.95,
+    "seed": 402,
+    "repeats": 1000,
+    "bit_generator": "PCG64"
+  },
+  "inputs": [
+    {
+      "role": "reference",
+      "path": "reference.jsonl",
+      "sha256": "744b69c2d4c7254bef42468ba61a8670fcbd8bf6d80ae06b3fb7930c83a6a689",
+      "records": 1000
+    },
+    {
+      "role": "predictions",
+      "system": "classify",
+      "path": "classify.jsonl",
+      "sha256": "4b250a4c3ca235256c20e65a0233935019325d905220e2f372eb80cbbed686ba",
+      "records": 1000
+    }
+  ],
+  "counts": {
+    "items": 1000,
+    "systems": 1
+  },
+  "systems": [
+    {
+      "name": "classify",
+      "measures": [
+        {
+          "name": "macro_f1",
+          "value": 0.909237738238835,
+          "interval": {
+            "low": 0.8945136545485894,
+            "high": 0.9236208128292624
+          },
+          "n": 1000,
+          "status": "measured"
+        },
+        {
+          "name": "accuracy",
+          "value": 0.852,
+          "interval": {
+            "low": 0.829,
+            "high": 0.8730249999999999
+          },
+          "n": 1000,
+          "status": "measured"
+        },
+        {
+          "name": "precision:positive",
+          "value": 0.981859410430839,
+          "interval": {
+            "low": 0.9692290748898679,
+            "high": 0.993039845965455
+          },
+          "n": 1000,
+          "status": "measured"
+        },
+        {
+          "name": "precision:negative",
+          "value": 0.9676674364896074,
+          "interval": {
+            "low": 0.9515011547344111,
+            "high": 0.983683932346723
+          },
+          "n": 1000,
+          "status": "measured"
+        },
+        {
+          "name": "recall:positive",
+          "value": 0.866,
+          "interval": {
+            "low": 0.835266913319239,
+            "high": 0.8940315899991924
+          },
+          "n": 1000,
+          "status": "measured"
+        },
+        {
+          "name": "recall:negative",
+          "value": 0.838,
+          "interval": {
+            "low": 0.8036419172932331,
+            "high": 0.8695675399479748
+          },
+          "n": 1000,
+          "status": "measured"
+        }
+      ],
+      "counts": {
+        "items": 1000,
+        "correct": 852,
+        "outside_label_set": 126,
+        "confusion": [
+          {
+            "reference": "positive",
+            "predicted": "positive",
+            "count": 433
+          },
+          {
+            "reference": "positive",
+            "predicted": "negative",
+            "count": 14
+          },
+          {
+            "reference": "positive",
+            "predicted": null,
+            "count": 53
+          },
+          {
+            "reference": "negative",
+            "predicted": "positive",
+            "count": 8
+          },
+          {
+            "reference": "negative",
+            "predicted": "negative",
+            "count": 419
+          },
+          {
+            "reference": "negative",
+            "predicted": null,
+            "count": 73
+          }
+        ]
+      },
+      "items": [
+        {
+          "id": "yelp-998",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-415",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-609",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-249",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-782",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-489",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-869",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-850",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-999",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-801",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-496",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-240",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-561",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-881",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-804",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-992",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-771",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-647",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-118",
+          "reference": "negative",
+          "predicted": "positive",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-170",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-240",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-569",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-476",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-827",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-515",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-622",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-413",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-602",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-966",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-488",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-914",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-291",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-719",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-454",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-510",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-195",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-464",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-487",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-139",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-902",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-736",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-222",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-244",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-980",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-366",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-417",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-950",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-323",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-229",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-567",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-974",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-597",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-773",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-998",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-517",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-888",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-102",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-785",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-646",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-182",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-199",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-23",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-350",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-588",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-718",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-787",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-943",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-175",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-182",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-739",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-353",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-284",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-687",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-990",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-555",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-250",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-943",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-577",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-681",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-678",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-6",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-258",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-731",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-237",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-478",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-397",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-427",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-234",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-570",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-167",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-331",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-591",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-894",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-953",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-957",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-408",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-718",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-556",
+          "reference": "negative",
+          "predicted": "positive",
+          "correct": false
+        },
+        {
+          "id": "imdb-901",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-574",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-340",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-186",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-708",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-453",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-605",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-735",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-786",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-882",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-617",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-890",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-146",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-291",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-455",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-233",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-544",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-3",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-712",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-490",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-905",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-717",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-451",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-453",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-410",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-894",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-556",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-75",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-103",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-414",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-634",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-833",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-29",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-228",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-934",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-359",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-660",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-481",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-239",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-283",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-187",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-780",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-423",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-856",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-352",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-60",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-187",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-275",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-646",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-795",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-136",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-337",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-960",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-154",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-927",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-537",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-336",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-478",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-963",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-931",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-886",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-891",
+          "reference": "negative",
+          "predicted": "positive",
+          "correct": false
+        },
+        {
+          "id": "imdb-705",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-227",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-642",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-958",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-647",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-521",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-699",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-651",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-230",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-990",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-881",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-621",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-708",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-563",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-12",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-627",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-71",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-910",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-254",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-822",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-686",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-707",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-137",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-309",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-57",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-379",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-962",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-893",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-891",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-996",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-419",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-806",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-582",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-488",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-549",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-841",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-93",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-907",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-696",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-138",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-156",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-314",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-72",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-482",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-284",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-919",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-221",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-792",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-752",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-212",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-856",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-424",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-973",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-778",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-329",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-578",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-997",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-737",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-106",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-650",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-455",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-285",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-954",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-967",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-7",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-456",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-387",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-8",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-740",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-463",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-608",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-696",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-562",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-431",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-925",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-781",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-508",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-206",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-184",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-163",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-561",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-843",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-322",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-207",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-873",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-50",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-669",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-509",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-993",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-726",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-840",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-191",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-774",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-771",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-921",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-47",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-773",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-203",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-303",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-547",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-173",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-936",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-825",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-416",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-246",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-987",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-472",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-852",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-565",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-440",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-212",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-383",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-420",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-2",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-827",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-892",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-338",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-987",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-611",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-104",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-566",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-100",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-179",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-448",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-577",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-224",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-265",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-450",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-225",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-159",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-952",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-337",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-214",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-419",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-443",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-506",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-644",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-675",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-844",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-226",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-888",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-869",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-375",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-294",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-34",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-277",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-196",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-557",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-989",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-205",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-208",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-845",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-978",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-959",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-33",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-139",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-545",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-856",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-661",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-316",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-937",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-307",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-308",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-466",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-580",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-193",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-96",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-94",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-911",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-371",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-150",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-986",
+          "reference": "negative",
+          "predicted": "positive",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-842",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-396",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-431",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-238",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-322",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-374",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-558",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-64",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-143",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-912",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-475",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-946",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-744",
+          "reference": "negative",
+          "predicted": "positive",
+          "correct": false
+        },
+        {
+          "id": "yelp-357",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-467",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-656",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-883",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-527",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-7",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-659",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-941",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-171",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-828",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-203",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-872",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-576",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-671",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-780",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-74",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-141",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-833",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-780",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-581",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-261",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-168",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-472",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-434",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-956",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-755",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-784",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-710",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-195",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-490",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-539",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-165",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-335",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-234",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-61",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-486",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-283",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-571",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-984",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-616",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-913",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-368",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-760",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-424",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-887",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-707",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-831",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-434",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-609",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-885",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-993",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-970",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-747",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-340",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-95",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-524",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-67",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-504",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-608",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-428",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-439",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-458",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-887",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-690",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-381",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-709",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-183",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-860",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-899",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-347",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-71",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-851",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-768",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-88",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-398",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-304",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-618",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-554",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-80",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-180",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-509",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-330",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-807",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-480",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-355",
+          "reference": "negative",
+          "predicted": "positive",
+          "correct": false
+        },
+        {
+          "id": "yelp-6",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-479",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-338",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-580",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-312",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-328",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-187",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-267",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-425",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-640",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-718",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-474",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-77",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-358",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-436",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-610",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-231",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-218",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-955",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-819",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-816",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-716",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-985",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-160",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-683",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-421",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-400",
+          "reference": "negative",
+          "predicted": "positive",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-991",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-781",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-130",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-742",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-772",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-825",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-803",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-164",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-362",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-606",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-608",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-112",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-531",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-678",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-498",
+          "reference": "negative",
+          "predicted": "positive",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-691",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-876",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-401",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-720",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-219",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-337",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-655",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-703",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-657",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-908",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-477",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-575",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-177",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-49",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-151",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-280",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-467",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-1000",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-507",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-743",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-526",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-757",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-583",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-930",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-702",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-510",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "yelp-519",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-182",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "imdb-659",
+          "reference": "positive",
+          "predicted": "negative",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-416",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-513",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-201",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-492",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-437",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-137",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-990",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-632",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-191",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-824",
+          "reference": "positive",
+          "predicted": "negative",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-516",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-644",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-598",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-729",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-477",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-18",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-383",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-675",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-735",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-835",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-441",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-234",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-83",
+          "reference": "positive",
+          "predicted": "negative",
+          "correct": false
+        },
+        {
+          "id": "yelp-56",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-935",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-487",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-129",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-86",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-977",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-50",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-788",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-911",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-15",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-692",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-791",
+          "reference": "positive",
+          "predicted": "negative",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-808",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-587",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-382",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-254",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-388",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-929",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-282",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-209",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-574",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-408",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-22",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-156",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-200",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-821",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-193",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-726",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-361",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-267",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-450",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-642",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-395",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-348",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-116",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-83",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-683",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-49",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-500",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-734",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-114",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-388",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-343",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-62",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-801",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-183",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-952",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-218",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-575",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-717",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-693",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-756",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-450",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-481",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-412",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-661",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-417",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-750",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-247",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-684",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-188",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-157",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-231",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-120",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-524",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-86",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-499",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-311",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-104",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-213",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-537",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-366",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-642",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-904",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-810",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-531",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-865",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-38",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-162",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-650",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-868",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-132",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-258",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-959",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-955",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-619",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-362",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-989",
+          "reference": "positive",
+          "predicted": "negative",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-959",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-491",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-11",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-778",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-276",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-14",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-756",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-75",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-135",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-591",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-789",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-269",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-48",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-779",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-239",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-953",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-45",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-710",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-715",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-609",
+          "reference": "positive",
+          "predicted": "negative",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-384",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-80",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-733",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-923",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-56",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-138",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-102",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-815",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-805",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-296",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-525",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-822",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-728",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-738",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-794",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-538",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-979",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-814",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-935",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-645",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-251",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-928",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-513",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-586",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-22",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-680",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-571",
+          "reference": "positive",
+          "predicted": "negative",
+          "correct": false
+        },
+        {
+          "id": "yelp-738",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-813",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-672",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-629",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-385",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-963",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-903",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-794",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-89",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-262",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-94",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-759",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-204",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-414",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-514",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-771",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-197",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-469",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-98",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-867",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-336",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-939",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-551",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-981",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-777",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-395",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-210",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-108",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-655",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-359",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-286",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-111",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-843",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-409",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-630",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-427",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-497",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-247",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-635",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-798",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-276",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-387",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-73",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-575",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-125",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-657",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-107",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-931",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-530",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-976",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-349",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-793",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-519",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-89",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-593",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-496",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-66",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-302",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-682",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-630",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-206",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-553",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-949",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-971",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-327",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-543",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-27",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-242",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-855",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-306",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-332",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-53",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-333",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-743",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-270",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-396",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-964",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-643",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-585",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-293",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-70",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-798",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-436",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-559",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-289",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-70",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-540",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-912",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-271",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-404",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-326",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-272",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-669",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-192",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-24",
+          "reference": "positive",
+          "predicted": "negative",
+          "correct": false
+        },
+        {
+          "id": "yelp-51",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-546",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-595",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-747",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-355",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-233",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-90",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-240",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-402",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-674",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-378",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-131",
+          "reference": "positive",
+          "predicted": "negative",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-250",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-109",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-485",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-765",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-631",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-52",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-878",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-69",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-845",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-345",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-471",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-407",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-319",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-446",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-774",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-484",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-41",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-296",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-55",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-376",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-593",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-885",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-637",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-539",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-213",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-523",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-493",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-327",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-175",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-278",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-127",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-550",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-243",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-863",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-740",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-739",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-549",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-772",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-279",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-888",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-160",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-3",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-133",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-603",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-350",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-663",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-788",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-812",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-399",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-797",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-655",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-596",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-652",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-317",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-544",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-145",
+          "reference": "positive",
+          "predicted": "negative",
+          "correct": false
+        },
+        {
+          "id": "imdb-488",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-686",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-271",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-52",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-62",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-875",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-343",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-308",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-134",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-863",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-864",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-349",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-638",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-502",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-719",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-800",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-843",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-215",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-722",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-78",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-749",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-746",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-486",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-713",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-377",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-266",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-311",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-932",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-511",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-10",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-826",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-958",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-220",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-270",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-49",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-703",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-166",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-777",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-921",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-62",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-339",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-77",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-316",
+          "reference": "positive",
+          "predicted": "negative",
+          "correct": false
+        },
+        {
+          "id": "imdb-949",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-732",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-622",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-36",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-253",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-676",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-306",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-446",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-677",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-274",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-904",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-752",
+          "reference": "positive",
+          "predicted": "negative",
+          "correct": false
+        },
+        {
+          "id": "yelp-532",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-480",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-101",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-325",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-432",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-938",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-321",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-362",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-670",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-263",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-396",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-471",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-293",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-318",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-363",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-874",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-982",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-229",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-114",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-813",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-902",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-220",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-21",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-395",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-326",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-313",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-753",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-678",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-760",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-695",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-822",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-257",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-344",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-407",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-534",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-405",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-866",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-313",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-32",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-12",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-717",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-320",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "yelp-430",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-409",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-610",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-944",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-596",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-864",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-736",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-898",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-85",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-342",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-61",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-938",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-985",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-870",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-817",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-992",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-889",
+          "reference": "positive",
+          "predicted": "negative",
+          "correct": false
+        },
+        {
+          "id": "imdb-834",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-545",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-494",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-859",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-748",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-163",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-871",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-600",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-621",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-173",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-400",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-448",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-679",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-734",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-76",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-623",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-348",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-385",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-53",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-986",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-72",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-37",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-683",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-372",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-687",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-125",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-961",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-424",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-328",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-977",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-54",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-344",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-951",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-332",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-302",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-770",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-625",
+          "reference": "positive",
+          "predicted": "negative",
+          "correct": false
+        },
+        {
+          "id": "imdb-960",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-132",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-599",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-731",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-514",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-704",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-895",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-708",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-307",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-925",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-262",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-358",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-531",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-315",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-674",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-671",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-563",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-909",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-766",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "imdb-300",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-623",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-594",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-817",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "amazon_cells-360",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "yelp-360",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "amazon_cells-479",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "imdb-324",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        }
+      ]
+    }
+  ],
+  "comparisons": []
+}
