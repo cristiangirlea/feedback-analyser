@@ -158,6 +158,9 @@ The most common reasons for a rejection were a question too vague to lead to its
 156) and a wrong premise, such as a review's headline taken as the product's name (23). A language
 model made these decisions.
 
+Of 26 written questions that need several reviews, 21 were accepted. One language model wrote
+them, and another reader, also a language model, checked each against the corpus.
+
 The blind sample was drawn after all decisions were final, from the accepted questions only. Its
 agreement therefore says how often a person reads the accepted questions the same way. It says
 nothing about how good the check is, or about the questions that were rejected.
@@ -168,6 +171,8 @@ The five neighbours are a reading aid. Other reviews may also answer a question,
 an invented one. The blind sample measures agreement on named evidence, without judging prose.
 Decisions in `check.csv` made by a language model count as reviewed. Only the blind sample is
 labelled by a person.
+A question that needs several reviews can share a review with another question, also across the
+two parts.
 The search covers the files present at the time of the check. It misses short
 phrases, paraphrases and material in other revisions. These product reviews and generated
 questions give no estimate of the mix of questions staff ask in practice.
