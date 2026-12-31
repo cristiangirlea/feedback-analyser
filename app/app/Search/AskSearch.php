@@ -41,10 +41,7 @@ final readonly class AskSearch
      */
     public function request(#[\SensitiveParameter] string $maskedQuestion, Scope $scope, #[\SensitiveParameter] QueryVector $vector, string $fusion, int $limit = self::KEPT): SearchRequest
     {
-        // Refused rather than capped: a caller that asks for more than the writer reads has a bug.
-        if ($limit < 1 || $limit > self::KEPT) {
-            throw new LimitOutOfBounds('Ask keeps between 1 and '.self::KEPT.' comments.');
-        }
+        self::checkLimit($limit);
 
         return new SearchRequest($maskedQuestion, $scope, $limit, self::mode(), $fusion, $vector);
     }
@@ -54,29 +51,26 @@ final readonly class AskSearch
      */
     public function search(#[\SensitiveParameter] string $maskedQuestion, Scope $scope, #[\SensitiveParameter] QueryVector $vector, int $limit = self::KEPT): SearchResult
     {
+        self::checkLimit($limit);
         $workspace = app(WorkspaceContext::class)->id();
         if ($workspace === null || ($scope->constraints[CommentCorpus::SCOPE_COLUMN] ?? null) !== $workspace) {
             throw new InvalidScope('Ask needs the current workspace in its scope.');
         }
 
-        $connection = (new RegisteredModel)->getConnection();
-        $outermost = $connection->transactionLevel() === 0;
+        // No transaction: the search itself binds the model, and one would stay open while the bridge reranks.
+        $model = RegisteredModel::query()->join('workspaces', 'workspaces.embedding_model_id', '=', 'models.id')
+            ->where('workspaces.id', $workspace)->where('models.task', EmbeddingProcessor::TASK)
+            ->first(['models.*']) ?? throw new InvalidVector('Ask needs a current embedding model.');
+        $fusion = AskCorpus::fusion($model, $this->rankings);
 
-        return $connection->transaction(function () use ($connection, $outermost, $workspace, $maskedQuestion, $scope, $vector, $limit): SearchResult {
-            $models = RegisteredModel::query()->join('workspaces', 'workspaces.embedding_model_id', '=', 'models.id')
-                ->where('workspaces.id', $workspace)->where('models.task', EmbeddingProcessor::TASK);
+        return $this->retriever->search(new AskCorpus($model), $this->request($maskedQuestion, $scope, $vector, $fusion->name, $limit));
+    }
 
-            // A rebuild must not switch models between choosing the ranking and reading the vectors.
-            if ($outermost) {
-                $connection->statement('set transaction isolation level repeatable read');
-            } else {
-                $models->lock('for share of workspaces');
-            }
-
-            $model = $models->first(['models.*']) ?? throw new InvalidVector('Ask needs a current embedding model.');
-            $fusion = CommentCorpus::fusion($model, $this->rankings);
-
-            return $this->retriever->search(new CommentCorpus, $this->request($maskedQuestion, $scope, $vector, $fusion->name, $limit));
-        });
+    private static function checkLimit(int $limit): void
+    {
+        // Refused rather than capped: a caller that asks for more than the writer reads has a bug.
+        if ($limit < 1 || $limit > self::KEPT) {
+            throw new LimitOutOfBounds('Ask keeps between 1 and '.self::KEPT.' comments.');
+        }
     }
 }

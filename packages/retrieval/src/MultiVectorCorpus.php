@@ -12,4 +12,12 @@ interface MultiVectorCorpus extends VectorCorpus
 
     /** The column in that table referencing the corpus's unique key. */
     public function vectorKeyColumn(): string;
+
+    /**
+     * Only vectors whose columns equal these values count, for instance one model's. The values
+     * are bound in the search's own statement; an empty list takes every vector.
+     *
+     * @return array<string, int|string>
+     */
+    public function vectorConstraints(): array;
 }

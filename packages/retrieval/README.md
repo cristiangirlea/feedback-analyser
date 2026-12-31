@@ -118,18 +118,22 @@ Schema::table('articles', function (Blueprint $table) {
 ```
 
 For several vectors per row, implement `Citable\Retrieval\MultiVectorCorpus` instead. It extends
-`VectorCorpus` with two methods. Here each article can have any number of passages.
+`VectorCorpus` with three methods. Here each article can have any number of passages, and only
+those embedded by one model count.
 
 ```php
 public function vectorTable(): string { return 'article_passages'; }
 public function vectorKeyColumn(): string { return 'article_id'; }
 public function vectorColumn(): string { return 'embedding'; }
 public function vectorDimensions(): int { return 768; }
+public function vectorConstraints(): array { return ['model_id' => $this->modelId]; }
 ```
 
 The vector table or view may be schema-qualified. Its key column must reference the unique
-corpus key. The host enforces that link and should index it. The package checks all three names
-and refuses malformed names or a shared key and vector column with `InvalidCorpus`.
+corpus key. The host enforces that link and should index it. The constraints compare columns of
+that table with an integer or a text, bound in the search's own statement; an empty list takes
+every vector. The package checks every name and refuses malformed names, other values or a shared
+key and vector column with `InvalidCorpus`.
 
 The scope and filters select corpus rows before distance is measured. Only vectors joined to
 those keys contribute. The package does not repeat the predicates on the vector table, even

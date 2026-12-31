@@ -6,8 +6,8 @@ use App\Models\Embedding;
 use App\Models\RegisteredModel;
 use App\Models\Segment;
 use App\Models\Workspace;
+use App\Search\AskCorpus;
 use App\Search\AskSearch;
-use App\Search\CommentCorpus;
 use App\Support\WorkspaceContext;
 use Citable\Retrieval\Exceptions\InvalidScope;
 use Citable\Retrieval\Exceptions\InvalidVector;
@@ -38,7 +38,7 @@ function askWorkspace(?RegisteredModel $model): Workspace
 
 function askVector(RegisteredModel $model, float $x = 1.0, float $y = 0.0): QueryVector
 {
-    return new QueryVector(array_pad([$x, $y], TextBatchClient::DIMENSIONS, 0), CommentCorpus::model($model));
+    return new QueryVector(array_pad([$x, $y], TextBatchClient::DIMENSIONS, 0), AskCorpus::model($model));
 }
 
 function askWindow(Comment $comment, RegisteredModel $model, float $x, float $y = 0.0, int $ordinal = 0): void
@@ -79,13 +79,13 @@ it('ranks the later window and the single window once each in both Ask modes', f
         ->and($hits[$long->id]->lists['vector']->score)->toBe(1.0)
         ->and($hits[$long->id]->lists['vector']->rank)->toBe(1)
         ->and($hits[$short->id]->lists['vector']->rank)->toBe(2)
-        ->and($record->ranking_version)->toBe('fuse-v1-'.CommentCorpus::model($model))
+        ->and($record->ranking_version)->toBe('fuse-v1-'.AskCorpus::model($model))
         ->and($record->result_count)->toBe(2)
         ->and(array_column(json_decode($record->results, true), 'key'))->toBe($result->keys())
-        ->and($vector->name)->toBe('vec-v1-'.CommentCorpus::model($model))
-        ->and($vector->model)->toBe(CommentCorpus::model($model));
+        ->and($vector->name)->toBe('vec-v1-'.AskCorpus::model($model))
+        ->and($vector->model)->toBe(AskCorpus::model($model));
 
-    $nearest = app(Retriever::class)->search(new CommentCorpus, new SearchRequest('', $scope, 10, Mode::Vector, $vector->name, askVector($model)));
+    $nearest = app(Retriever::class)->search(new AskCorpus($model), new SearchRequest('', $scope, 10, Mode::Vector, $vector->name, askVector($model)));
     $row = DB::table('retrieval_searches')->where('id', $nearest->recordId)->sole();
     expect($row->ranking_version)->toBe($vector->name)
         ->and(array_column(json_decode($row->results, true), 'key'))->toBe($keys);
@@ -133,7 +133,7 @@ it('keeps stable rankings for each name revision and file hash in one worker', f
 it('rejects a conflicting definition in a worker', function (bool $vector) {
     $model = askModel();
     $other = RankingRegistry::withShippedVersions();
-    $fusion = CommentCorpus::fusion($model, $other);
+    $fusion = AskCorpus::fusion($model, $other);
     $rankings = app(RankingRegistry::class);
     if ($vector) {
         $rankings->register(new VectorRankingVersion($fusion->vectorVersion, 'different', TextBatchClient::DIMENSIONS, 0.0));
@@ -142,7 +142,7 @@ it('rejects a conflicting definition in a worker', function (bool $vector) {
         $rankings->register(new FusionVersion($fusion->name, $fusion->keywordVersion, $fusion->vectorVersion, k: 7));
     }
 
-    expect(fn () => CommentCorpus::fusion($model, $rankings))->toThrow(RankingAlreadyDefined::class);
+    expect(fn () => AskCorpus::fusion($model, $rankings))->toThrow(RankingAlreadyDefined::class);
 })->with([true, false]);
 
 it('refuses Ask without a current model even with staged vectors', function () {
@@ -150,7 +150,7 @@ it('refuses Ask without a current model even with staged vectors', function () {
     $workspace = askWorkspace(null);
     askWindow(commentIn($workspace, sourceIn($workspace), 'Parcel.'), $model, 1);
 
-    expect(DB::table(CommentCorpus::VECTOR_VIEW)->count())->toBe(0)
+    expect(DB::table(AskCorpus::VECTOR_VIEW)->count())->toBe(0)
         ->and(fn () => app(AskSearch::class)->search('parcel', Scope::where('workspace_id', $workspace->id), askVector($model)))->toThrow(InvalidVector::class)
         ->and(DB::table('retrieval_searches')->count())->toBe(0);
 });
@@ -165,7 +165,7 @@ it('finds an unembedded comment by words and never takes its segment vector', fu
     $result = app(AskSearch::class)->search('parcel', Scope::where('workspace_id', $workspace->id), askVector($model));
     expect($result->keys())->toBe([$comment->id])
         ->and(array_keys($result->hits[0]->lists))->toBe(['keyword'])
-        ->and(DB::table(CommentCorpus::VECTOR_VIEW)->count())->toBe(0);
+        ->and(DB::table(AskCorpus::VECTOR_VIEW)->count())->toBe(0);
 });
 
 it('excludes a closer foreign comment with each isolation layer alone', function (bool $scopeOnly) {
@@ -182,7 +182,7 @@ it('excludes a closer foreign comment with each isolation layer alone', function
     $vector = askVector($model);
 
     // With no scope in the statement, only the database can hide the closer vector.
-    $visible = DB::table(CommentCorpus::VECTOR_VIEW)->orderByRaw('embedding <=> ?::vector', [json_encode($vector->values)])->pluck('comment_id')->all();
+    $visible = DB::table(AskCorpus::VECTOR_VIEW)->orderByRaw('embedding <=> ?::vector', [json_encode($vector->values)])->pluck('comment_id')->all();
     expect($visible)->toBe($scopeOnly ? [$theirs->id, $mine->id] : [$mine->id]);
 
     $ask = app(AskSearch::class);
@@ -198,7 +198,7 @@ it('drops vectors with the comment source or workspace', function (string $targe
     $source = sourceIn($workspace);
     $comment = commentIn($workspace, $source, 'Parcel.');
     askWindow($comment, $model, 1);
-    expect(DB::table(CommentCorpus::VECTOR_VIEW)->count())->toBe(1);
+    expect(DB::table(AskCorpus::VECTOR_VIEW)->count())->toBe(1);
 
     $row = match ($target) {
         'comment' => $comment,
@@ -207,5 +207,5 @@ it('drops vectors with the comment source or workspace', function (string $targe
     };
     $row->delete();
 
-    expect(DB::table(CommentCorpus::VECTOR_VIEW)->count())->toBe(0);
+    expect(DB::table(AskCorpus::VECTOR_VIEW)->count())->toBe(0);
 })->with(['comment', 'source', 'workspace']);

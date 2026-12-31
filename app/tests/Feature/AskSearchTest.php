@@ -5,6 +5,7 @@ use App\Embedding\EmbeddingProcessor;
 use App\Enums\Role;
 use App\Masking\MaskingClock;
 use App\Models\RegisteredModel;
+use App\Search\AskCorpus;
 use App\Search\AskSearch;
 use App\Search\BridgeReranker;
 use App\Search\CommentCorpus;
@@ -72,8 +73,8 @@ beforeEach(function () {
     app()->forgetInstance(AskSearch::class);
 
     $model = RegisteredModel::query()->where('task', EmbeddingProcessor::TASK)->sole();
-    $this->vector = new QueryVector(StubBridge::vectorOf(ASK_QUESTION), CommentCorpus::model($model));
-    $this->fusion = fn (): FusionVersion => CommentCorpus::fusion($model, app(RankingRegistry::class));
+    $this->vector = new QueryVector(StubBridge::vectorOf(ASK_QUESTION), AskCorpus::model($model));
+    $this->fusion = fn (): FusionVersion => AskCorpus::fusion($model, app(RankingRegistry::class));
 
     $this->ask = fn (bool $rerank, int $limit = AskSearch::KEPT, ?Scope $scope = null): SearchResult => app(WorkspaceContext::class)->run($this->workspace, function () use ($rerank, $limit, $scope): SearchResult {
         config(['ask.rerank' => $rerank]);
@@ -86,7 +87,7 @@ beforeEach(function () {
         );
     });
     // The whole fused list, past Ask's ten, straight from the package.
-    $this->fused = fn (): SearchResult => app(WorkspaceContext::class)->run($this->workspace, fn (): SearchResult => app(Retriever::class)->search(new CommentCorpus, new SearchRequest(
+    $this->fused = fn (): SearchResult => app(WorkspaceContext::class)->run($this->workspace, fn (): SearchResult => app(Retriever::class)->search(new AskCorpus($model), new SearchRequest(
         ASK_QUESTION,
         Scope::where(CommentCorpus::SCOPE_COLUMN, $this->workspace),
         100,
@@ -340,7 +341,12 @@ it('keeps ten of more than ten candidates, and the fused mode its best ten', fun
 });
 
 it('refuses a limit above ten or below one before anything runs', function (int $limit) {
-    expect(fn () => ($this->ask)(true, $limit))->toThrow(LimitOutOfBounds::class);
+    $tables = 0;
+    DB::listen(function ($query) use (&$tables) {
+        $tables += str_contains($query->sql, ' from ') ? 1 : 0;
+    });
+    expect(fn () => ($this->ask)(true, $limit))->toThrow(LimitOutOfBounds::class)
+        ->and($tables)->toBe(0);
     expect(($this->records)())->toBe(0)
         ->and($this->bridge->rerankSubmissions())->toBe(0);
 })->with([11, 0]);

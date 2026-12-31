@@ -103,6 +103,9 @@ final class VectorSearch
                 ->selectVectorDistance($column, $vector->values, 'distance')
                 ->whereRaw(Sql::checked("({$scope->sql})"), $scope->bindings)
                 ->whereNotNull($column);
+            foreach ($corpus->vectorConstraints as $name => $value) {
+                $scoped->whereRaw(Sql::checked("v.{$name} = ?"), [$value]);
+            }
         } finally {
             if ($precision !== false) {
                 ini_set('serialize_precision', $precision);

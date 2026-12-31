@@ -31,7 +31,8 @@ final class MultiVectorSearchTest extends VectorTestCase
         DB::statement('CREATE TEMPORARY TABLE parts (note_id bigint, direction vector)');
     }
 
-    private function corpus(string $table = 'pg_temp.parts', string $key = 'note_id', string $column = 'direction'): MultiVectorCorpus
+    /** @param  array<string, mixed>  $constraints */
+    private function corpus(string $table = 'pg_temp.parts', string $key = 'note_id', string $column = 'direction', array $constraints = []): MultiVectorCorpus
     {
         $corpus = $this->createStub(MultiVectorCorpus::class);
         $corpus->method('name')->willReturn('notes');
@@ -45,6 +46,7 @@ final class MultiVectorSearchTest extends VectorTestCase
         $corpus->method('vectorKeyColumn')->willReturn($key);
         $corpus->method('vectorColumn')->willReturn($column);
         $corpus->method('vectorDimensions')->willReturn(3);
+        $corpus->method('vectorConstraints')->willReturn($constraints);
 
         return $corpus;
     }
@@ -149,10 +151,62 @@ final class MultiVectorSearchTest extends VectorTestCase
         self::assertSame([3, 5], $this->nearest(2)->keys());
     }
 
-    /** @return array<string, array{string, string, string}> */
+    public function test_only_vectors_that_meet_the_constraints_count(): void
+    {
+        $this->note(1, 1, 'one');
+        $this->note(2, 1, 'two');
+        DB::statement('ALTER TABLE parts ADD model text, ADD part int');
+        // The other model's vectors have another length, so measuring one would fail.
+        DB::statement("INSERT INTO parts VALUES (1, '[0,1,0]', 'new', 1), (1, '[1,0]', 'old', 1), (2, '[1,0,0]', 'new', 2), (2, '[1,0]', 'old', 1)");
+
+        self::assertSame([2, 1], $this->nearest(corpus: $this->corpus(constraints: ['model' => 'new']))->keys());
+        self::assertSame([1], $this->nearest(corpus: $this->corpus(constraints: ['model' => 'new', 'part' => 1]))->keys());
+        self::assertSame(Outcome::NoMatch, $this->nearest(corpus: $this->corpus(constraints: ['model' => "x' or true --"]))->outcome);
+    }
+
+    public function test_a_row_with_several_vectors_that_also_matches_by_words_is_one_hit(): void
+    {
+        $this->note(1, 1, 'parcel');
+        $this->note(2, 1, 'other');
+        DB::statement("INSERT INTO parts VALUES (1, '[0,1,0]'), (1, '[1,0,0]'), (1, '[1,1,0]'), (2, '[1,1,0]')");
+
+        $result = $this->retriever()->search($this->corpus(), new SearchRequest(
+            'parcel', Scope::where('tenant_id', 1), 10, Mode::Fused, self::FUSED, new QueryVector([1, 0, 0], self::MODEL),
+        ));
+
+        self::assertSame([1, 2], $result->keys());
+        self::assertSame(1, $result->hits[0]->lists['keyword']->rank);
+        self::assertSame(1, $result->hits[0]->lists['vector']->rank);
+        self::assertEqualsWithDelta(2 / ($this->registry()->fusion(self::FUSED)->k + 1), $result->hits[0]->score, 1e-12);
+    }
+
+    public function test_an_approximate_index_on_the_vector_table_never_cuts_the_limit_short(): void
+    {
+        DB::statement("INSERT INTO notes (id, tenant_id, body) SELECT n, CASE WHEN n > 200 THEN 1 ELSE 2 END, 'text' FROM generate_series(1, 205) n");
+        DB::statement('ALTER TABLE parts ALTER direction TYPE vector(3)');
+        DB::statement("INSERT INTO parts SELECT n, CAST('[1,' || CASE WHEN n > 200 THEN 9 ELSE n * 0.0001 END || ',0]' AS vector) FROM generate_series(1, 205) n");
+        DB::statement('CREATE INDEX parts_direction ON parts USING hnsw (direction vector_cosine_ops)');
+        DB::statement('ANALYZE parts');
+        DB::statement('SET enable_seqscan = off');
+        DB::statement('SET hnsw.ef_search = 10');
+        try {
+            $plain = 'EXPLAIN SELECT note_id FROM parts ORDER BY direction <=> CAST(? AS vector) LIMIT 5';
+            self::assertStringContainsString('parts_direction', (string) json_encode(DB::select($plain, ['[1,0,0]'])));
+
+            self::assertSame([201, 202, 203, 204, 205], $this->nearest(5)->keys());
+        } finally {
+            DB::statement('RESET enable_seqscan');
+            DB::statement('RESET hnsw.ef_search');
+        }
+    }
+
+    /** @return array<string, array{string, string, string, 3?: array<string, mixed>}> */
     public static function wrongNames(): array
     {
         return [
+            'constrained column' => ['parts', 'note_id', 'direction', ['model = 1 or true --' => 1]],
+            'constraint value' => ['parts', 'note_id', 'direction', ['model' => ['a']]],
+            'constraint text' => ['parts', 'note_id', 'direction', ['model' => "a\0b"]],
             'table' => ['a.b.c', 'note_id', 'direction'],
             'key' => ['parts', 'note_id or true', 'direction'],
             'vector' => ['parts', 'note_id', 'direction.x'],
@@ -160,12 +214,13 @@ final class MultiVectorSearchTest extends VectorTestCase
         ];
     }
 
+    /** @param  array<string, mixed>  $constraints */
     #[DataProvider('wrongNames')]
-    public function test_wrong_vector_contracts_are_refused_before_sql(string $table, string $key, string $column): void
+    public function test_wrong_vector_contracts_are_refused_before_sql(string $table, string $key, string $column, array $constraints = []): void
     {
         $before = $this->statementsRun();
         try {
-            $this->nearest(corpus: $this->corpus($table, $key, $column));
+            $this->nearest(corpus: $this->corpus($table, $key, $column, $constraints));
             self::fail('An invalid vector contract was accepted.');
         } catch (InvalidCorpus) {
             self::assertSame($before, $this->statementsRun());
