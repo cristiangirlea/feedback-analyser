@@ -10,6 +10,8 @@ import unittest
 
 from test_check_app import BASH, ROOT, STUB
 
+SETS = ("sentences.jsonl", "sentences.json", "reviews.jsonl", "reviews.json")
+
 
 class ThemeRequestTest(unittest.TestCase):
     def test_request_limits(self):
@@ -237,7 +239,7 @@ fi
 
     def test_language_before_prediction(self):
         for experiment, labels in (("aspects", ("aspects.jsonl", "aspects.json")),
-                                   ("sentiment", ("sentences.jsonl", "reviews.jsonl"))):
+                                   ("sentiment", SETS)):
             result, calls = self.run_check(real=True, args=(experiment, "--language", "labels"),
                                            labels=labels, STUB_LANGUAGE="2")
             self.assertEqual(result.returncode, 2, result.stderr)
@@ -284,7 +286,7 @@ fi
 
     def test_held_language(self):
         result, calls = self.run_check(real=True, args=("sentiment", "--held-out", "--language", "labels"),
-                                       labels=("sentences.jsonl", "reviews.jsonl"))
+                                       labels=SETS)
         self.assertEqual(result.returncode, 0, result.stderr)
         prepare = next(call for call in calls if "experiments.py prepare sentiment" in call)
         self.assertIn("--part held-out", prepare)
@@ -297,12 +299,13 @@ fi
                 self.assertNotIn("--language", call)
             else:
                 self.assertIn(f"labels/{group}.jsonl:/language:ro", call)
-                self.assertIn("--language /language", call)
+                self.assertIn(f"labels/{group}.json:/language-record:ro", call)
+                self.assertIn("--language /language --language-record /language-record", call)
 
     def test_both_language(self):
         for choice in ((), ("both",)):
             result, calls = self.run_check(real=True, args=(*choice, "--language", "labels"),
-                                           labels=("sentences.jsonl", "reviews.jsonl"))
+                                           labels=SETS)
             self.assertEqual(result.returncode, 0, result.stderr)
             checks = [call for call in calls if "experiments.py check-language" in call]
             self.assertEqual(len(checks), 2)
@@ -311,14 +314,14 @@ fi
             self.assertNotIn("--language", masking)
 
     def test_missing_labels(self):
-        cases = [("reviews.jsonl",), ("sentences.jsonl",), ("sentences.jsonl", "reviews.jsonl/")]
+        cases = [SETS[2:], SETS[:2], SETS[:3], (*SETS[:2], "reviews.jsonl/", "reviews.json")]
         if os.name != "nt":
-            cases.append(("sentences.jsonl", "link"))
+            cases.append((*SETS[:2], "link", "reviews.json"))
         for labels in cases:
             with self.subTest(labels=labels):
                 result, calls = self.run_check(real=True, args=("sentiment", "--language", "labels"), labels=labels)
                 self.assertEqual(result.returncode, 2)
-                self.assertIn("sentences.jsonl and reviews.jsonl", result.stderr)
+                self.assertIn("plain .jsonl and .json files", result.stderr)
                 self.assertEqual(calls, [])
 
     def test_refused_options(self):

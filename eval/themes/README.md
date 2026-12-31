@@ -69,7 +69,8 @@ largest category over all items, with unassigned items counted as wrong. The
 unassigned share counts items left out. Each system subtracts its paired k-means
 baseline, with standard using kmeans-standard-alone at its own occupied count. Also subtract layer-standard from
 layer-own and app-standard from app-own. Intervals resample items in pairs. They
-describe the fixed partitions, without refitting or retuning. Intent agreement
+describe the fixed partitions, without refitting or retuning. A resample repeats some items,
+so a V-measure can lie just outside its own percentile interval. Intent agreement
 does not establish that a theme is useful to a person.
 Labels.csv gives each id and category once, then one column per design and system.
 An empty cell means unassigned. For every system except standard the number is the zero-based
@@ -111,6 +112,17 @@ unassigned counted as a destination and ties resolved by id, unassigned first.
 A move holds if its item is in the theme holding a strict majority of the target's
 former members. The table gives held over made, including shortfalls, and refusals.
 These edits use reference labels and do not estimate how people would edit a board.
+
+A kind of edit without two suitable themes has no candidates and shows 0/0.
+
+## The app's default
+
+The rule was set before the run. An engine becomes the app's default if its V-measure is
+above that of k-means at the same number of groups, with the interval of the paired
+difference above zero, in both layer-* and app-*. Otherwise the app keeps the plain engine
+under the stable layer. In the published comparison no engine met it in app-*, so the
+default is plain with a bound of 0.30, the one tuned for app-plain. The stable layer stays
+in either case: it keeps each item in its theme and holds a person's edits.
 
 ## Hand reading
 

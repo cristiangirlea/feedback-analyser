@@ -322,11 +322,9 @@ def language_answers(args, folder, rows):
         raise ExperimentError("invalid language label")
     if sorted(row["id"] for row in supplied) != sorted(ids):
         raise ExperimentError("language ids differ from inputs")
-    if aspects:
-        from language import checked_record
-        metadata = checked_record(args.language_record, args.language, folder / "items.jsonl", len(rows))
-        return supplied, metadata
-    return supplied, None
+    from language import checked_record
+    asked = folder / ("items.jsonl" if aspects else "input.jsonl")
+    return supplied, checked_record(args.experiment, args.language_record, args.language, asked, len(rows))
 
 
 def score_group(args, result):
@@ -367,7 +365,8 @@ def score_group(args, result):
         write(result / "kinds.json", {key: dict(right=right[key], total=count) for key, count in kinds.items()})
     elif args.language:
         design["systems"].append(dict(name="language-model", predictions="language.jsonl"))
-        supplied, _ = language_answers(args, folder, rows)
+        design["comparisons"] = [dict(system="classify", baseline="language-model")]
+        supplied, record["language"] = language_answers(args, folder, rows)
         jsonl(folder / "language.jsonl", supplied)
     else:
         notes["language-model"] = "absent"

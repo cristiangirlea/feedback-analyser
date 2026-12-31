@@ -70,5 +70,5 @@ answers as they arrive. Resume with identical input, model, hash, prompt and set
 The final aspects.jsonl follows input order. Its aspects.json record gives the model,
 hashes, prompt version, settings, counts, token totals and request time. Keep these
 files private. For sentiment the same client takes one text per row and returns one
-label. Use a separate output directory per set and rename sentiment.jsonl to the
-corresponding set name for the sentiment script.
+label. Its input is the set's input.jsonl. Use a separate output directory per set and
+rename sentiment.jsonl and sentiment.json to the set's name for the sentiment script.

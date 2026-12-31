@@ -112,9 +112,9 @@ def provenance(task, model, file_sha256, path, parallel):
                     settings=SETTINGS, timeout=TIMEOUT, parallel=parallel)
 
 
-def checked_record(path, answers, items, count):
+def checked_record(task, path, answers, items, count):
     record = read(path)
-    expected = provenance("aspects", record["model"], record["file_sha256"], items, record["parallel"])
+    expected = provenance(task, record["model"], record["file_sha256"], items, record["parallel"])
     expected["answers_sha256"] = hashlib.sha256(answers.read_bytes()).hexdigest()
     for field in ("requests", "tokens_in", "tokens_out", "unusable"):
         if type(record[field]) is not int or record[field] < 0:

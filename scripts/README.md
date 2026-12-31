@@ -12,8 +12,9 @@ Docker, Git and Python 3.10 or later. The default and both run masking and senti
 `--held-out` requires an explicit sentiment, aspects or themes run and requests the release split.
 Set `CHECK_BRIDGE_MODELS` to an absolute
 directory to keep model files between runs.
-Pass `--language DIR` with `sentences.jsonl` and `reviews.jsonl` of id and label pairs
-as plain files to include the language-model column. The script fetches and verifies the
+Pass `--language DIR` with the [client's](../eval/aspects/README.md) answers and records,
+`sentences.jsonl`, `sentences.json`, `reviews.jsonl` and `reviews.json`, as plain files to
+include the language-model column. The script fetches and verifies the
 datasets, builds the app and scorer images and starts the bridge. The tool installs
 the hashed scorer dependencies and Parquet reader in its image.
 

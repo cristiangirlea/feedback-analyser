@@ -48,12 +48,12 @@ if [ -n "$language" ]; then
     echo "--language requires sentiment or aspects" >&2
     exit 2
   fi
-  files=(sentences.jsonl reviews.jsonl)
+  files=(sentences.jsonl sentences.json reviews.jsonl reviews.json)
   if [ "$choice" = aspects ]; then files=(aspects.jsonl aspects.json); fi
   for name in "${files[@]}"; do
     file="$language/$name"
     if [ ! -f "$file" ] || [ -L "$file" ]; then
-      echo "--language requires sentences.jsonl and reviews.jsonl or aspects.jsonl and aspects.json as plain files" >&2
+      echo "--language requires sentences and reviews, or aspects, each as plain .jsonl and .json files" >&2
       exit 2
     fi
   done
@@ -247,12 +247,8 @@ predict() {
 language_options() {
   local labels
   labels="$(cd "$language" && pwd -W 2>/dev/null || pwd)"
-  mounts+=(-v "$labels/$group.jsonl:/language:ro")
-  options+=(--language /language)
-  if [ "$experiment" = aspects ]; then
-    mounts+=(-v "$labels/aspects.json:/labels/aspects.json:ro")
-    options+=(--language-record /labels/aspects.json)
-  fi
+  mounts+=(-v "$labels/$group.jsonl:/language:ro" -v "$labels/$group.json:/language-record:ro")
+  options+=(--language /language --language-record /language-record)
 }
 
 status=0

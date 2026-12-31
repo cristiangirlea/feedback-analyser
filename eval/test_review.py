@@ -207,7 +207,7 @@ class HandOff(unittest.TestCase):
         for extra in (dict(note="private marker"), dict(settings=dict(note="private marker"))):
             write(metadata, {**record, **extra})
             with self.assertRaises(ValueError):
-                language.checked_record(metadata, answers, folder / "items.jsonl", 1)
+                language.checked_record("aspects", metadata, answers, folder / "items.jsonl", 1)
         write(metadata, record)
         published = dict(runs={}, counts={})
         aspects.score(args, folder, rows, self.root, published, dict(systems=[], comparisons=[]))
