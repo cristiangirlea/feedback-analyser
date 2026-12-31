@@ -1,0 +1,435 @@
+{
+  "format": 1,
+  "package": {
+    "name": "scorefiles",
+    "version": "0.1.0"
+  },
+  "design": {
+    "name": "sentiment robustness reviewed",
+    "path": "design.json",
+    "sha256": "b458ca13ebba33e40e19d40e7aa4654bacdb29019f3f04cffc06002951d90b47",
+    "task": "classification",
+    "measures": [
+      "macro_f1",
+      "accuracy",
+      "precision",
+      "recall"
+    ],
+    "options": {
+      "labels": [
+        "positive",
+        "negative",
+        "neutral"
+      ],
+      "unknown_label": "error"
+    }
+  },
+  "bootstrap": {
+    "method": "percentile",
+    "level": 0.95,
+    "seed": 402,
+    "repeats": 1000,
+    "bit_generator": "PCG64"
+  },
+  "inputs": [
+    {
+      "role": "reference",
+      "path": "reference.jsonl",
+      "sha256": "f650df8ce74d6bf8299ae3f6944c832faca02300ddebb8faa98028971b5f4276",
+      "records": 40
+    },
+    {
+      "role": "predictions",
+      "system": "classify",
+      "path": "classify.jsonl",
+      "sha256": "745964951c3653ae834c84f42b52a84781ff1af97ce558c13a014062f276efcc",
+      "records": 40
+    }
+  ],
+  "counts": {
+    "items": 40,
+    "systems": 1
+  },
+  "systems": [
+    {
+      "name": "classify",
+      "measures": [
+        {
+          "name": "macro_f1",
+          "value": 0.5819343617664852,
+          "interval": {
+            "low": 0.40391151035756157,
+            "high": 0.7271282679738562
+          },
+          "n": 40,
+          "status": "measured"
+        },
+        {
+          "name": "accuracy",
+          "value": 0.575,
+          "interval": {
+            "low": 0.425,
+            "high": 0.725
+          },
+          "n": 40,
+          "status": "measured"
+        },
+        {
+          "name": "precision:positive",
+          "value": 0.47058823529411764,
+          "interval": {
+            "low": 0.2222222222222222,
+            "high": 0.7333333333333333
+          },
+          "n": 40,
+          "status": "measured"
+        },
+        {
+          "name": "precision:negative",
+          "value": 0.6923076923076923,
+          "interval": {
+            "low": 0.41147058823529414,
+            "high": 0.9285714285714286
+          },
+          "n": 40,
+          "status": "measured"
+        },
+        {
+          "name": "precision:neutral",
+          "value": 0.6,
+          "interval": {
+            "low": 0.2727272727272727,
+            "high": 0.8888888888888888
+          },
+          "n": 40,
+          "status": "measured"
+        },
+        {
+          "name": "recall:positive",
+          "value": 0.6666666666666666,
+          "interval": {
+            "low": 0.384375,
+            "high": 0.9285714285714286
+          },
+          "n": 40,
+          "status": "measured"
+        },
+        {
+          "name": "recall:negative",
+          "value": 0.47368421052631576,
+          "interval": {
+            "low": 0.2222222222222222,
+            "high": 0.6923076923076923
+          },
+          "n": 40,
+          "status": "measured"
+        },
+        {
+          "name": "recall:neutral",
+          "value": 0.6666666666666666,
+          "interval": {
+            "low": 0.3333333333333333,
+            "high": 1.0
+          },
+          "n": 40,
+          "status": "measured"
+        }
+      ],
+      "counts": {
+        "items": 40,
+        "correct": 23,
+        "outside_label_set": 0,
+        "confusion": [
+          {
+            "reference": "positive",
+            "predicted": "positive",
+            "count": 8
+          },
+          {
+            "reference": "positive",
+            "predicted": "negative",
+            "count": 3
+          },
+          {
+            "reference": "positive",
+            "predicted": "neutral",
+            "count": 1
+          },
+          {
+            "reference": "negative",
+            "predicted": "positive",
+            "count": 7
+          },
+          {
+            "reference": "negative",
+            "predicted": "negative",
+            "count": 9
+          },
+          {
+            "reference": "negative",
+            "predicted": "neutral",
+            "count": 3
+          },
+          {
+            "reference": "neutral",
+            "predicted": "positive",
+            "count": 2
+          },
+          {
+            "reference": "neutral",
+            "predicted": "negative",
+            "count": 1
+          },
+          {
+            "reference": "neutral",
+            "predicted": "neutral",
+            "count": 6
+          }
+        ]
+      },
+      "items": [
+        {
+          "id": "r01",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "r02",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "r03",
+          "reference": "negative",
+          "predicted": "positive",
+          "correct": false
+        },
+        {
+          "id": "r04",
+          "reference": "negative",
+          "predicted": "positive",
+          "correct": false
+        },
+        {
+          "id": "r05",
+          "reference": "negative",
+          "predicted": "positive",
+          "correct": false
+        },
+        {
+          "id": "r06",
+          "reference": "negative",
+          "predicted": "positive",
+          "correct": false
+        },
+        {
+          "id": "r07",
+          "reference": "negative",
+          "predicted": "positive",
+          "correct": false
+        },
+        {
+          "id": "r08",
+          "reference": "negative",
+          "predicted": "positive",
+          "correct": false
+        },
+        {
+          "id": "r09",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "r10",
+          "reference": "negative",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "r11",
+          "reference": "positive",
+          "predicted": "negative",
+          "correct": false
+        },
+        {
+          "id": "r12",
+          "reference": "positive",
+          "predicted": "negative",
+          "correct": false
+        },
+        {
+          "id": "r13",
+          "reference": "positive",
+          "predicted": "negative",
+          "correct": false
+        },
+        {
+          "id": "r14",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "r15",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "r16",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "r17",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "r18",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "r19",
+          "reference": "negative",
+          "predicted": "positive",
+          "correct": false
+        },
+        {
+          "id": "r20",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "r21",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "r22",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "r23",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "r24",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "r25",
+          "reference": "neutral",
+          "predicted": "positive",
+          "correct": false
+        },
+        {
+          "id": "r26",
+          "reference": "neutral",
+          "predicted": "negative",
+          "correct": false
+        },
+        {
+          "id": "r27",
+          "reference": "neutral",
+          "predicted": "positive",
+          "correct": false
+        },
+        {
+          "id": "r28",
+          "reference": "positive",
+          "predicted": "neutral",
+          "correct": false
+        },
+        {
+          "id": "r29",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "r30",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "r31",
+          "reference": "positive",
+          "predicted": "positive",
+          "correct": true
+        },
+        {
+          "id": "r32",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "r33",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "r34",
+          "reference": "negative",
+          "predicted": "negative",
+          "correct": true
+        },
+        {
+          "id": "r35",
+          "reference": "neutral",
+          "predicted": "neutral",
+          "correct": true
+        },
+        {
+          "id": "r36",
+          "reference": "neutral",
+          "predicted": "neutral",
+          "correct": true
+        },
+        {
+          "id": "r37",
+          "reference": "neutral",
+          "predicted": "neutral",
+          "correct": true
+        },
+        {
+          "id": "r38",
+          "reference": "neutral",
+          "predicted": "neutral",
+          "correct": true
+        },
+        {
+          "id": "r39",
+          "reference": "neutral",
+          "predicted": "neutral",
+          "correct": true
+        },
+        {
+          "id": "r40",
+          "reference": "neutral",
+          "predicted": "neutral",
+          "correct": true
+        }
+      ]
+    }
+  ],
+  "comparisons": []
+}

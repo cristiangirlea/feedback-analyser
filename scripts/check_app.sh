@@ -349,60 +349,8 @@ echo "queue worker: ran a job in its workspace, a job without one read no rows, 
 # without it they go into a volume of this run, removed with it, as is the image if it was pulled.
 if [ "${CHECK_BRIDGE:-0}" = "1" ]; then
   echo "-- app: the real bridge (CHECK_BRIDGE=1)"
-  # The one pin, read from the stack's definition.
-  bridge_image="$(sed -n 's/^ *image: \(ghcr\.io\/cristiangirlea\/php-python-ai-bridge-worker-onnx@sha256:[0-9a-f]\{64\}\).*/\1/p' compose.yaml | head -n 1)"
-  if [ -z "$bridge_image" ]; then
-    echo "compose.yaml names no pinned bridge image" >&2
-    exit 1
-  fi
-  if [ -n "${CHECK_BRIDGE_MODELS:-}" ]; then
-    models="$CHECK_BRIDGE_MODELS"
-  else
-    models="$run-models"
-    created_volumes+=("$models")
-    docker volume create --label "$label" "$models" >/dev/null
-  fi
-  # An image this run had to pull is this run's to remove; one that was here already stays.
-  if ! docker image inspect "$bridge_image" >/dev/null 2>&1; then
-    created_images+=("$bridge_image")
-    docker pull --quiet "$bridge_image" >/dev/null
-  fi
-  bridge="$run-bridge"
-  # Only ever used by the bridge of this run.
-  bridge_token="check-only-bridge-token-$suffix-0123456789abcdef"
-
-  fetch_started="$(date +%s)"
-  docker run --rm --label "$label" --volume "$models:/cache" --read-only \
-    --cap-drop ALL --security-opt no-new-privileges:true \
-    --tmpfs /tmp:rw,noexec,nosuid,size=512m,uid=65532,gid=65532 \
-    "$bridge_image" fetch >/dev/null
-  echo "bridge models fetched in $(( $(date +%s) - fetch_started )) s"
-
-  created_containers+=("$bridge")
-  # As the stack runs it: read-only, no capabilities, its memory limit, on the run's network.
-  docker run --detach --name "$bridge" --label "$label" --network "$network" \
-    --env BRIDGE_TOKEN="$bridge_token" --env BRIDGE_TRUST_NETWORK=1 \
-    --volume "$models:/cache:ro" --read-only --cap-drop ALL --security-opt no-new-privileges:true \
-    --memory 2048m --pids-limit 128 \
-    --tmpfs /tmp:rw,noexec,nosuid,size=64m,uid=65532,gid=65532 \
-    "$bridge_image" >/dev/null
-
-  ready_started="$(date +%s)"
-  bridge_ready=0
-  for _ in $(seq 1 300); do
-    if docker exec "$bridge" python -c "import os, urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:8090/readyz', headers={'Authorization': 'Bearer ' + os.environ['BRIDGE_TOKEN']}), timeout=4)" >/dev/null 2>&1; then
-      bridge_ready=1
-      break
-    fi
-    sleep 1
-  done
-  if [ "$bridge_ready" -ne 1 ]; then
-    echo "the bridge did not become ready" >&2
-    docker logs --tail 20 "$bridge" >&2 || true
-    exit 1
-  fi
-  echo "bridge ready in $(( $(date +%s) - ready_started )) s"
-
+  source scripts/bridge.sh
+  start_bridge real
   step "masking and reranking against the real bridge" \
     --env DB_HOST="$database" \
     --env DB_PORT=5432 \

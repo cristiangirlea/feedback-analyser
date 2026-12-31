@@ -1455,6 +1455,16 @@ and contains more than white space. An offer that finds no match counts.
 - A console command that touches workspace rows extends `App\Console\WorkspaceCommand`, which
   adds `--workspace=<id>`, refuses anything but an existing workspace id and runs the command
   inside it. Any other command runs with no workspace and reads no rows.
+- `php artisan evaluation:predict {mask|sentiment} --input=PATH --output=PATH` reads JSON
+  Lines with a string id and text. Use `-` for standard input. The output and its
+  `.json` record must be new files on a filesystem that supports hard links. Masking
+  writes masked text and spans in original code points. `--min-score` overrides the
+  setting for this run. Sentiment takes evaluation text as supplied and writes labels.
+  It refuses blanks and comments above the stage limit. Use only the evaluation sets
+  here. The command uses no workspace, tables or queue. It reports the model, manifest
+  hashes, settings and count on standard error. The fixture alone uses `--demo` with
+  the two demo identities and no model files. A bad line gives its number, a stage
+  failure its code and item id. A refusal leaves no partial output.
 - `php artisan workspace:probe --workspace=<id>` counts the members the command can read and
   queues a job that logs what the worker can read, through the model and with bare SQL. With
   `--without-context` the job carries no workspace and must log zero for both. The check uses it.

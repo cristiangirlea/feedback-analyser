@@ -1,0 +1,18 @@
+{
+  "sarcasm": {
+    "right": 1,
+    "total": 13
+  },
+  "mixed": {
+    "right": 10,
+    "total": 14
+  },
+  "negation": {
+    "right": 6,
+    "total": 7
+  },
+  "no opinion": {
+    "right": 6,
+    "total": 6
+  }
+}

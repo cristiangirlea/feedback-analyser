@@ -52,7 +52,7 @@ ALLOWED_LICENCES = frozenset({
     "BSD-3-Clause",
 })
 STATUSES = ("pinned", "open")
-USES = ("E2-sentence", "E2-review", "E3", "E4", "E5", "E6", "demo")
+USES = ("E1", "E2-sentence", "E2-review", "E3", "E4", "E5", "E6", "demo")
 ID_PATTERN = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 LENGTH_PATTERN = re.compile(r"[0-9]+")

@@ -1,0 +1,163 @@
+{
+  "commit": "a4145d135fdfc83cff3d403eea46c72d56a9722d",
+  "images": {
+    "app": "sha256:d33d7771ab60d9387ac8cf638a6198becdf87cf61b2200c994410b13a776757a",
+    "bridge": "ghcr.io/cristiangirlea/php-python-ai-bridge-worker-onnx@sha256:782f5f1ae287a61a85aa5a61a1d9562c25ebcead250f35c73b9c1ee6976eecd5",
+    "tool": "sha256:a8b340f06fe46f396d2a8c0f1051eaf9bd040cb76128553d40e6de3d345553ee"
+  },
+  "seed": 401,
+  "bootstrap": {
+    "seed": 402,
+    "repeats": 1000
+  },
+  "part": "development",
+  "counts": {
+    "items": 364,
+    "exclusions": {}
+  },
+  "runs": {
+    "default": {
+      "identical": true,
+      "repeats": [
+        {
+          "date": "2026-12-30T23:24:23Z",
+          "sha256": "ff1b10ec27b5d71cf79366b83655e7e50251ec8c96aa0b13732e05d898909eb2",
+          "stage": "mask",
+          "model": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
+          "items": 364,
+          "settings": {
+            "entities": [
+              "PER"
+            ],
+            "min_score": 0.85,
+            "timeout": 20000,
+            "limit": 8192,
+            "per_job": 32
+          },
+          "request_timeout_ms": 10000,
+          "retries": 3,
+          "retry_base_ms": 250,
+          "retry_max_ms": 4000,
+          "revision": "Xenova/bert-base-NER@8e892123e8b7c2c0c2bd1dcb598b7d244c4e53aa,Xenova/bert-base-NER-uncased@5e99d439d48710336764eea7b6f8ff87f2f40ae4",
+          "file_hash": "redact/model.onnx:7de0a4606c65b60da275a72f37b76a102c41e2b79c6463096a9d0cb800bf3f2c,redact/tokenizer.json:343989712a36cd8b253efeaf8baf6a08b9d2583f78e395e83832e8ee9f8d8ee1,redact-uncased/model.onnx:37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7,redact-uncased/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+        },
+        {
+          "date": "2026-12-30T23:24:36Z",
+          "sha256": "ff1b10ec27b5d71cf79366b83655e7e50251ec8c96aa0b13732e05d898909eb2",
+          "stage": "mask",
+          "model": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
+          "items": 364,
+          "settings": {
+            "entities": [
+              "PER"
+            ],
+            "min_score": 0.85,
+            "timeout": 20000,
+            "limit": 8192,
+            "per_job": 32
+          },
+          "request_timeout_ms": 10000,
+          "retries": 3,
+          "retry_base_ms": 250,
+          "retry_max_ms": 4000,
+          "revision": "Xenova/bert-base-NER@8e892123e8b7c2c0c2bd1dcb598b7d244c4e53aa,Xenova/bert-base-NER-uncased@5e99d439d48710336764eea7b6f8ff87f2f40ae4",
+          "file_hash": "redact/model.onnx:7de0a4606c65b60da275a72f37b76a102c41e2b79c6463096a9d0cb800bf3f2c,redact/tokenizer.json:343989712a36cd8b253efeaf8baf6a08b9d2583f78e395e83832e8ee9f8d8ee1,redact-uncased/model.onnx:37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7,redact-uncased/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+        },
+        {
+          "date": "2026-12-30T23:24:49Z",
+          "sha256": "ff1b10ec27b5d71cf79366b83655e7e50251ec8c96aa0b13732e05d898909eb2",
+          "stage": "mask",
+          "model": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
+          "items": 364,
+          "settings": {
+            "entities": [
+              "PER"
+            ],
+            "min_score": 0.85,
+            "timeout": 20000,
+            "limit": 8192,
+            "per_job": 32
+          },
+          "request_timeout_ms": 10000,
+          "retries": 3,
+          "retry_base_ms": 250,
+          "retry_max_ms": 4000,
+          "revision": "Xenova/bert-base-NER@8e892123e8b7c2c0c2bd1dcb598b7d244c4e53aa,Xenova/bert-base-NER-uncased@5e99d439d48710336764eea7b6f8ff87f2f40ae4",
+          "file_hash": "redact/model.onnx:7de0a4606c65b60da275a72f37b76a102c41e2b79c6463096a9d0cb800bf3f2c,redact/tokenizer.json:343989712a36cd8b253efeaf8baf6a08b9d2583f78e395e83832e8ee9f8d8ee1,redact-uncased/model.onnx:37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7,redact-uncased/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+        }
+      ]
+    },
+    "lower": {
+      "identical": true,
+      "repeats": [
+        {
+          "date": "2026-12-30T23:24:30Z",
+          "sha256": "2ec7eff5e047b8c8ffe501e0a3dafad79b9acef659cadb1a6884bab5fb7c9ddc",
+          "stage": "mask",
+          "model": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
+          "items": 364,
+          "settings": {
+            "entities": [
+              "PER"
+            ],
+            "min_score": 0.5,
+            "timeout": 20000,
+            "limit": 8192,
+            "per_job": 32
+          },
+          "request_timeout_ms": 10000,
+          "retries": 3,
+          "retry_base_ms": 250,
+          "retry_max_ms": 4000,
+          "revision": "Xenova/bert-base-NER@8e892123e8b7c2c0c2bd1dcb598b7d244c4e53aa,Xenova/bert-base-NER-uncased@5e99d439d48710336764eea7b6f8ff87f2f40ae4",
+          "file_hash": "redact/model.onnx:7de0a4606c65b60da275a72f37b76a102c41e2b79c6463096a9d0cb800bf3f2c,redact/tokenizer.json:343989712a36cd8b253efeaf8baf6a08b9d2583f78e395e83832e8ee9f8d8ee1,redact-uncased/model.onnx:37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7,redact-uncased/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+        },
+        {
+          "date": "2026-12-30T23:24:43Z",
+          "sha256": "2ec7eff5e047b8c8ffe501e0a3dafad79b9acef659cadb1a6884bab5fb7c9ddc",
+          "stage": "mask",
+          "model": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
+          "items": 364,
+          "settings": {
+            "entities": [
+              "PER"
+            ],
+            "min_score": 0.5,
+            "timeout": 20000,
+            "limit": 8192,
+            "per_job": 32
+          },
+          "request_timeout_ms": 10000,
+          "retries": 3,
+          "retry_base_ms": 250,
+          "retry_max_ms": 4000,
+          "revision": "Xenova/bert-base-NER@8e892123e8b7c2c0c2bd1dcb598b7d244c4e53aa,Xenova/bert-base-NER-uncased@5e99d439d48710336764eea7b6f8ff87f2f40ae4",
+          "file_hash": "redact/model.onnx:7de0a4606c65b60da275a72f37b76a102c41e2b79c6463096a9d0cb800bf3f2c,redact/tokenizer.json:343989712a36cd8b253efeaf8baf6a08b9d2583f78e395e83832e8ee9f8d8ee1,redact-uncased/model.onnx:37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7,redact-uncased/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+        },
+        {
+          "date": "2026-12-30T23:24:56Z",
+          "sha256": "2ec7eff5e047b8c8ffe501e0a3dafad79b9acef659cadb1a6884bab5fb7c9ddc",
+          "stage": "mask",
+          "model": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
+          "items": 364,
+          "settings": {
+            "entities": [
+              "PER"
+            ],
+            "min_score": 0.5,
+            "timeout": 20000,
+            "limit": 8192,
+            "per_job": 32
+          },
+          "request_timeout_ms": 10000,
+          "retries": 3,
+          "retry_base_ms": 250,
+          "retry_max_ms": 4000,
+          "revision": "Xenova/bert-base-NER@8e892123e8b7c2c0c2bd1dcb598b7d244c4e53aa,Xenova/bert-base-NER-uncased@5e99d439d48710336764eea7b6f8ff87f2f40ae4",
+          "file_hash": "redact/model.onnx:7de0a4606c65b60da275a72f37b76a102c41e2b79c6463096a9d0cb800bf3f2c,redact/tokenizer.json:343989712a36cd8b253efeaf8baf6a08b9d2583f78e395e83832e8ee9f8d8ee1,redact-uncased/model.onnx:37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7,redact-uncased/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+        }
+      ]
+    }
+  },
+  "scored": 1974
+}

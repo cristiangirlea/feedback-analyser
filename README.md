@@ -16,6 +16,7 @@ The masking is assistive: it is not anonymisation and not a compliance control.
 ## Status
 
 The web application runs imports, shows masked comments and lets people review and edit themes.
+The [evaluation](eval/README.md) runs masking and sentiment experiments.
 Version 0.1 has yet to be released.
 
 | Release | What a user gets |

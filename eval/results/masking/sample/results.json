@@ -1,0 +1,5424 @@
+{
+  "format": 1,
+  "package": {
+    "name": "scorefiles",
+    "version": "0.1.0"
+  },
+  "design": {
+    "name": "masking sample",
+    "path": "design.json",
+    "sha256": "3b8c8103270d5a8d96e9d66a0be2de8eb6e3da22b5bfc2f157ade66f95478ad7",
+    "task": "classification",
+    "measures": [
+      "recall"
+    ],
+    "options": {
+      "labels": [
+        "NAME",
+        "WORD"
+      ],
+      "unknown_label": "wrong"
+    }
+  },
+  "bootstrap": {
+    "method": "percentile",
+    "level": 0.95,
+    "seed": 402,
+    "repeats": 1000,
+    "bit_generator": "PCG64"
+  },
+  "inputs": [
+    {
+      "role": "reference",
+      "path": "reference.jsonl",
+      "sha256": "342671303b2db9b8323cdb69d9ccafa3df0dc3df0c2e1146570711bb2cfe7b8c",
+      "records": 434
+    },
+    {
+      "role": "predictions",
+      "system": "default",
+      "path": "default.jsonl",
+      "sha256": "1510ee34d5b3bfa58a1bd131510ce7f9da5a37feb7b8077014d4981247a2fe51",
+      "records": 434
+    },
+    {
+      "role": "predictions",
+      "system": "lower",
+      "path": "lower.jsonl",
+      "sha256": "6a417105beebd1f18a343f33a876122dec5b0a1d41cdd82aa103ad0f1682c7f7",
+      "records": 434
+    }
+  ],
+  "counts": {
+    "items": 434,
+    "systems": 2
+  },
+  "systems": [
+    {
+      "name": "default",
+      "measures": [
+        {
+          "name": "recall:NAME",
+          "value": 0.9047619047619048,
+          "interval": {
+            "low": 0.8048647932131495,
+            "high": 0.9791772959183673
+          },
+          "n": 434,
+          "status": "measured"
+        },
+        {
+          "name": "recall:WORD",
+          "value": 0.9923469387755102,
+          "interval": {
+            "low": 0.9822323723537542,
+            "high": 1.0
+          },
+          "n": 434,
+          "status": "measured"
+        }
+      ],
+      "counts": {
+        "items": 434,
+        "correct": 427,
+        "outside_label_set": 7,
+        "confusion": [
+          {
+            "reference": "NAME",
+            "predicted": "NAME",
+            "count": 38
+          },
+          {
+            "reference": "NAME",
+            "predicted": "WORD",
+            "count": 0
+          },
+          {
+            "reference": "NAME",
+            "predicted": null,
+            "count": 4
+          },
+          {
+            "reference": "WORD",
+            "predicted": "NAME",
+            "count": 0
+          },
+          {
+            "reference": "WORD",
+            "predicted": "WORD",
+            "count": 389
+          },
+          {
+            "reference": "WORD",
+            "predicted": null,
+            "count": 3
+          }
+        ]
+      },
+      "items": [
+        {
+          "id": "sample-0#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-0#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#11",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#12",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#13",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#14",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#15",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-1#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#11",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#12",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#13",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#14",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-2#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-2#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-2#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-2#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-2#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-2#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-2#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-2#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-2#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-2#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-2#11",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#1",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#11",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#12",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-4#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-4#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-4#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-4#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-4#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-4#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-4#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-4#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-4#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#1",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#11",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#12",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#13",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-6#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-6#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-6#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-6#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-6#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-6#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-6#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-6#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-6#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-6#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-7#1",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-7#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-7#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-7#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-7#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-7#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-7#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-7#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-7#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-7#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-8#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#11",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#12",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#13",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-9#1",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-9#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-9#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-9#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-9#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-9#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-9#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-9#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-9#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-9#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-10#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-10#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-10#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-10#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-10#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-10#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-10#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-10#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-10#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-10#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-10#11",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-11#1",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-11#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-11#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-11#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-11#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-11#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-11#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-11#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-11#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-11#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-12#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-12#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-12#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-12#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-12#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-12#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-12#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-12#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-12#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-12#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-12#11",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-12#12",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#1",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#11",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#12",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#13",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-14#1",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-14#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-14#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-14#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-14#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-14#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-14#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-14#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-14#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-14#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-15#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-15#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-15#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-15#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-15#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-15#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-15#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-16#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-16#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-16#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-16#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-16#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-16#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-16#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-16#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-16#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-16#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-17#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-17#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-17#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-17#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-17#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-17#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-17#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-17#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-18#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-18#2",
+          "reference": "WORD",
+          "predicted": "REPLACED",
+          "correct": false
+        },
+        {
+          "id": "sample-18#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-18#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-18#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-18#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-18#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-18#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-18#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-19#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-19#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-19#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-19#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-19#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-19#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-19#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-19#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-19#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-19#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-20#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-20#2",
+          "reference": "WORD",
+          "predicted": "REPLACED",
+          "correct": false
+        },
+        {
+          "id": "sample-20#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-20#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-20#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-20#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-21#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-21#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-21#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-21#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-21#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-21#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-21#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-21#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-22#1",
+          "reference": "NAME",
+          "predicted": "MISSED",
+          "correct": false
+        },
+        {
+          "id": "sample-22#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-22#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-22#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-22#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-22#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-23#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-23#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-23#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-23#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-23#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-23#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-23#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-23#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-24#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-24#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-24#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-24#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-24#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-24#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-24#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-24#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-24#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-25#1",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-25#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-25#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-25#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-25#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-25#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-25#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-26#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-26#2",
+          "reference": "NAME",
+          "predicted": "MISSED",
+          "correct": false
+        },
+        {
+          "id": "sample-26#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-26#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-26#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-26#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-26#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-27#1",
+          "reference": "NAME",
+          "predicted": "MISSED",
+          "correct": false
+        },
+        {
+          "id": "sample-27#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-27#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-27#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-27#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-27#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-28#1",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-28#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-28#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-28#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-28#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-28#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-28#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-28#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-29#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-29#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-29#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-29#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-29#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-29#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-29#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-29#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-29#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-29#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-30#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-30#2",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-30#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-30#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-30#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-30#6",
+          "reference": "WORD",
+          "predicted": "REPLACED",
+          "correct": false
+        },
+        {
+          "id": "sample-30#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-30#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-30#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-31#1",
+          "reference": "NAME",
+          "predicted": "MISSED",
+          "correct": false
+        },
+        {
+          "id": "sample-31#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-31#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-31#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-31#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-31#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-31#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-31#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-32#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#11",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#12",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#13",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-33#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-33#2",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-33#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-33#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-33#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-33#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-34#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-34#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-34#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-34#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-34#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-34#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-34#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-34#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-35#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-35#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-35#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-35#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-35#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-35#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-35#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-35#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-36#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-36#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-36#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-36#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-36#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-37#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-37#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-37#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-37#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-37#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-37#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-37#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-38#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-38#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-38#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-38#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-38#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-38#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-39#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-39#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-39#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-39#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-39#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-39#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-39#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-40#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-40#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-40#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-40#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-40#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-40#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-41#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-41#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-41#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-41#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-41#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-41#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-42#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-42#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-42#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-42#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-42#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-42#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-42#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-42#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-42#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-43#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-43#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-43#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-43#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-43#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-43#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-43#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-44#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-44#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-44#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-44#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-44#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-44#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-44#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-44#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-45#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-45#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-45#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-45#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-45#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-45#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-45#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-45#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-46#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-46#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-46#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-46#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-46#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-46#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-46#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-46#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-46#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-47#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-47#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-47#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-47#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-47#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-47#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-47#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-47#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-47#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-47#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-47#11",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-47#12",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        }
+      ]
+    },
+    {
+      "name": "lower",
+      "measures": [
+        {
+          "name": "recall:NAME",
+          "value": 0.9523809523809523,
+          "interval": {
+            "low": 0.8771381578947368,
+            "high": 1.0
+          },
+          "n": 434,
+          "status": "measured"
+        },
+        {
+          "name": "recall:WORD",
+          "value": 0.9923469387755102,
+          "interval": {
+            "low": 0.9822323723537542,
+            "high": 1.0
+          },
+          "n": 434,
+          "status": "measured"
+        }
+      ],
+      "counts": {
+        "items": 434,
+        "correct": 429,
+        "outside_label_set": 5,
+        "confusion": [
+          {
+            "reference": "NAME",
+            "predicted": "NAME",
+            "count": 40
+          },
+          {
+            "reference": "NAME",
+            "predicted": "WORD",
+            "count": 0
+          },
+          {
+            "reference": "NAME",
+            "predicted": null,
+            "count": 2
+          },
+          {
+            "reference": "WORD",
+            "predicted": "NAME",
+            "count": 0
+          },
+          {
+            "reference": "WORD",
+            "predicted": "WORD",
+            "count": 389
+          },
+          {
+            "reference": "WORD",
+            "predicted": null,
+            "count": 3
+          }
+        ]
+      },
+      "items": [
+        {
+          "id": "sample-0#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-0#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#11",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#12",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#13",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#14",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-0#15",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-1#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#11",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#12",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#13",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-1#14",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-2#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-2#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-2#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-2#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-2#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-2#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-2#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-2#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-2#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-2#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-2#11",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#1",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#11",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-3#12",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-4#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-4#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-4#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-4#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-4#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-4#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-4#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-4#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-4#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#1",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#11",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#12",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-5#13",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-6#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-6#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-6#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-6#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-6#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-6#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-6#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-6#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-6#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-6#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-7#1",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-7#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-7#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-7#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-7#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-7#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-7#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-7#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-7#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-7#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-8#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#11",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#12",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-8#13",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-9#1",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-9#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-9#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-9#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-9#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-9#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-9#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-9#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-9#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-9#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-10#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-10#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-10#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-10#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-10#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-10#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-10#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-10#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-10#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-10#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-10#11",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-11#1",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-11#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-11#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-11#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-11#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-11#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-11#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-11#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-11#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-11#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-12#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-12#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-12#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-12#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-12#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-12#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-12#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-12#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-12#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-12#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-12#11",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-12#12",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#1",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#11",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#12",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-13#13",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-14#1",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-14#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-14#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-14#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-14#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-14#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-14#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-14#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-14#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-14#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-15#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-15#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-15#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-15#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-15#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-15#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-15#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-16#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-16#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-16#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-16#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-16#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-16#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-16#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-16#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-16#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-16#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-17#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-17#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-17#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-17#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-17#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-17#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-17#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-17#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-18#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-18#2",
+          "reference": "WORD",
+          "predicted": "REPLACED",
+          "correct": false
+        },
+        {
+          "id": "sample-18#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-18#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-18#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-18#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-18#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-18#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-18#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-19#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-19#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-19#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-19#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-19#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-19#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-19#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-19#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-19#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-19#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-20#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-20#2",
+          "reference": "WORD",
+          "predicted": "REPLACED",
+          "correct": false
+        },
+        {
+          "id": "sample-20#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-20#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-20#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-20#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-21#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-21#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-21#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-21#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-21#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-21#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-21#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-21#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-22#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-22#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-22#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-22#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-22#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-22#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-23#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-23#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-23#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-23#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-23#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-23#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-23#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-23#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-24#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-24#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-24#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-24#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-24#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-24#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-24#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-24#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-24#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-25#1",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-25#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-25#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-25#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-25#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-25#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-25#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-26#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-26#2",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-26#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-26#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-26#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-26#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-26#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-27#1",
+          "reference": "NAME",
+          "predicted": "MISSED",
+          "correct": false
+        },
+        {
+          "id": "sample-27#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-27#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-27#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-27#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-27#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-28#1",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-28#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-28#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-28#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-28#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-28#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-28#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-28#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-29#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-29#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-29#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-29#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-29#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-29#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-29#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-29#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-29#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-29#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-30#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-30#2",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-30#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-30#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-30#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-30#6",
+          "reference": "WORD",
+          "predicted": "REPLACED",
+          "correct": false
+        },
+        {
+          "id": "sample-30#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-30#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-30#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-31#1",
+          "reference": "NAME",
+          "predicted": "MISSED",
+          "correct": false
+        },
+        {
+          "id": "sample-31#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-31#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-31#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-31#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-31#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-31#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-31#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-32#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#11",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#12",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-32#13",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-33#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-33#2",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-33#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-33#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-33#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-33#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-34#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-34#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-34#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-34#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-34#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-34#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-34#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-34#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-35#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-35#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-35#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-35#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-35#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-35#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-35#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-35#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-36#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-36#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-36#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-36#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-36#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-37#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-37#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-37#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-37#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-37#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-37#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-37#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-38#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-38#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-38#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-38#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-38#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-38#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-39#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-39#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-39#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-39#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-39#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-39#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-39#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-40#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-40#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-40#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-40#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-40#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-40#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-41#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-41#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-41#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-41#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-41#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-41#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-42#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-42#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-42#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-42#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-42#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-42#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-42#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-42#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-42#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-43#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-43#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-43#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-43#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-43#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-43#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-43#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-44#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-44#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-44#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-44#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-44#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-44#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-44#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-44#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-45#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-45#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-45#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-45#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-45#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-45#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-45#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-45#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-46#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-46#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-46#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-46#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-46#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-46#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-46#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-46#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-46#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-47#1",
+          "reference": "NAME",
+          "predicted": "NAME",
+          "correct": true
+        },
+        {
+          "id": "sample-47#2",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-47#3",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-47#4",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-47#5",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-47#6",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-47#7",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-47#8",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-47#9",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-47#10",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-47#11",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        },
+        {
+          "id": "sample-47#12",
+          "reference": "WORD",
+          "predicted": "WORD",
+          "correct": true
+        }
+      ]
+    }
+  ],
+  "comparisons": [
+    {
+      "system": "lower",
+      "baseline": "default",
+      "measures": [
+        {
+          "name": "recall:NAME",
+          "difference": 0.04761904761904756,
+          "interval": {
+            "low": 0.0,
+            "high": 0.12505681818181813
+          },
+          "interval_includes_zero": true,
+          "n": 434,
+          "status": "measured"
+        },
+        {
+          "name": "recall:WORD",
+          "difference": 0.0,
+          "interval": {
+            "low": 0.0,
+            "high": 0.0
+          },
+          "interval_includes_zero": true,
+          "n": 434,
+          "status": "measured"
+        }
+      ]
+    }
+  ]
+}
