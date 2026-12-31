@@ -1,9 +1,10 @@
 {
-  "commit": "a4145d135fdfc83cff3d403eea46c72d56a9722d",
+  "commit": "08783f9c7084b82a27178cb19e1e3670c484cdf8",
+  "modified": false,
   "images": {
-    "app": "sha256:d33d7771ab60d9387ac8cf638a6198becdf87cf61b2200c994410b13a776757a",
+    "app": "sha256:5a0472ebb318801650ea41065851aa5bf2977036a5e544eda2f29d2ce6efa68c",
     "bridge": "ghcr.io/cristiangirlea/php-python-ai-bridge-worker-onnx@sha256:782f5f1ae287a61a85aa5a61a1d9562c25ebcead250f35c73b9c1ee6976eecd5",
-    "tool": "sha256:a8b340f06fe46f396d2a8c0f1051eaf9bd040cb76128553d40e6de3d345553ee"
+    "tool": "sha256:3e13567869a4d7f91acb6a315f00fee483329d654fe638aa87cd48841564f550"
   },
   "seed": 401,
   "bootstrap": {
@@ -20,7 +21,7 @@
       "identical": true,
       "repeats": [
         {
-          "date": "2026-12-30T23:25:07Z",
+          "date": "2026-12-31T01:34:06Z",
           "sha256": "73be9f67868f245e8213f969d3eac36879226292da1a8d46b99d2e24f40cb69c",
           "stage": "mask",
           "model": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
@@ -42,7 +43,7 @@
           "file_hash": "redact/model.onnx:7de0a4606c65b60da275a72f37b76a102c41e2b79c6463096a9d0cb800bf3f2c,redact/tokenizer.json:343989712a36cd8b253efeaf8baf6a08b9d2583f78e395e83832e8ee9f8d8ee1,redact-uncased/model.onnx:37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7,redact-uncased/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
         },
         {
-          "date": "2026-12-30T23:25:11Z",
+          "date": "2026-12-31T01:34:09Z",
           "sha256": "73be9f67868f245e8213f969d3eac36879226292da1a8d46b99d2e24f40cb69c",
           "stage": "mask",
           "model": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
@@ -64,7 +65,7 @@
           "file_hash": "redact/model.onnx:7de0a4606c65b60da275a72f37b76a102c41e2b79c6463096a9d0cb800bf3f2c,redact/tokenizer.json:343989712a36cd8b253efeaf8baf6a08b9d2583f78e395e83832e8ee9f8d8ee1,redact-uncased/model.onnx:37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7,redact-uncased/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
         },
         {
-          "date": "2026-12-30T23:25:14Z",
+          "date": "2026-12-31T01:34:13Z",
           "sha256": "73be9f67868f245e8213f969d3eac36879226292da1a8d46b99d2e24f40cb69c",
           "stage": "mask",
           "model": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
@@ -91,7 +92,7 @@
       "identical": true,
       "repeats": [
         {
-          "date": "2026-12-30T23:25:09Z",
+          "date": "2026-12-31T01:34:08Z",
           "sha256": "39bbf6f4763e78394e0c4c130b77ce909e93037f44ecb0bf693a085c9d44ba98",
           "stage": "mask",
           "model": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
@@ -113,7 +114,7 @@
           "file_hash": "redact/model.onnx:7de0a4606c65b60da275a72f37b76a102c41e2b79c6463096a9d0cb800bf3f2c,redact/tokenizer.json:343989712a36cd8b253efeaf8baf6a08b9d2583f78e395e83832e8ee9f8d8ee1,redact-uncased/model.onnx:37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7,redact-uncased/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
         },
         {
-          "date": "2026-12-30T23:25:12Z",
+          "date": "2026-12-31T01:34:11Z",
           "sha256": "39bbf6f4763e78394e0c4c130b77ce909e93037f44ecb0bf693a085c9d44ba98",
           "stage": "mask",
           "model": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
@@ -135,7 +136,7 @@
           "file_hash": "redact/model.onnx:7de0a4606c65b60da275a72f37b76a102c41e2b79c6463096a9d0cb800bf3f2c,redact/tokenizer.json:343989712a36cd8b253efeaf8baf6a08b9d2583f78e395e83832e8ee9f8d8ee1,redact-uncased/model.onnx:37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7,redact-uncased/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
         },
         {
-          "date": "2026-12-30T23:25:15Z",
+          "date": "2026-12-31T01:34:14Z",
           "sha256": "39bbf6f4763e78394e0c4c130b77ce909e93037f44ecb0bf693a085c9d44ba98",
           "stage": "mask",
           "model": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
