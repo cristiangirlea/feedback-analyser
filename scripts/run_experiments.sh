@@ -11,16 +11,37 @@ while [ "$#" -gt 0 ]; do
     masking|sentiment|both) choice="$1" ;;
     --held-out) part=held-out ;;
     --fixture) mode=demo ;;
-    --language) shift; language="$1" ;;
+    --language)
+      if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ "$2" == --* ]]; then
+        echo "--language requires DIR" >&2
+        exit 2
+      fi
+      shift
+      language="$1"
+      ;;
     *) echo "usage: run_experiments.sh [masking|sentiment|both] [--held-out] [--language DIR]" >&2; exit 2 ;;
   esac
   shift
 done
 if [ "$mode" = demo ] && { [ "$part" != development ] || [ -n "$language" ]; }; then
+  echo "--fixture cannot use --held-out or --language" >&2
   exit 2
 fi
-if [ -n "$language" ] && [ ! -d "$language" ]; then
+if [ "$choice" != sentiment ] && [ "$part" = held-out ]; then
+  echo "--held-out requires sentiment because masking has no split" >&2
   exit 2
+fi
+if [ -n "$language" ]; then
+  if [ "$choice" = masking ]; then
+    echo "--language requires sentiment" >&2
+    exit 2
+  fi
+  for file in "$language/sentences.jsonl" "$language/reviews.jsonl"; do
+    if [ ! -f "$file" ] || [ -L "$file" ]; then
+      echo "--language requires sentences.jsonl and reviews.jsonl as plain files" >&2
+      exit 2
+    fi
+  done
 fi
 case "${CHECK_BRIDGE_MODELS:-}" in
   ""|/*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
@@ -31,6 +52,7 @@ if ! docker info >/dev/null 2>&1; then
     echo "skipped: docker not found"
     exit 0
   fi
+  echo "docker is unavailable" >&2
   exit 1
 fi
 
@@ -55,7 +77,7 @@ cleanup() {
   for resource in $(docker network ls -q --filter "label=$label"); do
     docker network rm "$resource" >/dev/null || left="$left $resource"
   done
-  for resource in "${created_images[@]}"; do
+  for resource in ${created_images[@]+"${created_images[@]}"}; do
     if [ "$(docker image inspect "$resource" --format '{{index .Config.Labels "feedback-analyser.check"}}')" != "$run" ]; then
       continue
     fi
@@ -86,18 +108,38 @@ fixture=()
 demo=()
 mounts=()
 commit=fixture
+modified=()
 if [ "$mode" = demo ]; then
   fixture=(--fixture)
   demo=(--demo)
   echo "fixture only"
 else
+  PY=""
+  for candidate in python3 python; do
+    # A name can exist but not run (a store stub), so probe it and its version.
+    if "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then
+      PY="$candidate"
+      break
+    fi
+  done
+  if [ -z "$PY" ]; then
+    echo "no working Python 3.10 or newer found as python3 or python" >&2
+    exit 1
+  fi
   commit="$(git rev-parse HEAD)"
+  changes="$(git status --porcelain --untracked-files=all -- . ':(exclude)eval/results/')"
+  if [ -n "$changes" ]; then
+    modified=(--modified)
+    echo "commit $commit modified=true"
+  else
+    echo "commit $commit modified=false"
+  fi
   datasets=()
   if [ "$choice" != sentiment ]; then datasets+=(--only bridge-ner-fixtures); fi
   if [ "$choice" != masking ]; then datasets+=(--only uci-sentiment-sentences --only amazon-polarity); fi
   data="${FEEDBACK_DATA_DIR:-$PWD/eval/data}"
-  python -B scripts/fetch_data.py fetch --data-dir "$data" "${datasets[@]}"
-  python -B scripts/fetch_data.py verify --require-all --data-dir "$data" "${datasets[@]}"
+  "$PY" -B scripts/fetch_data.py fetch --data-dir "$data" "${datasets[@]}"
+  "$PY" -B scripts/fetch_data.py verify --require-all --data-dir "$data" "${datasets[@]}"
   mounts+=(-v "$(cd "$data" && pwd -W 2>/dev/null || pwd):/data:ro")
 fi
 
@@ -111,7 +153,7 @@ owned_volume "$work"
 
 offline() {
   docker run --rm --name "$run-tool" --label "$label" --network none \
-    -v "$work:/work" "${mounts[@]}" "$tool" "$@"
+    -v "$work:/work" ${mounts[@]+"${mounts[@]}"} "$tool" "$@"
 }
 if [ "$mode" = demo ]; then
   offline python -m unittest -q test_experiments
@@ -126,17 +168,17 @@ predict() {
   local output="/work/$group/$system-$number"
   shift 4
   docker run --rm --name "$run-predict" --label "$label" --network "$network" \
-    -v "$work:/work" "${app_mounts[@]}" \
+    -v "$work:/work" ${app_mounts[@]+"${app_mounts[@]}"} \
     -e "BRIDGE_URL=http://$bridge:8090" -e "BRIDGE_TOKEN=$bridge_token" \
     -e BRIDGE_REQUEST_TIMEOUT_MS=10000 -e MASK_MODEL_MANIFEST_DIR=/bridge-models/models \
     --entrypoint sh "$app" -c 'date -u +%FT%TZ > "$1.date" && shift && exec php artisan evaluation:predict "$@"' sh "$output" "$stage" \
-    --input="/work/$group/input.jsonl" --output="$output.jsonl" "${demo[@]}" "$@"
+    --input="/work/$group/input.jsonl" --output="$output.jsonl" ${demo[@]+"${demo[@]}"} "$@"
 
 }
 
 status=0
 for experiment in "${experiments[@]}"; do
-  groups="$(offline python experiments.py prepare "$experiment" --limit "$limit" --part "$part" "${fixture[@]}")"
+  groups="$(offline python experiments.py prepare "$experiment" --limit "$limit" --part "$part" ${fixture[@]+"${fixture[@]}"})"
   for group in $groups; do
     offline chown 82:82 "/work/$group"
     for number in 1 2 3; do
@@ -147,11 +189,11 @@ for experiment in "${experiments[@]}"; do
         predict sentiment classify "$group" "$number"
       fi
     done
-    base_mounts=("${mounts[@]}")
+    base_mounts=(${mounts[@]+"${mounts[@]}"})
     options=(--results /work/results)
     if [ "$mode" = real ]; then
       result="eval/results/$experiment"
-      if [ -e "$result/$group" ] && [ "$part" = development ]; then
+      if [ -d "$result/$group" ] && [ ! -L "$result/$group" ] && [ "$part" = development ]; then
         result="$result/$run"
       fi
       if [ "$part" = held-out ]; then result="$result/held-out"; fi
@@ -172,7 +214,7 @@ for experiment in "${experiments[@]}"; do
     fi
     code=0
     offline python experiments.py score "$experiment" --group "$group" --part "$part" \
-      --limit "$limit" "${options[@]}" "${fixture[@]}" --commit "$commit" \
+      --limit "$limit" "${options[@]}" ${fixture[@]+"${fixture[@]}"} --commit "$commit" ${modified[@]+"${modified[@]}"} \
       --app "$(docker image inspect "$app" --format '{{.Id}}')" --bridge "$bridge_image" \
       --tool "$(docker image inspect "$tool" --format '{{.Id}}')" || code=$?
     if [ "$code" = 10 ] && [ "$mode" = real ] && [ "$group" = synthetic ]; then
@@ -181,7 +223,10 @@ for experiment in "${experiments[@]}"; do
     elif [ "$code" != 0 ]; then
       exit "$code"
     fi
-    mounts=("${base_mounts[@]}")
+    if [ "$mode" = real ]; then
+      echo "wrote $result/$group"
+    fi
+    mounts=(${base_mounts[@]+"${base_mounts[@]}"})
   done
 done
 exit "$status"

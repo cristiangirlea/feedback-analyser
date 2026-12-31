@@ -7,7 +7,9 @@ joined by a hyphen. The review ids use `review-` and the one-based row number.
 
 Hash the UTF-8 bytes of `feedback-sentiment-401:` followed by the id with SHA-256.
 The first byte below 128 gives development. The rest are held out. Within the requested
-part, exclude texts above the stage's character limit, then blanks, then exact repeats
+part, first exclude every held-out text that occurs anywhere in development, even
+outside the sample. The record counts these rows separately as `in_development`.
+Then exclude texts above the stage's character limit, then blanks, then exact repeats
 after the first in source order. The record counts these exclusions. Take the 500 lowest
 hashes per label in each set. The order of the sentence files is amazon_cells, imdb, yelp.
 

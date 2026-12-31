@@ -4,8 +4,9 @@ Which planted values did masking miss? Which ordinary words did it replace?
 
 `templates.json` gives the seed, 12 sentences, the invented names, example domains,
 documentation addresses, reserved phone ranges and test cards and IBANs. Each template
-takes five draws with replacement per type. The four sentences without a plant cover
-numbers, dates, order references and prices. These results are synthetic. The bridge's
+takes five draws without replacement per type, giving 60 distinct sentences per type.
+The 40 sentences without a plant cover dates, prices, order references, sizes, times
+and percentages. These results are synthetic. The bridge's
 sample and development set use only the people marked PER. The development set informed
 the bridge's settings. Companies and places count as ordinary words.
 
@@ -18,4 +19,5 @@ gives each missed value, its type, system and id.
 Recall gives the share of each type fully covered and the share of words left alone.
 Precision, accuracy and F1 have no meaning under this mapping. The comparison subtracts
 the app's default minimum score results from those at 0.5. The figures cover these sentences
-only. A masked value can still leave information in its surroundings.
+only. The intervals resample items, although words in one sentence are dependent.
+A masked value can still leave information in its surroundings.

@@ -1,10 +1,14 @@
 <?php
 
+use App\Masking\MaskingClock;
 use App\Masking\ModelProvenance;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use PhpAiBridge\Client;
+use Symfony\Component\Process\Process;
+use Tests\Support\FakeClock;
 use Tests\Support\StubBridge;
 
 beforeEach(function () {
@@ -146,4 +150,89 @@ it('retries worker faults with new keys', function () {
         ->and(($this->predict)('mask', $line))->toBe(1)
         ->and(Artisan::output())->toContain('mask_failed a')
         ->and(file_exists($this->output))->toBeFalse();
+});
+
+it('continues masking the unanswered rows after a deadline', function () {
+    config(['masking.texts_per_job' => 1, 'masking.job_timeout' => 20]);
+    $clock = new FakeClock;
+    app()->instance(MaskingClock::class, $clock);
+    $this->transport->afterEachSubmission(fn (int $n) => $clock->advance($n === 1 ? 18 : 0));
+    $lines = '{"id":"a","text":"Hello"}'."\n".'{"id":"b","text":"Bye"}';
+    expect(($this->predict)('mask', $lines))->toBe(0)
+        ->and(array_column(($this->rows)(), 'id'))->toBe(['a', 'b'])
+        ->and($this->transport->bodies)->toHaveCount(2);
+});
+
+it('stops masking when a round answers nothing', function () {
+    config(['masking.job_timeout' => 1]);
+    app()->instance(MaskingClock::class, new class extends MaskingClock
+    {
+        private int $reads = 0;
+
+        public function now(): float
+        {
+            if (++$this->reads > 10) {
+                throw new LogicException('Too many rounds');
+            }
+
+            return 0.0;
+        }
+    });
+    expect(($this->predict)('mask', '{"id":"a","text":"Hello"}'))->toBe(1)
+        ->and(Artisan::output())->toContain('later a')
+        ->and($this->transport->bodies)->toBe([])
+        ->and(file_exists($this->output))->toBeFalse();
+});
+
+it('isolates a crashing sentiment text after batch retries', function () {
+    $this->bridge->classifyScript(['crashed', 'crashed', 'ok', 'crashed', 'crashed']);
+    $lines = '{"id":"a","text":"Good"}'."\n".'{"id":"b","text":"private marker"}';
+    expect(($this->predict)('sentiment', $lines))->toBe(1)
+        ->and(Artisan::output())->toContain('faulted b')->not->toContain('private marker')
+        ->and(file_exists($this->output))->toBeFalse()
+        ->and(file_exists($this->output.'.json'))->toBeFalse();
+    $texts = array_map(fn ($body) => json_decode($body, true)['input']['texts'], $this->transport->bodies);
+    expect($texts)->toBe([['Good', 'private marker'], ['Good', 'private marker'], ['Good'], ['private marker'], ['private marker']]);
+});
+
+it('pauses after the bridge stays busy through the retries', function () {
+    config(['masking.retry_max_ms' => 1000]);
+    app()->instance(MaskingClock::class, new FakeClock);
+    $this->bridge->classifyScript(['busy', 'busy']);
+    expect(($this->predict)('sentiment', '{"id":"a","text":"private marker"}'))->toBe(1)
+        ->and(Artisan::output())->toContain('bridge_busy a')->not->toContain('private marker')
+        ->and($this->transport->bodies)->toHaveCount(2)
+        ->and(file_exists($this->output))->toBeFalse()
+        ->and(file_exists($this->output.'.json'))->toBeFalse();
+});
+
+it('caps sentiment batches and keeps ids in input order', function () {
+    config(['sentiment.batch_texts' => Client::MAX_TEXTS + 1]);
+    $ids = array_map(fn (int $n) => 'row-'.$n, range(Client::MAX_TEXTS, 0));
+    $lines = implode("\n", array_map(fn (string $id) => json_encode(['id' => $id, 'text' => 'Good']), $ids));
+    expect(($this->predict)('sentiment', $lines))->toBe(0)
+        ->and(array_column(($this->rows)(), 'id'))->toBe($ids);
+    $sizes = array_map(fn ($body) => count(json_decode($body, true)['input']['texts']), $this->transport->bodies);
+    expect($sizes)->toBe([Client::MAX_TEXTS, 1]);
+});
+
+it('reads standard input across batches', function () {
+    $script = <<<'PHP'
+        require 'vendor/autoload.php';
+        $app = require 'bootstrap/app.php';
+        $kernel = $app->make(Illuminate\Contracts\Console\Kernel::class);
+        $kernel->bootstrap();
+        $bridge = new Tests\Support\StubBridge($argv[1]);
+        $transport = new Tests\Support\StubTransport($bridge);
+        $app->instance(PhpAiBridge\Client::class, new PhpAiBridge\Client('http://bridge.invalid:8090', $bridge::TOKEN, 2000, $transport));
+        config(['ai_bridge.url' => 'http://bridge.invalid:8090', 'ai_bridge.token' => $bridge::TOKEN,
+            'sentiment.model_manifest_dir' => $argv[2], 'sentiment.batch_texts' => 1]);
+        $status = $kernel->call('evaluation:predict', ['stage' => 'sentiment', '--input' => '-', '--output' => $argv[3]]);
+        echo $kernel->output();
+        exit($status);
+        PHP;
+    $process = new Process([PHP_BINARY, '-r', $script, $this->bridge->path, sentimentManifest(), $this->output], base_path());
+    $process->setInput('{"id":"z","text":"Good"}'."\n".'{"id":"a","text":"Bad"}');
+    $process->mustRun();
+    expect(($this->rows)())->toBe([['id' => 'z', 'label' => 'positive'], ['id' => 'a', 'label' => 'negative']]);
 });

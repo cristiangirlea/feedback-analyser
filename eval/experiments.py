@@ -1,9 +1,10 @@
 """Build evaluation inputs and map the app's answers to classification files."""
 import argparse
 import ctypes
-import os
+import errno
 import hashlib
 import json
+import os
 import random
 import subprocess
 import sys
@@ -15,6 +16,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SEED = "feedback-sentiment-401"
 LABELS = ("negative", "positive")
+
+
+class ExperimentError(ValueError):
+    pass
 
 
 def read(path):
@@ -40,12 +45,16 @@ def templates(fixture=False):
     spec = read(ROOT / "masking/templates.json")
     rng = random.Random(spec["seed"])
     for label, values in spec["values"].items():
+        distinct = set()
         for index, template in enumerate(spec["templates"]):
-            for repeat in range(1 if fixture else 5):
-                value = rng.choice(values)
+            for repeat, value in enumerate(rng.sample(values, 1 if fixture else 5)):
+                text = template.format(value)
+                distinct.add(text)
                 start = template.index("{}")
-                yield dict(id=f"{label}-{index}-{repeat}", text=template.format(value),
+                yield dict(id=f"{label}-{index}-{repeat}", text=text,
                            spans=[(start, start + len(value), label)])
+        if not fixture and len(distinct) < 60:
+            raise ExperimentError("too few distinct template texts")
     for index, text in enumerate(spec["ordinary"]):
         yield dict(id=f"ordinary-{index}", text=text, spans=[])
 
@@ -57,7 +66,7 @@ def names(path, group):
         for label, value in row["entities"]:
             if label == "PER":
                 if text.count(value) != 1:
-                    raise ValueError("ambiguous person")
+                    raise ExperimentError("ambiguous person")
                 start = text.index(value)
                 spans.append((start, start + len(value), "NAME"))
         yield dict(id=f"{group}-{index}", text=text, spans=sorted(spans))
@@ -69,7 +78,7 @@ def units(row, spans):
     for span in spans:
         start, end = span["start"], span["end"]
         if not 0 <= start < end <= len(text):
-            raise ValueError("invalid mask offsets")
+            raise ExperimentError("invalid mask offsets")
         covered.update(range(start, end))
     planted = set()
     for start, end, label in row["spans"]:
@@ -93,15 +102,27 @@ def digest(item_id):
 
 def select(rows, limit, part="development", per_label=500):
     if part not in ("development", "held-out"):
-        raise ValueError("unknown split")
+        raise ExperimentError("unknown split")
     counts = Counter(duplicates=0, too_long=0, blank=0)
     candidates = {label: [] for label in LABELS}
-    seen = set()
+    development = set()
+    requested = []
     for item_id, text, label in rows:
         key = digest(item_id)
-        if (key[0] >= 128) != (part == "held-out"):
-            continue
-        if len(text) > limit:
+        if part == "held-out":
+            if key[0] < 128:
+                development.add(text)
+            else:
+                requested.append((key, item_id, text, label))
+        elif key[0] < 128:
+            requested.append((key, item_id, text, label))
+    if part == "held-out":
+        counts["in_development"] = 0
+    seen = set()
+    for key, item_id, text, label in requested:
+        if text in development:
+            counts["in_development"] += 1
+        elif len(text) > limit:
             counts["too_long"] += 1
         elif not text.strip():
             counts["blank"] += 1
@@ -113,7 +134,7 @@ def select(rows, limit, part="development", per_label=500):
     selected = []
     for label, items in candidates.items():
         if len(items) < per_label:
-            raise ValueError("too few items")
+            raise ExperimentError("too few items")
         for _, item_id, text in sorted(items)[:per_label]:
             selected.append(dict(id=item_id, text=text, label=label))
     return selected, dict(counts)
@@ -166,7 +187,7 @@ def checked(path, rows):
     answers = lines(path)
     ids = [row["id"] for row in rows]
     if len(set(ids)) != len(ids) or [a["id"] for a in answers] != ids:
-        raise ValueError("prediction ids differ from inputs")
+        raise ExperimentError("prediction ids differ from inputs")
     return answers
 
 
@@ -185,23 +206,104 @@ def mapping(rows, answers, system, misses):
 def publish(source, target):
     # Linux can refuse a competing destination even when it is an empty directory.
     at_cwd, no_replace = -100, 1
-    rename = ctypes.CDLL(None, use_errno=True).renameat2
-    if rename(at_cwd, os.fsencode(source), at_cwd, os.fsencode(target), no_replace):
+    rename = None
+    if sys.platform == "linux":
+        rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if rename is not None:
+        if not rename(at_cwd, os.fsencode(source), at_cwd, os.fsencode(target), no_replace):
+            return
         error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error))
+        if error not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
+            raise OSError(error, os.strerror(error))
+
+    # On mounts without flagged renames, the record marks a complete publication.
+    files = sorted(source.iterdir(), key=lambda path: path.name == "record.json")
+    os.mkdir(target, 0o700)
+    directory = target.lstat()
+    fd = None
+    moved = {}
+    try:
+        if os.name == "posix":
+            fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            if not os.path.samestat(directory, os.fstat(fd)):
+                raise FileExistsError(target)
+        for path in files:
+            destination = target / path.name
+            if not os.path.samestat(directory, target.lstat()):
+                raise FileExistsError(target)
+            identity = path.lstat()
+            move_file(path, destination, fd)
+            moved[destination] = identity
+            if fd is not None:
+                path.unlink()
+        if not os.path.samestat(directory, target.lstat()):
+            raise FileExistsError(target)
+        set_owner(target, target.parent.stat(), fd)
+    except OSError:
+        if os.path.samestat(directory, target.lstat()):
+            for path, identity in moved.items():
+                try:
+                    current = path.lstat() if fd is None else os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if os.path.samestat(identity, current):
+                    if fd is None:
+                        path.unlink()
+                    else:
+                        os.unlink(path.name, dir_fd=fd)
+            if not any(target.iterdir()):
+                target.rmdir()
+        raise
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def move_file(path, destination, fd):
+    # A link claims the name without replacing a competing file.
+    if fd is None:
+        os.rename(path, destination)
+    else:
+        os.link(path, destination.name, dst_dir_fd=fd)
+
+
+def give_to_owner(result, mount):
+    owner = mount.stat()
+    for path in [*result.iterdir(), result]:
+        set_owner(path, owner)
+
+
+def set_owner(path, owner, fd=None):
+    if not hasattr(os, "chown"):
+        return
+    try:
+        if fd is None:
+            os.chown(path, owner.st_uid, owner.st_gid, follow_symlinks=False)
+        else:
+            os.fchown(fd, owner.st_uid, owner.st_gid)
+    except OSError as error:
+        if error.errno not in (errno.EPERM, errno.EACCES, errno.ENOSYS, errno.EOPNOTSUPP):
+            raise
+        current = path.lstat() if fd is None else os.fstat(fd)
+        if current.st_uid != owner.st_uid or current.st_gid != owner.st_gid:
+            raise
 
 
 def score(args):
     args.results.mkdir(parents=True, exist_ok=True)
     target = args.results / args.group
     if target.exists() or target.is_symlink():
-        raise ValueError("results already exist")
+        raise ExperimentError("results already exist")
     with tempfile.TemporaryDirectory(dir=args.results) as temp:
         result = Path(temp) / args.group
         result.mkdir()
         code = score_group(args, result)
         if code in (0, 10):
-            publish(result, target)
+            give_to_owner(result, args.results)
+            try:
+                publish(result, target)
+            except FileExistsError:
+                raise ExperimentError("results already exist") from None
         return code
 
 
@@ -210,7 +312,7 @@ def score_group(args, result):
     rows = lines(folder / "items.jsonl")
     design = read(ROOT / args.experiment / (args.group + ".json"))
     notes = read(folder / "notes.json")
-    record = dict(commit=args.commit, images=dict(app=args.app, bridge=args.bridge, tool=args.tool),
+    record = dict(commit=args.commit, modified=args.modified, images=dict(app=args.app, bridge=args.bridge, tool=args.tool),
                   seed=SEED if args.experiment == "sentiment" else read(ROOT / "masking/templates.json")["seed"],
                   bootstrap=design["bootstrap"], part=args.part, counts=notes, runs={})
     misses = []
@@ -223,9 +325,9 @@ def score_group(args, result):
             answers = checked(path, rows)
             metadata = read(Path(str(path) + ".json"))
             if metadata["items"] != len(rows):
-                raise ValueError("prediction count differs")
+                raise ExperimentError("prediction count differs")
             if args.experiment == "sentiment" and metadata["settings"]["text_chars"] != args.limit:
-                raise ValueError("sentiment limit differs")
+                raise ExperimentError("sentiment limit differs")
             runs.append(dict(date=(folder / f"{name}-{number}.date").read_text().strip(),
                              sha256=hashlib.sha256(path.read_bytes()).hexdigest(), **metadata))
         identical = len({run["sha256"] for run in runs}) == 1
@@ -249,26 +351,28 @@ def score_group(args, result):
         supplied = lines(args.language)
         if any(set(row) != {"id", "label"} or row["label"] not in (*LABELS, "neutral")
                for row in supplied):
-            raise ValueError("invalid language label")
+            raise ExperimentError("invalid language label")
         if sorted(row["id"] for row in supplied) != sorted(row["id"] for row in rows):
-            raise ValueError("language ids differ from inputs")
+            raise ExperimentError("language ids differ from inputs")
         jsonl(folder / "language.jsonl", supplied)
     else:
         notes["language-model"] = "absent"
     jsonl(folder / "reference.jsonl", reference)
     write(folder / "design.json", design)
     scores = result / "results.json"
-    subprocess.run(["scorefiles", "run", folder / "design.json", "--out", scores], check=True)
-    subprocess.run(["scorefiles", "page", scores, "--out", result / "page.md"], check=True)
+    subprocess.run(["scorefiles", "run", folder / "design.json", "--out", scores], check=True, stderr=subprocess.PIPE)
+    subprocess.run(["scorefiles", "page", scores, "--out", result / "page.md"], check=True, stderr=subprocess.PIPE)
     record["scored"] = len(reference)
     write(result / "record.json", record)
     if args.fixture:
         fixture_check(result, reference)
     elif args.group == "synthetic":
-        code = subprocess.run(["scorefiles", "gate", scores, ROOT / "thresholds/masking.json"]).returncode
+        code = subprocess.run(["scorefiles", "gate", scores, ROOT / "thresholds/masking.json"],
+                              stderr=subprocess.PIPE).returncode
         if code == 1:
             return 10
-        return code
+        if code != 0:
+            raise ExperimentError("masking gate failed")
     return 0
 
 
@@ -278,22 +382,22 @@ def fixture_check(result, reference):
     ids = [row["id"] for row in reference]
     for system in data["systems"]:
         if [item["id"] for item in system["items"]] != ids:
-            raise ValueError("fixture lost scored items")
+            raise ExperimentError("fixture lost scored items")
     if not (result / "page.md").stat().st_size:
-        raise ValueError("missing fixture page")
+        raise ExperimentError("missing fixture page")
     if result.name != "synthetic":
         if len(ids) != 40:
-            raise ValueError("missing robustness items")
+            raise ExperimentError("missing robustness items")
         return
     if not any(row["type"] == "NAME" for row in lines(result / "missed.jsonl")):
-        raise ValueError("missing planted leak")
+        raise ExperimentError("missing planted leak")
     thresholds = result / "fixture.json"
     for value, expected in ((0, 0), (1, 1)):
         write(thresholds, dict(format=1, thresholds=[
             dict(system="default", measure="recall:NAME", comparison=">=", value=value)]))
         gate = subprocess.run(["scorefiles", "gate", scores, thresholds], capture_output=True)
         if gate.returncode != expected:
-            raise ValueError("unexpected fixture gate status")
+            raise ExperimentError("unexpected fixture gate status")
     print("fixture gate passed and failed as expected")
 
 
@@ -309,18 +413,22 @@ def main():
     parser.add_argument("--work", type=Path, default=Path("/work"))
     parser.add_argument("--results", type=Path, default=Path("/results"))
     parser.add_argument("--language", type=Path)
+    parser.add_argument("--modified", action="store_true")
     for name in ("commit", "app", "bridge", "tool"):
         parser.add_argument("--" + name)
     args = parser.parse_args()
-    if args.action == "prepare":
-        prepare(args)
-        return 0
-    return score(args)
+    try:
+        if args.action == "prepare":
+            prepare(args)
+            return 0
+        return score(args)
+    except ExperimentError as error:
+        print(error, file=sys.stderr)
+        return 2
+    except Exception:
+        print("experiment input or scoring failed", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
-    try:
-        raise SystemExit(main())
-    except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError):
-        print("experiment input or scoring failed", file=sys.stderr)
-        raise SystemExit(2) from None
+    raise SystemExit(main())

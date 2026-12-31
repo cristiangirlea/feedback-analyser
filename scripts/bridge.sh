@@ -58,7 +58,7 @@ start_bridge() {
   # As the stack runs it: read-only, no capabilities, its memory limit, on the run's network.
   docker run --detach --name "$bridge" --label "$label" --network "$network" \
     --env BRIDGE_TOKEN="$bridge_token" --env BRIDGE_TRUST_NETWORK=1 \
-    "${bridge_mount[@]}" --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    ${bridge_mount[@]+"${bridge_mount[@]}"} --read-only --cap-drop ALL --security-opt no-new-privileges:true \
     --memory 2048m --pids-limit 128 \
     --tmpfs /tmp:rw,noexec,nosuid,size=64m,uid=65532,gid=65532 \
     "$bridge_worker" >/dev/null
