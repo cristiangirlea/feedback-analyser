@@ -11,6 +11,7 @@ use App\Models\Source;
 use App\Models\Theme;
 use App\Models\ThemeAssignment;
 use App\Models\Workspace;
+use App\Support\NestedLoops;
 use App\Support\WorkspaceContext;
 use App\Tools\Tool;
 use Citable\Retrieval\Exceptions\InvalidConfiguration;
@@ -80,7 +81,7 @@ final class ToolController
                 }
                 $segments = ThemeAssignment::query()->whereIn('theme_id', $current->modelKeys())->select('segment_id');
                 $members = Comment::query()->whereIn('id', Segment::query()->whereIn('id', $segments)->select('comment_id'));
-                $sources = $sources->concat($members->distinct()->pluck('source_id'))->concat($current->pluck('departed_source_ids')->flatten());
+                $sources = $sources->concat(NestedLoops::without(fn () => $members->distinct()->pluck('source_id')))->concat($current->pluck('departed_source_ids')->flatten());
             }
             $unique = $sources->unique()->values();
             $locked = Source::query()->whereKey($unique->all())->orderBy('id')->lock('for key share')->pluck('id');

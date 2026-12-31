@@ -11,6 +11,7 @@ use App\Models\ThemeExemplar;
 use App\Models\ThemeRule;
 use App\Models\ThemeSuggestion;
 use App\Models\Workspace;
+use App\Support\NestedLoops;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
@@ -69,7 +70,7 @@ final class ThemeEdits
         // A merge also lists the destination's members, so only count the source theme's assignments.
         $leaving = ThemeAssignment::query()->where('theme_id', $source->id)->whereIntegerInRaw('segment_id', $ids)->select('segment_id');
         $comments = Segment::query()->whereIn('id', $leaving)->select('comment_id');
-        $departing = Comment::query()->whereIn('id', $comments)->distinct()->pluck('source_id')->all();
+        $departing = NestedLoops::without(fn () => Comment::query()->whereIn('id', $comments)->distinct()->pluck('source_id')->all());
         $source->departed_source_ids = array_values(array_unique([...$source->departed_source_ids, ...$departing]));
         $source->save();
 

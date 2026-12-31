@@ -16,6 +16,7 @@ use App\Models\Theme;
 use App\Models\ThemeAssignment;
 use App\Services\RunTokens;
 use App\Support\WorkspaceLocks;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -106,7 +107,15 @@ it('cancels a run that read the name of a related theme from another source', fu
             ThemeAssignment::query()->create(['segment_id' => $segment->id, 'theme_id' => $case->other, 'analysis_run_id' => AnalysisRun::query()->sole()->id]);
         }
     });
+    $loops = [];
+    DB::listen(function (QueryExecuted $query) use (&$loops) {
+        if (str_starts_with($query->sql, 'select distinct "source_id" from "comments"')) {
+            $loops[] = DB::scalar("select current_setting('enable_nestloop')");
+        }
+    });
     invokeTool($case, 'related_themes')->assertOk()->assertJsonCount(1, 'data');
+    // The lookup reads every member of a theme, so it must not depend on row estimates.
+    expect($loops)->toBe(['off']);
     expect(everywhere('agent_run_sources')->pluck('source_id')->all())->toContain($extra->id);
     asOwner()->insert("insert into public_checkpoints.checkpoints (thread_id,checkpoint_id,checkpoint) values (?, 'a','{}')", [$case->run->id]);
     call($case->owner->token, 'DELETE', $this->base.'/sources/'.$extra->id)->assertNoContent();

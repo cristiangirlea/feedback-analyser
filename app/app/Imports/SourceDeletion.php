@@ -91,8 +91,8 @@ final readonly class SourceDeletion
         }
 
         $wanted = array_flip(array_column($theme->keywords, 'term'));
-        $kept = [];
-        if ($wanted !== []) {
+        $kept = $wanted === [] ? [] : NestedLoops::without(function () use ($members, $wanted): array {
+            $kept = [];
             foreach ($members->cursor() as $member) {
                 $text = preg_replace('/\[[A-Z][A-Z0-9_]*\]/', ' ', $member->masked_text);
                 preg_match_all('/\p{L}{2,}/u', mb_convert_case((string) $text, MB_CASE_FOLD, 'UTF-8'), $words);
@@ -105,7 +105,9 @@ final readonly class SourceDeletion
                     break;
                 }
             }
-        }
+
+            return $kept;
+        });
         $theme->keywords = array_values(array_filter($theme->keywords, fn ($keyword) => isset($kept[$keyword['term']])));
         if ($theme->named_by === 'model' && ($affected || $theme->model_named || $wanted !== [] || $theme->description !== null)) {
             $theme->name = Theme::nameFrom($theme->keywords);
