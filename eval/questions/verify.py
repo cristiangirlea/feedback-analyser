@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import (DEVELOPMENT, HELD, KINDS, MANIFEST, RECIPES, SEED, Invalid, canonical,
                mac, nonempty, normal, records, safe_id, unique_fields)
-from .build import read_key, split
+from .build import overlaps, read_key, split
 
 
 def digest(value):
@@ -77,7 +77,7 @@ def public_manifest(path, development):
     return data
 
 
-def leaks(held):
+def leaks(held, compared=None):
     needles = set()
     for row in held:
         for text in (row["question"], row["answer"]):
@@ -95,6 +95,8 @@ def leaks(held):
         if not name:
             continue
         path = root / os.fsdecode(name)
+        if compared is not None and not path.is_symlink() and path.resolve() == compared.resolve():
+            continue
         if path.is_symlink():
             content = os.readlink(path)
         else:
@@ -125,6 +127,8 @@ def verify(args):
     expected, _ = split(development + held, key)
     if {row["id"] for row in expected} != {row["id"] for row in development}:
         raise Invalid("invalid split")
-    matches = leaks(held)
+    # Items are compared as build compared them; JSON escapes in the file would match other text.
+    matches = {identifier for pair in overlaps(held + development) for identifier in pair}
+    matches.update(leaks(held, compared=out / DEVELOPMENT))
     if matches:
-        raise Invalid("\n".join(matches))
+        raise Invalid("\n".join(sorted(matches)))

@@ -125,11 +125,11 @@ the held-out lines. Each digest covers compact UTF-8 JSON with sorted keys and a
 feed. Quote offsets count code points from zero, with the end excluded.
 
 Public verification checks the two files and passes before either exists. Private verification
-also checks the split and digests and searches files on disk, including untracked files
-that Git does not ignore. It skips deleted files. It searches for held-out questions and
-answers over 20 characters as plain text, JSON with or without ASCII escapes and CSV with
-doubled quotes. Both searches ignore case and collapse white space. Verification reports
-matching ids.
+also checks the split and digests. It compares the items of both parts as build does, then
+searches every other file on disk, including untracked files that Git does not ignore. It
+skips deleted files. It searches for held-out questions and answers over 20 characters as
+plain text, JSON with or without ASCII escapes and CSV with doubled quotes. Both steps
+ignore case and collapse white space. Verification reports matching ids.
 
 ## Limits
 
