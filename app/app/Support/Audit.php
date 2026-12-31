@@ -3,6 +3,7 @@
 namespace App\Support;
 
 use App\Models\AuditEntry;
+use RuntimeException;
 
 /** The one place that writes the audit log. Every value is an id or one of the codes below. */
 final class Audit
@@ -32,6 +33,10 @@ final class Audit
     // A person let the masking of a held import try its row again.
     public const string IMPORT_RESUMED = 'import.resumed';
 
+    public const string TOOL_REFUSED = 'tool.refused';
+
+    public const string SUBJECT_AGENT_RUN = 'agent_run';
+
     public const string SUBJECT_SOURCE = 'source';
 
     public const string SUBJECT_IMPORT = 'import';
@@ -41,11 +46,14 @@ final class Audit
     // A job has no person; the row then says only what happened to what.
     public static function record(string $action, string $subjectType, int $subjectId, ?int $userId = null): void
     {
-        AuditEntry::query()->create([
+        $entry = AuditEntry::query()->create([
             'user_id' => $userId,
             'action' => $action,
             'subject_type' => $subjectType,
             'subject_id' => $subjectId,
         ]);
+        if (! $entry->exists) {
+            throw new RuntimeException('The audit entry was refused.');
+        }
     }
 }

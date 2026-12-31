@@ -157,6 +157,7 @@ def findings(config, production):
             found.append(f"{name}: no log size limit")
     found.extend(_filled_once(services))
     found.extend(_uploads(services))
+    found.extend(_socket_mounts(services))
     found.extend(_guarded(services))
     found.extend(_web_dev_trace(services))
     if PROXY in services and not services[PROXY].get("ports"):
@@ -239,6 +240,23 @@ def _uploads(services):
     return found
 
 
+def _socket_mounts(services):
+    """The API fills the socket volume. Only its two proxies share it."""
+    expected = {"app", "proxy", "tools"}
+    found = []
+    for name in sorted(set(services) | expected):
+        mounts = [m for m in services.get(name, {}).get("volumes") or [] if isinstance(m, dict) and m.get("source") == "fpm_socket"]
+        if name not in expected:
+            if mounts:
+                found.append(f"{name}: must not mount fpm_socket")
+            continue
+        if len(mounts) != 1 or mounts[0].get("type") != "volume" or mounts[0].get("target") != "/run/fpm":
+            found.append(f"{name}: must mount fpm_socket once at /run/fpm")
+        elif bool((mounts[0].get("volume") or {}).get("nocopy")) != (name != "app"):
+            found.append(f"{name}: only app may fill fpm_socket")
+    return found
+
+
 def _guarded(services):
     """The app and the worker start through the settings guard, whatever command a file gives them."""
     found = []
@@ -298,6 +316,8 @@ def _size(value):
 
 def _isolation(config, services):
     found = []
+    if _networks(services.get("tools", {})) != {"analyst_net"} or not ((config.get("networks") or {}).get("analyst_net") or {}).get("internal"):
+        found.append("tools: must be on the internal analyst_net alone")
     if "bridge" in services and "analyst" in services:
         shared = _networks(services["bridge"]) & _networks(services["analyst"])
         if shared:

@@ -503,12 +503,12 @@ echo "-- deploy: start the stack"
 # The bridge and its model fetch are left out; nothing in this stack calls them yet.
 up_started="$SECONDS"
 if ! cap=$((WAIT_SECONDS + 120)) compose up --detach --build --wait --wait-timeout "$WAIT_SECONDS" \
-  proxy web app worker scheduler db backup analyst >"$scratch/compose.log" 2>&1; then
+  proxy tools web app worker scheduler db backup analyst >"$scratch/compose.log" 2>&1; then
   fail "the stack did not start and become healthy"
 fi
 echo "deploy: built and healthy after $((SECONDS - up_started))s"
 
-for service in proxy web app worker scheduler db backup analyst; do
+for service in proxy tools web app worker scheduler db backup analyst; do
   id="$(compose ps -q "$service")"
   state="$(bounded 30 docker inspect --format '{{.State.Health.Status}}' "$id" 2>/dev/null || true)"
   if [ "$state" != "healthy" ]; then
@@ -646,6 +646,55 @@ print(value)' "$(native "$scratch/answer.json")" "$1"
 }
 [ "$(api "$base/api/v1/me")" = "200" ] || fail "the API did not answer who is signed in"
 workspace="$(field data.current_workspace_id)" || fail "the API's answer named no workspace"
+echo "-- deploy: the investigation tools are internal"
+for path in /internal/v1/tools/theme_stats /%69nternal/v1/tools/theme_stats /internal%2fv1%2ftools%2ftheme_stats /api/%2e%2e/internal/v1/tools/theme_stats; do
+  [ "$(status_of --path-as-is --request POST "$base$path")" = 404 ] || fail "the public origin did not refuse $path"
+done
+exec_in web node -e '
+Promise.all(["/internal/v1/tools/theme_stats", "/internal%2fv1%2ftools%2ftheme_stats"].map(async path => {
+  const response = await fetch("http://proxy:8081" + path, { method: "POST" });
+  if (response.status !== 404) process.exitCode = 1;
+}))' || fail "the private listener admitted a tool path"
+# Only a pipe carries the bearer secret between the two containers.
+tool_peer="$(exec_in app php -r '
+require "vendor/autoload.php";
+$app = require "bootstrap/app.php";
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+$app->make(App\Support\WorkspaceContext::class)->set((int) $argv[1]);
+$theme = App\Models\Theme::query()->create(["name" => "Parcel", "status" => "active", "named_by" => "person"]);
+$run = App\Models\AgentRun::query()->create(["theme_id" => $theme->id, "started_by" => App\Models\Membership::query()->firstOrFail()->user_id, "status" => "running"]);
+echo json_encode([$theme->id, $app->make(App\Services\RunTokens::class)->issue($run)->plainText]);
+' "$workspace" | compose exec -T analyst python -c '
+import json, sys, http.client
+theme, token = json.load(sys.stdin)
+def probe(path, auth=False, method="POST", size=0):
+    conn = http.client.HTTPConnection("tools", 8080, timeout=5)
+    headers = {"Content-Type": "application/json", "X-Forwarded-For": "192.0.2.111"}
+    if auth:
+        headers["Authorization"] = "Bearer " + token
+    if not auth:
+        conn.connect()
+        print(conn.sock.getsockname()[0])
+    conn.request(method, path, json.dumps({"theme_id": theme}).ljust(size), headers)
+    response = conn.getresponse()
+    return response.status, response.read()
+tool = "/internal/v1/tools/theme_stats"
+assert probe(tool)[0] == 401
+assert probe(tool, True, method="GET")[0] == 404
+assert probe(tool, True, size=65537)[0] == 413
+for path in ("/api/v1/me", tool + "?x=1", "/internal/v1/tools/../../../api/v1/me", "/internal/v1/tools%2ftheme_stats", "/internal//v1/tools/theme_stats", "/internal/v1/tools/a/%2e%2e/theme_stats"):
+    assert probe(path, True)[0] == 404
+status, body = probe(tool, True, size=65536)
+assert status == 200 and json.loads(body)["data"]["name"] == "Parcel"
+')" || fail "the internal tool check failed"
+exec_in app php -r '
+require "vendor/autoload.php";
+$app = require "bootstrap/app.php";
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+$limits = $app->make(App\Support\DatabaseRateLimiter::class);
+exit($limits->attempts("failed-auth:".$argv[1]) === 1 && !$limits->attempts("failed-auth:192.0.2.111") ? 0 : 1);
+' "$tool_peer" || fail "the tool refusal did not count against the analyst address alone"
+
 v1="$base/api/v1/workspaces/$workspace"
 [ "$(api --request POST "$v1/sources" --header 'Content-Type: application/json' --data '{"name":"Deploy check"}')" = "201" ] \
   || fail "the source was not created: $(cat "$scratch/answer.json")"
@@ -1179,7 +1228,7 @@ if compose exec -T backup restore.sh "$dump" "--replace=other" >/dev/null 2>&1; 
   fail "restore ran with another database named"
 fi
 # With the API stopped: a truncated dump, whose catalogue still reads, is refused and changes nothing.
-cap=120 compose stop proxy web app worker scheduler >"$scratch/compose.log" 2>&1 || fail "the services did not stop"
+cap=120 compose stop proxy tools web app worker scheduler >"$scratch/compose.log" 2>&1 || fail "the services did not stop"
 compose exec -T backup sh -c 'size=$(wc -c < "/backups/$1"); head -c $((size - 1024)) "/backups/$1" > /backups/truncated.dump' sh "$dump"
 refusal="$(compose exec -T backup restore.sh truncated.dump "--replace=feedback" 2>&1)" && fail "a truncated dump was restored"
 case "$refusal" in
@@ -1215,7 +1264,7 @@ fi
 check_workspaces "restored"
 [ "$(count_users)" = "2" ] || fail "expected two accounts after the restore"
 if ! cap=$((WAIT_SECONDS + 120)) compose up --detach --wait --wait-timeout "$WAIT_SECONDS" \
-  proxy web app worker scheduler db backup analyst >"$scratch/compose.log" 2>&1; then
+  proxy tools web app worker scheduler db backup analyst >"$scratch/compose.log" 2>&1; then
   fail "the stack did not become healthy on the restored database"
 fi
 sign_in

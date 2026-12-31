@@ -40,6 +40,17 @@ final class Mentions
             ->select('comment_id')->whereRaw($sentiment === 'negative' ? self::NEGATIVE : self::MIXED);
     }
 
+    /**
+     * @param  Builder<Comment>  $comments
+     * @return array{mentions: int, negative: int, mixed: int}
+     */
+    public static function counts(Builder $comments, int $theme): array
+    {
+        $row = self::totals($comments)->where('theme_id', $theme)->first();
+
+        return ['mentions' => $row->total ?? 0, 'negative' => $row->negative ?? 0, 'mixed' => $row->mixed ?? 0];
+    }
+
     /** @param Builder<Comment> $comments */
     public static function totals(Builder $comments): Query
     {

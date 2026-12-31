@@ -11,6 +11,7 @@ use App\Models\ThemeExemplar;
 use App\Models\ThemeSuggestion;
 
 require_once __DIR__.'/../Support/themes.php';
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
 /**
@@ -178,7 +179,7 @@ it('refuses every route to a request without a token and to another workspace', 
     ];
 
     $routes = registeredRoutes();
-    $known = array_merge(array_keys($public), array_keys($attempts));
+    $known = array_merge(array_keys($public), array_keys($attempts), TOOL_ROUTES);
     sort($known);
 
     expect([...array_keys($public), 'POST api/v1/invitations/accept'])->toBe(PUBLIC_ROUTES)
@@ -231,8 +232,13 @@ it('refuses every route to a request without a token and to another workspace', 
  * its own rows and nothing of the other's.
  */
 it('returns only the caller\'s workspace from every list and show route', function () {
+    // Make the first source and the second workspace share a number, whichever test ran before this one.
+    $ahead = DB::scalar("select nextval('sources_id_seq') - nextval('workspaces_id_seq') - 1");
+    $sequence = $ahead > 0 ? 'workspaces_id_seq' : 'sources_id_seq';
+    DB::select('select nextval(?::regclass) from generate_series(1, ?)', [$sequence, abs($ahead)]);
     $a = plantWorkspace('Alpha');
     $b = plantWorkspace('Beta');
+    expect($a->ids['{source}'])->toBe($b->owner->workspace->id);
 
     $reads = collect(registeredRoutes())->filter(fn (string $route): bool => str_starts_with($route, 'GET api/'))->values()->all();
 
@@ -274,8 +280,12 @@ it('returns only the caller\'s workspace from every list and show route', functi
         $response = call($a->owner->token, 'GET', $uri)->assertOk();
 
         expect($response->getContent())->toContain(...$own)->not->toContain(...$b->values);
-        // Ids are small numbers, so they are compared as values of id fields, not as text.
-        expect(collect($response->json())->dot()->filter(fn ($value, $key) => str_ends_with((string) $key, 'workspace_id') || $key === 'data.id')->contains($b->owner->workspace->id))->toBeFalse();
+        // Different tables can assign the same number, so check each resource against its own id.
+        expect(collect($response->json())->dot()->filter(fn ($value, $key) => str_ends_with((string) $key, 'workspace_id'))->contains($b->owner->workspace->id))->toBeFalse();
+        $resource = basename($route);
+        if (isset($a->ids[$resource])) {
+            $response->assertJsonPath('data.id', $a->ids[$resource]);
+        }
         expect($foreignIds($response->json(), $b))->toBe([], "{$route} carries a person of the other workspace");
     }
 

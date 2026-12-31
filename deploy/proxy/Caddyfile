@@ -57,8 +57,19 @@
 	@https protocol https
 	header @https Strict-Transport-Security "max-age=31536000"
 
-	@api path /api /api/*
-	# The framework's front controller, over the socket the app shares with this proxy alone.
+	@api {
+		path /api /api/*
+		expression `{http.request.orig_uri}.matches('^/api(/[A-Za-z0-9_-]+)*/?([?].*)?$')`
+	}
+	# The framework's front controller, over the socket the app shares with both proxies.
+	@internal path /internal /internal/*
+	@internalRaw expression `{http.request.orig_uri}.startsWith('/internal/')`
+	handle @internalRaw {
+		respond 404
+	}
+	handle @internal {
+		respond 404
+	}
 	handle @api {
 		rewrite * /index.php
 		reverse_proxy unix//run/fpm/php-fpm.sock {
@@ -90,7 +101,10 @@
 		abort
 	}
 	@web remote_ip {$FRONT_SUBNET}
-	@api path /api /api/*
+	@api {
+		path /api /api/*
+		expression `{http.request.orig_uri}.matches('^/api(/[A-Za-z0-9_-]+)*/?([?].*)?$')`
+	}
 	handle @web {
 		handle @api {
 			rewrite * /index.php

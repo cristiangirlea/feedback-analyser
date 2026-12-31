@@ -122,7 +122,7 @@ it('has a case for every protected route', function () {
     sort($covered);
 
     // The accept route is public for its password form; its token form is a protected route like the rest.
-    $protected = array_diff(registeredRoutes(), array_diff(PUBLIC_ROUTES, ['POST api/v1/invitations/accept']));
+    $protected = array_diff(registeredRoutes(), TOOL_ROUTES, array_diff(PUBLIC_ROUTES, ['POST api/v1/invitations/accept']));
 
     expect($covered)->toBe(array_values($protected));
 });

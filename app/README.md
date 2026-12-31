@@ -221,6 +221,37 @@ No mail is sent by this slice.
   unverified:** an account proves nothing about who owns its address, and registration tells
   whether an address is taken.
 
+## Investigation tools
+
+The internal listener accepts `POST /internal/v1/tools/<name>` with a JSON object and
+`Authorization: Bearer <run token>`. The answer is under `data`. The app issues an
+`fbr_<prefix>_<secret>` token in the process that sends a job. No HTTP route or command issues
+one. Only its prefix and hash are kept, with its run, workspace, expiry and revocation.
+
+A token permits these reads while the run is `running` and its starter is a member. It signs
+nobody in, grants no access to `/api/v1` and cannot edit, draft or approve anything. API tokens
+cannot call tools. A rejected credential uses the API's failed authentication budget per address.
+
+| Tool | Arguments and result |
+| --- | --- |
+| `theme_stats` | `theme_id`, optional `weeks` (1 to 52, default 12). Theme details, mentions, negative and mixed counts, weekly figures, alerts and processing state |
+| `compare_periods` | `theme_id`, `first` and `second`. Each has `from` and `to` as inclusive UTC dates, at most 366 days with no overlap. Returns each period's comment count, mentions, negative, mixed and share |
+| `search_comments` | Either `words` for best matches or `theme_id` for newest first, optionally `theme_sentiment`, `from`, `to`, `rating`, `language`, `limit` (1 to 20, default 10). Returns `comments`, `total` and `limited`. A preview stops at 500 code points and `truncated` says whether it was cut |
+| `get_comment` | `comment_id`. Full masked text, date, rating, language and open themes |
+| `related_themes` | `theme_id`, optional `limit` (1 to 10, default 5). Open neighbours by cosine distance under the same embedding model, with shared comment counts |
+
+The defaults in `config/agent.php` give a token 3,600 seconds and a run 40 calls across all its
+tokens. One transaction locks the run, checks access again, increments the counter and records
+the action against the run. It commits before validation and reading, so 422 and 404 count too.
+A failed audit insert stops the call. A full run answers 429 with `code` set to `call_limit`
+and records `tool.refused` once. The audit never holds a tool argument or a comment id.
+
+Admission and the tool each have a 10,000 ms statement timeout. The tool uses a separate
+repeatable-read transaction. PostgreSQL makes it read-only except for search, which records
+the retrieval. A timeout answers 503.
+Ids are positive JSON integers of at most 18 digits. Dates use `Y-m-d`. A missing, deleted
+or foreign id gives the same 404.
+
 ## How isolation works
 
 - A token is `fba_<prefix>_<secret>`. Only the prefix and a SHA-256 hash of the whole token are
@@ -236,8 +267,8 @@ No mail is sent by this slice.
 - Writes are guarded the same way: a row can only be created, changed, deleted or restored inside
   its own workspace, its `workspace_id` never changes, and inserting in bulk through the model is
   refused.
-- Three lookups run before a workspace is known, each by name and each through a database
-  function (see "What works before a workspace is known"). `ApiToken::findBySecret` and
+- Four lookups run before a workspace is known, each by name and each through a database
+  function (see "What works before a workspace is known"). `ApiToken::findBySecret`, `AgentRunToken::findBySecret` and
   `Invitation::findBySecret` find a row by its secret, which is what names the workspace; the
   invitation is then read again inside that workspace, under a lock, by `Invitations::lockPending`.
   `Membership::acrossWorkspacesFor` reads one person's own memberships, which `/me` and
@@ -434,21 +465,22 @@ that statement.
 
 ### What works before a workspace is known
 
-Six paths start without a workspace. Four need an opening in the database; each is a
+Seven paths start without a workspace. Five need an opening in the database; each is a
 `SECURITY DEFINER` function owned by the owning role, with `search_path` fixed to
 `pg_catalog, pg_temp`, callable by the application role only. No policy opens a table to the application.
 
 | Path | Opening | What it can return |
 | --- | --- | --- |
-| A request with a bearer token | `app_token_by_secret(prefix, hash)` | The one `api_tokens` row whose prefix and SHA-256 hash both match. Without the whole token, nothing: the prefix alone finds no row |
+| A tool request | `app_run_token_by_secret(prefix, hash)` | One `agent_run_tokens` row matching both values |
+| A request with an API bearer token | `app_token_by_secret(prefix, hash)` | The one `api_tokens` row whose prefix and SHA-256 hash both match. Without the whole token, nothing: the prefix alone finds no row |
 | Accepting an invitation, registering with one | `app_invitation_by_secret(prefix, hash)` | The one `invitations` row whose prefix and hash both match. The row is then read again inside its workspace, under the lock |
 | `/me`, `/workspaces`, sign-in | `app_memberships_of(user_id)` | For that person only: workspace id, their role and the workspace name. No other member and no other column |
 | The scheduled resumes of embedding and sentiment, `themes:queue assign` and `themes:queue group` | `app_workspace_ids()` | The id of every workspace and nothing else; each is then read inside itself |
 | Registration, creating a workspace | None | The id comes from the sequence, the context is set to it, and the workspace row and the first membership are inserted through the ordinary policy |
 | Re-reading the bearer token under a lock | None | The read runs inside the token's own workspace, through the ordinary policy |
 
-Because the policy is forced, these functions would read nothing either. So the four tables they
-read (`workspaces`, `memberships`, `api_tokens`, `invitations`) have a second policy,
+Because the policy is forced, these functions would read nothing either. So the five tables they
+read (`workspaces`, `memberships`, `api_tokens`, `agent_run_tokens`, `invitations`) have a second policy,
 `lookup_by_function`: for select only, for the owning role only, and only while the setting
 `app.definer_lookup` is `on`, which each function switches on for its one query and off before it
 returns. The application role gains nothing by setting it, since the policy is not for that role;
@@ -482,7 +514,8 @@ policy. Timestamps without a time zone hold UTC.
 | `theme_suggestions` | A merge (two themes, their distance) or a split (a theme, its parts as lists of segment ids) a grouping run suggested, and the run | Never applied by the stage. Ids and a number only, by constraint |
 | `alerts` | Theme, Monday of the week and the figures at the time of the alert (JSON) | One per workspace, theme and week. Removed with the theme |
 | `questions` | Masked question, filters, retrieval mode, ranking version, scores, retrieved ids, answer, citations, check results, model, feedback (up, down) | |
-| `agent_runs` | Theme, alert if started from one, who started it, status | |
+| `agent_runs` | Theme, alert if started from one, who started it, status and tool calls | Queued, running or awaiting approval |
+| `agent_run_tokens` | Run, prefix, hash, expiry and revocation | Removed with the run |
 | `drafts` | Agent run, type, text, evidence ids (JSON), status, revision, reviewer | |
 | `models` | Task, name, revision, file hash | Above a workspace, unique as a whole |
 | `audit_log` | Workspace, person if one acted, action, subject type and id, time | Append-only for the application. No content, by shape: the action and the subject type are at most four lower-case segments joined by dots or underscores, each starting with a letter (`import.created`, `agent.v2.tool_call`). The constraint stops free text by its shape (no spaces, capitals or punctuation); it is not a vocabulary, and the application writes these values from constants only. No foreign key to the subject, so the row outlives it |
@@ -518,7 +551,7 @@ Each of these is decided by the work that first uses it.
 - **A vector index** on `embeddings` and `themes`: its kind and parameters wait for measurement.
 - **Who asked a question, and when a draft was decided**: the audit log records both; a column
   is added if a screen needs one.
-- **Limits and counters of an agent run**, and the text of a brief beyond the draft.
+- **Other limits of an agent run**, and the text of a brief beyond the draft.
 - **Roles and abilities of an API token** (the design's `read`, `import`, `ask`, `mcp`).
 - **The agent framework's checkpoint tables**: the analyst owns them in a schema of its own.
 - **Retrying a failed job from its record**: the record keeps no payload, so the code that owns
