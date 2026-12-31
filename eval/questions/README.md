@@ -24,7 +24,8 @@ the private folder. The experiment script removes its own image.
 
 ```sh
 export MSYS_NO_PATHCONV=1
-docker build --build-context evaluation=packages/evaluation -t fa-questions eval
+docker build --build-context evaluation=packages/evaluation --build-context themes=packages/themes \
+  --build-context analyst=analyst -t fa-questions eval
 docker run --rm --network none --user "$(id -u):$(id -g)" -v "$DATA:/data:ro" -v "$PRIVATE:/private" \
   fa-questions python -m questions corpus --data /data --private /private
 docker image rm fa-questions
@@ -93,7 +94,8 @@ python -m questions blind --private "$PRIVATE"
 ```
 
 This draws 20 accepted questions with an answer and 10 without, and writes `blind.csv`. Give it to
-a person who has not read `check.csv`. Each row has an opaque id and six shuffled corpus
+a person who has not read `check.csv`. A language model can read it instead, if the published
+set says so. Each row has an opaque id and six shuffled corpus
 reviews. Give an answer and the supporting ids in
 `reviews`, separated by spaces or commas. Use `none` for an unanswered question and leave
 the ids blank or enter `none`. Either column accepts any capitalisation of `none`. The sample
@@ -161,16 +163,22 @@ model made these decisions.
 Of 26 written questions that need several reviews, 21 were accepted. One language model wrote
 them, and another reader, also a language model, checked each against the corpus.
 
-The blind sample was drawn after all decisions were final, from the accepted questions only. Its
-agreement therefore says how often a person reads the accepted questions the same way. It says
-nothing about how good the check is, or about the questions that were rejected.
+The blind sample was drawn after all decisions were final, from the accepted questions only. A
+language model read it, not a person. It was given each question and its six reviews, without the
+source, the answer or the decision. It named exactly the accepted reviews for all 20 questions
+with an answer and found no answer for the 10 without.
+
+This agreement of 30 in 30 says only that a second model reads the accepted questions the same way.
+It does not estimate how good the set is, and says nothing about the questions that were rejected.
+The reader comes from the same maker as the model that judged the generated questions, so it is
+not fully independent. A person's blind reading is still to be done.
 
 ## Limits
 
 The five neighbours are a reading aid. Other reviews may also answer a question, including
 an invented one. The blind sample measures agreement on named evidence, without judging prose.
-Decisions in `check.csv` made by a language model count as reviewed. Only the blind sample is
-labelled by a person.
+Decisions in `check.csv` and blind answers count as reviewed when a language model made them. No
+part of the first set has been labelled by a person.
 A question that needs several reviews can share a review with another question, also across the
 two parts.
 The search covers the files present at the time of the check. It misses short

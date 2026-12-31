@@ -711,7 +711,9 @@ Rules:
   score is not published. A pass or a failure decided by a loose text pattern is read by hand.
 - **The hand check is blind for a sample.** For part of the question set the checker answers from
   the corpus before seeing the generated answer, because a label confirmed after seeing the
-  proposal is a review, not a label. The sample is 30 questions.
+  proposal is a review, not a label. The sample is 30 questions. For the first set a language
+  model was the checker, so that sample is reviewed, not labelled, and a person's blind reading
+  is still to be done.
 - **The hand work, counted.** About 19 hours of a person's time across releases 0.1 to 0.3, as an
   estimate. Decision D14 says who does it:
 
