@@ -114,7 +114,8 @@ offline() {
     -v "$work:/work" "${mounts[@]}" "$tool" "$@"
 }
 if [ "$mode" = demo ]; then
-  offline python -m unittest -q test_experiments
+  offline python -m unittest -q test_experiments test_questions
+  offline python -m questions verify
 fi
 limit="$(docker run --rm --name "$run-limit" --label "$label" --network none --entrypoint php "$app" -r 'require "vendor/autoload.php"; echo (require "config/sentiment.php")["text_chars"];')"
 offline chown 82:82 /work

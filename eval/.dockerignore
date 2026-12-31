@@ -1,6 +1,13 @@
 *
 !experiments.py
 !test_experiments.py
+!questions/
+!questions/*.py
+!questions/recipe.json
+!test_questions.py
+!gold/questions/
+!gold/questions/development.jsonl
+!gold/questions/held-out.json
 !masking/
 !sentiment/
 !gold/sentiment-robustness.jsonl

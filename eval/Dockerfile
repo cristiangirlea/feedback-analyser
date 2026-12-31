@@ -7,7 +7,8 @@ COPY requirements.txt .
 RUN pip install --require-hashes --only-binary :all: --no-deps -r scorefiles.txt -r requirements.txt
 COPY --from=evaluation . /package
 RUN pip install --no-index --no-deps --no-build-isolation /package && pip check
-COPY experiments.py test_experiments.py ./
+COPY experiments.py test_experiments.py test_questions.py ./
+COPY questions questions
 COPY masking masking
 COPY sentiment sentiment
 COPY gold gold

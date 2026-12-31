@@ -5,6 +5,9 @@ reference. The scorer in `packages/evaluation` writes the results and the page. 
 [masking](masking/README.md) and [sentiment](sentiment/README.md) for the designs and
 [scripts](../scripts/README.md) for the runs.
 
+The [question set](questions/README.md) uses checked questions about product reviews for
+retrieval and answers. A maintainer keeps the held-out part outside the checkout.
+
 The cache is `eval/data/` by default. Keep the public texts and raw predictions in the cache
 and the run's volume. Only the results, pages, records and the lists of invented spans go
 under `eval/results/`. The records give the checkout's HEAD, the images, seeds, counts,
