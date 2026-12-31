@@ -52,7 +52,7 @@ python -m questions recipes --private "$PRIVATE" \
 ```
 
 Supply the model ids, SHA-256 hashes of their files and distinct families. The three recipes
-ask for 220 questions answered by one corpus review, 60 answered by a left-out review and
+ask for 340 questions answered by one corpus review, 60 answered by a left-out review and
 60 invented questions that four sampled corpus reviews cannot answer. The public recipe
 seeds are 403 for answered, 404 for left-out and 405 for invented. Only the invented
 recipe includes the unanswerable prompt and settings.
@@ -140,12 +140,34 @@ skips deleted files. It searches for held-out questions and answers over 20 char
 plain text, JSON with or without ASCII escapes and CSV with doubled quotes. Both steps
 ignore case and collapse white space. Verification reports matching ids.
 
+## The first set
+
+The models wrote 460 questions. The filters and the judge kept 375, and one question per review
+left 349 to read. The rules for accepting were fixed before the first question was read, and
+stayed the same when a second round of answered questions was written. That round's readers were
+also told what the first had decided for themselves: a product type alone is enough when one
+review fits it.
+
+| Kind | Read | Accepted |
+| --- | --- | --- |
+| Answered by one review | 247 | 132 |
+| About a left-out review | 46 | 28 |
+| Invented | 56 | 33 |
+
+The most common reasons for a rejection were a question too vague to lead to its review (89 of
+156) and a wrong premise, such as a review's headline taken as the product's name (23). A language
+model made these decisions.
+
+The blind sample was drawn after all decisions were final, from the accepted questions only. Its
+agreement therefore says how often a person reads the accepted questions the same way. It says
+nothing about how good the check is, or about the questions that were rejected.
+
 ## Limits
 
 The five neighbours are a reading aid. Other reviews may also answer a question, including
 an invented one. The blind sample measures agreement on named evidence, without judging prose.
-The decisions in `check.csv` may come from a language model of a third family; such items are
-reviewed, and only the blind sample is labelled by a person.
+Decisions in `check.csv` made by a language model count as reviewed. Only the blind sample is
+labelled by a person.
 The search covers the files present at the time of the check. It misses short
 phrases, paraphrases and material in other revisions. These product reviews and generated
 questions give no estimate of the mix of questions staff ask in practice.

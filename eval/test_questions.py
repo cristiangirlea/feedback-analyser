@@ -291,6 +291,16 @@ class Questions(unittest.TestCase):
         for path in (self.out / q.DEVELOPMENT, self.folder / q.HELD):
             self.assertNotIn(row[0].encode(), path.read_bytes())
 
+    def test_decision_after_the_draw(self):
+        check, _ = self.fill()
+        sample, items = self.sampled()
+        identifier = next(i for i in sorted(sample) if items[i]["kind"] == "answered")
+        next(r for r in check if r[0] == identifier)[-3] = "reject"
+        self.save_sheet(sheets.CHECK, check)
+        self.assertRegex(self.run_step("build", status=1), r"blind\.csv (missing )?blind-[0-9a-f]{12}")
+        for path in (self.out, self.folder / q.HELD, self.folder / build.SPLIT_FILE):
+            self.assertFalse(path.exists())
+
     def test_sample_size(self):
         for sizes in ((19, 10, 10), (20, 4, 5)):
             self.folder = self.root / str(sizes)
