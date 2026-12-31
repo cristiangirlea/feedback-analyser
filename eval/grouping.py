@@ -24,7 +24,10 @@ CAP = 154
 BUDGET_BYTES = 240000
 CANDIDATES = 4
 BUDGET = BUDGET_BYTES - 512
-ENTRY = 2048 + 64
+VECTOR_BYTES = 2048
+ENTRY_BYTES = 64
+ENTRY = VECTOR_BYTES + ENTRY_BYTES
+TEXT_CHARS = 8192
 
 
 def configurations(extra):
@@ -69,7 +72,7 @@ def request(waiting, items, texts, state, assign):
         added = set() if nearest is None else {themes[j].id for j in nearest[pos]} - selected
         cost = ENTRY * (1 + len(added))
         if not assign:
-            encoded = json.dumps(texts[item][:8192], ensure_ascii=False)
+            encoded = json.dumps(texts[item][:TEXT_CHARS], ensure_ascii=False)
             for code in (0x2028, 0x2029):
                 encoded = encoded.replace(chr(code), chr(92) + f"u{code:04x}")
             cost += len(encoded.encode())
@@ -166,6 +169,11 @@ def tune(args):
 
     folder = args.work / "tuning"
     check_split(folder, "development", "themes", "tuning")
+    record = dict(runs={})
+    args.group = "tuning"
+    prediction_runs(args, folder, lines(folder / "items.jsonl"), record, "embed")
+    if args.bounds is None:
+        raise ExperimentError("tune requires an output file")
     items, texts, gold = data(folder)
     trials, chosen, fallback = {}, {}, []
     for name in configurations(args.extra):
@@ -178,12 +186,8 @@ def tune(args):
         chosen[name], missed = choose(trials[name])
         if missed:
             fallback.append(name)
-    record = dict(runs={})
-    args.group = "tuning"
-    prediction_runs(args, folder, lines(folder / "items.jsonl"), record, "embed")
-    if args.bounds is None:
-        raise ExperimentError("tune requires an output file")
     tuning = dict(trials=trials, chosen=chosen, fallback=fallback, runs=record["runs"],
+                  source=dict(commit=args.commit, modified=args.modified, tool=args.tool),
                   counts=read(folder / "notes.json"),
                   input_sha256=hashlib.sha256((folder / "items.jsonl").read_bytes()).hexdigest(),
                   vectors_sha256=hashlib.sha256((folder / "embed-1.jsonl").read_bytes()).hexdigest())
@@ -202,7 +206,12 @@ def validate_tuning(tuning):
         if any(type(n) not in (int, float) or not 0 <= n < float("inf") for n in values):
             raise ExperimentError("invalid tuning figures")
 
-    fields(tuning, "trials chosen fallback runs counts input_sha256 vectors_sha256")
+    fields(tuning, "trials chosen fallback runs source counts input_sha256 vectors_sha256")
+    source = tuning["source"]
+    fields(source, "commit modified tool")
+    if (not re.fullmatch(r"fixture|[0-9a-f]{40}", source["commit"]) or type(source["modified"]) is not bool
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", source["tool"])):
+        raise ExperimentError("invalid tuning source")
     fields(tuning["counts"], "items exclusions part experiment group")
     counts = tuning["counts"]
     fields(counts["exclusions"], "in_development duplicates too_long blank")
@@ -278,6 +287,13 @@ def load_bounds(args):
     return tuning
 
 
+def same_model(tuning, record):
+    models = {(run["model"], run["revision"], run["file_hash"])
+              for runs in (tuning["runs"], record["runs"]) for run in runs["embed"]["repeats"]}
+    if len(models) != 1:
+        raise ExperimentError("tuning used another embedding model")
+
+
 def baseline(name):
     if name == "standard":
         return "kmeans-standard-alone"
@@ -344,7 +360,7 @@ def run_repeat(args, folder):
     process = subprocess.run(command, capture_output=True)
     if process.returncode:
         for line in process.stderr.decode(errors="replace").splitlines():
-            if re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]* at [a-zA-Z0-9_.-]+:[0-9]+", line):
+            if re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]* at [a-zA-Z0-9_.-]+:[0-9]+( [(][a-zA-Z0-9_.-]+:[0-9]+[)])?", line):
                 print(line, file=sys.stderr)
         raise ExperimentError("repeat feed failed")
 
@@ -355,6 +371,7 @@ def score(args, folder, rows, result, record):
     tuning = load_bounds(args)
     chosen = tuning["chosen"]
     prediction_runs(args, folder, rows, record, "embed")
+    same_model(tuning, record)
     dataset = data(folder)
     histories, times = all_feeds(dataset, chosen)
     run_repeat(args, folder)
@@ -373,6 +390,7 @@ def score(args, folder, rows, result, record):
         record["bootstrap"]["repeats"] = 10
     record["tuning_sha256"] = hashlib.sha256(args.bounds.read_bytes()).hexdigest()
     record["tuning_reused"] = args.reuse
+    record["tuning_source"] = tuning["source"]
     record["input_sha256"] = hashlib.sha256((folder / "items.jsonl").read_bytes()).hexdigest()
     record["limit"] = args.limit
     (result / "tuning.json").write_bytes(args.bounds.read_bytes())

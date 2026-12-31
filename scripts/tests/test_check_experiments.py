@@ -17,8 +17,9 @@ class ThemeRequestTest(unittest.TestCase):
         module = ast.parse(Path(ROOT, "eval/grouping.py").read_text(encoding="utf-8"))
         constants = {node.targets[0].id: node.value.value for node in module.body
                      if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)}
-        for name in ("BUDGET_BYTES", "CANDIDATES"):
-            value = re.search(rf"public const int {name} = ([0-9]+);", php)
+        self.assertIn("$budget = self::BUDGET_BYTES - 512;", php)
+        for name in ("BUDGET_BYTES", "CANDIDATES", "VECTOR_BYTES", "ENTRY_BYTES", "TEXT_CHARS"):
+            value = re.search(rf"const int {name} = ([0-9]+);", php)
             self.assertEqual(constants[name], int(value[1]))
 
 
@@ -134,6 +135,7 @@ fi
             result = subprocess.run([BASH, script, *args], cwd=checkout, env=env,
                                     capture_output=True, text=True, timeout=60)
             calls = log.read_text().splitlines() if log.exists() else []
+            self.saved = (checkout / "eval/results/themes/tuning.json").exists()
             if settings.get("STUB_SCORE") == "2" and args == ("themes",):
                 saved = checkout / "eval/results/themes/tuning.json"
                 self.assertEqual(saved.read_text().strip(), "saved")
@@ -187,6 +189,12 @@ fi
         self.assertTrue(all("--extra" in call for call in stages[6:]))
         self.assertIn("eval/results/themes:/results", stages[6])
         self.assertIn("--bounds /results/tuning.json", stages[7])
+
+    def test_tuning_moved(self):
+        result, calls = self.run_check(real=True, args=("themes",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--commit fixture", next(call for call in calls if "experiments.py tune" in call))
+        self.assertFalse(self.saved)
 
     def test_bounds(self):
         result, calls = self.run_check(real=True, args=("themes", "--bounds", "bounds.json", "--sample", "layer-own"),

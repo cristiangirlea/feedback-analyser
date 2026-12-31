@@ -57,8 +57,9 @@ chosen bounds and any fallback. Tuning.md marks the chosen row for each system
 and identifies a fallback. Comparison requires this file and never tunes.
 The script saves validated tuning before scoring. A fresh run tunes again unless
 a maintainer passes --bounds FILE for development. The input and first embedding
-file must match the saved hashes. The record gives the tuning hash and whether
-the maintainer reused it. --held-out uses the tuning of the published comparison.
+file must match the saved hashes, and the embedding model the one of the run. The
+record gives the tuning hash, whether the maintainer reused it, and the commit and
+tool image that made it. --held-out uses the tuning of the published comparison.
 
 Feed and once each score V-measure, homogeneity, completeness, purity and unassigned
 share. Homogeneity measures whether themes contain one category. Completeness measures
@@ -114,13 +115,15 @@ These edits use reference labels and do not estimate how people would edit a boa
 ## Hand reading
 
 Pass --sample followed by a configuration to the development script. The sample
-uses the comparison feed. To make it later, use the evaluation tool's Python
-environment and the pinned train.csv. Set RESULTS to the published comparison
-directory and use the recorded limit if it differs from 1020.
+uses the comparison feed. To make it later, build the tool's image from the checkout
+and give it the published comparison and the data directory with the pinned train.csv,
+both as absolute paths. Add --limit with the recorded limit if it differs from 1020.
 
 ```sh
-python eval/experiments.py sample themes --group comparison --system layer-own \
-  --results "$RESULTS" --data "${FEEDBACK_DATA_DIR:-eval/data}"
+docker build --build-context evaluation=packages/evaluation --build-context themes=packages/themes \
+  --build-context analyst=analyst --tag feedback-themes-sample eval
+docker run --rm --network none -v "$RESULTS:/results" -v "$DATA:/data:ro" feedback-themes-sample \
+  python experiments.py sample themes --group comparison --system layer-own --results /results
 ```
 
 This checks the prepared items and labels against the record and writes the page

@@ -15,6 +15,8 @@ import grouping
 import language
 from files import ExperimentError, jsonl, lines, publish_new, read, write
 
+SOURCE = dict(commit="a" * 40, modified=False, tool="sha256:" + "b" * 64)
+
 
 class HandOff(unittest.TestCase):
     def setUp(self):
@@ -249,7 +251,7 @@ class HandOff(unittest.TestCase):
         with patch.object(sys, "stderr", io.StringIO()) as log:
             with self.assertRaisesRegex(ExperimentError, "repeat feed failed"):
                 grouping.run_repeat(args, folder)
-        self.assertRegex(log.getvalue().strip(), r"^FileNotFoundError at (pathlib|_local|_abc)[.]py:[0-9]+$")
+        self.assertRegex(log.getvalue().strip(), r"^FileNotFoundError at (files|grouping)[.]py:[0-9]+ [(](pathlib|_local|_abc)[.]py:[0-9]+[)]$")
 
     def test_partition(self):
         for group in ("tuning", "comparison", "held-out"):
@@ -272,7 +274,7 @@ class HandOff(unittest.TestCase):
                    revision="example/model@" + "b" * 40,
                    file_hash=f"embed/model.onnx:{checksum},embed/tokenizer.json:{checksum}")
         trials = [dict(bound=b, themes=2, v_measure=0.5, purity=0.5, unassigned_share=0) for b in grouping.BOUNDS]
-        tuning = dict(chosen={"app-plain": 0.15}, trials={"app-plain": trials}, fallback=[],
+        tuning = dict(source=SOURCE, chosen={"app-plain": 0.15}, trials={"app-plain": trials}, fallback=[],
                       runs=dict(embed=dict(identical=True, repeats=[run.copy() for _ in range(3)])),
                       counts=dict(part="development", group="tuning", experiment="themes", items=10,
                                   exclusions=dict(in_development=0, duplicates=0, too_long=0, blank=0)),
@@ -289,6 +291,19 @@ class HandOff(unittest.TestCase):
                 with self.assertRaises(ExperimentError):
                     grouping.validate_tuning(tuning)
 
+        for field, value in (("commit", "private marker"), ("tool", "/private/marker"), ("modified", "marker")):
+            with patch.dict(tuning["source"], {field: value}), self.assertRaisesRegex(ExperimentError, "source"):
+                grouping.validate_tuning(tuning)
+
+    def test_other_model(self):
+        run = dict(model="example/model", revision="one", file_hash="a")
+        tuning = dict(runs=dict(embed=dict(repeats=[run])))
+        grouping.same_model(tuning, tuning)
+        for field in run:
+            other = dict(runs=dict(embed=dict(repeats=[{**run, field: "another"}])))
+            with self.assertRaisesRegex(ExperimentError, "another embedding model"):
+                grouping.same_model(tuning, other)
+
     def test_invalid_tuning(self):
         folder = self.root / "tuning"
         folder.mkdir()
@@ -296,7 +311,8 @@ class HandOff(unittest.TestCase):
                                           exclusions=dict(in_development=0, duplicates=0, too_long=0, blank=0)))
         jsonl(folder / "items.jsonl", [dict(id="a", group="one", text="invented")])
         jsonl(folder / "embed-1.jsonl", [dict(id="a", vector="made up")])
-        args = SimpleNamespace(work=self.root, extra=False, bounds=self.root / "bounds")
+        args = SimpleNamespace(work=self.root, extra=False, bounds=self.root / "bounds",
+                               commit="fixture", modified=False, tool=SOURCE["tool"])
 
         def invalid_record(args, folder, rows, record, name):
             record["runs"][name] = dict(private="marker")
@@ -323,7 +339,7 @@ class HandOff(unittest.TestCase):
                    request_timeout_ms=1, retries=1, retry_base_ms=1, retry_max_ms=1, revision="demo", file_hash="")
         trials = [dict(bound=b, themes=2, v_measure=0.5, purity=0.5, unassigned_share=0) for b in grouping.BOUNDS]
         systems = grouping.configurations(False)
-        tuning = dict(chosen=dict.fromkeys(systems, 0.15), trials=dict.fromkeys(systems, trials), fallback=[],
+        tuning = dict(source=SOURCE, chosen=dict.fromkeys(systems, 0.15), trials=dict.fromkeys(systems, trials), fallback=[],
                       runs=dict(embed=dict(identical=True, repeats=[run] * 3)), counts=counts,
                       input_sha256=hashlib.sha256((folder / "items.jsonl").read_bytes()).hexdigest(),
                       vectors_sha256=checksum)

@@ -12,8 +12,11 @@ class ExperimentError(ValueError):
 
 
 def report_error(error):
-    frame = traceback.extract_tb(error.__traceback__)[-1]
-    print(f"{type(error).__name__} at {Path(frame.filename).name}:{frame.lineno}", file=sys.stderr)
+    frames = traceback.extract_tb(error.__traceback__)
+    ours = [frame for frame in frames if Path(frame.filename).resolve().parent == ROOT]
+    places = [f"{Path(frame.filename).name}:{frame.lineno}" for frame in ((ours or frames)[-1], frames[-1])]
+    inner = f" ({places[1]})" if places[1] != places[0] else ""
+    print(f"{type(error).__name__} at {places[0]}{inner}", file=sys.stderr)
 
 
 def read(path):
@@ -50,13 +53,8 @@ def checked(path, rows):
     return answers
 
 
-
 def publish_new(path, data):
-    import tempfile
-
     if path.parent.is_symlink() or path.is_symlink() or path.exists():
         raise ExperimentError("output already exists")
-    with tempfile.TemporaryDirectory(dir=path.parent) as temp:
-        source = Path(temp) / "record"
-        write(source, data)
-        path.hardlink_to(source)
+    with path.open("x", encoding="utf-8") as output:
+        output.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")

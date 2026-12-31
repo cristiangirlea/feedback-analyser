@@ -331,7 +331,8 @@ for experiment in "${experiments[@]}"; do
           if [ -e "$result/$saved" ] || [ -L "$result/$saved" ]; then saved="tuning-$run.json"; fi
           tuning="/results/$saved"
         fi
-        offline python experiments.py tune themes --bounds "$tuning" ${extra[@]+"${extra[@]}"}
+        offline python experiments.py tune themes --bounds "$tuning" ${extra[@]+"${extra[@]}"} --commit "$commit" ${modified[@]+"${modified[@]}"} \
+          --tool "$(docker image inspect "$tool" --format '{{.Id}}')"
         if [ "$mode" = real ]; then echo "saved $result/$saved"; fi
         options+=(--bounds "$tuning")
       fi

@@ -353,12 +353,12 @@ class Experiments(unittest.TestCase):
                                      "--work", str(root / "work"), "--data", str(root)],
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 2)
-            self.assertRegex(result.stderr.strip(), r"^BadZipFile at (zipfile|__init__)[.]py:[0-9]+$")
+            self.assertRegex(result.stderr.strip(), r"^BadZipFile at experiments[.]py:[0-9]+ [(](zipfile|__init__)[.]py:[0-9]+[)]$")
             self.assertEqual(result.stdout, "")
 
     def test_messages(self):
         for error, expected in [(exp.ExperimentError("sentiment limit differs"), "sentiment limit differs"),
-                                (ValueError("private marker"), r"ValueError at [a-z_]+[.]py:[0-9]+")]:
+                                (ValueError("private marker"), r"ValueError at experiments[.]py:[0-9]+ [(]mock[.]py:[0-9]+[)]")]:
             with (patch.object(sys, "argv", ["experiments.py", "score", "sentiment"]),
                   patch.object(exp, "score", side_effect=error), patch.object(sys, "stderr", io.StringIO()) as log):
                 self.assertEqual(exp.main(), 2)
