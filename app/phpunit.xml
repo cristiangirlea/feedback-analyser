@@ -31,6 +31,8 @@
         </include>
     </source>
     <php>
+        <!-- The whole suite is one process and outgrows the PHP default; this is the limit of the image. -->
+        <ini name="memory_limit" value="256M"/>
         <!-- Values already in the environment win, so the check can point at its own database. -->
         <!-- The database name must end in _test; the test bootstrap refuses any other. -->
         <env name="APP_ENV" value="testing"/>

@@ -10,7 +10,7 @@ use App\Models\ThemeAssignment;
 use App\Models\ThemeExemplar;
 use App\Models\ThemeSuggestion;
 
-require_once __DIR__.'/../Support/themes.php';
+require_once __DIR__.'/../Support/tools.php';
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
@@ -71,6 +71,7 @@ function plantWorkspace(string $tag): object
             '{import}' => $import,
             '{comment}' => $comment->id,
             '{theme}' => $theme,
+            '{investigation}' => reviewFixture($owner, $theme, 'approved'),
             '{segment}' => $segment,
             '{suggestion}' => $suggestion,
         ],
@@ -95,6 +96,8 @@ function sweepSnapshot(int $workspaceId): array
         'imports' => $rows('imports', ['id', 'source_id', 'status', 'rows_read', 'stored_name']),
         'import rows' => $rows('import_rows', ['id', 'import_id', 'line_number', 'status']),
         'themes' => $rows('themes', ['id', 'name', 'status', 'version']),
+        'investigations' => $rows('agent_runs', ['id', 'status', 'decision']),
+        'drafts' => $rows('drafts', ['id', 'text', 'status', 'revision', 'brief']),
         'alerts' => $rows('alerts', ['id', 'theme_id', 'week_start', 'figures']),
         'assignments' => $rows('theme_assignments', ['theme_id', 'segment_id']),
         'suggestions' => $rows('theme_suggestions', ['id', 'theme_id']),
@@ -155,6 +158,13 @@ it('refuses every route to a request without a token and to another workspace', 
         'POST api/v1/workspaces/{workspace}/imports/{import}/skip' => [[$theirs, ['hold' => '00000000-0000-4000-8000-000000000000'], [404]], [$mixed, ['hold' => '00000000-0000-4000-8000-000000000000'], [404]]],
         'POST api/v1/workspaces/{workspace}/imports/{import}/resume' => [[$theirs, ['hold' => '00000000-0000-4000-8000-000000000000'], [404]], [$mixed, ['hold' => '00000000-0000-4000-8000-000000000000'], [404]]],
         'GET api/v1/workspaces/{workspace}/imports/{import}/rows' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'POST api/v1/workspaces/{workspace}/themes/{theme}/investigations' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'GET api/v1/workspaces/{workspace}/investigations' => [[$theirs, [], [404]]],
+        'GET api/v1/workspaces/{workspace}/investigations/{investigation}' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'PATCH api/v1/workspaces/{workspace}/investigations/{investigation}/draft' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'POST api/v1/workspaces/{workspace}/investigations/{investigation}/approve' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'POST api/v1/workspaces/{workspace}/investigations/{investigation}/reject' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'GET api/v1/workspaces/{workspace}/investigations/{investigation}/export' => [[$theirs, [], [404]], [$mixed, [], [404]]],
         'GET api/v1/workspaces/{workspace}/alerts' => [[$theirs, [], [404]]],
         'GET api/v1/workspaces/{workspace}/themes/{theme}/trend' => [[$theirs, [], [404]], [$mixed, [], [404]]],
         'GET api/v1/workspaces/{workspace}/themes/board' => [[$theirs, [], [404]]],
@@ -259,6 +269,9 @@ it('returns only the caller\'s workspace from every list and show route', functi
         'GET api/v1/workspaces/{workspace}/imports/{import}' => ['"rows":{"read":2,"new":1,"duplicate":0,"rejected":1}'],
         'GET api/v1/workspaces/{workspace}/imports/{import}/preview' => ['comment_Alpha'],
         'GET api/v1/workspaces/{workspace}/imports/{import}/rows' => ['missing_text'],
+        'GET api/v1/workspaces/{workspace}/investigations' => ['Theme Of Alpha'],
+        'GET api/v1/workspaces/{workspace}/investigations/{investigation}' => ['Theme Of Alpha', 'Masked words of Alpha'],
+        'GET api/v1/workspaces/{workspace}/investigations/{investigation}/export' => ['Theme Of Alpha', 'Masked words of Alpha'],
         'GET api/v1/workspaces/{workspace}/alerts' => ['Theme Of Alpha'],
         'GET api/v1/workspaces/{workspace}/themes/{theme}/trend' => ['Theme Of Alpha', '"mentions":1'],
         'GET api/v1/workspaces/{workspace}/themes/board' => ['Theme Of Alpha'],

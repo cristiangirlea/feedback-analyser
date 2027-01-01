@@ -75,12 +75,20 @@ Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <
 | `POST /workspaces/{workspace}/themes/{theme}/merge` | editor | Merge into `into`, with `into_version` |
 | `POST /workspaces/{workspace}/themes/{theme}/move` | editor | Move `segments` into `into`, with `into_version` |
 | `POST /workspaces/{workspace}/themes/{theme}/split` | editor | Make active themes from the selected `groups` of segment ids |
+| `POST /workspaces/{workspace}/themes/{theme}/investigations` | editor | Start a run with an optional `alert_id`. Returns 201 |
+| `GET /workspaces/{workspace}/investigations` | viewer | Newest first with an optional `status` and the number awaiting approval |
+| `GET /workspaces/{workspace}/investigations/{investigation}` | viewer | Run and draft with evidence |
+| `PATCH /workspaces/{workspace}/investigations/{investigation}/draft` | editor | Save changes against `revision` |
+| `POST /workspaces/{workspace}/investigations/{investigation}/approve` | editor | Approve the stored `revision` |
+| `POST /workspaces/{workspace}/investigations/{investigation}/reject` | editor | Reject the stored `revision` |
+| `GET /workspaces/{workspace}/investigations/{investigation}/export` | viewer | Download a completed approval with `format=json` (default) or `format=markdown` |
 
 - A workspace always keeps one owner: removing or demoting the last one answers 409.
 - Lists are paged: `per_page` (default 50, at most 200) and `cursor`; the answer carries
   `meta.next_cursor`. Rows come in the order of a stable key.
 - Passwords, secrets and every other field are read from the request body, never the query string.
-- Theme edits return a `code` for a refused edit. Other errors use `message`, whatever `APP_DEBUG` says.
+- Refused theme edits and investigation requests return a `code`. Other errors use `message`,
+  whatever `APP_DEBUG` says.
 - Two writes that collide in the database answer 503 with `Retry-After`; the client sends the
   request again.
 
@@ -224,7 +232,7 @@ No mail is sent by this slice.
 
 ## Investigations
 
-In the current workspace call `Investigations::start($theme, $person, $alert)` as an editor.
+An editor starts an investigation from an open theme.
 The alert is optional and must belong to the theme. A partial unique index allows only one
 queued or running run per theme. The run, audit entry and database job commit together.
 Each job carries just the workspace and run ids. It submits one analyst job or asks once for
@@ -248,11 +256,50 @@ is ended by the next start or decision on its theme.
 
 The app checks the returned brief and exact quotes against current masked comments before
 committing the pending draft and pause together. The brief's `doubt` says whether the model called
-its own evidence insufficient. Call
-`Investigations::resume($run, $decision, $person, $text)` for `approved` with final text or
-`rejected` without it. Changes go through masking before storage. The new job sends the decision
-without a credential. The run lock protects each transition and the audit log records the
-person who started or decided it. These methods have no route or command.
+its own evidence insufficient.
+
+The list returns `data` and `meta`. The latter holds `per_page`, `next_cursor`, the filtered
+`total` and `awaiting_approval` across the workspace. Each row has `id`, `status`, `reason`,
+`theme` (id, name and status), `alert_id` and `alert_week` (both null for a direct start),
+`started_by`, `started_at`, `decision` and `decided_by`. People have `id` and `name`.
+The start time is the original creation time. The decision and its author are null until review.
+
+The detail and all four writes return one such row under `data` with `draft`, null before
+a draft exists. A draft has `revision` (initially 1), `status`, `type`, `text`, `changed`,
+`cause_guess`, `doubt`, `figures`, `evidence`, `lost_evidence`, `reviewer` and `reviewed_at`.
+Figures include mentions, negative and mixed counts and two periods, `first` and `second`,
+each with those counts, `from`, `to`, `comments` and `share`. A citation has `comment_id`,
+`quote`, `date`, `rating` and `deleted`. Dates and ratings can be null.
+Timestamps are UTC. Alert weeks and period bounds are calendar dates.
+
+Supply a positive integer `revision` and one or more of `type`, `text`, `changed`,
+`cause_guess` and `evidence` to edit. Changed text goes through masking outside the transaction.
+The write checks the whole brief, including two to six exact quotes of up to 200 characters
+from at least two comments. Send the replacement list with just `comment_id` and `quote`.
+A new comment must have a segment in the theme. A keyword hit already cited may stay.
+A successful save advances the revision once.
+
+Approve and reject take only `revision`. Approval checks the stored quotes again.
+The run becomes `running` with a decided draft while the database job resumes it.
+The analyst receives the decision and, for approval, the saved text. Its answer must
+confirm those values and cannot replace any field. The audit actions for edits and
+decisions are `investigation.edited`, `investigation.approve` and `investigation.reject`.
+
+A 409 carries `code` set to `theme_closed`, `investigation_in_progress` (including a
+competing run when resuming), `not_awaiting_approval`, `stale_revision` (with the current
+`revision`) or `not_approved` for an unavailable download. A 422 carries `invalid_status`,
+`invalid_alert`, `invalid_revision`, `invalid_fields`, `invalid_brief` (with the `field`, or null), `invalid_evidence`,
+`invalid_quote` (with the zero-based `index`) or `invalid_format`. Pagination uses the
+usual validation errors. Masking failure gives 503 `masking_failed`. Foreign or missing
+resources give 404, including an alert outside the selected theme.
+
+An approved draft stays available for download when the run fails after the decision.
+
+Downloads are named `investigation-<id>.json` or `investigation-<id>.md`. JSON contains
+the detail object with ids in place of people. Markdown uses fixed headings, puts the
+theme's name and the quotes in code blocks and escapes the rest. Deleted citations have a
+null quote and `deleted` set to true. Markdown shows “source deleted” in their place and JSON adds the same words as a `note`.
+With no remaining quote, `lost_evidence` is true.
 
 ## Connecting an MCP client
 
@@ -316,7 +363,11 @@ and records `tool.refused` once. The audit never holds a tool argument or a comm
 
 Admission and the tool each have a 10,000 ms statement timeout. The tool uses a separate
 repeatable-read transaction. PostgreSQL makes it read-only except for search, which records
-the retrieval. A timeout answers 503.
+the retrieval. Before answering, a separate short transaction records each source
+behind a full comment, a preview or the name of a related theme. It takes a key share on the
+workspace and the sources in id order, then checks the run under a shared lock. If deletion won, the missing
+comment or source, or a changed theme name, gives 404. Otherwise deletion sees the committed
+record. A timeout answers 503.
 Ids are positive JSON integers of at most 18 digits. Dates use `Y-m-d`. A missing, deleted
 or foreign id gives the same 404.
 
@@ -587,9 +638,10 @@ policy. Timestamps without a time zone hold UTC.
 | `theme_suggestions` | A merge (two themes, their distance) or a split (a theme, its parts as lists of segment ids) a grouping run suggested, and the run | Never applied by the stage. Ids and a number only, by constraint |
 | `alerts` | Theme, Monday of the week and the figures at the time of the alert (JSON) | One per workspace, theme and week. Removed with the theme |
 | `questions` | Masked question, filters, retrieval mode, ranking version, scores, retrieved ids, answer, citations, check results, model, feedback (up, down) | |
-| `agent_runs` | Theme, alert, starter, status, reason code, tool calls, analyst job, deadline, next check, start, continuations and decision | Queued, running, awaiting approval, approved, rejected, not enough evidence, stopped or failed |
+| `agent_runs` | Theme, alert, starter, status, reason code, tool calls, analyst job, deadline, next check, start, continuations and decision | Queued, running, awaiting approval, approved, rejected, not enough evidence, stopped, failed or cancelled |
+| `agent_run_sources` | Run and source | Unique together in a workspace. Removed with the run or source |
 | `agent_run_tokens` | Run, prefix, hash, expiry and revocation | Removed with the run |
-| `drafts` | Agent run, type, text, evidence ids and the rest of the brief (JSON), status, revision, reviewer | One per run |
+| `drafts` | Agent run, type, text, evidence ids and the rest of the brief (JSON), status, revision, reviewer and review time | One per run |
 | `models` | Task, name, revision, file hash | Above a workspace, unique as a whole |
 | `audit_log` | Workspace, person if one acted, action, subject type and id, time | Append-only for the application. No content, by shape: the action and the subject type are at most four lower-case segments joined by dots or underscores, each starting with a letter (`import.created`, `agent.v2.tool_call`). The constraint stops free text by its shape (no spaces, capitals or punctuation); it is not a vocabulary, and the application writes these values from constants only. No foreign key to the subject, so the row outlives it |
 | `jobs` | The queue of the database driver | Above a workspace; the payload carries the workspace id |
@@ -612,7 +664,8 @@ Models, routes and a job exist for `sources`, `imports` and `import_rows`; a mod
 writes, and read routes for `comments` and `mask_spans`; models for `segments`, `embeddings`,
 `sentiments` and `analysis_runs`, used by embedding and sentiment; models for `themes`,
 `theme_assignments`, `theme_rules` and `theme_suggestions`, which the grouping stage reads and
-writes. The trend stage reads those assignments and writes `alerts`. Investigations use the run, token and draft models.
+writes. The trend stage reads those assignments and writes `alerts`. Investigations use the run,
+source record, token and draft models.
 
 ### Left out, and why
 
@@ -629,8 +682,7 @@ Each of these is decided by the work that first uses it.
   `filters`, `scores`, `citations`, `check_results`). `column_mapping` and `report` are described
   under "Imports".
 - **A vector index** on `embeddings` and `themes`: its kind and parameters wait for measurement.
-- **Who asked a question, and when a draft was decided**: the audit log records both; a column
-  is added if a screen needs one.
+- **Who asked a question** is recorded in the audit log.
 - **Separate permissions for an API token**. It carries the current role of the person who made it.
 - **Retrying a failed job from its record**: the record keeps no payload, so the code that owns
   the work dispatches it again.
@@ -830,13 +882,23 @@ every table that points at a source. `tests/Feature/SourceTest.php` reads the ca
 table added later with such a reference fails until it is named there, and what hangs from those
 tables must go with them by a cascading foreign key. In the same transaction the app computes the
 affected centres again from the vectors that stay and removes their suggestions. It deletes
-themes that lose their last member and have a model name, unless a rule or a merge points to them. An empty theme named by a person keeps its
-name and loses its keywords. An edit can leave words from the source on a theme its members
+themes that lose their last member and have a model name, unless a rule, a merge or an
+investigation points to them. An empty theme named by a person keeps its name and loses its
+keywords. An edit can leave words from the source on a theme its members
 have left. The app checks only themes with a member from that source or with its id recorded
 by a merge, move or split, including merged and empty themes. Only keywords still found in
 the theme's remaining masked text survive. The app restores
 keyword names, clears model descriptions and exemplars even after a rename, and offers open
 themes with members for naming again. Names typed by a person stay.
+
+Deletion locks the workspace, source, imports and then runs in id order before changing
+drafts. Decisions take the workspace exclusively before locking runs. Each job takes a
+shared workspace lock before its run and releases both before contacting the analyst.
+Neither can hold a run while waiting for deletion to release the workspace. Deletion cancels
+queued, running and paused runs that read the source, cite it or whose theme used its segments,
+including members moved away. This includes a run resuming a decision. The app revokes its
+tokens and the final status trigger removes its checkpoints. A late reply cannot reopen it.
+Draft text and decisions survive. Only the affected quotes are cleared.
 
 **The audit log** gets `source.created`, `source.updated`, `source.deleted`, `import.created`,
 `import.replaced`, `import.started`, `import.parsed`, `import.finished`, `import.failed` and

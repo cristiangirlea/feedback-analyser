@@ -50,6 +50,8 @@ final readonly class AuthenticateRunToken
                 return response()->json(['message' => 'The run has reached its tool call limit.', 'code' => 'call_limit'], 429);
             }
 
+            $request->attributes->set('agent_run_id', $token->agent_run_id);
+
             return $next($request);
         } finally {
             $this->context->clear();

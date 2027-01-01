@@ -5,12 +5,11 @@ namespace App\Investigations;
 use App\Enums\AgentRunStatus as Status;
 use App\Enums\Role;
 use App\Jobs\InvestigationJob;
-use App\Masking\Masker;
-use App\Masking\MaskingClock;
-use App\Masking\MaskOutcome;
-use App\Masking\MemorySubmissions;
 use App\Models\AgentRun;
+use App\Models\AgentRunSource;
 use App\Models\Alert;
+use App\Models\ApiToken;
+use App\Models\Comment;
 use App\Models\Draft;
 use App\Models\Membership;
 use App\Models\Theme;
@@ -19,20 +18,58 @@ use App\Services\RunTokens;
 use App\Support\Audit;
 use App\Support\WorkspaceLocks;
 use DomainException;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
 use LogicException;
 
 final readonly class Investigations
 {
     public function __construct(private WorkspaceLocks $locks, private RunTokens $tokens) {}
 
-    private function editor(User $person): void
+    /** @param Builder<Theme> $themes */
+    public function forgetSource(int $source, Builder $themes, ?int $person): void
+    {
+        $reads = AgentRunSource::query()->where('source_id', $source)->select('agent_run_id');
+        $comments = Comment::query()->where('source_id', $source);
+        $drafts = Draft::query()->whereExists((clone $comments)->whereRaw(
+            'comments.id = any(array(select jsonb_array_elements_text(drafts.evidence_ids)::bigint))'
+        ));
+        $live = AgentRun::query()->whereIn('status', [Status::Queued, Status::Running, Status::AwaitingApproval])
+            ->where(fn ($query) => $query->whereIn('theme_id', $themes)->orWhereIn('id', $reads)
+                ->orWhereIn('id', (clone $drafts)->select('agent_run_id')));
+
+        foreach ($live->lockForUpdate()->lazyById() as $run) {
+            $this->tokens->revokeFor($run);
+            $this->move($run, Status::Cancelled, person: $person);
+            Draft::query()->where('agent_run_id', $run->id)->where('status', 'pending')->update(['status' => 'cancelled']);
+        }
+
+        foreach ($drafts->lockForUpdate()->lazyById() as $draft) {
+            $removed = (clone $comments)->whereKey($draft->evidence_ids)->pluck('id');
+            $brief = $draft->brief;
+            foreach ($brief['evidence'] as $index => $row) {
+                if ($removed->containsStrict($row['comment_id'])) {
+                    $brief['evidence'][$index]['quote'] = null;
+                }
+            }
+            $draft->brief = $brief;
+            if (! $draft->save()) {
+                throw new LogicException('The quotes could not be removed.');
+            }
+        }
+    }
+
+    private function editor(User $person, ?ApiToken $token): void
     {
         $this->locks->workspace();
         $this->locks->memberships([$person->id]);
+        if ($token !== null) {
+            $this->locks->bearer($token);
+        }
         if (! Membership::query()->where('user_id', $person->id)->first()?->role->atLeast(Role::Editor)) {
-            throw new DomainException('An editor is required.');
+            throw new AuthorizationException;
         }
     }
 
@@ -43,18 +80,21 @@ final readonly class Investigations
             return;
         }
         if (! $run->expired()) {
-            throw new DomainException('An investigation is in progress.');
+            self::refuse('investigation_in_progress', 409);
         }
         // Nothing follows a run whose queue job was lost, so the next start ends it.
         $this->tokens->revokeFor($run);
         $this->move($run, Status::Failed, 'age_limit');
     }
 
-    public function start(Theme $theme, User $person, ?Alert $alert = null): AgentRun
+    public function start(Theme $theme, User $person, ?Alert $alert = null, ?ApiToken $token = null): AgentRun
     {
-        return DB::transaction(function () use ($theme, $person, $alert) {
-            $this->editor($person);
-            $current = Theme::query()->whereIn('status', Theme::OPEN)->lockForUpdate()->findOrFail($theme->id);
+        return DB::transaction(function () use ($theme, $person, $alert, $token) {
+            $this->editor($person, $token);
+            $current = Theme::query()->lockForUpdate()->findOrFail($theme->id);
+            if (! in_array($current->status, Theme::OPEN, true)) {
+                self::refuse('theme_closed', 409);
+            }
             if ($alert !== null) {
                 Alert::query()->where('theme_id', $current->id)->sharedLock()->findOrFail($alert->id);
             }
@@ -68,39 +108,79 @@ final readonly class Investigations
         });
     }
 
-    public function resume(AgentRun $run, string $decision, User $person, ?string $text = null): void
+    public static function refuse(string $code, int $status = 422): never
     {
-        if ($decision === 'approved' && Brief::text($text)) {
-            $current = DB::transaction(function () use ($person, $run) {
-                $this->editor($person);
-                AgentRun::query()->where('status', Status::AwaitingApproval)->findOrFail($run->id);
+        throw new HttpResponseException(response()->json(['code' => $code], $status));
+    }
 
-                return Draft::query()->where('agent_run_id', $run->id)->where('status', 'pending')->sole();
-            });
-            if ($text !== $current->text) {
-                if (DB::transactionLevel() !== 0) {
-                    throw new LogicException('Masking requires a separate transaction.');
-                }
-                $masked = app(Masker::class)->mask($text, [], 'fa-approval-'.Str::random(24), 'draft', new MemorySubmissions, app(MaskingClock::class)->now() + 30);
-                if ($masked->kind !== MaskOutcome::MASKED || ! Brief::text($masked->maskedText)) {
-                    throw new DomainException('The approved text could not be masked.');
-                }
-                $text = $masked->maskedText;
+    /** @return array{AgentRun, Draft} */
+    private function pending(AgentRun $run, int $revision): array
+    {
+        $current = AgentRun::query()->lockForUpdate()->findOrFail($run->id);
+
+        return [$current, self::reviewDraft($current, $revision, lock: true)];
+    }
+
+    public static function reviewDraft(AgentRun $run, int $revision, bool $lock = false): Draft
+    {
+        if ($run->status !== Status::AwaitingApproval) {
+            self::refuse('not_awaiting_approval', 409);
+        }
+        $query = Draft::query()->where('agent_run_id', $run->id)->where('status', 'pending');
+        $draft = ($lock ? $query->lockForUpdate() : $query)->first();
+        if ($draft === null) {
+            self::refuse('not_awaiting_approval', 409);
+        }
+        if ($draft->revision !== $revision) {
+            throw new HttpResponseException(response()->json(['code' => 'stale_revision', 'revision' => $draft->revision], 409));
+        }
+
+        return $draft;
+    }
+
+    /** @param array<string, mixed> $changes */
+    private function checked(AgentRun $run, Draft $draft, array $changes): void
+    {
+        $brief = $changes + $draft->brief + $draft->only(['type', 'text']);
+        $problem = Brief::problem($run, $brief, $draft->evidence_ids);
+        if ($problem !== null) {
+            throw new HttpResponseException(response()->json($problem, 422));
+        }
+        if ($changes !== []) {
+            $draft->fill(Brief::fields($brief));
+        }
+    }
+
+    /** @param array<string, mixed> $changes */
+    public function edit(AgentRun $run, int $revision, User $person, ApiToken $token, array $changes): void
+    {
+        DB::transaction(function () use ($run, $revision, $person, $token, $changes) {
+            $this->editor($person, $token);
+            [$current, $draft] = $this->pending($run, $revision);
+            $this->checked($current, $draft, $changes);
+            $draft->revision++;
+            if (! $draft->save()) {
+                throw new LogicException('The draft could not be saved.');
             }
-        } elseif ($decision !== 'rejected' || $text !== null) {
+            Audit::record('investigation.edited', Audit::SUBJECT_AGENT_RUN, $current->id, $person->id);
+        });
+    }
+
+    public function resume(AgentRun $run, string $decision, User $person, int $revision, ?ApiToken $token = null): void
+    {
+        if (! in_array($decision, ['approved', 'rejected'], true)) {
             throw new DomainException('Invalid decision.');
         }
 
-        DB::transaction(function () use ($run, $person, $decision, $text) {
-            $this->editor($person);
-            $current = AgentRun::query()->lockForUpdate()->findOrFail($run->id);
-            if ($current->status !== Status::AwaitingApproval) {
-                throw new DomainException('This run is not waiting for approval.');
-            }
+        DB::transaction(function () use ($run, $person, $decision, $revision, $token) {
+            $this->editor($person, $token);
+            [$current, $draft] = $this->pending($run, $revision);
             $this->available($current->theme_id);
-            $draft = Draft::query()->where('agent_run_id', $current->id)->where('status', 'pending')->lockForUpdate()->sole();
+            if ($decision === 'approved') {
+                $this->checked($current, $draft, []);
+            }
             $draft->reviewer_id = $person->id;
-            $draft->text = $text ?? $draft->text;
+            $draft->reviewed_at = now();
             $draft->status = $decision;
             if (! $draft->save()) {
                 throw new LogicException('The decision could not be saved.');
@@ -128,7 +208,7 @@ final readonly class Investigations
         if (! $run->save()) {
             throw new LogicException('The investigation could not be saved.');
         }
-        $action = $run->decision !== null && $to === Status::Running ? 'resumed' : $to->value;
+        $action = $run->decision !== null && $to === Status::Running ? ($run->decision === 'approved' ? 'approve' : 'reject') : $to->value;
         Audit::record('investigation.'.$action, Audit::SUBJECT_AGENT_RUN, $run->id, $person);
     }
 }

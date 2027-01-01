@@ -2,7 +2,7 @@
 
 The Next.js front end of the feedback analyser. What exists: sign-in, sign-out, a workspace
 switch, an empty home page for the workspace, the first stage of the pipeline (sources, uploads
-with a column chooser, and the import report), the comment browser, theme board and theme editing. There is no
+with a column chooser, and the import report), the comment browser, theme board, theme editing and the approval queue. There is no
 registration screen, no invitation screen and no member management yet.
 
 Next.js 16 and React 19, TypeScript in strict mode, ESLint, Tailwind CSS. Every dependency is pinned
@@ -35,6 +35,8 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   | `/themes/{id}/archive` | The question before closing a theme to new members |
   | `/themes/{id}/merge` | The choice of destination, then both names and counts before confirmation |
   | `/themes/{id}/split` | A choice of two to five groups or a suggested split, with examples and boxes to tick before confirmation |
+  | `/investigations` | The queue, newest first, with status filters, the number awaiting approval and links to later pages |
+  | `/investigations/{id}` | One investigation, its figures and evidence, the draft when available and downloads after approval |
 
   The source page also shows how many comments are stored from the source, and the number opens
   them.
@@ -52,10 +54,13 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   | `/actions/imports/{id}/start` | a form post that names each column by its place in the preview, or asks for the columns saved on the source | a redirect to the report, or back to the chooser with `?error=...` |
   | `/actions/imports/{id}/skip`, `/actions/imports/{id}/resume` | a form post from the report of a held import | a redirect to the report with a notice, or with `?error=not-held` when the hold had already ended, `changed` when another hold holds the import now, `expired` when the hold ran out and the import failed, `forbidden` or `unreachable`. The form carries the id of the hold the page showed |
   | `/actions/themes/{id}/{action}` | A form for `accept`, `archive`, `rename`, `merge`, `move` or `split` with the version shown | A successful acceptance returns to the list. Other edits return to the theme. A stale choice changes nothing and needs a fresh choice |
+  | `/actions/themes/{id}/investigations` | A form with an optional alert id or week | A redirect to the investigation or a message on the theme |
+  | `/actions/investigations/{id}/{action}` | JSON for `draft`, `approve` or `reject` | The checked investigation or a refusal for the open form |
 
   Each one refuses a request whose `Origin` header is not exactly `SITE_ORIGIN` (403), a content
   type it does not take (415), a body over 8 KB (413) and a body that cannot be read (400), which
-  includes a form whose percent-encoding does not decode to UTF-8. The upload handler has its own
+  includes a form whose percent-encoding does not decode to UTF-8. The draft handler accepts up to
+  24 KB for the three text fields and six quotes in UTF-8. The upload handler has its own
   bounds: a multipart body with a declared length (411 without one) of at most `UPLOAD_MAX_BYTES`
   and 64 KB for the form around the file.
 - **A file passes through as a stream.** The upload handler does not parse the body and does not
@@ -108,9 +113,9 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   its body, so a 401 with an empty or unreadable body counts the same. A 401 that arrives later in
   the same page (the token was revoked in between) sends the person to `/login?expired=1`, and
   that request clears the cookie.
-- **Forms never put a password in an address.** Every form has `method="post"` and its handler as
-  `action`, and works as the server sends it, with or without script.
-- **Nothing the API writes is handed on.** Messages are written here and chosen by the API's
+- **Forms never put a password in an address.** Forms for changes have `method="post"` and the
+  handler as `action`. Editing and deciding on a draft need script to keep refused text in the page.
+- **Refusals use the site’s own words.** Messages are written here and chosen by the API's
   status and error key; a person and a workspace are rebuilt from named fields (`id`, `name`,
   `role`; `id`, `name`, `email`).
 - **A limit names a time only when the API gave one.** When the API refuses for too many requests
@@ -126,8 +131,9 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   it revokes the new one, keeps the cookie and says the switch did not happen. If the new one
   could not be revoked either, the message says that a sign-in for the other workspace may still
   be active and where to revoke it. The message is shown even when the page itself cannot be.
-- **The current workspace does not depend on a list.** Its name and the role come from the API's
-  answer for the token's own workspace. The switch lists the person's workspaces through the API's
+- **The current workspace does not depend on a list.** The site uses the membership
+  matching the current workspace id from `/me`. If that membership falls outside the first
+  page it reads the workspace by id. The switch lists the person's workspaces through the API's
   paged list, following its cursor for at most 20 pages at the API's page size (1,000 workspaces
   with the default of 50); beyond that the page says there are more than it lists.
 - **Errors belong to their control.** A problem with a field is described on that field
@@ -194,8 +200,8 @@ one label even when a passage crosses it. The browser announces the marked passa
 back to the board with the other filters. Remove the theme to search by words.
 
 Dates narrow counts. Trends use the latest finished week and the four before it. Alerts cover
-the whole workspace. A notice says when processing can still change counts. The board uses at
-most five API calls, including the session and a source page. A comment list with a theme id
+the whole workspace. A notice says when processing can still change counts. The board normally uses
+five API calls, including the session, the queue count and a source page. A comment list with a theme id
 adds one call for the name.
 
 ## Theme edits
@@ -220,13 +226,37 @@ cut of the same comment has its own offsets. Control and direction marks in them
 shown as spaces. The API supplies the name and count for every suggested merge. The
 destination chooser reads one page per open status and links to further pages.
 
-Each signed-in page uses three calls for the session, including the proxy's check. The list
-adds one call for all four statuses. A theme adds one call for its detail and one for the
-member page, plus up to two for destinations when editing or one for the destination of a
-merged theme. Archive uses four calls. The merge chooser uses six and confirmation uses five.
-Split and its group pages use five each. A post uses one identity check and one write.
-Split also reads the preview. The redirect loads its page at the costs above. Opening an
-editable proposal, accepting it and returning to the board takes at most 14 calls.
+A signed-in page normally uses three calls for the session and queue count, including the
+proxy check. A membership beyond the first page costs one more call. The theme list adds
+one call for all four statuses. A theme adds one for its detail and one for the member page.
+An open theme reads the trend for its alerts. Editing adds up to two calls for destinations.
+A merged theme reads its destination. A post uses one identity check and one write.
+Split also reads the preview.
+
+## Investigations
+
+An editor or owner can start an investigation on an open theme. The board links an alert
+to its week on the theme page. That page lists the alerts returned by the 52-week trend.
+The alert on the board also has a start button. The handler looks up its week in the trend
+when pressed. Both buttons send the alert id to the API. A second start while work is under
+way links to the queue.
+
+The navigation links to the queue and the waiting count opens that status. The API gives
+the count for the whole workspace even when the queue shows another status. Opening a row
+keeps the filter and cursor for the return link. A queued or running investigation offers
+a reload link and checks again every ten seconds while the tab is visible. It also does so
+after a check that the API refused or did not answer, unless the session itself could not be read.
+
+Figures show the two periods recorded with the draft. The counts open the current comments
+for the same dates, theme and sentiment. Each surviving quote opens its comment in a new tab.
+An editor or owner can change the pending draft, shorten or drop quotes and add a comment by
+id. A refusal keeps the edits in the tab, and leaving the page with unsaved edits asks first. A stale revision offers the latest draft in a
+separate tab. Save shows the stored text and says when masking changed it.
+
+Approve and Reject each need confirmation and send only the saved revision to the API.
+A decision can still be finishing. When the status is approved, or failed after an approval,
+`GET /investigations/{id}/export?format=markdown` and `format=json` stream the API file
+with its type, attachment name and cache and content handling headers. Viewers can download.
 
 ## A held import
 
@@ -285,7 +315,10 @@ speaks FastCGI, so a front proxy has to give this server an HTTP address for it.
    adds a member between reading and submitting a split or merge, in the seeded workspace
    only. The API uses the stub bridge
    to mask a rename. The browser checks the edits and the lists with script disabled.
-   One test also opens the theme pages with script enabled;
+   One test also opens the theme pages with script enabled. The same seed stores synthetic
+   investigations and drafts through the app models. `e2e/seed_investigations.ts` sets up
+   reviewers for the queue tests. There is no analyst in this stack. The tests check recorded
+   decisions and use completed fixtures for downloads.
 5. reads the front proxy's log: every call from this server carries the connection's address, and
    an address a test wrote into its own `X-Forwarded-For` appears nowhere;
 6. stops the API and runs the tests that need it stopped.

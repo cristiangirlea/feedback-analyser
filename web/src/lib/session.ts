@@ -20,14 +20,15 @@ function failure(result: ApiResult): Failure {
 export async function readIdentity(
   token: string,
   address: string | undefined,
-): Promise<{ kind: 'ok'; user: User; workspaceId: number } | Failure> {
+): Promise<{ kind: 'ok'; user: User; workspaceId: number; workspace?: Workspace } | Failure> {
   const result = await callApi('GET', '/me', { token, address });
   if (result.kind !== 'ok') return failure(result);
   const data = record(result.body.data);
   const user = publicUser(data?.user);
   const workspaceId = positiveInteger(data?.current_workspace_id);
   if (!user || workspaceId === null) return { kind: 'unreachable' };
-  return { kind: 'ok', user, workspaceId };
+  const workspace = publicWorkspaces(data?.workspaces)?.find((item) => item.id === workspaceId);
+  return { kind: 'ok', user, workspaceId, workspace };
 }
 
 export const readSession = cache(async (): Promise<SessionState> => {
@@ -38,7 +39,8 @@ export const readSession = cache(async (): Promise<SessionState> => {
   const identity = await readIdentity(token, address);
   if (identity.kind !== 'ok') return identity;
 
-  // Name and role come from the token's own workspace, not from a list that may not reach it.
+  // Reuse the current membership when it fits on the first page, leaving a call for the queue count.
+  if (identity.workspace) return { kind: 'signed_in', session: { token, user: identity.user, workspace: identity.workspace } };
   const shown = await callApi('GET', `/workspaces/${identity.workspaceId}`, { token, address });
   if (shown.kind !== 'ok') return failure(shown);
   const workspace = publicWorkspace(shown.body.data);

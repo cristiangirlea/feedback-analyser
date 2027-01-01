@@ -87,6 +87,12 @@ return Application::configure(basePath: dirname(__DIR__))
                 return;
             }
 
+            if (app()->bound('request') && request()->routeIs('investigations.*')) {
+                Log::error('An investigation request failed.', ['exception' => $e::class]);
+
+                return;
+            }
+
             $job = app(JobFailures::class)->jobOf($e);
 
             // What comes out of a job is named and no more: its message, a statement or its values can hold what a customer wrote.

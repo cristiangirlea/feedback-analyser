@@ -27,6 +27,11 @@ final class WorkspacePolicy
         return $this->isCurrent($workspace) && $user->hasRole(Role::Owner);
     }
 
+    public function investigate(User $user, Workspace $workspace): bool
+    {
+        return $this->isCurrent($workspace) && $user->hasRole(Role::Editor);
+    }
+
     public function editThemes(User $user, Workspace $workspace): bool
     {
         return $this->isCurrent($workspace) && $user->hasRole(Role::Editor);

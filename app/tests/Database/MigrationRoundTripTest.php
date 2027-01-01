@@ -566,3 +566,31 @@ it('rolls trend settings back with alert snapshots in place', function () {
         ->and($database->scalar("select relforcerowsecurity from pg_class where oid = 'alerts'::regclass"))->toBeTrue();
     expect(fn () => $database->insert('insert into alerts (workspace_id, theme_id, week_start, figures) select workspace_id, theme_id, week_start, figures from alerts'))->toThrow(QueryException::class);
 });
+
+it('rolls cancellation back to a final failure under forced row security', function () {
+    $options = ['--database' => 'round_trip'];
+    $path = 'database/migrations/2027_01_04_000000_track_investigation_sources.php';
+    $this->artisan('migrate', $options)->assertSuccessful();
+    $database = DB::connection('round_trip');
+    $database->select("select set_config('app.workspace_id', '7', false)");
+    $database->insert("insert into workspaces (id, name) values (7, 'W')");
+    $database->insert("insert into users (id, name, email, password) values (8, 'User', 'u@example.test', 'unused')");
+    $database->insert("insert into themes (workspace_id, name, status, named_by) values (7, 'Parcel', 'active', 'person')");
+    $database->insert("insert into agent_runs (workspace_id, theme_id, started_by, status) select 7, id, 8, 'cancelled' from themes");
+    $database->select("select set_config('app.workspace_id', '', false)");
+    $this->artisan('migrate:rollback', $options + ['--path' => $path])->assertSuccessful();
+    $database->select("select set_config('app.workspace_id', '7', false)");
+    expect($database->scalar('select status from agent_runs'))->toBe('failed')
+        ->and($database->scalar('select reason from agent_runs'))->toBe('source_deleted');
+    $database->insert("insert into drafts (workspace_id, agent_run_id, type, text, status, reviewer_id, updated_at) select 7, id, 'help_article', 'T', 'approved', 8, '2026-12-01 10:00:00' from agent_runs");
+    $database->select("select set_config('app.workspace_id', '', false)");
+    $this->artisan('migrate', $options)->assertSuccessful();
+    $database->select("select set_config('app.workspace_id', '7', false)");
+    expect($database->scalar('select reviewed_at from drafts'))->toBe('2026-12-01 10:00:00');
+    expect($database->scalar("select bool_and(relforcerowsecurity) from pg_class where oid in ('agent_runs'::regclass, 'drafts'::regclass, 'agent_run_sources'::regclass)"))->toBeTrue();
+    expect($database->scalar(<<<'SQL'
+        select count(*) from pg_constraint where conrelid = 'agent_run_sources'::regclass
+            and confrelid in ('agent_runs'::regclass, 'sources'::regclass)
+            and array_length(conkey, 1) = 2 and confdeltype = 'c'
+        SQL))->toBe(2);
+});

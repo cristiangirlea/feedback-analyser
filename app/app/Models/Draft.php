@@ -4,8 +4,11 @@ namespace App\Models;
 
 use App\Models\Concerns\BelongsToWorkspace;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Carbon;
 
 /**
+ * @property int $revision
+ * @property Carbon|null $reviewed_at
  * @property int $agent_run_id
  * @property string $text
  * @property string $type
@@ -23,6 +26,6 @@ class Draft extends Model
     /** @return array<string, string> */
     protected function casts(): array
     {
-        return ['brief' => 'array', 'evidence_ids' => 'array'];
+        return ['reviewed_at' => 'datetime', 'brief' => 'array', 'evidence_ids' => 'array'];
     }
 }

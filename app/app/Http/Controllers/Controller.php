@@ -28,13 +28,18 @@ use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 abstract class Controller
 {
-    /** @param Closure(): JsonResponse $read */
-    protected function snapshot(Closure $read): JsonResponse
+    /**
+     * @template T
+     *
+     * @param  Closure(): T  $read
+     * @return T
+     */
+    protected function snapshot(Closure $read): mixed
     {
         $connection = (new Comment)->getConnection();
         $outermost = $connection->transactionLevel() === 0;
 
-        return $connection->transaction(function () use ($read, $connection, $outermost): JsonResponse {
+        return $connection->transaction(function () use ($read, $connection, $outermost) {
             if ($outermost) {
                 $connection->statement('set transaction isolation level repeatable read, read only');
             }
@@ -113,11 +118,7 @@ abstract class Controller
         $userIds = $userIds instanceof Closure ? $userIds() : $userIds;
         $this->lockMemberships([$this->user($request)->id, ...$userIds]);
 
-        $bearer = ApiToken::lockBearer($this->token($request));
-
-        if ($bearer === null || ! $bearer->isUsable()) {
-            throw new AuthenticationException;
-        }
+        app(WorkspaceLocks::class)->bearer($this->token($request));
     }
 
     // Both locks are taken by one class, the same for a controller and for the token service.

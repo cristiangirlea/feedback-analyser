@@ -1,6 +1,8 @@
 import Link from 'next/link';
 import { Alert, BUTTON, FIELD, Info, LINK } from '@/components/Notice';
 import { Count, Destination, HEADING, MISSING, NAME, SegmentRows, Version, open } from '@/components/Theme';
+import { Start } from '@/components/Investigation';
+import { readAlerts } from '@/lib/investigations';
 import { NO_SUCH, type Caller } from '@/lib/imports';
 import { formProblem } from '@/lib/messages';
 import { first, idOf, pageCaller, unavailableText, type Params } from '@/lib/page';
@@ -15,6 +17,27 @@ const NOTICES: Record<string, string> = {
   split: 'The selected groups now have themes of their own.',
   move: 'The selected segments were moved.',
 };
+
+async function Investigate({ caller, theme, edit }: { caller: Caller; theme: Detail; edit: boolean }) {
+  const alerts = await readAlerts(caller, theme.id);
+  return (
+    <section className="space-y-3">
+      {edit ? <Start theme={theme.id} /> : null}
+      {alerts.kind !== 'ok' ? <Alert>{unavailableText(alerts, MISSING)}</Alert> : alerts.value.length ? (
+        <>
+          <h2 className={HEADING}>Alerts</h2>
+          <ul className="space-y-2">
+            {alerts.value.map((alert) => (
+              <li key={alert.id} id={`alert-${alert.week}`}>
+                {edit ? <Start theme={theme.id} alert={alert} /> : `Week of ${alert.week}`}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+    </section>
+  );
+}
 
 function Suggestions({ theme, edit }: { theme: Detail; edit: boolean }) {
   if (!theme.suggestions.length) return null;
@@ -113,7 +136,11 @@ export default async function ThemePage({ params, searchParams }: { params: Prom
   const query = await searchParams;
   const result = id ? await readTheme(page.caller, id) : NO_SUCH;
   const code = first(query.error);
-  const problem = formProblem(PROBLEMS, code, first(query.wait));
+  const problem = formProblem({
+    ...PROBLEMS,
+    investigation_in_progress: 'An investigation is already running for this theme.',
+    invalid_alert: 'This alert is no longer available.',
+  }, code, first(query.wait));
   const notice = first(query.notice);
   const back = <Link href="/themes/list" prefetch={false} className={LINK}>All themes</Link>;
   if (result.kind !== 'ok') {
@@ -130,7 +157,9 @@ export default async function ThemePage({ params, searchParams }: { params: Prom
       {back}
       <h1 className={`mt-2 text-2xl font-semibold ${NAME}`}><bdi>{theme.name}</bdi></h1>
       {stale ? <Alert>{PROBLEMS.stale_theme} <Link href={`/themes/${theme.id}`} className={LINK} prefetch={false}>Open current theme</Link></Alert> : null}
-      {problem && !field ? <Alert>{problem}</Alert> : null}
+      {problem && !field ? <Alert>{problem} {code === 'investigation_in_progress' ? (
+        <Link href="/investigations" prefetch={false} className={LINK}>Open the queue</Link>
+      ) : null}</Alert> : null}
       {notice && notice !== 'move' && Object.hasOwn(NOTICES, notice) ? <Info>{NOTICES[notice]} {notice === 'split' && theme.count === 0 ? 'This theme is now empty.' : null}</Info> : null}
       <p className="mt-2 capitalize">{theme.status}</p>
       <p className="text-sm">Named by {theme.namedBy === 'person' ? 'a person' : 'the model'} | <Count theme={theme} /></p>
@@ -147,6 +176,7 @@ export default async function ThemePage({ params, searchParams }: { params: Prom
           <SegmentRows rows={theme.exemplars} />
         </>
       ) : null}
+      {open(theme) ? <Investigate caller={page.caller} theme={theme} edit={edit} /> : null}
       <Suggestions theme={theme} edit={edit} />
       {edit ? <Actions theme={theme} error={field ? problem + (code === 'masking_failed' ? '' : ' Enter the name again.') : null} /> : null}
       <Members caller={page.caller} theme={theme} edit={edit} query={query} />
