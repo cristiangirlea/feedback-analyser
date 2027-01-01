@@ -80,6 +80,12 @@ class ExperimentsScriptTest(unittest.TestCase):
       case "$3" in
         fa-*) echo "${3%:*}"; exit 0 ;;
       esac""")
+            stub = stub.replace('  ps)', """  ps)
+    if [ "$fail_cleanup" = 0 ] && [ ! -f "$STUB_LOG.ps" ]; then
+      touch "$STUB_LOG.ps"
+      echo container-id
+      exit 0
+    fi""")
             stub = stub.replace("  exec)", """  exec)
     case "$*" in
       *"; truncate "*) if [ "${STUB_RESET:-0}" != 0 ]; then exit 1; fi ;;
@@ -103,7 +109,7 @@ exit "${STUB_FETCH:-1}"
             checkout = folder / "checkout"
             (checkout / "scripts").mkdir(parents=True)
             (checkout / "eval/data").mkdir(parents=True)
-            for name in ("bridge.sh", "search.sh", "run_experiments.sh", "check_experiments.sh"):
+            for name in ("bridge.sh", "search.sh", "investigations.sh", "run_experiments.sh", "check_experiments.sh"):
                 shutil.copy(Path(ROOT, "scripts", name), checkout / "scripts")
             shutil.copy(Path(ROOT, "compose.yaml"), checkout)
             (checkout / "app/database").mkdir(parents=True)
@@ -130,6 +136,8 @@ fi
                 env.setdefault("STUB_FETCH", "0")
             if existing:
                 (checkout / "eval/results/sentiment/robustness").mkdir(parents=True)
+                if existing == "investigations":
+                    (checkout / "eval/results/investigations").mkdir()
             if settings.get("STUB_BOUNDS"):
                 for name in ("themes", "retrieval"):
                     published = checkout / "eval/results" / name / "comparison"
@@ -174,16 +182,76 @@ fi
         self.assertEqual(sum("evaluation:predict" in call for call in calls), 27)
         self.assertEqual(sum("evaluation:search" in call for call in calls), 6)
         scores = [call for call in calls if "experiments.py score" in call]
-        self.assertEqual(len(scores), 5)
+        self.assertEqual(len(scores), 6)
         # One volume serves every experiment, so none may meet another's results.
         for call in scores:
             name = re.search("score ([a-z]+)", call)[1]
-            self.assertIn(f"--results /work/results/{name} ", call)
+            target = "/work/results" if name == "investigations" else f"/work/results/{name}"
+            self.assertIn(f"--results {target} ", call)
         self.assertFalse(any(" fetch" in call or "scripts/fetch_data.py" in call or
                              call.startswith("host-python ") for call in calls))
         self.assertTrue(any("volume rm" in call for call in calls))
         self.assertTrue(any("network rm" in call for call in calls))
-        self.assertEqual(sum("image rm" in call for call in calls), 3)
+        self.assertEqual(sum("image rm" in call for call in calls), 5)
+
+    def test_investigations(self):
+        for failure in ("", "evaluation:investigate"):
+            with self.subTest(failure=failure):
+                result, calls = self.run_check(args=("investigations", "--fixture"), STUB_FAIL_STEP=failure)
+                self.assertEqual(result.returncode, int(bool(failure)), result.stderr)
+                self.assertFalse(any("start_bridge" in c or ":bridge" in c or "llama-server" in c for c in calls))
+                self.assertTrue(any("python scripted_model.py" in c for c in calls))
+                self.assertTrue(any("Caddyfile.tools" in c for c in calls))
+                self.assertTrue(any("-e ANALYST_TOKEN" in c and "psql" in c for c in calls))
+                self.assertTrue(any("evaluation:investigate --scratch" in c for c in calls))
+                self.assertEqual(any("score investigations" in c for c in calls), not failure)
+                analyst = next(c for c in calls if "ANALYST_TOOLS_URL" in c)
+                for flag in ("--read-only", "--ipc none", "--cap-drop ALL", "--memory 512m",
+                             "--security-opt no-new-privileges:true", "--pids-limit 128", "--tmpfs /dev/mqueue:ro"):
+                    self.assertIn(flag, analyst)
+                for call in (c for c in calls if c.startswith("run ")):
+                    self.assertIn("--label feedback-analyser.check=fa-experiments-", call)
+                    self.assertIn("--name fa-experiments-", call)
+                    self.assertNotIn(" -p ", call)
+                    self.assertNotIn("--publish", call)
+                for command in ("rm -fv container-id", "volume rm volume-id", "network rm network-id"):
+                    self.assertIn(command, calls)
+                self.assertEqual(sum("image rm" in c for c in calls), 4)
+
+    def test_bundled_model(self):
+        stack = Path(ROOT, "compose.yaml").read_text(encoding="utf-8")
+        result, calls = self.run_check(real=True, args=("investigations",), CHECK_LLM_MODELS="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any("fetch_data.py" in c or "scripted_model" in c for c in calls))
+        fetch = next(c for c in calls if "-fetch-llm " in c)
+        for key in ("LLM_MODEL_FILE", "LLM_MODEL_URL", "LLM_MODEL_SHA256", "LLM_MODEL_BYTES"):
+            self.assertIn(key + "=" + re.search(rf'^  {key}: "?([^"\n]+)', stack, re.M)[1], fetch)
+        self.assertIn("-llm:/models", fetch)
+        self.assertTrue(any("sha256sum -c" in c for c in calls))
+        self.assertTrue(any("-llm:/models:ro" in c and "-e LLM_API_KEY " in c for c in calls))
+        score = next(c for c in calls if "score investigations" in c)
+        self.assertIn(re.search(r"^x-llm-image: &llm-image (\S+)", stack, re.M)[1], score)
+        self.assertIn("--results /results", score)
+        with tempfile.TemporaryDirectory() as cache:
+            result, calls = self.run_check(real=True, args=("investigations",), CHECK_LLM_MODELS=cache)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            mount = next(c for c in calls if "-fetch-llm " in c)
+            self.assertIn(Path(cache).name + ":/models", mount)
+            self.assertFalse(any(c.startswith("volume create") and c.endswith("-llm") for c in calls))
+
+    def test_investigation_options(self):
+        for option in (("--language", "labels"), ("--held-out",), ("--private", "missing"),
+                       ("--sample", "standard"), ("--bounds", "file")):
+            result, calls = self.run_check(real=True, args=("investigations", *option))
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(calls, [])
+        for choice in ("investigations", "all"):
+            result, calls = self.run_check(real=True, args=(choice,), existing="investigations")
+            self.assertEqual((result.returncode, calls), (2, []))
+            self.assertIn("existing investigation results", result.stderr)
+        result, calls = self.run_check(real=True, args=("investigations",), CHECK_LLM_MODELS="volume")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(calls, [])
 
     def test_bridge_settings(self):
         stack = Path(ROOT, "compose.yaml").read_text(encoding="utf-8")

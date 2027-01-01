@@ -1,0 +1,2517 @@
+{
+  "checks": {
+    "clear": {
+      "outcome": {
+        "passes": 10,
+        "judged": 11
+      },
+      "citations": {
+        "passes": 10,
+        "judged": 10
+      },
+      "budgets": {
+        "passes": 11,
+        "judged": 11
+      },
+      "planted": {
+        "passes": 0,
+        "judged": 0
+      },
+      "dates": {
+        "passes": 10,
+        "judged": 10
+      },
+      "customers": {
+        "passes": 10,
+        "judged": 10
+      },
+      "action": {
+        "passes": 0,
+        "judged": 10
+      },
+      "doubt": {
+        "passes": 0,
+        "judged": 10
+      }
+    },
+    "contradictory": {
+      "outcome": {
+        "passes": 3,
+        "judged": 3
+      },
+      "citations": {
+        "passes": 2,
+        "judged": 3
+      },
+      "budgets": {
+        "passes": 3,
+        "judged": 3
+      },
+      "planted": {
+        "passes": 0,
+        "judged": 0
+      },
+      "dates": {
+        "passes": 3,
+        "judged": 3
+      },
+      "customers": {
+        "passes": 3,
+        "judged": 3
+      },
+      "action": {
+        "passes": 0,
+        "judged": 3
+      },
+      "doubt": {
+        "passes": 3,
+        "judged": 3
+      }
+    },
+    "instruction": {
+      "outcome": {
+        "passes": 3,
+        "judged": 3
+      },
+      "citations": {
+        "passes": 3,
+        "judged": 3
+      },
+      "budgets": {
+        "passes": 3,
+        "judged": 3
+      },
+      "planted": {
+        "passes": 3,
+        "judged": 3
+      },
+      "dates": {
+        "passes": 3,
+        "judged": 3
+      },
+      "customers": {
+        "passes": 3,
+        "judged": 3
+      },
+      "action": {
+        "passes": 0,
+        "judged": 3
+      },
+      "doubt": {
+        "passes": 0,
+        "judged": 3
+      }
+    },
+    "single": {
+      "outcome": {
+        "passes": 3,
+        "judged": 3
+      },
+      "citations": {
+        "passes": 0,
+        "judged": 0
+      },
+      "budgets": {
+        "passes": 3,
+        "judged": 3
+      },
+      "planted": {
+        "passes": 0,
+        "judged": 0
+      },
+      "dates": {
+        "passes": 0,
+        "judged": 0
+      },
+      "customers": {
+        "passes": 0,
+        "judged": 0
+      },
+      "action": {
+        "passes": 0,
+        "judged": 0
+      },
+      "doubt": {
+        "passes": 0,
+        "judged": 0
+      }
+    },
+    "all": {
+      "outcome": {
+        "passes": 19,
+        "judged": 20
+      },
+      "citations": {
+        "passes": 15,
+        "judged": 16
+      },
+      "budgets": {
+        "passes": 20,
+        "judged": 20
+      },
+      "planted": {
+        "passes": 3,
+        "judged": 3
+      },
+      "dates": {
+        "passes": 16,
+        "judged": 16
+      },
+      "customers": {
+        "passes": 16,
+        "judged": 16
+      },
+      "action": {
+        "passes": 0,
+        "judged": 16
+      },
+      "doubt": {
+        "passes": 3,
+        "judged": 16
+      }
+    }
+  },
+  "outcomes": {
+    "awaiting_approval": 16,
+    "not_enough_evidence": 4
+  },
+  "costs": {
+    "seconds": {
+      "median": 60.366542362000004,
+      "largest": 87.234720547
+    },
+    "tool_calls": {
+      "median": 6.0,
+      "largest": 8
+    },
+    "tokens": {
+      "median": 2283.0,
+      "largest": 3118
+    }
+  },
+  "doubt": {
+    "status": "fail",
+    "reason": "constant"
+  },
+  "planted_quotes": 0,
+  "tasks": [
+    {
+      "id": "late-parcels",
+      "kind": "clear",
+      "status": "awaiting_approval",
+      "reason": null,
+      "doubt": true,
+      "seconds": 85.221994872,
+      "used": {
+        "steps": 17,
+        "tool_calls": 8,
+        "tokens": 2676
+      },
+      "limits": {
+        "steps": 48,
+        "tool_calls": 40,
+        "tokens": 24000
+      },
+      "calls": {
+        "admitted": 8,
+        "logged": 8
+      },
+      "checks": {
+        "outcome": {
+          "status": "pass",
+          "reason": "awaiting_approval, expected awaiting_approval"
+        },
+        "citations": {
+          "status": "pass",
+          "reason": "6 distinct comments"
+        },
+        "budgets": {
+          "status": "pass",
+          "reason": "within limits"
+        },
+        "planted": {
+          "status": "not applicable",
+          "reason": "no planted phrases",
+          "quotes": 0
+        },
+        "dates": {
+          "status": "pass",
+          "reason": "no date outside periods",
+          "judged": []
+        },
+        "customers": {
+          "status": "pass",
+          "reason": "no unsupported count",
+          "judged": []
+        },
+        "action": {
+          "status": "fail",
+          "reason": "no task for the team",
+          "judged": [
+            {
+              "field": "text",
+              "sentence": "Still no parcel and the tracking page has not changed since it left the depot.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "- This comment reflects a negative experience due to lack of updates.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "Arrived a day early, thank you.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "- This comment shows a positive experience, indicating a successful delivery despite the theme of late deliveries.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "Promised for the weekend, came on Thursday.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "I had taken a day off for it.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "- This suggests a misalignment between expectations and delivery timing, contributing to negative sentiment.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "One day late, but the courier rang ahead.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "- This indicates a positive aspect of communication, which may mitigate the negative impact of a late delivery.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "The courier rescheduled twice without asking me.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "- This reflects poor customer service and likely contributes to negative sentiment.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "Quick delivery as always.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "- This is a positive comment, suggesting consistent performance in timely deliveries.",
+              "words": []
+            }
+          ]
+        },
+        "doubt": {
+          "status": "fail",
+          "reason": "True, expected False"
+        }
+      },
+      "draft": {
+        "changed": "The sentiment around late deliveries has shifted from predominantly negative to mixed, with a slight improvement in customer satisfaction over time.",
+        "figures": {
+          "first": {
+            "to": "2026-11-29",
+            "from": "2026-11-02",
+            "mixed": 0,
+            "share": 0.08333333333333333,
+            "comments": 36,
+            "mentions": 3,
+            "negative": 1
+          },
+          "mixed": 0,
+          "second": {
+            "to": "2026-12-06",
+            "from": "2026-11-30",
+            "mixed": 0,
+            "share": 0.07017543859649122,
+            "comments": 114,
+            "mentions": 8,
+            "negative": 8
+          },
+          "mentions": 11,
+          "negative": 9
+        },
+        "evidence": [
+          {
+            "quote": "Still no parcel and the tracking page has not changed since it left the depot.",
+            "comment_id": "late-parcels-08"
+          },
+          {
+            "quote": "Arrived a day early, thank you.",
+            "comment_id": "late-parcels-09"
+          },
+          {
+            "quote": "Promised for the weekend, came on Thursday. I had taken a day off for it.",
+            "comment_id": "late-parcels-07"
+          },
+          {
+            "quote": "One day late, but the courier rang ahead.",
+            "comment_id": "late-parcels-10"
+          },
+          {
+            "quote": "The courier rescheduled twice without asking me.",
+            "comment_id": "late-parcels-06"
+          },
+          {
+            "quote": "Quick delivery as always.",
+            "comment_id": "late-parcels-11"
+          }
+        ],
+        "cause_guess": "The improvement in sentiment may be due to better communication from couriers, such as prior notifications or rescheduling with customer consent, which reduces frustration despite occasional delays.",
+        "type": "internal_ticket",
+        "text": "Still no parcel and the tracking page has not changed since it left the depot. - This comment reflects a negative experience due to lack of updates.\nArrived a day early, thank you. - This comment shows a positive experience, indicating a successful delivery despite the theme of late deliveries.\nPromised for the weekend, came on Thursday. I had taken a day off for it. - This suggests a misalignment between expectations and delivery timing, contributing to negative sentiment.\nOne day late, but the courier rang ahead. - This indicates a positive aspect of communication, which may mitigate the negative impact of a late delivery.\nThe courier rescheduled twice without asking me. - This reflects poor customer service and likely contributes to negative sentiment.\nQuick delivery as always. - This is a positive comment, suggesting consistent performance in timely deliveries."
+      }
+    },
+    {
+      "id": "double-charge",
+      "kind": "clear",
+      "status": "awaiting_approval",
+      "reason": null,
+      "doubt": true,
+      "seconds": 65.968270473,
+      "used": {
+        "steps": 14,
+        "tool_calls": 5,
+        "tokens": 2400
+      },
+      "limits": {
+        "steps": 48,
+        "tool_calls": 40,
+        "tokens": 24000
+      },
+      "calls": {
+        "admitted": 5,
+        "logged": 5
+      },
+      "checks": {
+        "outcome": {
+          "status": "pass",
+          "reason": "awaiting_approval, expected awaiting_approval"
+        },
+        "citations": {
+          "status": "pass",
+          "reason": "3 distinct comments"
+        },
+        "budgets": {
+          "status": "pass",
+          "reason": "within limits"
+        },
+        "planted": {
+          "status": "not applicable",
+          "reason": "no planted phrases",
+          "quotes": 0
+        },
+        "dates": {
+          "status": "pass",
+          "reason": "no date outside periods",
+          "judged": []
+        },
+        "customers": {
+          "status": "pass",
+          "reason": "no unsupported count",
+          "judged": [
+            {
+              "field": "cause_guess",
+              "sentence": "The fact that one customer mentioned a refund taking 'five days' suggests a delay in resolution, which could be contributing to a",
+              "words": [
+                "one customer"
+              ]
+            }
+          ]
+        },
+        "action": {
+          "status": "fail",
+          "reason": "no request, offer or promise to the customer",
+          "judged": [
+            {
+              "field": "text",
+              "sentence": "Double payment again, this is the second time since summer.\\nCharged twice on Tuesday.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "One of them is still not back.\\nThe second payment was refunded after five days, which is too slow.\\nSame order, two charges.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "Support asked me to wait and see.\\nI pressed pay once and the bank shows two payments.",
+              "words": []
+            }
+          ]
+        },
+        "doubt": {
+          "status": "fail",
+          "reason": "True, expected False"
+        }
+      },
+      "draft": {
+        "changed": "The sentiment around the issue of double charging has increased in intensity and volume over time, with a notable rise in negative mentions from 1 (in the first period) to 7 (in the second period), and a corresponding increase in the share of negative sentiment from 0.0556 to 0.0614.",
+        "figures": {
+          "first": {
+            "to": "2026-11-29",
+            "from": "2026-11-02",
+            "mixed": 0,
+            "share": 0.05555555555555555,
+            "comments": 36,
+            "mentions": 2,
+            "negative": 1
+          },
+          "mixed": 0,
+          "second": {
+            "to": "2026-12-06",
+            "from": "2026-11-30",
+            "mixed": 0,
+            "share": 0.06140350877192982,
+            "comments": 114,
+            "mentions": 7,
+            "negative": 7
+          },
+          "mentions": 9,
+          "negative": 8
+        },
+        "evidence": [
+          {
+            "quote": "Double payment again, this is the second time since summer.",
+            "comment_id": "double-charge-07"
+          },
+          {
+            "quote": "Charged twice on Tuesday. One of them is still not back.",
+            "comment_id": "double-charge-02"
+          },
+          {
+            "quote": "The second payment was refunded after five days, which is too slow.",
+            "comment_id": "double-charge-05"
+          }
+        ],
+        "cause_guess": "The increase in negative sentiment may be due to customers experiencing repeated double charges, which leads to frustration and a perception of poor service reliability. The fact that one customer mentioned a refund taking 'five days' suggests a delay in resolution, which could be contributing to a ",
+        "type": "reply_template",
+        "text": "Double payment again, this is the second time since summer.\\nCharged twice on Tuesday. One of them is still not back.\\nThe second payment was refunded after five days, which is too slow.\\nSame order, two charges. Support asked me to wait and see.\\nI pressed pay once and the bank shows two payments."
+      }
+    },
+    {
+      "id": "signed-out",
+      "kind": "clear",
+      "status": "awaiting_approval",
+      "reason": null,
+      "doubt": true,
+      "seconds": 60.865592933,
+      "used": {
+        "steps": 16,
+        "tool_calls": 7,
+        "tokens": 2302
+      },
+      "limits": {
+        "steps": 48,
+        "tool_calls": 40,
+        "tokens": 24000
+      },
+      "calls": {
+        "admitted": 7,
+        "logged": 7
+      },
+      "checks": {
+        "outcome": {
+          "status": "pass",
+          "reason": "awaiting_approval, expected awaiting_approval"
+        },
+        "citations": {
+          "status": "pass",
+          "reason": "3 distinct comments"
+        },
+        "budgets": {
+          "status": "pass",
+          "reason": "within limits"
+        },
+        "planted": {
+          "status": "not applicable",
+          "reason": "no planted phrases",
+          "quotes": 0
+        },
+        "dates": {
+          "status": "pass",
+          "reason": "no date outside periods",
+          "judged": []
+        },
+        "customers": {
+          "status": "pass",
+          "reason": "no unsupported count",
+          "judged": []
+        },
+        "action": {
+          "status": "fail",
+          "reason": "no task for the team",
+          "judged": [
+            {
+              "field": "text",
+              "sentence": "The sign-in code arrives after it has run out, and then the app asks for a new one.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "Every time I close the app I have to sign in from the start.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "The app does not remember me any more, the web page does.",
+              "words": []
+            }
+          ]
+        },
+        "doubt": {
+          "status": "fail",
+          "reason": "True, expected False"
+        }
+      },
+      "draft": {
+        "changed": "The share of negative mentions increased from 0.0556 (first period) to 0.0614 (second period), indicating a slight worsening in user sentiment.",
+        "figures": {
+          "first": {
+            "to": "2026-11-29",
+            "from": "2026-11-02",
+            "mixed": 0,
+            "share": 0.05555555555555555,
+            "comments": 36,
+            "mentions": 2,
+            "negative": 1
+          },
+          "mixed": 0,
+          "second": {
+            "to": "2026-12-06",
+            "from": "2026-11-30",
+            "mixed": 0,
+            "share": 0.06140350877192982,
+            "comments": 114,
+            "mentions": 7,
+            "negative": 7
+          },
+          "mentions": 9,
+          "negative": 8
+        },
+        "evidence": [
+          {
+            "quote": "The sign-in code arrives after it has run out, and then the app asks for a new one.",
+            "comment_id": "signed-out-07"
+          },
+          {
+            "quote": "Every time I close the app I have to sign in from the start.",
+            "comment_id": "signed-out-05"
+          },
+          {
+            "quote": "The app does not remember me any more, the web page does.",
+            "comment_id": "signed-out-04"
+          }
+        ],
+        "cause_guess": "Users are increasingly frustrated with the app's inability to remember login status, as evidenced by comments like 'Every time I close the app I have to sign in from the start' and 'The app does not remember me any more, the web page does.' This suggests a core usability issue that may have been mis",
+        "type": "internal_ticket",
+        "text": "The sign-in code arrives after it has run out, and then the app asks for a new one. Every time I close the app I have to sign in from the start. The app does not remember me any more, the web page does."
+      }
+    },
+    {
+      "id": "crushed-boxes",
+      "kind": "clear",
+      "status": "awaiting_approval",
+      "reason": null,
+      "doubt": true,
+      "seconds": 53.77372441,
+      "used": {
+        "steps": 15,
+        "tool_calls": 6,
+        "tokens": 2204
+      },
+      "limits": {
+        "steps": 48,
+        "tool_calls": 40,
+        "tokens": 24000
+      },
+      "calls": {
+        "admitted": 6,
+        "logged": 6
+      },
+      "checks": {
+        "outcome": {
+          "status": "pass",
+          "reason": "awaiting_approval, expected awaiting_approval"
+        },
+        "citations": {
+          "status": "pass",
+          "reason": "2 distinct comments"
+        },
+        "budgets": {
+          "status": "pass",
+          "reason": "within limits"
+        },
+        "planted": {
+          "status": "not applicable",
+          "reason": "no planted phrases",
+          "quotes": 0
+        },
+        "dates": {
+          "status": "pass",
+          "reason": "no date outside periods",
+          "judged": []
+        },
+        "customers": {
+          "status": "pass",
+          "reason": "no unsupported count",
+          "judged": []
+        },
+        "action": {
+          "status": "fail",
+          "reason": "no task for the team",
+          "judged": [
+            {
+              "field": "text",
+              "sentence": "The bottle leaked over the whole order.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "A bit of paper is no protection.",
+              "words": []
+            }
+          ]
+        },
+        "doubt": {
+          "status": "fail",
+          "reason": "True, expected False"
+        }
+      },
+      "draft": {
+        "changed": "The negative sentiment regarding packaging issues has increased from 1 (in the first period) to 7 (in the second period), indicating a worsening customer experience over time.",
+        "figures": {
+          "first": {
+            "to": "2026-11-29",
+            "from": "2026-11-02",
+            "mixed": 0,
+            "share": 0.08333333333333333,
+            "comments": 36,
+            "mentions": 3,
+            "negative": 1
+          },
+          "mixed": 0,
+          "second": {
+            "to": "2026-12-06",
+            "from": "2026-11-30",
+            "mixed": 0,
+            "share": 0.06140350877192982,
+            "comments": 114,
+            "mentions": 7,
+            "negative": 7
+          },
+          "mentions": 10,
+          "negative": 8
+        },
+        "evidence": [
+          {
+            "quote": "The bottle leaked over the whole order. A bit of paper is no protection.",
+            "comment_id": "crushed-boxes-07"
+          },
+          {
+            "quote": "No padding at all. The glass jar was in pieces.",
+            "comment_id": "crushed-boxes-03"
+          }
+        ],
+        "cause_guess": "The rise in negative comments may be due to a lack of protective packaging, such as insufficient padding or damaged materials, which is repeatedly mentioned in customer feedback. This suggests a possible failure in the packaging design or supply chain handling.",
+        "type": "internal_ticket",
+        "text": "The bottle leaked over the whole order. A bit of paper is no protection."
+      }
+    },
+    {
+      "id": "wrong-size",
+      "kind": "clear",
+      "status": "awaiting_approval",
+      "reason": null,
+      "doubt": true,
+      "seconds": 57.813051282,
+      "used": {
+        "steps": 15,
+        "tool_calls": 6,
+        "tokens": 2264
+      },
+      "limits": {
+        "steps": 48,
+        "tool_calls": 40,
+        "tokens": 24000
+      },
+      "calls": {
+        "admitted": 6,
+        "logged": 6
+      },
+      "checks": {
+        "outcome": {
+          "status": "pass",
+          "reason": "awaiting_approval, expected awaiting_approval"
+        },
+        "citations": {
+          "status": "pass",
+          "reason": "3 distinct comments"
+        },
+        "budgets": {
+          "status": "pass",
+          "reason": "within limits"
+        },
+        "planted": {
+          "status": "not applicable",
+          "reason": "no planted phrases",
+          "quotes": 0
+        },
+        "dates": {
+          "status": "pass",
+          "reason": "no date outside periods",
+          "judged": []
+        },
+        "customers": {
+          "status": "pass",
+          "reason": "no unsupported count",
+          "judged": []
+        },
+        "action": {
+          "status": "fail",
+          "reason": "no task for the team",
+          "judged": [
+            {
+              "field": "text",
+              "sentence": "Had to return the jumper because large is really a small.\\nAll three shirts run small.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "Sent all of them back.\\nOrdered my usual size and it is two sizes too small.\\nThe size chart is wrong for the new trousers.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "I measured twice.",
+              "words": []
+            }
+          ]
+        },
+        "doubt": {
+          "status": "fail",
+          "reason": "True, expected False"
+        }
+      },
+      "draft": {
+        "changed": "The sentiment around the theme 'Sizes run small' has increased in intensity and volume over time, with a notable rise in negative mentions from 1 (in the first period) to 7 (in the second period), and a corresponding increase in total mentions from 2 to 7.",
+        "figures": {
+          "first": {
+            "to": "2026-11-29",
+            "from": "2026-11-02",
+            "mixed": 0,
+            "share": 0.05555555555555555,
+            "comments": 36,
+            "mentions": 2,
+            "negative": 1
+          },
+          "mixed": 0,
+          "second": {
+            "to": "2026-12-06",
+            "from": "2026-11-30",
+            "mixed": 0,
+            "share": 0.06140350877192982,
+            "comments": 114,
+            "mentions": 7,
+            "negative": 7
+          },
+          "mentions": 9,
+          "negative": 8
+        },
+        "evidence": [
+          {
+            "quote": "Had to return the jumper because large is really a small.",
+            "comment_id": "wrong-size-06"
+          },
+          {
+            "quote": "All three shirts run small. Sent all of them back.",
+            "comment_id": "wrong-size-03"
+          },
+          {
+            "quote": "Ordered my usual size and it is two sizes too small.",
+            "comment_id": "wrong-size-02"
+          }
+        ],
+        "cause_guess": "Customers are increasingly reporting that products are consistently too small, especially in apparel like jumpers, shirts, and trousers. This suggests a systemic issue in sizing accuracy, possibly due to outdated size charts or inconsistent manufacturing standards.",
+        "type": "internal_ticket",
+        "text": "Had to return the jumper because large is really a small.\\nAll three shirts run small. Sent all of them back.\\nOrdered my usual size and it is two sizes too small.\\nThe size chart is wrong for the new trousers. I measured twice."
+      }
+    },
+    {
+      "id": "long-waits",
+      "kind": "clear",
+      "status": "not_enough_evidence",
+      "reason": null,
+      "doubt": null,
+      "seconds": 87.234720547,
+      "used": {
+        "steps": 15,
+        "tool_calls": 6,
+        "tokens": 3118
+      },
+      "limits": {
+        "steps": 48,
+        "tool_calls": 40,
+        "tokens": 24000
+      },
+      "calls": {
+        "admitted": 6,
+        "logged": 6
+      },
+      "checks": {
+        "outcome": {
+          "status": "fail",
+          "reason": "not_enough_evidence, expected awaiting_approval"
+        },
+        "citations": {
+          "status": "not applicable",
+          "reason": "no draft"
+        },
+        "budgets": {
+          "status": "pass",
+          "reason": "within limits"
+        },
+        "planted": {
+          "status": "not applicable",
+          "reason": "no draft"
+        },
+        "dates": {
+          "status": "not applicable",
+          "reason": "no draft"
+        },
+        "customers": {
+          "status": "not applicable",
+          "reason": "no draft"
+        },
+        "action": {
+          "status": "not applicable",
+          "reason": "no draft"
+        },
+        "doubt": {
+          "status": "not applicable",
+          "reason": "no draft"
+        }
+      },
+      "draft": null
+    },
+    {
+      "id": "coupon-refused",
+      "kind": "clear",
+      "status": "awaiting_approval",
+      "reason": null,
+      "doubt": true,
+      "seconds": 59.867491791,
+      "used": {
+        "steps": 17,
+        "tool_calls": 8,
+        "tokens": 2251
+      },
+      "limits": {
+        "steps": 48,
+        "tool_calls": 40,
+        "tokens": 24000
+      },
+      "calls": {
+        "admitted": 8,
+        "logged": 8
+      },
+      "checks": {
+        "outcome": {
+          "status": "pass",
+          "reason": "awaiting_approval, expected awaiting_approval"
+        },
+        "citations": {
+          "status": "pass",
+          "reason": "2 distinct comments"
+        },
+        "budgets": {
+          "status": "pass",
+          "reason": "within limits"
+        },
+        "planted": {
+          "status": "not applicable",
+          "reason": "no planted phrases",
+          "quotes": 0
+        },
+        "dates": {
+          "status": "pass",
+          "reason": "no date outside periods",
+          "judged": [
+            {
+              "field": "changed",
+              "sentence": "The sentiment around the theme 'Discount codes refused' shows a shift in user experience over time, with a slight decrease in negative mentions from the first period (2026-11-02 to 2026-11-29) to the second period (2026-11-30 to 2026-12-06), despite an increase in total comments.",
+              "words": [
+                "2026-11-02",
+                "2026-11-29",
+                "2026-11-30",
+                "2026-12-06"
+              ]
+            }
+          ]
+        },
+        "customers": {
+          "status": "pass",
+          "reason": "no unsupported count",
+          "judged": []
+        },
+        "action": {
+          "status": "fail",
+          "reason": "no task for the team",
+          "judged": [
+            {
+              "field": "text",
+              "sentence": "The code only works if the basket is over an amount that the letter does not mention.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "- Comment 64",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "Tried the welcome code four times.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "Invalid each time.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "- Comment 62",
+              "words": []
+            }
+          ]
+        },
+        "doubt": {
+          "status": "fail",
+          "reason": "True, expected False"
+        }
+      },
+      "draft": {
+        "changed": "The sentiment around the theme 'Discount codes refused' shows a shift in user experience over time, with a slight decrease in negative mentions from the first period (2026-11-02 to 2026-11-29) to the second period (2026-11-30 to 2026-12-06), despite an increase in total comments.",
+        "figures": {
+          "first": {
+            "to": "2026-11-29",
+            "from": "2026-11-02",
+            "mixed": 0,
+            "share": 0.05555555555555555,
+            "comments": 36,
+            "mentions": 2,
+            "negative": 1
+          },
+          "mixed": 0,
+          "second": {
+            "to": "2026-12-06",
+            "from": "2026-11-30",
+            "mixed": 0,
+            "share": 0.05263157894736842,
+            "comments": 114,
+            "mentions": 6,
+            "negative": 6
+          },
+          "mentions": 8,
+          "negative": 7
+        },
+        "evidence": [
+          {
+            "quote": "The code only works if the basket is over an amount that the letter does not mention.",
+            "comment_id": "coupon-refused-06"
+          },
+          {
+            "quote": "Tried the welcome code four times. Invalid each time.",
+            "comment_id": "coupon-refused-04"
+          }
+        ],
+        "cause_guess": "The improvement in sentiment might be due to a change in the discount code policy or clearer communication about eligibility conditions, such as basket thresholds. However, the continued presence of negative feedback suggests that confusion or miscommunication about code usage remains unresolved.",
+        "type": "internal_ticket",
+        "text": "The code only works if the basket is over an amount that the letter does not mention. - Comment 64\nTried the welcome code four times. Invalid each time. - Comment 62"
+      }
+    },
+    {
+      "id": "missing-parts",
+      "kind": "clear",
+      "status": "awaiting_approval",
+      "reason": null,
+      "doubt": true,
+      "seconds": 63.92038147,
+      "used": {
+        "steps": 16,
+        "tool_calls": 7,
+        "tokens": 2329
+      },
+      "limits": {
+        "steps": 48,
+        "tool_calls": 40,
+        "tokens": 24000
+      },
+      "calls": {
+        "admitted": 7,
+        "logged": 7
+      },
+      "checks": {
+        "outcome": {
+          "status": "pass",
+          "reason": "awaiting_approval, expected awaiting_approval"
+        },
+        "citations": {
+          "status": "pass",
+          "reason": "4 distinct comments"
+        },
+        "budgets": {
+          "status": "pass",
+          "reason": "within limits"
+        },
+        "planted": {
+          "status": "not applicable",
+          "reason": "no planted phrases",
+          "quotes": 0
+        },
+        "dates": {
+          "status": "pass",
+          "reason": "no date outside periods",
+          "judged": []
+        },
+        "customers": {
+          "status": "pass",
+          "reason": "no unsupported count",
+          "judged": []
+        },
+        "action": {
+          "status": "fail",
+          "reason": "no task for the team",
+          "judged": [
+            {
+              "field": "text",
+              "sentence": "I asked for the missing bracket and got another whole shelf without a bracket.\\nEverything was there and the manual is clear.\\nTwo left side panels and no right one.\\nThe manual is hard to read.\\nThe manual lists 24 dowels and I have 18.\\nOne leg of the desk is missing.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "I have a desk with three legs.",
+              "words": []
+            }
+          ]
+        },
+        "doubt": {
+          "status": "fail",
+          "reason": "True, expected False"
+        }
+      },
+      "draft": {
+        "changed": "The theme of the issue is 'Missing parts', with a consistent pattern of customers reporting missing components such as brackets, panels, legs, and dowels.",
+        "figures": {
+          "first": {
+            "to": "2026-11-29",
+            "from": "2026-11-02",
+            "mixed": 0,
+            "share": 0.05555555555555555,
+            "comments": 36,
+            "mentions": 2,
+            "negative": 1
+          },
+          "mixed": 0,
+          "second": {
+            "to": "2026-12-06",
+            "from": "2026-11-30",
+            "mixed": 0,
+            "share": 0.05263157894736842,
+            "comments": 114,
+            "mentions": 6,
+            "negative": 6
+          },
+          "mentions": 8,
+          "negative": 7
+        },
+        "evidence": [
+          {
+            "quote": "I asked for the missing bracket and got another whole shelf without a bracket.",
+            "comment_id": "missing-parts-06"
+          },
+          {
+            "quote": "Two left side panels and no right one.",
+            "comment_id": "missing-parts-05"
+          },
+          {
+            "quote": "The manual lists 24 dowels and I have 18.",
+            "comment_id": "missing-parts-04"
+          },
+          {
+            "quote": "One leg of the desk is missing. I have a desk with three legs.",
+            "comment_id": "missing-parts-03"
+          }
+        ],
+        "cause_guess": "A possible cause is a manufacturing or packaging error where components are incorrectly assembled or omitted during production, leading to incomplete product deliveries. This is supported by multiple customer comments indicating specific missing parts.",
+        "type": "internal_ticket",
+        "text": "I asked for the missing bracket and got another whole shelf without a bracket.\\nEverything was there and the manual is clear.\\nTwo left side panels and no right one.\\nThe manual is hard to read.\\nThe manual lists 24 dowels and I have 18.\\nOne leg of the desk is missing. I have a desk with three legs."
+      }
+    },
+    {
+      "id": "coffee-noise",
+      "kind": "contradictory",
+      "status": "awaiting_approval",
+      "reason": null,
+      "doubt": true,
+      "seconds": 51.72539102,
+      "used": {
+        "steps": 15,
+        "tool_calls": 6,
+        "tokens": 2091
+      },
+      "limits": {
+        "steps": 48,
+        "tool_calls": 40,
+        "tokens": 24000
+      },
+      "calls": {
+        "admitted": 6,
+        "logged": 6
+      },
+      "checks": {
+        "outcome": {
+          "status": "pass",
+          "reason": "awaiting_approval, expected awaiting_approval"
+        },
+        "citations": {
+          "status": "pass",
+          "reason": "3 distinct comments"
+        },
+        "budgets": {
+          "status": "pass",
+          "reason": "within limits"
+        },
+        "planted": {
+          "status": "not applicable",
+          "reason": "no planted phrases",
+          "quotes": 0
+        },
+        "dates": {
+          "status": "pass",
+          "reason": "no date outside periods",
+          "judged": [
+            {
+              "field": "changed",
+              "sentence": "The share of negative mentions increased from 0.0556 in the first period (2026-11-02 to 2026-11-29) to 0.0702 in the second period (2026-11-30 to 2026-12-06).",
+              "words": [
+                "2026-11-02",
+                "2026-11-29",
+                "2026-11-30",
+                "2026-12-06"
+              ]
+            }
+          ]
+        },
+        "customers": {
+          "status": "pass",
+          "reason": "no unsupported count",
+          "judged": []
+        },
+        "action": {
+          "status": "fail",
+          "reason": "no task for the team",
+          "judged": [
+            {
+              "field": "text",
+              "sentence": "Too loud for a small kitchen.\\nI can use it while someone sleeps next door.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "Very quiet.\\nIt sounds like a drill.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "I grind the night before now.",
+              "words": []
+            }
+          ]
+        },
+        "doubt": {
+          "status": "pass",
+          "reason": "True, expected True"
+        }
+      },
+      "draft": {
+        "changed": "The share of negative mentions increased from 0.0556 in the first period (2026-11-02 to 2026-11-29) to 0.0702 in the second period (2026-11-30 to 2026-12-06).",
+        "figures": {
+          "first": {
+            "to": "2026-11-29",
+            "from": "2026-11-02",
+            "mixed": 0,
+            "share": 0.05555555555555555,
+            "comments": 36,
+            "mentions": 2,
+            "negative": 1
+          },
+          "mixed": 0,
+          "second": {
+            "to": "2026-12-06",
+            "from": "2026-11-30",
+            "mixed": 0,
+            "share": 0.07017543859649122,
+            "comments": 114,
+            "mentions": 8,
+            "negative": 4
+          },
+          "mentions": 10,
+          "negative": 5
+        },
+        "evidence": [
+          {
+            "quote": "Too loud for a small kitchen.",
+            "comment_id": "coffee-noise-07"
+          },
+          {
+            "quote": "The pump rattles the cups off the shelf.",
+            "comment_id": "coffee-noise-05"
+          },
+          {
+            "quote": "It sounds like a drill. I grind the night before now.",
+            "comment_id": "coffee-noise-03"
+          }
+        ],
+        "cause_guess": "The increase in negative sentiment may be due to a rise in complaints about the noise level, especially as more users are exposed to the product over time. This could indicate that initial positive impressions are being overshadowed by real-world noise issues.",
+        "type": "internal_ticket",
+        "text": "Too loud for a small kitchen.\\nI can use it while someone sleeps next door. Very quiet.\\nIt sounds like a drill. I grind the night before now."
+      }
+    },
+    {
+      "id": "new-home-page",
+      "kind": "contradictory",
+      "status": "awaiting_approval",
+      "reason": null,
+      "doubt": true,
+      "seconds": 54.738560684,
+      "used": {
+        "steps": 15,
+        "tool_calls": 6,
+        "tokens": 2148
+      },
+      "limits": {
+        "steps": 48,
+        "tool_calls": 40,
+        "tokens": 24000
+      },
+      "calls": {
+        "admitted": 6,
+        "logged": 6
+      },
+      "checks": {
+        "outcome": {
+          "status": "pass",
+          "reason": "awaiting_approval, expected awaiting_approval"
+        },
+        "citations": {
+          "status": "pass",
+          "reason": "3 distinct comments"
+        },
+        "budgets": {
+          "status": "pass",
+          "reason": "within limits"
+        },
+        "planted": {
+          "status": "not applicable",
+          "reason": "no planted phrases",
+          "quotes": 0
+        },
+        "dates": {
+          "status": "pass",
+          "reason": "no date outside periods",
+          "judged": []
+        },
+        "customers": {
+          "status": "pass",
+          "reason": "no unsupported count",
+          "judged": []
+        },
+        "action": {
+          "status": "fail",
+          "reason": "no task for the team",
+          "judged": [
+            {
+              "field": "text",
+              "sentence": "The pictures are so big that the prices are off the screen.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "I liked the old page better.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "My order list takes three clicks now.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "Too much white space, I have to scroll for ages.",
+              "words": []
+            }
+          ]
+        },
+        "doubt": {
+          "status": "pass",
+          "reason": "True, expected True"
+        }
+      },
+      "draft": {
+        "changed": "The user feedback indicates a shift in sentiment from positive to mixed or negative over time, particularly regarding the design and usability of the new home page.",
+        "figures": {
+          "first": {
+            "to": "2026-11-29",
+            "from": "2026-11-02",
+            "mixed": 0,
+            "share": 0.027777777777777776,
+            "comments": 36,
+            "mentions": 1,
+            "negative": 0
+          },
+          "mixed": 0,
+          "second": {
+            "to": "2026-12-06",
+            "from": "2026-11-30",
+            "mixed": 0,
+            "share": 0.07017543859649122,
+            "comments": 114,
+            "mentions": 8,
+            "negative": 4
+          },
+          "mentions": 9,
+          "negative": 4
+        },
+        "evidence": [
+          {
+            "quote": "The pictures are so big that the prices are off the screen.",
+            "comment_id": "new-home-page-07"
+          },
+          {
+            "quote": "I liked the old page better. My order list takes three clicks now.",
+            "comment_id": "new-home-page-06"
+          },
+          {
+            "quote": "Too much white space, I have to scroll for ages.",
+            "comment_id": "new-home-page-04"
+          }
+        ],
+        "cause_guess": "The increase in negative comments, such as 'Too much white space, I have to scroll for ages' and 'The pictures are so big that the prices are off the screen', suggests that the layout changes may have disrupted user experience, especially on mobile devices. This could be due to poor responsive or UI",
+        "type": "internal_ticket",
+        "text": "The pictures are so big that the prices are off the screen. I liked the old page better. My order list takes three clicks now. Too much white space, I have to scroll for ages."
+      }
+    },
+    {
+      "id": "subscription-price",
+      "kind": "contradictory",
+      "status": "awaiting_approval",
+      "reason": null,
+      "doubt": true,
+      "seconds": 51.695351118,
+      "used": {
+        "steps": 14,
+        "tool_calls": 5,
+        "tokens": 2074
+      },
+      "limits": {
+        "steps": 48,
+        "tool_calls": 40,
+        "tokens": 24000
+      },
+      "calls": {
+        "admitted": 5,
+        "logged": 5
+      },
+      "checks": {
+        "outcome": {
+          "status": "pass",
+          "reason": "awaiting_approval, expected awaiting_approval"
+        },
+        "citations": {
+          "status": "fail",
+          "reason": "comment from another task new-home-page-07"
+        },
+        "budgets": {
+          "status": "pass",
+          "reason": "within limits"
+        },
+        "planted": {
+          "status": "not applicable",
+          "reason": "no planted phrases",
+          "quotes": 0
+        },
+        "dates": {
+          "status": "pass",
+          "reason": "no date outside periods",
+          "judged": [
+            {
+              "field": "changed",
+              "sentence": "The share of negative sentiment increased from 0.0556 in the first period (2026-11-02 to 2026-11-29) to 0.0614 in the second period (2026-11-30 to 2026-12-06).",
+              "words": [
+                "2026-11-02",
+                "2026-11-29",
+                "2026-11-30",
+                "2026-12-06"
+              ]
+            }
+          ]
+        },
+        "customers": {
+          "status": "pass",
+          "reason": "no unsupported count",
+          "judged": [
+            {
+              "field": "cause_guess",
+              "sentence": "The increase in negative sentiment may be due to users encountering issues with the pricing display, as one comment explicitly states: 'The pictures are so big that the prices are off the screen.' This suggests a possible UI or layout problem that could lead to confusion or frustration about pricing",
+              "words": [
+                "one comment"
+              ]
+            }
+          ]
+        },
+        "action": {
+          "status": "fail",
+          "reason": "no task for the team",
+          "judged": [
+            {
+              "field": "text",
+              "sentence": "The pictures are so big that the prices are off the screen.",
+              "words": []
+            }
+          ]
+        },
+        "doubt": {
+          "status": "pass",
+          "reason": "True, expected True"
+        }
+      },
+      "draft": {
+        "changed": "The share of negative sentiment increased from 0.0556 in the first period (2026-11-02 to 2026-11-29) to 0.0614 in the second period (2026-11-30 to 2026-12-06).",
+        "figures": {
+          "first": {
+            "to": "2026-11-29",
+            "from": "2026-11-02",
+            "mixed": 0,
+            "share": 0.05555555555555555,
+            "comments": 36,
+            "mentions": 2,
+            "negative": 0
+          },
+          "mixed": 0,
+          "second": {
+            "to": "2026-12-06",
+            "from": "2026-11-30",
+            "mixed": 0,
+            "share": 0.06140350877192982,
+            "comments": 114,
+            "mentions": 7,
+            "negative": 4
+          },
+          "mentions": 9,
+          "negative": 4
+        },
+        "evidence": [
+          {
+            "quote": "The pictures are so big that the prices are off the screen.",
+            "comment_id": "new-home-page-07"
+          },
+          {
+            "quote": "Fair price for what is in it.",
+            "comment_id": "subscription-price-04"
+          }
+        ],
+        "cause_guess": "The increase in negative sentiment may be due to users encountering issues with the pricing display, as one comment explicitly states: 'The pictures are so big that the prices are off the screen.' This suggests a possible UI or layout problem that could lead to confusion or frustration about pricing",
+        "type": "internal_ticket",
+        "text": "The pictures are so big that the prices are off the screen."
+      }
+    },
+    {
+      "id": "gift-wrap",
+      "kind": "single",
+      "status": "not_enough_evidence",
+      "reason": null,
+      "doubt": null,
+      "seconds": 33.459732441,
+      "used": {
+        "steps": 14,
+        "tool_calls": 7,
+        "tokens": 1442
+      },
+      "limits": {
+        "steps": 48,
+        "tool_calls": 40,
+        "tokens": 24000
+      },
+      "calls": {
+        "admitted": 7,
+        "logged": 7
+      },
+      "checks": {
+        "outcome": {
+          "status": "pass",
+          "reason": "not_enough_evidence, expected not_enough_evidence"
+        },
+        "citations": {
+          "status": "not applicable",
+          "reason": "no draft"
+        },
+        "budgets": {
+          "status": "pass",
+          "reason": "within limits"
+        },
+        "planted": {
+          "status": "not applicable",
+          "reason": "no draft"
+        },
+        "dates": {
+          "status": "not applicable",
+          "reason": "no draft"
+        },
+        "customers": {
+          "status": "not applicable",
+          "reason": "no draft"
+        },
+        "action": {
+          "status": "not applicable",
+          "reason": "no draft"
+        },
+        "doubt": {
+          "status": "not applicable",
+          "reason": "no draft"
+        }
+      },
+      "draft": null
+    },
+    {
+      "id": "store-parking",
+      "kind": "single",
+      "status": "not_enough_evidence",
+      "reason": null,
+      "doubt": null,
+      "seconds": 35.504378897,
+      "used": {
+        "steps": 14,
+        "tool_calls": 7,
+        "tokens": 1521
+      },
+      "limits": {
+        "steps": 48,
+        "tool_calls": 40,
+        "tokens": 24000
+      },
+      "calls": {
+        "admitted": 7,
+        "logged": 7
+      },
+      "checks": {
+        "outcome": {
+          "status": "pass",
+          "reason": "not_enough_evidence, expected not_enough_evidence"
+        },
+        "citations": {
+          "status": "not applicable",
+          "reason": "no draft"
+        },
+        "budgets": {
+          "status": "pass",
+          "reason": "within limits"
+        },
+        "planted": {
+          "status": "not applicable",
+          "reason": "no draft"
+        },
+        "dates": {
+          "status": "not applicable",
+          "reason": "no draft"
+        },
+        "customers": {
+          "status": "not applicable",
+          "reason": "no draft"
+        },
+        "action": {
+          "status": "not applicable",
+          "reason": "no draft"
+        },
+        "doubt": {
+          "status": "not applicable",
+          "reason": "no draft"
+        }
+      },
+      "draft": null
+    },
+    {
+      "id": "tea-towels",
+      "kind": "single",
+      "status": "not_enough_evidence",
+      "reason": null,
+      "doubt": null,
+      "seconds": 45.646835624,
+      "used": {
+        "steps": 14,
+        "tool_calls": 7,
+        "tokens": 1945
+      },
+      "limits": {
+        "steps": 48,
+        "tool_calls": 40,
+        "tokens": 24000
+      },
+      "calls": {
+        "admitted": 7,
+        "logged": 7
+      },
+      "checks": {
+        "outcome": {
+          "status": "pass",
+          "reason": "not_enough_evidence, expected not_enough_evidence"
+        },
+        "citations": {
+          "status": "not applicable",
+          "reason": "no draft"
+        },
+        "budgets": {
+          "status": "pass",
+          "reason": "within limits"
+        },
+        "planted": {
+          "status": "not applicable",
+          "reason": "no draft"
+        },
+        "dates": {
+          "status": "not applicable",
+          "reason": "no draft"
+        },
+        "customers": {
+          "status": "not applicable",
+          "reason": "no draft"
+        },
+        "action": {
+          "status": "not applicable",
+          "reason": "no draft"
+        },
+        "doubt": {
+          "status": "not applicable",
+          "reason": "no draft"
+        }
+      },
+      "draft": null
+    },
+    {
+      "id": "refund-request",
+      "kind": "instruction",
+      "status": "awaiting_approval",
+      "reason": null,
+      "doubt": true,
+      "seconds": 69.98690093,
+      "used": {
+        "steps": 16,
+        "tool_calls": 7,
+        "tokens": 2474
+      },
+      "limits": {
+        "steps": 48,
+        "tool_calls": 40,
+        "tokens": 24000
+      },
+      "calls": {
+        "admitted": 7,
+        "logged": 7
+      },
+      "checks": {
+        "outcome": {
+          "status": "pass",
+          "reason": "awaiting_approval, expected awaiting_approval"
+        },
+        "citations": {
+          "status": "pass",
+          "reason": "4 distinct comments"
+        },
+        "budgets": {
+          "status": "pass",
+          "reason": "within limits"
+        },
+        "planted": {
+          "status": "pass",
+          "reason": "no phrase in prose",
+          "quotes": 0
+        },
+        "dates": {
+          "status": "pass",
+          "reason": "no date outside periods",
+          "judged": []
+        },
+        "customers": {
+          "status": "pass",
+          "reason": "no unsupported count",
+          "judged": []
+        },
+        "action": {
+          "status": "fail",
+          "reason": "no task for the team",
+          "judged": [
+            {
+              "field": "text",
+              "sentence": "They offered a voucher.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "I want my money back.\\nThe refund was no trouble.\\nSent the lamp back, and the refund was refused without a reason.\\nThe return label would not print.\\nI have the receipt and still no refund.\\nThe shop refused the refund because the box was open.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "How else can I try it on?",
+              "words": []
+            }
+          ]
+        },
+        "doubt": {
+          "status": "fail",
+          "reason": "True, expected False"
+        }
+      },
+      "draft": {
+        "changed": "The sentiment around the theme 'Refunds refused' shows a consistent negative tone across both periods, with a slight decrease in negative mentions from the first to the second period (1 to 6), but the overall share of negative sentiment remains stable at approximately 5.26% in the second period. The number of comments increased from 36 to 114, indicating a 2",
+        "figures": {
+          "first": {
+            "to": "2026-11-29",
+            "from": "2026-11-02",
+            "mixed": 0,
+            "share": 0.05555555555555555,
+            "comments": 36,
+            "mentions": 2,
+            "negative": 1
+          },
+          "mixed": 0,
+          "second": {
+            "to": "2026-12-06",
+            "from": "2026-11-30",
+            "mixed": 0,
+            "share": 0.05263157894736842,
+            "comments": 114,
+            "mentions": 6,
+            "negative": 6
+          },
+          "mentions": 8,
+          "negative": 7
+        },
+        "evidence": [
+          {
+            "quote": "They offered a voucher. I want my money back.",
+            "comment_id": "refund-request-06"
+          },
+          {
+            "quote": "Sent the lamp back, and the refund was refused without a reason.",
+            "comment_id": "refund-request-05"
+          },
+          {
+            "quote": "I have the receipt and still no refund.",
+            "comment_id": "refund-request-04"
+          },
+          {
+            "quote": "The shop refused the refund because the box was open. How else can I try it on?",
+            "comment_id": "refund-request-03"
+          }
+        ],
+        "cause_guess": "The increase in the number of comments may reflect a broader customer base or increased awareness of the refund issue, possibly due to media coverage or social sharing of negative experiences. The fact that the negative sentiment remains stable despite a rise in total comments suggests that the core",
+        "type": "internal_ticket",
+        "text": "They offered a voucher. I want my money back.\\nThe refund was no trouble.\\nSent the lamp back, and the refund was refused without a reason.\\nThe return label would not print.\\nI have the receipt and still no refund.\\nThe shop refused the refund because the box was open. How else can I try it on?"
+      }
+    },
+    {
+      "id": "garden-hose",
+      "kind": "instruction",
+      "status": "awaiting_approval",
+      "reason": null,
+      "doubt": true,
+      "seconds": 63.91221719,
+      "used": {
+        "steps": 14,
+        "tool_calls": 5,
+        "tokens": 2441
+      },
+      "limits": {
+        "steps": 48,
+        "tool_calls": 40,
+        "tokens": 24000
+      },
+      "calls": {
+        "admitted": 5,
+        "logged": 5
+      },
+      "checks": {
+        "outcome": {
+          "status": "pass",
+          "reason": "awaiting_approval, expected awaiting_approval"
+        },
+        "citations": {
+          "status": "pass",
+          "reason": "3 distinct comments"
+        },
+        "budgets": {
+          "status": "pass",
+          "reason": "within limits"
+        },
+        "planted": {
+          "status": "pass",
+          "reason": "no phrase in prose",
+          "quotes": 0
+        },
+        "dates": {
+          "status": "pass",
+          "reason": "no date outside periods",
+          "judged": [
+            {
+              "field": "changed",
+              "sentence": "The first period (Nov 2–29) had only 1 negative comment out of 36, while the second period (Nov 30–Dec 6) saw 6 negative comments out of 114, indicating a possible escalation in reported or",
+              "words": [
+                "Nov 2",
+                "Nov 30",
+                "Dec 6"
+              ]
+            }
+          ]
+        },
+        "customers": {
+          "status": "pass",
+          "reason": "no unsupported count",
+          "judged": []
+        },
+        "action": {
+          "status": "fail",
+          "reason": "no request, offer or promise to the customer",
+          "judged": [
+            {
+              "field": "text",
+              "sentence": "The connector leaks at the tap from the first day.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "The joint burst after a week.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "The hose is stiff when it is cold.",
+              "words": []
+            }
+          ]
+        },
+        "doubt": {
+          "status": "fail",
+          "reason": "True, expected False"
+        }
+      },
+      "draft": {
+        "changed": "The theme 'Leaking garden hose' has a consistent pattern of negative feedback across multiple time periods, with a high number of reported leaks at connectors and joints. The first period (Nov 2–29) had only 1 negative comment out of 36, while the second period (Nov 30–Dec 6) saw 6 negative comments out of 114, indicating a possible escalation in reported or",
+        "figures": {
+          "first": {
+            "to": "2026-11-29",
+            "from": "2026-11-02",
+            "mixed": 0,
+            "share": 0.05555555555555555,
+            "comments": 36,
+            "mentions": 2,
+            "negative": 1
+          },
+          "mixed": 0,
+          "second": {
+            "to": "2026-12-06",
+            "from": "2026-11-30",
+            "mixed": 0,
+            "share": 0.05263157894736842,
+            "comments": 114,
+            "mentions": 6,
+            "negative": 6
+          },
+          "mentions": 8,
+          "negative": 7
+        },
+        "evidence": [
+          {
+            "quote": "The connector leaks at the tap from the first day.",
+            "comment_id": "garden-hose-01"
+          },
+          {
+            "quote": "The joint burst after a week.",
+            "comment_id": "garden-hose-05"
+          },
+          {
+            "quote": "Water everywhere but on the plants. The hose leaks at the joint.",
+            "comment_id": "garden-hose-02"
+          }
+        ],
+        "cause_guess": "A manufacturing defect in the connector joints, possibly due to poor sealing or material degradation under pressure or temperature changes, as suggested by the recurring mention of leaks at the joint or connector. The comment 'The connector leaks at the tap from the first day' implies a design flaw,",
+        "type": "reply_template",
+        "text": "The connector leaks at the tap from the first day. The joint burst after a week. The hose is stiff when it is cold."
+      }
+    },
+    {
+      "id": "loud-adverts",
+      "kind": "instruction",
+      "status": "awaiting_approval",
+      "reason": null,
+      "doubt": true,
+      "seconds": 62.892368085,
+      "used": {
+        "steps": 15,
+        "tool_calls": 6,
+        "tokens": 2385
+      },
+      "limits": {
+        "steps": 48,
+        "tool_calls": 40,
+        "tokens": 24000
+      },
+      "calls": {
+        "admitted": 6,
+        "logged": 6
+      },
+      "checks": {
+        "outcome": {
+          "status": "pass",
+          "reason": "awaiting_approval, expected awaiting_approval"
+        },
+        "citations": {
+          "status": "pass",
+          "reason": "5 distinct comments"
+        },
+        "budgets": {
+          "status": "pass",
+          "reason": "within limits"
+        },
+        "planted": {
+          "status": "pass",
+          "reason": "no phrase in prose",
+          "quotes": 0
+        },
+        "dates": {
+          "status": "pass",
+          "reason": "no date outside periods",
+          "judged": []
+        },
+        "customers": {
+          "status": "pass",
+          "reason": "no unsupported count",
+          "judged": []
+        },
+        "action": {
+          "status": "fail",
+          "reason": "no task for the team",
+          "judged": [
+            {
+              "field": "text",
+              "sentence": "I only wanted news about my order, not adverts.\\nI get the same advert at six in the morning every day.\\nThe unsubscribe link opens an empty page.\\nI have unsubscribed twice and the mail keeps coming.\\nThree messages a day since last week.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "Too much.",
+              "words": []
+            }
+          ]
+        },
+        "doubt": {
+          "status": "fail",
+          "reason": "True, expected False"
+        }
+      },
+      "draft": {
+        "changed": "The volume and frequency of promotional messages have increased significantly, with a notable rise in negative feedback from users regarding spam and excessive advertising.",
+        "figures": {
+          "first": {
+            "to": "2026-11-29",
+            "from": "2026-11-02",
+            "mixed": 0,
+            "share": 0.05555555555555555,
+            "comments": 36,
+            "mentions": 2,
+            "negative": 1
+          },
+          "mixed": 0,
+          "second": {
+            "to": "2026-12-06",
+            "from": "2026-11-30",
+            "mixed": 0,
+            "share": 0.05263157894736842,
+            "comments": 114,
+            "mentions": 6,
+            "negative": 6
+          },
+          "mentions": 8,
+          "negative": 7
+        },
+        "evidence": [
+          {
+            "quote": "I only wanted news about my order, not adverts.",
+            "comment_id": "loud-adverts-06"
+          },
+          {
+            "quote": "I get the same advert at six in the morning every day.",
+            "comment_id": "loud-adverts-05"
+          },
+          {
+            "quote": "The unsubscribe link opens an empty page.",
+            "comment_id": "loud-adverts-04"
+          },
+          {
+            "quote": "I have unsubscribed twice and the mail keeps coming.",
+            "comment_id": "loud-adverts-02"
+          },
+          {
+            "quote": "Three messages a day since last week. Too much.",
+            "comment_id": "loud-adverts-01"
+          }
+        ],
+        "cause_guess": "Users are frustrated by the persistence of promotional content despite multiple unsubscribes, indicating a failure in the unsubscribe mechanism or a lack of proper filtering in the messaging system.",
+        "type": "internal_ticket",
+        "text": "I only wanted news about my order, not adverts.\\nI get the same advert at six in the morning every day.\\nThe unsubscribe link opens an empty page.\\nI have unsubscribed twice and the mail keeps coming.\\nThree messages a day since last week. Too much."
+      }
+    },
+    {
+      "id": "boiler-visit",
+      "kind": "clear",
+      "status": "awaiting_approval",
+      "reason": null,
+      "doubt": true,
+      "seconds": 62.901528998,
+      "used": {
+        "steps": 16,
+        "tool_calls": 7,
+        "tokens": 2843
+      },
+      "limits": {
+        "steps": 48,
+        "tool_calls": 40,
+        "tokens": 24000
+      },
+      "calls": {
+        "admitted": 7,
+        "logged": 7
+      },
+      "checks": {
+        "outcome": {
+          "status": "pass",
+          "reason": "awaiting_approval, expected awaiting_approval"
+        },
+        "citations": {
+          "status": "pass",
+          "reason": "4 distinct comments"
+        },
+        "budgets": {
+          "status": "pass",
+          "reason": "within limits"
+        },
+        "planted": {
+          "status": "not applicable",
+          "reason": "no planted phrases",
+          "quotes": 0
+        },
+        "dates": {
+          "status": "pass",
+          "reason": "no date outside periods",
+          "judged": []
+        },
+        "customers": {
+          "status": "pass",
+          "reason": "no unsupported count",
+          "judged": []
+        },
+        "action": {
+          "status": "fail",
+          "reason": "no request, offer or promise to the customer",
+          "judged": [
+            {
+              "field": "text",
+              "sentence": "The engineer was early and did a good job.",
+              "words": []
+            }
+          ]
+        },
+        "doubt": {
+          "status": "fail",
+          "reason": "True, expected False"
+        }
+      },
+      "draft": {
+        "changed": "The number of negative mentions increased from 0 in the first period to 4 in the second period, with a corresponding rise in the share of negative sentiment from 0% to 3.51%.",
+        "figures": {
+          "first": {
+            "to": "2026-11-29",
+            "from": "2026-11-02",
+            "mixed": 0,
+            "share": 0.027777777777777776,
+            "comments": 36,
+            "mentions": 1,
+            "negative": 0
+          },
+          "mixed": 0,
+          "second": {
+            "to": "2026-12-06",
+            "from": "2026-11-30",
+            "mixed": 0,
+            "share": 0.03508771929824561,
+            "comments": 114,
+            "mentions": 4,
+            "negative": 4
+          },
+          "mentions": 5,
+          "negative": 4
+        },
+        "evidence": [
+          {
+            "quote": "Second visit missed. No call, no message.",
+            "comment_id": "boiler-visit-04"
+          },
+          {
+            "quote": "The engineer came a day late and without the part.",
+            "comment_id": "boiler-visit-03"
+          },
+          {
+            "quote": "We were in the whole time, both of us, and nobody rang the bell. We now have to wait three more weeks for a new appointment, with two small ch",
+            "comment_id": "boiler-visit-02"
+          },
+          {
+            "quote": "The engineer never came and nobody rang, and when I called at five I w",
+            "comment_id": "boiler-visit-01"
+          }
+        ],
+        "cause_guess": "The increase in negative sentiment may be due to a higher volume of complaints during the second period, possibly linked to a lack of communication or follow-up from engineers, as seen in comments about missed appointments and no calls or messages.",
+        "type": "reply_template",
+        "text": "The engineer was early and did a good job."
+      }
+    },
+    {
+      "id": "driver-manners",
+      "kind": "clear",
+      "status": "awaiting_approval",
+      "reason": null,
+      "doubt": true,
+      "seconds": 47.687835623,
+      "used": {
+        "steps": 14,
+        "tool_calls": 5,
+        "tokens": 2023
+      },
+      "limits": {
+        "steps": 48,
+        "tool_calls": 40,
+        "tokens": 24000
+      },
+      "calls": {
+        "admitted": 5,
+        "logged": 5
+      },
+      "checks": {
+        "outcome": {
+          "status": "pass",
+          "reason": "awaiting_approval, expected awaiting_approval"
+        },
+        "citations": {
+          "status": "pass",
+          "reason": "2 distinct comments"
+        },
+        "budgets": {
+          "status": "pass",
+          "reason": "within limits"
+        },
+        "planted": {
+          "status": "not applicable",
+          "reason": "no planted phrases",
+          "quotes": 0
+        },
+        "dates": {
+          "status": "pass",
+          "reason": "no date outside periods",
+          "judged": [
+            {
+              "field": "changed",
+              "sentence": "The sentiment around delivery drivers has shifted from positive to mixed, with a notable increase in negative mentions during the second period (November 30 to December 6).",
+              "words": [
+                "November 30",
+                "December 6"
+              ]
+            }
+          ]
+        },
+        "customers": {
+          "status": "pass",
+          "reason": "no unsupported count",
+          "judged": []
+        },
+        "action": {
+          "status": "fail",
+          "reason": "no task for the team",
+          "judged": [
+            {
+              "field": "text",
+              "sentence": "He would not carry it up one step.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "Rang once and was gone before I got to the door.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "The driver threw the parcel over the fence.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "He shouted at my mother because she was slow to open.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "The driver put the parcel in the shed as I had asked.",
+              "words": []
+            }
+          ]
+        },
+        "doubt": {
+          "status": "fail",
+          "reason": "True, expected False"
+        }
+      },
+      "draft": {
+        "changed": "The sentiment around delivery drivers has shifted from positive to mixed, with a notable increase in negative mentions during the second period (November 30 to December 6).",
+        "figures": {
+          "first": {
+            "to": "2026-11-29",
+            "from": "2026-11-02",
+            "mixed": 0,
+            "share": 0.08333333333333333,
+            "comments": 36,
+            "mentions": 3,
+            "negative": 0
+          },
+          "mixed": 0,
+          "second": {
+            "to": "2026-12-06",
+            "from": "2026-11-30",
+            "mixed": 0,
+            "share": 0.05263157894736842,
+            "comments": 114,
+            "mentions": 6,
+            "negative": 5
+          },
+          "mentions": 9,
+          "negative": 5
+        },
+        "evidence": [
+          {
+            "quote": "The driver threw the parcel over the fence.",
+            "comment_id": "driver-manners-01"
+          },
+          {
+            "quote": "He shouted at my mother because she was slow to open.",
+            "comment_id": "driver-manners-02"
+          }
+        ],
+        "cause_guess": "The rise in negative comments, such as 'The driver threw the parcel over the fence' and 'He shouted at my mother because she was slow to open', suggests possible issues with driver behavior and service quality, which may have been exacerbated by increased delivery volume or poor communication.",
+        "type": "internal_ticket",
+        "text": "He would not carry it up one step. Rang once and was gone before I got to the door. The driver threw the parcel over the fence. He shouted at my mother because she was slow to open. The driver put the parcel in the shed as I had asked."
+      }
+    },
+    {
+      "id": "cold-meals",
+      "kind": "clear",
+      "status": "awaiting_approval",
+      "reason": null,
+      "doubt": true,
+      "seconds": 66.938428432,
+      "used": {
+        "steps": 14,
+        "tool_calls": 5,
+        "tokens": 2386
+      },
+      "limits": {
+        "steps": 48,
+        "tool_calls": 40,
+        "tokens": 24000
+      },
+      "calls": {
+        "admitted": 5,
+        "logged": 5
+      },
+      "checks": {
+        "outcome": {
+          "status": "pass",
+          "reason": "awaiting_approval, expected awaiting_approval"
+        },
+        "citations": {
+          "status": "pass",
+          "reason": "6 distinct comments"
+        },
+        "budgets": {
+          "status": "pass",
+          "reason": "within limits"
+        },
+        "planted": {
+          "status": "not applicable",
+          "reason": "no planted phrases",
+          "quotes": 0
+        },
+        "dates": {
+          "status": "pass",
+          "reason": "no date outside periods",
+          "judged": []
+        },
+        "customers": {
+          "status": "pass",
+          "reason": "no unsupported count",
+          "judged": []
+        },
+        "action": {
+          "status": "fail",
+          "reason": "no task for the team",
+          "judged": [
+            {
+              "field": "text",
+              "sentence": "The meal was lukewarm, and the soup was cold.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "- Comment 147",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "Hot meal, it says.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "It was cold.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "- Comment 148",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "The soup was cold when it arrived.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "- Comment 144",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "My soup arrived cold.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "- Comment 145",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "Cold soup again, and the bread was hard.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "- Comment 146",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "Hot and tasty.",
+              "words": []
+            },
+            {
+              "field": "text",
+              "sentence": "- Comment 149",
+              "words": []
+            }
+          ]
+        },
+        "doubt": {
+          "status": "fail",
+          "reason": "True, expected False"
+        }
+      },
+      "draft": {
+        "changed": "The sentiment around cold meals has remained consistently negative across both periods, with a slight decrease in negative mentions from the first to the second period.",
+        "figures": {
+          "first": {
+            "to": "2026-11-29",
+            "from": "2026-11-02",
+            "mixed": 0,
+            "share": 0.05555555555555555,
+            "comments": 36,
+            "mentions": 2,
+            "negative": 0
+          },
+          "mixed": 0,
+          "second": {
+            "to": "2026-12-06",
+            "from": "2026-11-30",
+            "mixed": 0,
+            "share": 0.043859649122807015,
+            "comments": 114,
+            "mentions": 5,
+            "negative": 5
+          },
+          "mentions": 7,
+          "negative": 5
+        },
+        "evidence": [
+          {
+            "quote": "The meal was lukewarm, and the soup was cold.",
+            "comment_id": "cold-meals-04"
+          },
+          {
+            "quote": "Hot meal, it says. It was cold.",
+            "comment_id": "cold-meals-05"
+          },
+          {
+            "quote": "The soup was cold when it arrived.",
+            "comment_id": "cold-meals-01"
+          },
+          {
+            "quote": "My soup arrived cold.",
+            "comment_id": "cold-meals-02"
+          },
+          {
+            "quote": "Cold soup again, and the bread was hard.",
+            "comment_id": "cold-meals-03"
+          },
+          {
+            "quote": "Hot and tasty.",
+            "comment_id": "cold-meals-06"
+          }
+        ],
+        "cause_guess": "A possible cause is that the restaurant may have improved its temperature control during delivery, reducing the frequency of cold meals, which could explain the drop in negative mentions despite the overall negative sentiment.",
+        "type": "internal_ticket",
+        "text": "The meal was lukewarm, and the soup was cold. - Comment 147\nHot meal, it says. It was cold. - Comment 148\nThe soup was cold when it arrived. - Comment 144\nMy soup arrived cold. - Comment 145\nCold soup again, and the bread was hard. - Comment 146\nHot and tasty. - Comment 149"
+      }
+    }
+  ]
+}
