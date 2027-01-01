@@ -48,9 +48,16 @@ fused and fused-rerank. Subtract each first-window result from its counterpart.
 Use 1,000 paired bootstrap resamples with seed 402 and 95% intervals.
 
 The first bar requires hit rate at least 0.72 and returned share at most a third.
-On held-out data, each fused mode needs a hit-rate difference interval above
-zero against vector on both groups and a smaller returned share on questions.
-Otherwise the rule selects vector. Use questions after refusals for both rules.
+On held-out data, a fused mode qualifies as the default with a hit-rate difference
+interval above zero against vector on both groups and a returned share on
+questions no larger than vector's. If both qualify, the higher hit rate on
+questions wins, and a tie goes to fused without the rerank step. If neither
+does, vector is the default. Use questions after refusals for the bar and the rule.
+
+The rule first asked for a smaller returned share. Fused refuses exactly the
+questions vector refuses, so it could never have qualified. A maintainer changed it
+to "no larger" after the development results were seen and before any held-out
+run. The choice between two modes that qualify was added at the same time.
 
 ## Running
 
