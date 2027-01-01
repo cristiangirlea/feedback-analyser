@@ -994,7 +994,7 @@ it('runs from the upload to stored comments through the queue table and a worker
     });
 
     $import = ($this->import)(['Ada Lovelace one', 'Grace Hopper two']);
-    Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0]);
+    workUntilEmpty();
 
     $masking = array_values(array_filter($payloads, fn (string $payload): bool => json_decode($payload, true)['displayName'] === MaskImportJob::class));
     $job = unserialize(json_decode($masking[0], true)['data']['command']);

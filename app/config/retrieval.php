@@ -19,6 +19,9 @@ return [
     // The time budget of the bridge's rerank step in milliseconds; a later answer fails the search, and writes no record.
     'rerank_timeout_ms' => filter_var(env('RETRIEVAL_RERANK_TIMEOUT_MS', 5000), FILTER_VALIDATE_INT),
 
+    // The local model can take 50 seconds on one attempt, with one shorter prompt allowed after a size refusal.
+    'answer_timeout_ms' => 120_000,
+
     // Off and not a setting: what a person types is stored only once masked, and queries are not masked yet.
     'store_query_text' => false,
 

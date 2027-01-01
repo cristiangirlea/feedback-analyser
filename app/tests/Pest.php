@@ -21,6 +21,7 @@ use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Routing\Route as RoutingRoute;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
@@ -274,6 +275,12 @@ function importOf(object $actor, int $importId): Import
 function holdOf(int $importId): array
 {
     return ['hold' => everywhere('imports')->where('id', $importId)->value('mask_hold_id')];
+}
+
+// A worker draining several jobs in this process shares the suite's memory allowance.
+function workUntilEmpty(array $options = []): int
+{
+    return Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0, '--memory' => '100%'] + $options);
 }
 
 // Lets the masking job be queued again, which the tests' set-up holds back.

@@ -353,7 +353,8 @@ What it starts:
 - `llm` is llama.cpp's server (image `ghcr.io/ggml-org/llama.cpp`, tag `server-b13043`, pinned by
   digest in `compose.yaml`), CPU only, started once the fetch has succeeded. It mounts the volume
   read-only, runs as a user that is not root, and sits on `llm_net` alone. It publishes no port. It
-  answers only a request that carries `LLM_API_KEY` as a bearer key, apart from `/health`.
+  answers only a request that carries `LLM_API_KEY` as a bearer key, apart from `/health`. It reports
+  the model by its file name, which is the name kept with each stored answer and theme run.
 
 The model:
 

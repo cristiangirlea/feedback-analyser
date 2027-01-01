@@ -75,7 +75,7 @@ function plantRows(int $workspaceId, int $userId, int $modelId): void
     $insert('theme_rules', ['kind' => 'items_in_theme', 'theme_id' => $theme, 'groups' => json_encode([[$segment]])]);
     $insert('theme_suggestions', ['analysis_run_id' => $run, 'kind' => 'split', 'theme_id' => $theme, 'parts' => json_encode([[$segment]])]);
     $alert = $insert('alerts', ['theme_id' => $theme, 'week_start' => '2026-11-30', 'figures' => '{"mentions": 24}']);
-    $insert('questions', ['masked_question' => 'Why late?', 'retrieval_mode' => 'keyword']);
+    $insert('questions', ['masked_question' => 'Why late?', 'retrieval_mode' => 'keyword', 'outcome' => 'nothing_found']);
     $agentRun = $insert('agent_runs', ['theme_id' => $theme, 'alert_id' => $alert, 'started_by' => $userId, 'status' => 'awaiting_approval']);
     $insert('agent_run_sources', ['agent_run_id' => $agentRun, 'source_id' => $source]);
     $insert('agent_run_tokens', ['agent_run_id' => $agentRun, 'prefix' => bin2hex(random_bytes(6)), 'token_hash' => bin2hex(random_bytes(32)), 'expires_at' => now()->addHour()]);

@@ -58,12 +58,17 @@ final readonly class AskSearch
         }
 
         // No transaction: the search itself binds the model, and one would stay open while the bridge reranks.
-        $model = RegisteredModel::query()->join('workspaces', 'workspaces.embedding_model_id', '=', 'models.id')
-            ->where('workspaces.id', $workspace)->where('models.task', EmbeddingProcessor::TASK)
-            ->first(['models.*']) ?? throw new InvalidVector('Ask needs a current embedding model.');
+        $model = self::model($workspace);
         $fusion = AskCorpus::fusion($model, $this->rankings);
 
         return $this->retriever->search(new AskCorpus($model), $this->request($maskedQuestion, $scope, $vector, $fusion->name, $limit));
+    }
+
+    public static function model(int $workspace): RegisteredModel
+    {
+        return RegisteredModel::query()->join('workspaces', 'workspaces.embedding_model_id', '=', 'models.id')
+            ->where('workspaces.id', $workspace)->where('models.task', EmbeddingProcessor::TASK)
+            ->first(['models.*']) ?? throw new InvalidVector('Ask needs a current embedding model.');
     }
 
     private static function checkLimit(int $limit): void

@@ -147,7 +147,7 @@ beforeEach(function () {
     $this->idA = $this->a->workspace->id;
     $this->idB = $this->b->workspace->id;
     $this->setting = fn (): ?string => DB::scalar("select current_setting('app.workspace_id', true)");
-    $this->work = fn (array $options = []): int => Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0] + $options);
+    $this->work = fn (array $options = []): int => workUntilEmpty($options);
 
     // Everything any logger is given, whichever channel is configured.
     $this->logged = collect();
@@ -155,6 +155,19 @@ beforeEach(function () {
     $this->probes = fn (): array => $this->logged->filter(fn (string $line): bool => str_starts_with($line, 'workspace probe'))->map(fn (string $line): string => substr($line, 0, -3))->values()->all();
 
     FailsInWorkspace::$seenByHook = null;
+});
+
+it('drains multiple jobs with unlimited PHP memory', function () {
+    config(['queue.default' => 'database']);
+    ProbeWorkspace::dispatch(null);
+    ProbeWorkspace::dispatch(null);
+    $before = ini_set('memory_limit', '-1');
+    try {
+        expect(($this->work)())->toBe(0)
+            ->and(($this->probes)())->toHaveCount(2);
+    } finally {
+        ini_set('memory_limit', $before);
+    }
 });
 
 it('runs a queued job in the workspace its payload names, and the next one in none', function () {
