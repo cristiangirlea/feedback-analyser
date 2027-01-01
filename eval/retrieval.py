@@ -204,7 +204,10 @@ def published(args, notes):
             or tuning["development"] != notes["development"] or tuning["predictions"] != first["sha256"]
             or tuning["models"] != first["models"] or tuning["settings"] != first["settings"]
             or tuning["systems"].keys() != set(SYSTEMS) - {"keyword"}
-            or any(not number(row["threshold"]) for row in tuning["systems"].values())):
+            or any(not number(row["threshold"]) for row in tuning["systems"].values())
+            # Fused search decides by the vector score, so its threshold is the same one.
+            or any(tuning["systems"][a]["threshold"] != tuning["systems"][b]["threshold"]
+                   for a, b in (("fused", "vector"), ("fused-first", "vector-first")))):
         raise ExperimentError("invalid development tuning")
     return raw
 

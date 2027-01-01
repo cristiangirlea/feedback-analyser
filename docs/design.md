@@ -35,7 +35,7 @@ It is also the first real application on the bridge, which the bridge's own pilo
 Three parts of it are built as packages of our own that other projects can use: evaluation,
 retrieval with proof for Laravel, and stable themes. Each sits behind an interface beside a
 standard implementation, both are measured on public data, and ours becomes the default only where
-a rule fixed before any run says so (section 4).
+a rule fixed before the deciding run says so (section 4).
 
 Four releases:
 
@@ -164,7 +164,7 @@ One rule governs all three:
 
 - Each package sits behind an interface, with the standard implementation or the plain method as a
   second implementation. Both are run in the evaluation.
-- Ours becomes the default only when it passes a rule fixed before any run (section 11, "When ours
+- Ours becomes the default only when it passes a rule fixed before the deciding run (section 11, "When ours
   becomes the default"). Until then the second implementation is the default and ours is a setting.
 - No release waits for ours to pass. A result that does not establish a difference is published as
   that. Figures appear on results pages only.
@@ -678,8 +678,8 @@ Rules:
   set is not public until a new one replaces it (decision D5); then it is published in full. What
   is published about it meanwhile: the recipe, the corpus, the seed, a hash per item and the
   per-item results, and the results page says that these figures cannot be re-run item by item.
-- **When ours becomes the default.** Fixed here, before any run, so that a result cannot pick its
-  own rule. Intervals are 95%, from the paired bootstrap, on public data:
+- **When ours becomes the default.** Fixed here, before the run that decides, so that its
+  result cannot pick its own rule. Intervals are 95%, from the paired bootstrap, on public data:
 
   | Package | Ours is the default when | Otherwise |
   | --- | --- | --- |
