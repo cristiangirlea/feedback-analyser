@@ -50,7 +50,7 @@ function askWindow(Comment $comment, RegisteredModel $model, float $x, float $y 
 }
 
 beforeEach(function () {
-    config(['ask.rerank' => false]);
+    config(['ask.search' => 'fused', 'ask.rerank' => false]);
 });
 
 it('ranks the later window and the single window once each in both Ask modes', function (bool $rerank) {

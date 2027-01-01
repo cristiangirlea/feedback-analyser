@@ -1,0 +1,95 @@
+{
+  "part": "development",
+  "corpus": "469c3c832bdc63c9aa0993c87f41534b491b027aa12ce67be8d9ce2f16420e52",
+  "development": "b0bdc60a72bf000703e6f01f9a210acff014671ef49bfcf0fb28a8d360967fe3",
+  "predictions": "434372216e6fc7f6d8bd2acc3063ca83688cd3f24c547488861f058e2092f696",
+  "settings": {
+    "mask": {
+      "entities": [
+        "PER"
+      ],
+      "min_score": 0.85,
+      "timeout": 20000,
+      "limit": 8192,
+      "per_job": 32
+    },
+    "window_chars": 512,
+    "batch_texts": 32,
+    "first_window": true,
+    "limit": 10,
+    "keyword": "keyword-en-v1",
+    "fusion": "fuse-v1-f60ecf3020da9483404eed31a20069af1775250611f0a73105bb5aa4",
+    "vector": "vec-v1-f60ecf3020da9483404eed31a20069af1775250611f0a73105bb5aa4",
+    "timeout_ms": 5000,
+    "rerank_timeout_ms": 120000,
+    "request_timeout_ms": 10000,
+    "retries": 3,
+    "embed_timeout_ms": 20000,
+    "retry_base_ms": 250,
+    "retry_max_ms": 4000
+  },
+  "models": {
+    "mask": {
+      "name": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
+      "revision": "Xenova/bert-base-NER@8e892123e8b7c2c0c2bd1dcb598b7d244c4e53aa,Xenova/bert-base-NER-uncased@5e99d439d48710336764eea7b6f8ff87f2f40ae4",
+      "file_hash": "redact/model.onnx:7de0a4606c65b60da275a72f37b76a102c41e2b79c6463096a9d0cb800bf3f2c,redact/tokenizer.json:343989712a36cd8b253efeaf8baf6a08b9d2583f78e395e83832e8ee9f8d8ee1,redact-uncased/model.onnx:37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7,redact-uncased/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+    },
+    "embed": {
+      "name": "sentence-transformers/all-MiniLM-L6-v2",
+      "revision": "sentence-transformers/all-MiniLM-L6-v2@1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+      "file_hash": "embed/model.onnx:6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452,embed/tokenizer.json:be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037"
+    },
+    "rerank": {
+      "name": "cross-encoder/ms-marco-TinyBERT-L2-v2",
+      "revision": "cross-encoder/ms-marco-TinyBERT-L2-v2@81d1926f67cb8eee2c2be17ca9f793c7c3bd20cc",
+      "file_hash": "rerank/model.onnx:0eac39ee56a3edf98d0beee17fa1bb368a5a1d8c8671b5afd6dd71677f8d8496,rerank/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+    }
+  },
+  "systems": {
+    "vector": {
+      "threshold": 0.5441663484278704,
+      "hits": 55,
+      "answerable": 76,
+      "hit_rate": 0.7236842105263158,
+      "returned": 10,
+      "no_answer": 30,
+      "returned_share": 0.3333333333333333
+    },
+    "fused": {
+      "threshold": 0.5441663484278704,
+      "hits": 58,
+      "answerable": 76,
+      "hit_rate": 0.7631578947368421,
+      "returned": 10,
+      "no_answer": 30,
+      "returned_share": 0.3333333333333333
+    },
+    "fused-rerank": {
+      "threshold": -3.347517967224121,
+      "hits": 49,
+      "answerable": 76,
+      "hit_rate": 0.6447368421052632,
+      "returned": 10,
+      "no_answer": 30,
+      "returned_share": 0.3333333333333333
+    },
+    "vector-first": {
+      "threshold": 0.5068399771416646,
+      "hits": 58,
+      "answerable": 76,
+      "hit_rate": 0.7631578947368421,
+      "returned": 10,
+      "no_answer": 30,
+      "returned_share": 0.3333333333333333
+    },
+    "fused-first": {
+      "threshold": 0.5068399771416646,
+      "hits": 60,
+      "answerable": 76,
+      "hit_rate": 0.7894736842105263,
+      "returned": 10,
+      "no_answer": 30,
+      "returned_share": 0.3333333333333333
+    }
+  }
+}

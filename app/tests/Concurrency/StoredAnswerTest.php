@@ -36,7 +36,7 @@ beforeEach(function () {
     $this->context->set($workspace->id);
     $this->bridge = stubBridge($transport);
     $this->transport = $transport;
-    config(['embedding.model_manifest_dir' => embeddingManifest(), 'ask.rerank' => true]);
+    config(['embedding.model_manifest_dir' => embeddingManifest(), 'ask.search' => 'fused', 'ask.rerank' => true]);
     $this->source = sourceIn($workspace);
     $this->id = commentIn($workspace, $this->source, 'Parcel commentMarker was late.', attributes: ['rating' => 2, 'language' => 'en', 'labels' => ['channel' => 'post']])->id;
     $this->other = commentIn($workspace, sourceIn($workspace, 'Elsewhere'), 'Another parcel was damaged.', attributes: ['rating' => 3])->id;
@@ -148,19 +148,36 @@ it('records each decision including the threshold itself', function (string $cas
     'all dropped' => ['dropped', AnswerOutcome::NoClaims, true],
 ]);
 
-it('uses the pinned thresholds and honours fusion without reranking', function () {
+it('uses the pinned thresholds, and answers from a vector search or a fused one without reranking', function (string $search, Mode $mode) {
     expect(config('ask.thresholds'))->toBe([
         'keyword' => null, 'vector' => 0.5441663484278704, 'fused' => 0.5441663484278704, 'fused_rerank' => -3.347517967224121,
     ])->and(config('retrieval.answer_timeout_ms'))->toBe(120000);
     // The web process has the registry and bridge, without the worker's model volume.
-    config(['ask.rerank' => false, 'embedding.model_manifest_dir' => '']);
+    config(['ask.search' => $search, 'ask.rerank' => $mode === Mode::Vector, 'embedding.model_manifest_dir' => '']);
     $this->server->script(StubModel::reply($this->answer));
     $row = app(Ask::class)->answer(RAW_ASK, CommentFilter::fromValues(['source' => (string) $this->source->id]));
-    expect($row->retrieval_mode)->toBe(Mode::Fused)
+    expect($row->retrieval_mode)->toBe($mode)
         ->and($row->check_results['threshold'])->toBe(0.5441663484278704)
         ->and($row->retrieved_ids)->toBe([$this->id])
         ->and($this->bridge->rerankSubmissions())->toBe(0);
-});
+})->with(['vector' => ['vector', Mode::Vector], 'fused' => ['fused', Mode::Fused]]);
+
+it('decides a vector search by its own threshold and the similarity of the nearest comment', function (float $threshold, AnswerOutcome $outcome, int $calls) {
+    // The other modes' thresholds would each decide the opposite.
+    config(['ask.search' => 'vector', 'ask.thresholds' => ['vector' => $threshold, 'fused' => 1 - $threshold, 'fused_rerank' => 1 - $threshold]]);
+    $this->server->script(StubModel::reply($this->answer));
+    $row = app(Ask::class)->answer(RAW_ASK, CommentFilter::fromValues(['source' => (string) $this->source->id]));
+    $record = DB::table('retrieval_searches')->sole();
+
+    expect($row->outcome)->toBe($outcome)
+        ->and($row->retrieved_ids)->toBe([$this->id])
+        ->and($row->ranking_version)->toStartWith('vec-v1-')
+        ->and($row->ranking_version)->toBe($record->ranking_version)
+        ->and($row->check_results['threshold'])->toBe($threshold)
+        ->and($row->check_results['deciding_score'])->toBe(json_decode($record->results, true)[0]['score'])
+        ->and($row->check_results['deciding_score'])->toBeGreaterThan(0.05)->toBeLessThan(0.95)
+        ->and($this->server->requests())->toHaveCount($calls);
+})->with(['at or above' => [0.05, AnswerOutcome::Answered, 1], 'below' => [0.95, AnswerOutcome::BelowThreshold, 0]]);
 
 it('refuses an outer transaction before masking', function () {
     expect(fn () => DB::transaction(fn () => app(Ask::class)->answer(RAW_ASK)))->toThrow(LogicException::class, 'inside a transaction')
