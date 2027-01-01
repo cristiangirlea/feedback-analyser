@@ -48,7 +48,7 @@ final class InvestigationMarkdown
             $blocks[] = "{$period['from']} to {$period['to']}. Comments {$period['comments']}, mentions {$period['mentions']}, negative {$period['negative']}, mixed {$period['mixed']}, share {$share}.";
         }
         $blocks[] = '## Evidence';
-        $blocks[] = $draft['doubt'] ? 'The model expressed doubt.' : 'The model expressed no doubt.';
+        $blocks[] = $draft['doubt'] ? 'The comments disagree: some are negative and some are not.' : 'The figures show no clear disagreement.';
         if ($draft['lost_evidence']) {
             $blocks[] = 'All evidence has been lost.';
         }

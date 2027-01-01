@@ -197,14 +197,17 @@ server (unreachable or busy) or the database cannot be reached, the job ends wit
 
 The first model call sees figures and theme details only. It fixes a list of one to five of
 `recent`, `negative`, `mixed`, `earlier_period`, `later_period`, `related_themes` and `words`.
-Only `words` accepts search text. The model can later ask for up to two extra unused looks,
-one at a time, excluding `words`. In the plan, a repeated look or unusable search text costs
-that look only. Each
-draft prompt holds at most six comments, one from each look in turn, and shares the available bytes
-among them, clipping each to a prefix. The full text is read only when at most three comments share
-the prompt. Quotes must match what was shown. A single repair request gives field ids only.
-Exact quotes from two comments make a brief. A model that still calls its evidence insufficient, and
-names no look that is left, does not end the run: the brief then has `doubt` set to true.
+Only `words` accepts search text, within the theme. A repeated look or unusable search text
+costs that look only. The model can ask for up to two extra unused looks, one at a time,
+excluding `words`. Each draft prompt shares the available bytes among at most six comments,
+one from each look in turn. Only when at most three comments share the prompt can the
+worker fetch the full text.
+
+Code describes the change in shares of all comments and sets `doubt` when negative and other
+mentions each make up at least a quarter of the later period's mentions. With none there it
+uses all eight weeks. The model quotes the comments shown, guesses a cause and writes an action.
+An action that just copies comments fails. One repair names only failed fields. Bad quotes
+can then be dropped if the rest passes and exact quotes from two distinct comments remain.
 
 System and marked data together take at most 2,944 UTF-8 bytes. The 4,096-token context leaves
 256 tokens for framing and up to 256 for a plan or 768 for a draft. The worker reserves this

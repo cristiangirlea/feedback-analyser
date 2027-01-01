@@ -24,6 +24,10 @@ export function canDownload(row: Run) {
   return row.decision === 'approved' && (row.status === 'approved' || row.status === 'failed');
 }
 
+export function evidenceText(doubt: boolean) {
+  return doubt ? 'The comments disagree: some are negative and some are not.' : 'The figures show no clear disagreement.';
+}
+
 export function stateText(row: Run) {
   if (row.status === 'running' && row.decision) return `The draft was ${row.decision} and the investigation is finishing.`;
   if (row.status === 'awaiting_approval') return 'The draft is waiting for approval.';

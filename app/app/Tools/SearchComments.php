@@ -28,7 +28,7 @@ final class SearchComments
             'language' => 'sometimes|required|string',
             'limit' => 'sometimes|required|integer:strict|between:1,20',
         ]);
-        if (isset($arguments['words']) === isset($arguments['theme_id'])) {
+        if (! isset($arguments['words']) && ! isset($arguments['theme_id'])) {
             Arguments::refuse('words');
         }
 
@@ -43,7 +43,7 @@ final class SearchComments
             }] = (string) $value;
         }
         try {
-            $filter = CommentFilter::fromValues($values);
+            $filter = CommentFilter::fromValues($values, searchTheme: true);
         } catch (ValidationException $e) {
             if (isset($e->errors()['q'])) {
                 Arguments::refuse('words');
@@ -53,7 +53,13 @@ final class SearchComments
         }
         if ($filter->words !== null) {
             $search = CommentSearch::run($filter, (int) app(WorkspaceContext::class)->id(), Config::integer('agent.statement_timeout_ms'));
-            [$page, $total] = CommentSearch::page($filter, $search['keys'], 0, $size);
+            $keys = $search['keys'];
+            if ($filter->theme !== null) {
+                // Keep the search order, filtering the whole candidate list in the same snapshot before paging.
+                $matches = $filter->comments()->whereKey($keys)->pluck('id')->all();
+                $keys = array_values(array_intersect($keys, $matches));
+            }
+            [$page, $total] = CommentSearch::page($filter, $keys, 0, $size);
             $limited = count($search['keys']) >= $search['limit'];
         } else {
             Theme::query()->findOrFail($arguments['theme_id'], ['id']);

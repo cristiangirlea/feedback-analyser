@@ -2,6 +2,7 @@
 
 use App\Enums\Role;
 use App\Imports\SourceDeletion;
+use App\Investigations\InvestigationMarkdown;
 use App\Jobs\InvestigationJob;
 use App\Models\Alert;
 use App\Models\AnalysisRun;
@@ -190,6 +191,26 @@ it('refuses invalid changes without storing any of them', function (string $erro
         expect(strtolower($recorded))->not->toContain(strtolower($private));
     }
 })->with(['changed quote', 'foreign', 'other theme', 'whitespace', 'one comment', 'mask', 'address', 'doubt', 'figures']);
+
+it('allows an earlier citation to stay through edit and approval after reassignment', function () {
+    $case = $this->case;
+    $url = requestReview();
+    inWorkspace($case->workspace, function () use ($case) {
+        $segments = Segment::query()->where('comment_id', $case->ids[1])->select('id');
+        ThemeAssignment::query()->whereIn('segment_id', $segments)->update(['theme_id' => $case->other]);
+    });
+    call($this->editor->token, 'PATCH', $url.'/draft', ['revision' => 1, 'evidence' => exampleBrief($case)['evidence']])
+        ->assertOk()->assertJsonPath('data.draft.revision', 2);
+    call($this->editor->token, 'POST', $url.'/approve', ['revision' => 2])->assertOk();
+});
+
+it('describes agreement between comments in Markdown', function () {
+    $url = requestReview();
+    $data = call($this->editor->token, 'GET', $url)->assertOk()->json('data');
+    expect(InvestigationMarkdown::render($data))->toContain('The figures show no clear disagreement.');
+    $data['draft']['doubt'] = true;
+    expect(InvestigationMarkdown::render($data))->toContain('The comments disagree: some are negative and some are not.');
+});
 
 it('rechecks the stored quotes on approval and allows rejection after a comment disappears', function () {
     $url = requestReview();

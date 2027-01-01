@@ -12,9 +12,12 @@ use App\Models\AuditEntry;
 use App\Models\Comment;
 use App\Models\Draft;
 use App\Models\Membership;
+use App\Models\Segment;
 use App\Models\Theme;
+use App\Models\ThemeAssignment;
 use App\Models\Workspace;
 use App\Services\RunTokens;
+use App\Themes\Mentions;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
@@ -236,7 +239,38 @@ it('carries a decision through a busy analyst, a lost answer and the age limit',
     });
 })->with(['busy', 'lost', 'age']);
 
-it('keeps the doubt of the model with the draft', function (bool $doubt) {
+it('refuses a new draft citing a comment of another theme', function () {
+    $case = $this->case;
+    inWorkspace($case->workspace, function () use ($case) {
+        $case->run->theme_id = $case->other;
+        expect(Brief::problem($case->run, exampleBrief($case)))->toBe(['code' => 'invalid_quote', 'index' => 1]);
+    });
+});
+
+it('drops a citation whose comment left the theme during the run', function (int $moved) {
+    $case = $this->case;
+    inWorkspace($case->workspace, function () use ($case, $moved) {
+        $ids = Mentions::matching($case->theme, null)->distinct()->orderBy('comment_id')->pluck('comment_id')->all();
+        expect($ids)->toHaveCount(3);
+        $brief = exampleBrief($case);
+        $brief['evidence'] = array_map(fn (int $id) => ['comment_id' => $id, 'quote' => mb_substr(Comment::query()->findOrFail($id)->masked_text, 0, 200)], $ids);
+        stubAnalyst(fn () => ['outcome' => 'awaiting_approval', 'brief' => $brief]);
+        $run = beginInvestigation($case);
+        followRun($run);
+        $segments = Segment::query()->whereIn('comment_id', array_slice($ids, 0, $moved))->select('id');
+        ThemeAssignment::query()->whereIn('segment_id', $segments)->where('theme_id', $case->theme)->delete();
+        followRun($run);
+        expect($run->status)->toBe($moved === 1 ? Status::AwaitingApproval : Status::NotEnoughEvidence)->and($run->reason)->toBeNull();
+        if ($moved === 1) {
+            $draft = Draft::query()->sole();
+            expect($draft->evidence_ids)->toBe(array_slice($ids, 1))->and(array_column($draft->brief['evidence'], 'comment_id'))->toBe(array_slice($ids, 1));
+        } else {
+            expect(Draft::query()->count())->toBe(0);
+        }
+    });
+})->with([1, 2, 3]);
+
+it('keeps the disagreement flag with the draft', function (bool $doubt) {
     $case = $this->case;
     inWorkspace($case->workspace, function () use ($case, $doubt) {
         stubAnalyst(fn () => ['outcome' => 'awaiting_approval', 'brief' => ['doubt' => $doubt] + exampleBrief($case)]);
@@ -326,7 +360,7 @@ it('rejects a changed, deleted or foreign quotation and malformed briefs', funct
             ['doubt' => 'false'],
             ['evidence' => [$brief['evidence'][0], ['comment_id' => $other->ids[1], 'quote' => 'Parcel South']]],
         ] as $patch) {
-            expect(Brief::store($run, $patch + $brief))->toBeFalse();
+            expect(Brief::store($run, $patch + $brief))->toBe(Status::Failed);
         }
         stubAnalyst(fn () => ['outcome' => 'awaiting_approval', 'brief' => $brief]);
         followRun($run);
@@ -345,8 +379,8 @@ it('keeps paragraphs, ordinary words and a quote as it was written', function ()
         $brief = exampleBrief($case);
         $brief['evidence'][0]['quote'] = $quote;
         $brief['text'] = "Hello,\n\nHotel: we checked. The data: two parcels. Profile:done.";
-        expect(Brief::store($run, ['changed' => "Two\nlines"] + $brief))->toBeFalse()
-            ->and(Brief::store($run, $brief))->toBeTrue();
+        expect(Brief::store($run, ['changed' => "Two\nlines"] + $brief))->toBe(Status::Failed)
+            ->and(Brief::store($run, $brief))->toBe(Status::AwaitingApproval);
         $draft = Draft::query()->sole();
         expect($draft->text)->toBe($brief['text'])->and($draft->brief['evidence'][0]['quote'])->toBe($quote);
     });

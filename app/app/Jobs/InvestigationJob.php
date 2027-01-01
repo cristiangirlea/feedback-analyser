@@ -242,8 +242,9 @@ final class InvestigationJob extends WorkspaceJob
             $runs->move($run, Status::Approved);
         } elseif ($run->decision === null && $answer === ['outcome' => 'not_enough_evidence']) {
             $runs->move($run, Status::NotEnoughEvidence);
-        } elseif ($run->decision === null && $outcome === 'awaiting_approval' && count($answer) === 2 && Brief::store($run, $answer['brief'] ?? null)) {
-            $runs->move($run, Status::AwaitingApproval);
+        } elseif ($run->decision === null && $outcome === 'awaiting_approval' && count($answer) === 2) {
+            $status = Brief::store($run, $answer['brief'] ?? null);
+            $runs->move($run, $status, $status === Status::Failed ? 'invalid_answer' : null);
         } else {
             $runs->move($run, Status::Failed, 'invalid_answer');
         }
