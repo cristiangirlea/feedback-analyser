@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "name": "Questions with refusal",
+  "task": "retrieval",
+  "k": 10,
+  "relevance": "binary",
+  "reference": "reference.jsonl",
+  "systems": [
+    {"name": "keyword", "predictions": "keyword.jsonl"},
+    {"name": "vector", "predictions": "vector.jsonl"},
+    {"name": "fused", "predictions": "fused.jsonl"},
+    {"name": "fused-rerank", "predictions": "fused-rerank.jsonl"},
+    {"name": "vector-first", "predictions": "vector-first.jsonl"},
+    {"name": "fused-first", "predictions": "fused-first.jsonl"}
+  ],
+  "measures": ["hit_rate", "mrr", "ndcg", "no_answer_returned_share"],
+  "bootstrap": {"seed": 402, "repeats": 1000},
+  "comparisons": [
+    {"system": "keyword", "baseline": "vector"},
+    {"system": "fused", "baseline": "vector"},
+    {"system": "fused-rerank", "baseline": "vector"},
+    {"system": "vector", "baseline": "vector-first"},
+    {"system": "fused", "baseline": "fused-first"}
+  ]
+}

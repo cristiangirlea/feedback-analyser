@@ -1,18 +1,24 @@
 import errno
 import hashlib
 import io
+import math
 import subprocess
 import sys
 import tempfile
 import unittest
 import zipfile
 from collections import Counter
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import experiments as exp
+import questions
+import retrieval as r
+from files import ExperimentError, jsonl, lines, read, write
 from language import provenance
+from questions import build
 
 
 class Experiments(unittest.TestCase):
@@ -408,6 +414,329 @@ class Experiments(unittest.TestCase):
         self.assertEqual(list(exp.units(row, [])), [
             ("NAME", "MISSED", "Ada"), ("WORD", "WORD", None), ("WORD", "WORD", None)
         ])
+
+
+def answer(score, ranked=None):
+    return dict(score=score, ranked=ranked if ranked is not None else ([] if score is None else ["hit"]))
+
+
+def decide(positive, *negative):
+    return r.threshold([answer(v) for v in (positive, *negative)],
+                       [dict(relevant=["hit"])] + [dict(relevant=[]) for _ in negative])
+
+
+class Decisions(unittest.TestCase):
+    def test_tied_cut(self):
+        self.assertEqual(decide(0.7, 0.6, 0.6, 0.8), dict(
+            threshold=0.7, hits=1, answerable=1, hit_rate=1, returned=1, no_answer=3, returned_share=1 / 3))
+
+    def test_refuse_all(self):
+        chosen = decide(0.4, 0.8, 0.8, 0.8)
+        self.assertEqual(chosen["threshold"], math.nextafter(0.8, math.inf))
+        self.assertEqual((chosen["hits"], chosen["returned"]), (0, 0))
+
+    def test_refuse_none(self):
+        self.assertEqual(decide(-0.2, None, None, 0.8)["threshold"], -0.2)
+
+    def test_equal_answers(self):
+        self.assertEqual(r.ranked(answer(0.5), 0.5), ["hit"])
+        self.assertEqual(r.ranked(answer(0.5), math.nextafter(0.5, 1)), [])
+        self.assertEqual(r.ranked(answer(None, ["hit"]), 0), [])
+        self.assertEqual(r.ranked(answer(None, ["hit"]), None), ["hit"])
+
+    def test_bar_boundary(self):
+        def row(name, hit, share):
+            return dict(name=name, measures=[dict(name="hit_rate@10", value=hit), dict(name=r.SHARE, value=share)])
+        systems = [row("equal", 0.72, 1 / 3), row("hit", 0.71, 0), row("share", 1, 0.34)]
+        record = dict(runs={})
+        page = r.summary({"questions": dict(systems=systems)}, False, record)
+        self.assertEqual(record["bar"]["met"], {"equal": True, "hit": False, "share": False})
+        self.assertNotIn("Default rule", page)
+
+    def test_default_conditions(self):
+        def choose(q=0.01, c=0.02, share=0.1):
+            def result(low):
+                return dict(comparisons=[dict(system="fused", baseline="vector", measures=[
+                    dict(name="hit_rate@10", interval=dict(low=low, high=0.3))])],
+                    systems=[dict(name=k, measures=[dict(name=r.SHARE, value=v)])
+                             for k, v in (("fused", share), ("vector", 0.25))])
+            return r.default_rule(result(q), result(c), "fused")["default"]
+        self.assertEqual(choose(), "fused")
+        self.assertEqual(choose(q=0), "vector")
+        self.assertEqual(choose(c=0), "vector")
+        self.assertEqual(choose(share=0.25), "vector")
+
+
+class Retrieval(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.args = SimpleNamespace(part="development", private=None, fixture=True, held_out=False,
+                                    experiment="retrieval", group="comparison", work=self.root / "work",
+                                    results=self.root / "results", data=self.root, bounds=None,
+                                    comparison_record=None, commit="fixture", modified=False,
+                                    app="fixture", bridge="fixture", tool="fixture")
+
+    def test_options(self):
+        for options in (["--fixture", "--held-out"], ["--private", "unused"],
+                        ["--part", "held-out"], ["--language", "unused"], ["--bounds", "unused"],
+                        ["--held-out"], ["--group", "claims"], ["--number", "1"]):
+            with (self.subTest(options=options), patch.object(sys, "argv", ["experiments.py", "prepare", "retrieval", *options]),
+                  patch.object(r, "prepare") as prepare, redirect_stderr(io.StringIO())):
+                self.assertEqual(exp.main(), 2)
+                prepare.assert_not_called()
+
+    def test_fixture_order(self):
+        r.prepare(self.args)
+        folder = self.args.work / "questions"
+        texts = lines(folder / "texts.jsonl")
+        self.assertEqual(len(texts), 30)
+        self.assertEqual(sum(len(row["text"]) > 512 for row in texts), 2)
+        self.assertEqual([row["id"] for row in texts],
+                         sorted((f"c{i}" for i in range(1, 31)), key=lambda key: r.digest(r.SEED, key)))
+        self.assertEqual([bool(row["relevant"]) for row in lines(folder / "reference.jsonl")],
+                         [True] * 12 + [False] * 6)
+
+    def test_evidence(self):
+        raw = r.fixture_archive()
+        texts, items = r.scifact(raw, "development")
+        self.assertEqual(texts[0]["text"], "Bean growth\nBean shoots grew towards the light. The team repeated the trial.")
+        self.assertEqual(items[0]["relevant"], ["1"])
+        self.assertEqual([row["id"] for row in items], list("123456"))
+        self.assertEqual(r.scifact(raw, "held-out")[1][0]["id"], "11")
+
+    def test_corpus_hash(self):
+        self.args.fixture = False
+        with (patch.object(r, "source") as check_pin,
+              patch.object(r, "verified_split", return_value=([], {"corpus": "0" * 64}, [], None, set())),
+              patch.object(r, "reviews", return_value=[]), patch.object(r, "select", return_value=[])):
+            with self.assertRaisesRegex(ExperimentError, "corpus hash"):
+                r.review_set(self.args)
+        check_pin.assert_called_once_with(self.root, "amazon-polarity/test-00000-of-00001.parquet", False)
+
+    def test_worktree(self):
+        self.args.fixture = False
+        self.args.held_out = True
+        self.args.part = "held-out"
+        self.args.private = self.root / "sub"
+        self.args.private.mkdir()
+        (self.root / ".git").touch()
+        with patch.object(r, "verified_split") as verify, self.assertRaisesRegex(ExperimentError, "verification failed"):
+            r.review_set(self.args)
+        verify.assert_not_called()
+
+    def predict(self, distinct=False):
+        for group in ("questions", "claims"):
+            folder = self.args.work / group
+            reference = lines(folder / "reference.jsonl")
+            rows = []
+            texts = [row["id"] for row in lines(folder / "texts.jsonl")]
+            for name in r.SYSTEMS:
+                misses, returned, score = self.PLAN[name] if distinct else (0, 0, 0.7)
+                seen = [0, 0]
+                for ref in reference:
+                    ids = ref["relevant"]
+                    other = next((i for i in texts if i not in ids), None)
+                    place = seen[not ids]
+                    seen[not ids] += 1
+                    if distinct and ids:
+                        found = answer(score, [other] if place < misses else ids)
+                    elif distinct:
+                        # Below the threshold, keyword finds nothing and the others find something.
+                        found = answer(*((score, [other]) if place < returned else
+                                         (None, []) if name == "keyword" else (score - 0.1, [other])))
+                    else:
+                        found = answer(score if ids else None, ids)
+                    rows.append(dict(id=ref["id"], system=name, **found))
+            for i in (1, 2, 3):
+                path = folder / f"search-{i}.jsonl"
+                jsonl(path, rows)
+                write(path.with_suffix(".jsonl.json"), dict(stage="search", items=len(reference), seconds=1,
+                      texts=len(lines(folder / "texts.jsonl")), models={}, slowest_ms=dict.fromkeys(r.SYSTEMS, i), settings=dict(limit=10, first_window=True)))
+                path.with_suffix(".date").write_text("fixture")
+
+    # Misses among the questions with answers, answers among the others, and the deciding score.
+    PLAN = {"keyword": (0, 3, 2.5), "vector": (1, 1, 0.7), "fused": (2, 1, 0.7),
+            "fused-rerank": (3, 2, 0.3), "vector-first": (4, 0, 0.6), "fused-first": (5, 0, 0.6)}
+
+    def rewrite(self, group, change, meta=None):
+        for i in (1, 2, 3):
+            path = self.args.work / group / f"search-{i}.jsonl"
+            rows = lines(path)
+            change(rows)
+            jsonl(path, rows)
+            if meta:
+                record = path.with_suffix(".jsonl.json")
+                write(record, {**read(record), **meta})
+
+    def first(self, system, **change):
+        def apply(rows):
+            next(row for row in rows if row["system"] == system and row["ranked"]).update(change)
+        return apply
+
+    def test_system_results(self):
+        r.prepare(self.args)
+        # What an earlier experiment leaves in the shared volume.
+        (self.args.work / "tuning.json").write_text("{}")
+        self.predict(distinct=True)
+        r.tune(self.args)
+        exp.score(self.args)
+        folder = self.args.results / "comparison"
+        found = {}
+        for name in ("questions", "ranking", "claims"):
+            found[name] = {s["name"]: {m["name"]: m["value"] for m in s["measures"]}
+                           for s in read(folder / f"{name}-results.json")["systems"]}
+        tuning = read(folder / "tuning.json")["systems"]
+        self.assertEqual(tuning.keys(), set(r.SYSTEMS) - {"keyword"})
+        for name, (misses, returned, score) in self.PLAN.items():
+            with self.subTest(system=name):
+                if name != "keyword":
+                    self.assertEqual(tuning[name]["threshold"], score)
+                    self.assertEqual(found["ranking"][name][r.SHARE], 1)
+                for group in ("questions", "ranking"):
+                    self.assertAlmostEqual(found[group][name]["hit_rate@10"], (12 - misses) / 12)
+                self.assertAlmostEqual(found["questions"][name][r.SHARE], returned / 6)
+                self.assertAlmostEqual(found["claims"][name]["hit_rate@10"], (6 - misses) / 6)
+                self.assertNotIn(r.SHARE, found["claims"][name])
+
+    def test_wrong_answers(self):
+        cases = [("fused", dict(score=0.5), "fusion decision differs"),
+                 ("fused-rerank", dict(score=None), "missing deciding score"),
+                 ("vector", dict(ranked=["absent"]), "invalid ranked list"),
+                 ("vector", dict(ranked=["c1", "c1"]), "invalid ranked list"),
+                 ("keyword", dict(ranked=[]), "invalid ranked list"),
+                 ("keyword", dict(id="absent"), "prediction ids differ")]
+        r.prepare(self.args)
+        self.predict()
+        self.assertEqual(len(r.predictions(self.args, "questions")[1]), 6)
+        for system, change, reason in cases:
+            with self.subTest(change=change):
+                self.predict()
+                self.rewrite("questions", self.first(system, **change))
+                with self.assertRaisesRegex(ExperimentError, reason):
+                    r.tune(self.args)
+
+    def test_changed_after_tuning(self):
+        r.prepare(self.args)
+        self.predict()
+        r.tune(self.args)
+        self.rewrite("questions", self.first("keyword", score=0.6))
+        with self.assertRaisesRegex(ExperimentError, "tuning inputs changed"):
+            exp.score(self.args)
+        self.predict()
+        self.rewrite("claims", lambda rows: None, dict(models=dict(embed="another")))
+        with self.assertRaisesRegex(ExperimentError, "search settings changed"):
+            exp.score(self.args)
+
+    def test_published_content(self):
+        r.prepare(self.args)
+        self.predict()
+        r.tune(self.args)
+        exp.score(self.args)
+        notes = read(self.args.work / "questions/notes.json")
+        folder = self.args.results / "comparison"
+        good, record = read(folder / "tuning.json"), read(folder / "record.json")
+        self.args.bounds = self.root / "tuning.json"
+        self.args.comparison_record = self.root / "record.json"
+
+        def check(**change):
+            write(self.args.bounds, {**good, **change})
+            write(self.args.comparison_record,
+                  {**record, "tuning_sha256": questions.sha(self.args.bounds.read_bytes())})
+            return r.published(self.args, notes)
+
+        self.assertEqual(check(), self.args.bounds.read_bytes())
+        fewer = {k: v for k, v in good["systems"].items() if k != "fused"}
+        for change in (dict(part="held-out"), dict(corpus="x"), dict(development="x"), dict(predictions="x"),
+                       dict(models=dict(embed="x")), dict(settings={}), dict(systems=fewer),
+                       dict(systems={**good["systems"], "fused": dict(threshold="0.7")})):
+            with self.subTest(change=change), self.assertRaisesRegex(ExperimentError, "invalid development tuning"):
+                check(**change)
+
+    def test_repeats(self):
+        r.prepare(self.args)
+        self.predict()
+        path = self.args.work / "questions/search-2.jsonl"
+        path.write_bytes(path.read_bytes() + b"\n")
+        with self.assertRaisesRegex(ExperimentError, "repeats differ"):
+            r.tune(self.args)
+
+    def test_missing_tuning(self):
+        self.args.held_out = True
+        self.args.part = "held-out"
+        with self.assertRaisesRegex(ExperimentError, "missing published"):
+            r.published(self.args, {})
+        with self.assertRaisesRegex(ExperimentError, "only development"):
+            r.tune(self.args)
+
+    def test_changed_tuning(self):
+        self.args.bounds = self.root / "tuning.json"
+        self.args.comparison_record = self.root / "record.json"
+        write(self.args.comparison_record, dict(part="development", tuning_sha256=questions.sha(b"{}")))
+        self.args.bounds.write_bytes(b"{} ")
+        with self.assertRaisesRegex(ExperimentError, "published tuning differs"):
+            r.published(self.args, {})
+
+    def test_private_results(self):
+        marker = "Hushed marmalade packed in a brown box"
+        review = "review-95862931"
+        private = self.root / "outside"
+        private.mkdir()
+        public = self.root / "published"
+        public.mkdir()
+        key = bytes(range(32))
+        rows = [dict(id=f"{kind}-{i:012x}", kind=kind, question=f"Question number {i:03d}?",
+                     relevant=[review] if i < 100 else [], answer="yes" if i < 100 else None,
+                     quote=dict(review=review, start=0, end=3) if i < 100 else None)
+                for i in range(130) for kind in ["answered" if i < 100 else "invented"]]
+        dev, held = build.split(rows, key)
+        held[0]["question"] = marker
+        texts = [dict(id=review, text="yes")]
+        (private / build.SPLIT_FILE).write_bytes(key)
+        jsonl(private / questions.HELD, held)
+        jsonl(public / questions.DEVELOPMENT, dev)
+        manifest = dict(seed=questions.SEED, corpus=r.review_hash(texts),
+                        recipes=dict.fromkeys(questions.RECIPES, "a" * 64),
+                        counts={"answered": 50, "several": 0, "invented": 15, "left-out": 0},
+                        digests=sorted(questions.mac(key, questions.canonical(row)) for row in held))
+        write(public / questions.MANIFEST, manifest)
+        self.args.fixture = False
+        log = io.StringIO()
+        with (patch.object(questions, "DEFAULT_OUT", public), patch.object(r, "reviews", return_value=[]),
+              patch.object(r, "select", return_value=texts), patch.object(r, "source", return_value=r.fixture_archive()),
+              redirect_stdout(log), redirect_stderr(log)):
+            r.prepare(self.args)
+            self.predict()
+            r.tune(self.args)
+            exp.score(self.args)
+            comparison = self.args.results / "comparison"
+            self.args.bounds = comparison / "tuning.json"
+            self.args.comparison_record = comparison / "record.json"
+            self.args.work = self.root / "second"
+            self.args.results = self.root / "release"
+            self.args.part = "held-out"
+            self.args.held_out = True
+            self.args.private = private
+            r.prepare(self.args)
+            self.predict()
+            exp.score(self.args)
+            (private / build.SPLIT_FILE).write_bytes(bytes(32))
+            with self.assertRaisesRegex(ExperimentError, "^question verification failed$"):
+                r.review_set(self.args)
+        work = self.args.work / "questions"
+        for path in (work / "input.jsonl", work / "search-1.jsonl"):
+            self.assertEqual({row["id"] for row in lines(path)}, set(manifest["digests"]))
+        published = self.args.results / "comparison"
+        output = log.getvalue() + "".join(path.read_text() for path in published.iterdir())
+        for secret in (review, marker, held[0]["id"]):
+            self.assertNotIn(secret, output)
+        self.assertIn("did not establish a difference", output)
+        self.assertIn("ranking alone", output)
+        self.assertIn("| fused-rerank | 3 | 3 |", output)
+        self.assertEqual(read(published / "record.json")["defaults"]["fused"]["default"], "vector")
+        result = read(published / "questions-results.json")
+        self.assertEqual({row["id"] for row in result["systems"][0]["items"]}, set(manifest["digests"]))
 
 
 if __name__ == "__main__":

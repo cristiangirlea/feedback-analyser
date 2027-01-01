@@ -1,0 +1,8 @@
+{"id": 1, "claim": "Bean shoots grew towards the light.", "evidence": {"1": [{"sentences": [0], "label": "SUPPORT"}]}, "cited_doc_ids": [8]}
+{"id": 2, "claim": "Thick glass cooled more slowly.", "evidence": {"2": [{"sentences": [0], "label": "SUPPORT"}]}, "cited_doc_ids": [8]}
+{"id": 3, "claim": "Dry soil absorbed the first drops.", "evidence": {"3": [{"sentences": [0], "label": "SUPPORT"}]}, "cited_doc_ids": [8]}
+{"id": 4, "claim": "Crystals formed at the edge of the dish.", "evidence": {"4": [{"sentences": [0], "label": "SUPPORT"}]}, "cited_doc_ids": [8]}
+{"id": 5, "claim": "The moths rested after dark.", "evidence": {"5": [{"sentences": [0], "label": "SUPPORT"}]}, "cited_doc_ids": [8]}
+{"id": 6, "claim": "The balloon expanded on ascent.", "evidence": {"6": [{"sentences": [0], "label": "SUPPORT"}]}, "cited_doc_ids": [8]}
+{"id": 7, "claim": "The highest tide occurred at noon.", "evidence": {}, "cited_doc_ids": [8]}
+{"id": 8, "claim": "Pollen grains settled on the slide.", "evidence": {}, "cited_doc_ids": [8]}

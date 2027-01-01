@@ -468,16 +468,7 @@ final readonly class MaskingProcessor
      */
     private function store(Import $import, string $token, int $rowId, MappedRow $mapped, MaskOutcome $outcome, array $provenance): bool
     {
-        $labels = [];
-
-        foreach ($mapped->labels as $name => $value) {
-            $labels[$name] = $outcome->extras[self::LABEL.$name]['text'] ?? $value;
-        }
-
-        // An id in which the bridge found anything is not kept; the dedup key was made before and stays.
-        $externalId = ($outcome->extras[self::EXTERNAL_ID]['found'] ?? false) ? null : $mapped->externalId;
-
-        return DB::transaction(function () use ($import, $token, $rowId, $mapped, $outcome, $provenance, $labels, $externalId): bool {
+        return DB::transaction(function () use ($import, $token, $rowId, $mapped, $outcome, $provenance): bool {
             $current = $this->locked($import->id, $token);
             $row = $current === null ? null : ImportRow::query()->lockForUpdate()->find($rowId);
 
@@ -490,48 +481,7 @@ final readonly class MaskingProcessor
                 return true;
             }
 
-            // Registered only by a run that may store the row; the registry sits above a workspace.
-            $models = [];
-
-            foreach ($outcome->spans as $span) {
-                if (str_starts_with($span['source'], 'model:') && ! isset($models[$span['model']])) {
-                    $models[$span['model']] = RegisteredModel::query()->createOrFirst([
-                        'task' => 'redact',
-                        'name' => $span['model'],
-                        'revision' => $provenance['revision'],
-                        'file_hash' => $provenance['file_hash'],
-                    ])->id;
-                }
-            }
-
-            $comment = Comment::query()->create([
-                'source_id' => $current->source_id,
-                'masked_text' => $outcome->maskedText,
-                'external_id' => $externalId,
-                'dedup_key' => $row->dedup_key,
-                'commented_at' => $mapped->date === null ? null : Carbon::parse($mapped->date)->utc(),
-                'rating' => $mapped->rating,
-                'language' => $mapped->language,
-                'labels' => json_encode((object) $labels, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
-            ]);
-
-            foreach ($outcome->spans as $span) {
-                $byModel = str_starts_with($span['source'], 'model:');
-
-                MaskSpan::query()->create([
-                    'comment_id' => $comment->id,
-                    'original_start' => $span['start'],
-                    'original_end' => $span['end'],
-                    'masked_start' => $span['masked_start'],
-                    'masked_end' => $span['masked_end'],
-                    'label' => $span['label'],
-                    'rule' => $byModel ? null : substr($span['source'], strlen('rule:')),
-                    'model_id' => $byModel ? $models[$span['model']] : null,
-                    'score' => $span['score'],
-                ]);
-            }
-
-            $this->segments->write($comment);
+            $this->storeComment($current->source_id, $row->dedup_key, $mapped, $outcome, $provenance);
 
             RowSubmissions::end($row, ['status' => RowStatus::Stored]);
             // A step forward: an import that waits for the bridge counts its hours from here.
@@ -539,6 +489,64 @@ final readonly class MaskingProcessor
 
             return true;
         });
+    }
+
+    /** @param  array{revision: string, file_hash: string}  $provenance */
+    public function storeComment(int $sourceId, string $dedupKey, MappedRow $mapped, MaskOutcome $outcome, array $provenance): Comment
+    {
+        $labels = [];
+
+        foreach ($mapped->labels as $name => $value) {
+            $labels[$name] = $outcome->extras[self::LABEL.$name]['text'] ?? $value;
+        }
+
+        // An id in which the bridge found anything is not kept; the dedup key was made before and stays.
+        $externalId = ($outcome->extras[self::EXTERNAL_ID]['found'] ?? false) ? null : $mapped->externalId;
+
+        // Registered only by a run that may store the row; the registry sits above a workspace.
+        $models = [];
+
+        foreach ($outcome->spans as $span) {
+            if (str_starts_with($span['source'], 'model:') && ! isset($models[$span['model']])) {
+                $models[$span['model']] = RegisteredModel::query()->createOrFirst([
+                    'task' => 'redact',
+                    'name' => $span['model'],
+                    'revision' => $provenance['revision'],
+                    'file_hash' => $provenance['file_hash'],
+                ])->id;
+            }
+        }
+
+        $comment = Comment::query()->create([
+            'source_id' => $sourceId,
+            'masked_text' => $outcome->maskedText,
+            'external_id' => $externalId,
+            'dedup_key' => $dedupKey,
+            'commented_at' => $mapped->date === null ? null : Carbon::parse($mapped->date)->utc(),
+            'rating' => $mapped->rating,
+            'language' => $mapped->language,
+            'labels' => json_encode((object) $labels, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
+        ]);
+
+        foreach ($outcome->spans as $span) {
+            $byModel = str_starts_with($span['source'], 'model:');
+
+            MaskSpan::query()->create([
+                'comment_id' => $comment->id,
+                'original_start' => $span['start'],
+                'original_end' => $span['end'],
+                'masked_start' => $span['masked_start'],
+                'masked_end' => $span['masked_end'],
+                'label' => $span['label'],
+                'rule' => $byModel ? null : substr($span['source'], strlen('rule:')),
+                'model_id' => $byModel ? $models[$span['model']] : null,
+                'score' => $span['score'],
+            ]);
+        }
+
+        $this->segments->write($comment);
+
+        return $comment;
     }
 
     // True when the row moved: quarantined by this call, or a copy of a comment stored meanwhile, which is looked up first.

@@ -39,6 +39,7 @@ class ExperimentsScriptTest(unittest.TestCase):
         *) echo "robustness sentences reviews" ;;
       esac ;;
       *"experiments.py prepare aspects"*) echo aspects ;;
+      *"experiments.py prepare retrieval"*) echo questions claims ;;
       *"experiments.py prepare themes"*) case "$*" in
         *--held-out*) echo held-out ;;
         *) echo "tuning comparison" ;;
@@ -98,9 +99,15 @@ exit "${STUB_FETCH:-1}"
             checkout = folder / "checkout"
             (checkout / "scripts").mkdir(parents=True)
             (checkout / "eval/data").mkdir(parents=True)
-            for name in ("bridge.sh", "run_experiments.sh", "check_experiments.sh"):
+            for name in ("bridge.sh", "search.sh", "run_experiments.sh", "check_experiments.sh"):
                 shutil.copy(Path(ROOT, "scripts", name), checkout / "scripts")
             shutil.copy(Path(ROOT, "compose.yaml"), checkout)
+            (checkout / "app/database").mkdir(parents=True)
+            shutil.copy(Path(ROOT, "app/database/roles.sql"), checkout / "app/database")
+            if settings.get("STUB_PRIVATE"):
+                (folder / "private").mkdir()
+                (checkout / "inside").mkdir()
+                (checkout / ".git").touch()
             if real:
                 (folder / "git").write_text("""#!/usr/bin/env bash
 echo "git $*" >> "$STUB_LOG"
@@ -118,10 +125,11 @@ fi
             if existing:
                 (checkout / "eval/results/sentiment/robustness").mkdir(parents=True)
             if settings.get("STUB_BOUNDS"):
-                published = checkout / "eval/results/themes/comparison"
-                published.mkdir(parents=True)
-                (published / "tuning.json").write_text("saved")
-                (published / "record.json").write_text("{}")
+                for name in ("themes", "retrieval"):
+                    published = checkout / "eval/results" / name / "comparison"
+                    published.mkdir(parents=True)
+                    (published / "tuning.json").write_text("saved")
+                    (published / "record.json").write_text("{}")
                 (checkout / "bounds.json").write_text("saved")
                 (checkout / "eval/results/themes/tuning.json").write_text("saved")
             for name in labels:
@@ -158,7 +166,13 @@ fi
         self.assertTrue(any("build" in call and "--build-context retrieval=" in call for call in calls))
         self.assertFalse(any("stale-image" in call for call in calls))
         self.assertEqual(sum("evaluation:predict" in call for call in calls), 27)
-        self.assertEqual(sum("experiments.py score" in call for call in calls), 4)
+        self.assertEqual(sum("evaluation:search" in call for call in calls), 6)
+        scores = [call for call in calls if "experiments.py score" in call]
+        self.assertEqual(len(scores), 5)
+        # One volume serves every experiment, so none may meet another's results.
+        for call in scores:
+            name = re.search("score ([a-z]+)", call)[1]
+            self.assertIn(f"--results /work/results/{name} ", call)
         self.assertFalse(any(" fetch" in call or "scripts/fetch_data.py" in call or
                              call.startswith("host-python ") for call in calls))
         self.assertTrue(any("volume rm" in call for call in calls))
@@ -236,6 +250,47 @@ fi
             result, calls = self.run_check(real=True, args=(*options, "--bounds", "bounds.json"), STUB_BOUNDS="1")
             self.assertEqual(result.returncode, 2)
             self.assertEqual(calls, [])
+
+    def test_retrieval(self):
+        result, calls = self.run_check(real=True, args=("retrieval",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        stages = [call for call in calls if "evaluation:search" in call or "artisan migrate" in call
+                  or "experiments.py" in call]
+        self.assertEqual([re.search(r"(?:experiments.py|artisan) ([a-z:]+)", call)[1] for call in stages],
+                         ["prepare", "migrate", *["evaluation:search"] * 6, "tune", "score"])
+        self.assertIn("score retrieval --group comparison", stages[-1])
+        self.assertIn("eval/results/retrieval:/results", stages[-1])
+        fetched = next(call for call in calls if "scripts/fetch_data.py fetch" in call)
+        self.assertIn("--only amazon-polarity --only scifact", fetched)
+        self.assertFalse(any("/private" in call or "/bounds" in call for call in calls))
+
+    def test_retrieval_held_out(self):
+        args = ("retrieval", "--held-out")
+        given = (*args, "--private", "../private")
+        result, calls = self.run_check(real=True, args=given, STUB_PRIVATE="1")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("missing tuning", result.stderr)
+        self.assertEqual(calls, [])
+        result, calls = self.run_check(real=True, args=given, STUB_PRIVATE="1", STUB_BOUNDS="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any("experiments.py tune" in call for call in calls))
+        private = [call for call in calls if "/private" in call]
+        self.assertEqual(len(private), 1)
+        self.assertIn("experiments.py prepare retrieval", private[0])
+        self.assertIn("/private:/private:ro", private[0])
+        for call in (private[0], next(call for call in calls if "experiments.py score" in call)):
+            self.assertIn("retrieval/comparison/tuning.json:/bounds:ro", call)
+            self.assertIn("--bounds /bounds --comparison-record /comparison-record", call)
+        self.assertTrue(any("eval/results/retrieval/held-out:/results" in call for call in calls))
+        for options, reason in ((args, "requires --private"), ((*args, "--private", "missing"), "requires --private"),
+                                ((*args, "--private", "inside"), "inside a checkout"),
+                                (("retrieval", "--private", "../private"), "requires held-out retrieval"),
+                                (("themes", "--held-out", "--private", "../private"), "requires held-out retrieval")):
+            with self.subTest(options=options):
+                result, calls = self.run_check(real=True, args=options, STUB_PRIVATE="1", STUB_BOUNDS="1")
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(reason, result.stderr)
+                self.assertEqual(calls, [])
 
     def test_language_before_prediction(self):
         for experiment, labels in (("aspects", ("aspects.jsonl", "aspects.json")),

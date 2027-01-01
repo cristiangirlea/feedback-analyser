@@ -114,13 +114,22 @@ def verify(args):
     if args.private is None and not any((out / name).exists() or (out / name).is_symlink()
                                         for name in (DEVELOPMENT, MANIFEST)):
         return
+    _, _, held, _, matches = verified_split(out, args.private)
+    if args.private is None:
+        return
+    matches.update(leaks(held, compared=out / DEVELOPMENT))
+    if matches:
+        raise Invalid("\n".join(sorted(matches)))
+
+
+def verified_split(out, private):
     seen, questions = set(), set()
     development = load(out / DEVELOPMENT, seen, questions)
     data = public_manifest(out / MANIFEST, development)
-    if args.private is None:
-        return
-    held = load(args.private / HELD, seen, questions)
-    key = read_key(args.private)
+    if private is None:
+        return development, data, [], None, set()
+    held = load(private / HELD, seen, questions)
+    key = read_key(private)
     if (Counter(row["kind"] for row in held) != Counter(data["counts"])
             or sorted(mac(key, canonical(row)) for row in held) != data["digests"]):
         raise Invalid("held-out digest or count mismatch")
@@ -129,6 +138,4 @@ def verify(args):
         raise Invalid("invalid split")
     # Items are compared as build compared them; JSON escapes in the file would match other text.
     matches = {identifier for pair in overlaps(held + development) for identifier in pair}
-    matches.update(leaks(held, compared=out / DEVELOPMENT))
-    if matches:
-        raise Invalid("\n".join(sorted(matches)))
+    return development, data, held, key, matches

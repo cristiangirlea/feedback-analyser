@@ -19,8 +19,12 @@ const WAYS_ROUND_THE_MODEL = [
     'newQueryWithoutScopes(' => '/newQueryWithoutScopes?\s*\(/',
 ];
 
-// Match only the pre-workspace lookup and the two transaction settings, leaving every other call visible.
+// Match only the named expressions so a second call stays visible.
 const ALLOWED_EXPRESSIONS = [
+    // The lock keeps a workspace from appearing between the scratch check and the rollback.
+    'Console/Commands/EvaluationSearchCommand.php' => [
+        "DB::statement('lock table workspaces in share row exclusive mode nowait');",
+    ],
     'Models/AgentRunToken.php' => [
         <<<'PHP'
 return self::query()
