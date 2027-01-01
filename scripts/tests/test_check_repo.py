@@ -1,6 +1,8 @@
 import importlib.util
 import os
+import re
 import unittest
+from unittest.mock import patch
 
 SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "check_repo.py")
 spec = importlib.util.spec_from_file_location("check_repo", SCRIPT)
@@ -135,6 +137,134 @@ class CiGuard(unittest.TestCase):
 
     def test_no_jobs_fails(self):
         self.assertTrue(check_repo.ci_guard_failures("name: CI\n"))
+
+
+class PublishWorkflow(unittest.TestCase):
+    guard = "    if: " + check_repo.PRIVATE_GUARD
+    ci = GOOD_CI.replace("jobs:", "permissions:\n  contents: read\njobs:")
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(os.path.dirname(SCRIPT), "..", ".github", "workflows", "publish.yml"), encoding="utf-8") as file:
+            cls.workflow = file.read()
+
+    def findings(self, publish=None, ci=None, files=("ci.yml", "publish.yml")):
+        texts = {"ci.yml": ci or self.ci, "publish.yml": publish or self.workflow}
+        with patch.object(check_repo.os, "listdir", return_value=list(files)), \
+                patch.object(check_repo, "read_text", side_effect=lambda path: texts[os.path.basename(path)]):
+            return check_repo.ci_failures()
+
+    def edited(self, before, after, count=1):
+        self.assertIn(before, self.workflow)
+        return self.findings(self.workflow.replace(before, after, count))
+
+    def refused(self, edits, word):
+        for before, after in edits:
+            with self.subTest(before=before, after=after):
+                self.assertTrue(any(word in e and "publish.yml" in e for e in self.edited(before, after)))
+
+    def test_the_real_workflow_passes_and_harmless_edits_too(self):
+        self.assertEqual(self.findings(), [])
+        for before, after in (("timeout-minutes: 30", "timeout-minutes: 40"), ("name: Publish", "name: Publish images"),
+                              ("    needs: [check]", "    needs: [check]  # tested first")):
+            self.assertEqual(self.edited(before, after), [])
+
+    def test_every_publish_job_needs_one_private_guard(self):
+        for job in check_repo.PUBLISH_JOBS:
+            for bad in ("    if: true", self.guard + "\n    if: true", "    name: first\n" + self.guard):
+                with self.subTest(job=job, guard=bad):
+                    errors = self.edited(f"  {job}:\n{self.guard}", f"  {job}:\n{bad}")
+                    self.assertTrue(any(f"job {job} needs if:" in e for e in errors))
+
+    def test_only_version_tags_trigger_publish(self):
+        self.refused([
+            ("tags: ['v*']", "tags: ['*']"),
+            ("tags: ['v*']", "tags: ['v*']\n    branches: [main]"),
+            ("tags: ['v*']", "tags: ['v*']\n  workflow_dispatch:"),
+            ("tags: ['v*']", "tags: ['v*']\n  pull_request:"),
+            ("on:\n", "on: [push]\non:\n"),
+        ], "trigger")
+
+    def test_nothing_gets_a_version_before_its_attestation(self):
+        steps = re.split(r"(?m)^(?=      - )", self.workflow[self.workflow.index("\n  publish:"):self.workflow.index("\n  # A job of its own")])
+        tag, release, image, bundle = (next(step for step in steps if word in step) for word in (
+            "publish_release.sh tag", "publish_release.sh release", "outputs.backup }}", "subject-path"))
+        for early, late in ((tag, image), (tag, bundle), (release, tag)):
+            with self.subTest(early=early, late=late):
+                errors = self.findings(self.workflow.replace(early, "", 1).replace(late, early + late, 1))
+                self.assertTrue(any("must hold the line later" in e for e in errors), errors)
+        attested = [step for step in steps if "attest-build-provenance" in step]
+        self.assertEqual(len(attested), 6)
+        for step in attested:
+            self.assertTrue(any("must hold the line" in e for e in self.edited(step, "")))
+
+    def test_only_the_known_lines_publish(self):
+        for job, line in (("check", 'gh release create "$TAG"'), ("publish", 'docker buildx imagetools create -t "$IMAGE/app:1" x'),
+                          ("latest", "docker push x"), ("publish", 'bash scripts/publish_release.sh tag "${digests[@]}"')):
+            with self.subTest(job=job, line=line):
+                at = self.workflow.index("    steps:\n", self.workflow.index(f"\n  {job}:")) + len("    steps:\n")
+                errors = self.findings(self.workflow[:at] + f"      - run: |\n          {line}\n" + self.workflow[at:])
+                self.assertTrue(any(f"job {job} publishes by an unknown line" in e for e in errors), errors)
+
+    def test_only_the_known_actions_are_used(self):
+        pinned = "docker/build-push-action@" + "a" * 40
+        for bad in (f"      - uses: {pinned}\n        with:\n          push: true\n", f"      - name: x\n        'uses': '{pinned}'\n"):
+            for job in check_repo.PUBLISH_JOBS:
+                if job == "build-arm64":
+                    continue
+                with self.subTest(job=job, bad=bad):
+                    at = self.workflow.index("      - ", self.workflow.index(f"\n  {job}:"))
+                    errors = self.findings(self.workflow[:at] + bad + self.workflow[at:])
+                    self.assertTrue(any(f"job {job} uses an unknown action" in e for e in errors), errors)
+
+    def test_a_step_in_another_spelling_is_refused(self):
+        pinned = "docker/build-push-action@" + "a" * 40
+        at = self.workflow.index("      - ", self.workflow.index("\n  publish:"))
+        for bad in (f"      - {{uses: {pinned}, with: {{push: true}}}}\n", f"      -  uses: {pinned}\n", f"      -\n        uses: {pinned}\n"):
+            with self.subTest(bad=bad):
+                self.assertTrue(any("another spelling" in e for e in self.findings(self.workflow[:at] + bad + self.workflow[at:])))
+
+    def test_nothing_is_published_before_the_tests(self):
+        build, both = "    needs: [check]\n", "    needs: [build-amd64, build-arm64]\n"
+        self.refused([(build, ""), (both, ""), (both, "    needs: [build-amd64]\n"), ("    needs: [publish]\n", "")], "must wait for")
+        self.refused([("run: bash scripts/check.sh", "run: 'true'"), ("          bash scripts/check_release.sh", "          echo"),
+                      ("steps: *build", "steps: []")], "must hold the line")
+        self.refused([("      - name: Check\n", "      - name: Check\n        continue-on-error: true\n"),
+                      ("      - name: Start the stack", "      - if: false\n        name: Start the stack")], "skipped")
+        self.assertTrue(any("must wait for" in e for e in self.findings(self.workflow[::-1].replace(build[::-1], "", 1)[::-1])))
+
+    def test_the_jobs_are_the_known_ones_each_once(self):
+        job = f"\n  check:\n{self.guard}\n    runs-on: ubuntu-latest\n"
+        for text in (self.workflow + job, self.workflow + job.replace("check", "extra")):
+            self.assertTrue(any("each once" in e for e in self.findings(text)))
+
+    def test_default_permissions_cannot_write_or_be_implicit(self):
+        default = "permissions:\n  contents: read\n"
+        for bad in ("", "permissions: write-all\n", "permissions: {contents: write}\n", default + "  packages: write\n", default + "  contents: read\n"):
+            with self.subTest(permissions=bad):
+                self.assertTrue(any("permissions" in e for e in self.edited(default, bad)))
+                self.assertTrue(any("ci.yml" in e and "permissions" in e for e in self.findings(ci=self.ci.replace(default, bad))))
+        self.assertTrue(self.findings(ci=self.ci + "    permissions:\n      packages: write\n"))
+
+    def test_writes_are_confined_to_the_named_jobs_and_scopes(self):
+        self.refused([
+            ("    timeout-minutes: 60", "    permissions:\n      packages: write"),
+            ("    timeout-minutes: 60", "    permissions: write-all"),
+            ("    timeout-minutes: 60", "    'permissions': {contents: write}"),
+            ("packages: write", "packages: write\n      id-token: write"),
+            ("attestations: write", "attestations: write\n      issues: write"),
+            ("build-arm64:\n", "other:\n"),
+            ("id-token: write", "id-token: read"),
+        ], "permissions")
+
+    def test_every_action_is_pinned_to_a_commit(self):
+        self.refused([("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "actions/checkout@v7"),
+                      ("      - name: Make the", "      - uses: someone/thing@main\n      - name: Make the")], "commit hash")
+        self.assertTrue(any("ci.yml" in e for e in self.findings(ci=self.ci + "    steps:\n      - uses: actions/checkout@v7\n")))
+
+    def test_another_workflow_file_is_refused(self):
+        for name in ("other.yml", "other.yaml"):
+            self.assertTrue(any(name in e for e in self.findings(files=("ci.yml", name, "publish.yml"))))
 
 
 class RulePaths(unittest.TestCase):

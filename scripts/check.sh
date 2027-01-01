@@ -81,4 +81,12 @@ bash scripts/check_web.sh
 echo "== deploy"
 bash scripts/check_deploy.sh
 
+echo "== release bundle"
+# It builds every image again and downloads the bridge's models; the publish workflow always runs it.
+if [ "${CHECK_RELEASE:-0}" = "1" ]; then
+  bash scripts/check_release.sh
+else
+  echo "skipped: set CHECK_RELEASE=1 to run it"
+fi
+
 echo "check passed"

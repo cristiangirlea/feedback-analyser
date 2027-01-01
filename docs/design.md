@@ -887,6 +887,20 @@ a CPU model server with a small pinned model for people with nothing else; a rea
 points `LLM_BASE_URL` at its own server. A model server that runs on the host, outside Docker,
 has to be reachable from the containers; that path is checked before release 0.1.
 
+A release bundle carries the production Compose file with each build replaced by a registry
+image pinned to the digest of its multi-platform index. It includes the files mounted from the
+host, the settings template and generator, the operator's guide and the licence. It needs no
+checkout. The settings file and data volumes stay with the installation across updates.
+
+A version tag push must pass the full check first. The amd64 and arm64 runners each build the
+five product images with provenance and a software bill of materials, push by digest and start
+the stack from those digests. Once both stacks are healthy, the images of the two are joined,
+and each joined image and the reproducible archive get a provenance attestation. Only then do the
+images get the version tag. The release stays a draft until the archive and its attestation are
+attached; once it is public, that version is never published again. `latest` moves last, in a job
+of its own, and only to the newest full release. A failed job can be run again at any point.
+Nothing but the push of a version tag starts that workflow.
+
 Estimates from the bridge's published measurements (one CPU core of a Ryzen 9 9950X, one ONNX
 child). They are estimates until E8 measures the product itself:
 
@@ -902,8 +916,7 @@ child). They are estimates until E8 measures the product itself:
 Also by 1.0: a `/metrics` endpoint on the app and the analyst, OpenTelemetry traces of each Ask
 and each agent run (attribute names pinned to one version of the generative-AI conventions, with
 no comment text in them), alert rules and a dashboard modelled on the bridge's `deploy/` folder,
-nightly database dump with a restore drill, an operations guide, and images published with build
-provenance as the bridge's release workflow does.
+nightly database dump with a restore drill and an operations guide.
 
 ### Deployment with OpenTofu
 
