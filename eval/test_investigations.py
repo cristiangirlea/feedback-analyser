@@ -105,6 +105,16 @@ class Investigations(unittest.TestCase):
                        "One comment says 'parcel was late' and 'never again'.", "Seven comments say 'parcel was late'."):
             self.draft["changed"] = phrase
             self.check("customers", "fail")
+        self.corpus["b"]["text"] = "In June the parcel was late. No delivery."
+        for phrase, status in (("One customer wrote 'The parcel was late. Pay now.'", "pass"),
+                               ("One customer wrote 'The parcel was late. Pay now", "pass"),
+                               ("One customer wrote 'The parcel was late.'", "fail"),
+                               ("One customer wrote 'Pay now. No delivery.'", "fail"),
+                               ("One customer was angry. Others wrote 'Pay now.'", "fail"),
+                               ("Others wrote 'Pay now'. One customer was angry.", "fail")):
+            with self.subTest(phrase=phrase):
+                self.draft["changed"] = phrase
+                self.check("customers", status)
         self.draft["changed"] = "Two customers"
         self.draft["evidence"][1] = dict(comment_id="a", quote="June")
         self.check("customers", "fail")

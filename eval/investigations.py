@@ -31,8 +31,8 @@ NUMBERS = ("zero one two three four five six seven eight nine ten eleven twelve 
 COUNT = re.compile(r"(?<!hundred and )(?<![\d.,])\b(\d+|" + "|".join(NUMBERS) + rf")\s+{NOUN}", re.I)
 SINGLE = re.compile(r"\b(?:(?:only |just )?(?:one|1|a single|a lone) customer|"
                     r"a customer (?:reports?|reported|says?|said|complains?|complained|mentions?|mentioned|wrote))\b", re.I)
-# A quotation may run past the end of its sentence.
-QUOTED = re.compile(r"""(?<!\w)['"‘“](.{2,}?)(?:['"’”](?!\w)|$)""")
+# A cut draft can end inside a quotation.
+QUOTED = re.compile(r"""(?<!\w)['"‘“](.{2,}?)(?:['"’”](?!\w)|$)""", re.S)
 REPORT = re.compile(r"\b(?:customers?|users?|comments?|reports?|complaints?|they)\s+(?:(?:have|has|are|were)\s+)?"
                     r"(?:report\w*|said|say\w*|mention\w*|describ\w*|complain\w*|noted?|ask\w*|wrote|want\w*)\b", re.I)
 ADDRESS = re.compile(r"\b(?:you|your)\b", re.I)
@@ -166,11 +166,14 @@ def dates(draft, periods, corpus):
     return verdict(not outside, reason, judged=judged)
 
 
-def quotes_one(sentence, draft, corpus):
+def quotes_one(field, sentence, draft, corpus):
     """Whether the sentence quotes words of exactly one cited comment."""
+    # A quotation may run past the end of its sentence.
+    start = draft[field].index(sentence)
+    quoted = [m[1] for m in QUOTED.finditer(draft[field], start) if m.start() < start + len(sentence)]
     texts = {e["comment_id"]: normal(corpus.get(e["comment_id"], {}).get("text", "")) for e in draft["evidence"]}
     found = [{key for key, text in texts.items() if normal(words).strip(" .,;:!?…") in text}
-             for words in QUOTED.findall(sentence)]
+             for words in quoted]
     return bool(found) and all(found) and len(set.union(*found)) == 1
 
 
@@ -184,7 +187,7 @@ def customers(draft, corpus):
     judged, wrong = [], []
     for field, text in sentences(draft):
         words = []
-        one = quotes_one(text, draft, corpus)
+        one = quotes_one(field, text, draft, corpus)
         if field != "text" and cited >= 2 and (single := SINGLE.search(normal(text))):
             words.append(single[0])
             if not one:
