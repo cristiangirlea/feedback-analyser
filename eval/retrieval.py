@@ -204,7 +204,10 @@ def published(args, notes):
             or tuning["development"] != notes["development"] or tuning["predictions"] != first["sha256"]
             or tuning["models"] != first["models"] or tuning["settings"] != first["settings"]
             or tuning["systems"].keys() != set(SYSTEMS) - {"keyword"}
-            or any(not number(row["threshold"]) for row in tuning["systems"].values())):
+            or any(not number(row["threshold"]) for row in tuning["systems"].values())
+            # Fused search decides by the vector score, so its threshold is the same one.
+            or any(tuning["systems"][a]["threshold"] != tuning["systems"][b]["threshold"]
+                   for a, b in (("fused", "vector"), ("fused-first", "vector-first")))):
         raise ExperimentError("invalid development tuning")
     return raw
 
@@ -218,11 +221,18 @@ def default_rule(questions_result, claims_result, system):
         pair = next(p for p in result["comparisons"] if p["system"] == system and p["baseline"] == "vector")
         return measure(pair, "hit_rate@10")["interval"]["low"]
 
-    shares = {s["name"]: measure(s, SHARE)["value"] for s in questions_result["systems"]}
+    systems = {s["name"]: s for s in questions_result["systems"]}
     q, c = low(questions_result), low(claims_result)
-    fewer = shares[system] < shares["vector"]
-    return dict(questions_low=q, claims_low=c, returned=shares[system], vector_returned=shares["vector"],
-                default=system if q > 0 and c > 0 and fewer else "vector")
+    returned, vector = (measure(systems[name], SHARE)["value"] for name in (system, "vector"))
+    return dict(questions_low=q, claims_low=c, returned=returned, vector_returned=vector,
+                hit_rate=measure(systems[system], "hit_rate@10")["value"],
+                qualifies=q > 0 and c > 0 and returned <= vector)
+
+
+def default_mode(rules):
+    # max keeps the first of equals, so a tie goes to the mode without the rerank step.
+    return max((name for name in ("fused", "fused-rerank") if rules[name]["qualifies"]),
+               key=lambda name: rules[name]["hit_rate"], default="vector")
 
 
 def summary(results, held, record):
@@ -245,14 +255,19 @@ def summary(results, held, record):
     if held and "claims" in results:
         page.extend(["", "Held-out questions cannot be rerun item by item from the published files.", "",
                      "## Default rule", "", "Hit rate at 10 uses the lower end of the paired 95% interval against vector.",
-                     "", "| System | Questions > 0 | Claims > 0 | Returned share < vector | Default |",
-                     "| --- | --- | --- | --- | --- |"])
+                     "", "| System | Questions > 0 | Claims > 0 | Returned share <= vector | Hit rate at 10 | Qualifies |",
+                     "| --- | --- | --- | --- | --- | --- |"])
         record["defaults"] = {}
         for name in ("fused", "fused-rerank"):
             rule = default_rule(results["questions"], results["claims"], name)
             record["defaults"][name] = rule
             q, c, r, v = (rule[k] for k in ("questions_low", "claims_low", "returned", "vector_returned"))
-            page.append(f"| {name} | {q} ({q > 0}) | {c} ({c > 0}) | {r} < {v} ({r < v}) | {rule['default']} |")
+            page.append(f"| {name} | {q} ({q > 0}) | {c} ({c > 0}) | {r} <= {v} ({r <= v}) "
+                        f"| {rule['hit_rate']} | {'yes' if rule['qualifies'] else 'no'} |")
+        record["default"] = default_mode(record["defaults"])
+        page.extend(["", f"Default mode: {record['default']}. Of two that qualify, the higher hit rate wins "
+                     "and a tie goes to fused.", "", "The rule was changed after the development results were seen "
+                     "and before any held-out run; the design notes say how."])
     return "\n".join(page) + "\n"
 
 

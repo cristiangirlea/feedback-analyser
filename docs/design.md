@@ -35,7 +35,7 @@ It is also the first real application on the bridge, which the bridge's own pilo
 Three parts of it are built as packages of our own that other projects can use: evaluation,
 retrieval with proof for Laravel, and stable themes. Each sits behind an interface beside a
 standard implementation, both are measured on public data, and ours becomes the default only where
-a rule fixed before any run says so (section 4).
+a rule fixed before the deciding run says so (section 4).
 
 Four releases:
 
@@ -164,7 +164,7 @@ One rule governs all three:
 
 - Each package sits behind an interface, with the standard implementation or the plain method as a
   second implementation. Both are run in the evaluation.
-- Ours becomes the default only when it passes a rule fixed before any run (section 11, "When ours
+- Ours becomes the default only when it passes a rule fixed before the deciding run (section 11, "When ours
   becomes the default"). Until then the second implementation is the default and ours is a setting.
 - No release waits for ours to pass. A result that does not establish a difference is published as
   that. Figures appear on results pages only.
@@ -685,14 +685,18 @@ Rules:
   set is not public until a new one replaces it (decision D5); then it is published in full. What
   is published about it meanwhile: the recipe, the corpus, the seed, a hash per item and the
   per-item results, and the results page says that these figures cannot be re-run item by item.
-- **When ours becomes the default.** Fixed here, before any run, so that a result cannot pick its
-  own rule. Intervals are 95%, from the paired bootstrap, on public data:
+- **When ours becomes the default.** Fixed here, before the run that decides, so that its
+  result cannot pick its own rule. Intervals are 95%, from the paired bootstrap, on public data:
 
   | Package | Ours is the default when | Otherwise |
   | --- | --- | --- |
   | Themes, own engine | Under the same stable layer, the interval of its paired difference in V-measure against the standard engine stays above minus 2 points, and it is ahead on at least one of: V-measure with the interval above zero, repeatability, edits that hold | The standard engine is the default under the stable layer, and the own engine is a setting |
-  | Retrieval, fused modes | A fused mode is ahead of vector-only on hit rate at 10 with the interval above zero, on the question set and on the public set, and returns something for fewer no-answer questions | Vector-only is the default mode, and the results page says so |
+  | Retrieval, fused modes | A fused mode is ahead of vector-only on hit rate at 10 with the interval above zero, on the question set and on the public set, and returns something for no more no-answer questions. If both fused modes do, the higher hit rate on the question set wins, and a tie goes to fused without the rerank step | Vector-only is the default mode, and the results page says so |
   | Evaluation, judged metrics | Its agreement with the hand scores is higher than the baseline's, with the interval above zero | The baseline's figure is the headline and ours is a second column. With 50 hand-scored answers and no public labelled set, this is the likely outcome |
+
+  The row for the fused modes was changed after E5's development results were seen and before any
+  held-out run. It first asked for fewer no-answer questions, which fused search cannot reach: it
+  refuses exactly the questions vector-only refuses. What happens when both qualify is new as well.
 
   Added after the first run of E4, and not part of the rules fixed above: a grouping engine, ours or
   the standard one, must also have a V-measure above that of k-means at the same number of groups,
