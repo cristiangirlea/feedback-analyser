@@ -24,6 +24,7 @@ use App\Models\RegisteredModel;
 use App\Providers\AppServiceProvider;
 use App\Support\Audit;
 use App\Support\WorkspaceContext;
+use Illuminate\Bus\UniqueLock;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Artisan;
@@ -1100,7 +1101,7 @@ it('keeps a second run out when the unique lock expired while the first still wa
     config(['masking.texts_per_job' => 3]);
     $import = ($this->import)(['Ada Lovelace one', 'Ada Lovelace two']);
     Bus::fake([MaskImportJob::class]);
-    // The first run waits in the queue; its unique lock is gone, so the resume queues a second.
+    // The first run is in no queue the resume can read, and its unique lock is gone, so the resume queues a second.
     releaseMaskingLock($import);
     Artisan::call('imports:resume-masking');
     Bus::assertDispatchedTimes(MaskImportJob::class, 1);
@@ -1145,6 +1146,47 @@ it('holds the unique lock a little over a run and the longest pause, so the resu
 
     expect(rowsOf($import))->toBe([2 => ['stored', null], 3 => ['stored', null]])
         ->and(($this->status)($import))->toBe('finished');
+});
+
+it('keeps one masking job waiting per import through every resume while no worker runs, and queues a lost one again', function () {
+    $first = ($this->import)(['Ada Lovelace one']);
+    $second = ($this->import)(['Grace Hopper two']);
+    // Both parsed with nothing queued for them, as before an upgrade.
+    releaseMaskingLock($first);
+    releaseMaskingLock($second);
+    withMasking();
+    config(['queue.default' => 'database']);
+    $this->freezeSecond();
+    $waiting = fn (): array => DB::table('jobs')->orderBy('id')->pluck('payload')
+        ->map(fn (string $payload): int => json_decode($payload, true)['importId'])->sort()->values()->all();
+    $resume = function (): void {
+        foreach (range(1, 3) as $ignored) {
+            Artisan::call('imports:resume-masking');
+        }
+    };
+    $past = (new MaskImportJob($this->workspace, $first))->uniqueFor() + 1;
+
+    $resume();
+    expect($waiting())->toBe([$first, $second]);
+
+    // Past the unique lock, with the workers still stopped: only the queue says that each run still waits, also one whose worker died with it.
+    DB::table('jobs')->whereRaw("payload::jsonb ->> 'importId' = ?", [(string) $second])->update(['reserved_at' => now()->getTimestamp(), 'attempts' => 1]);
+    $this->travel($past)->seconds();
+    $lock = Cache::lock(UniqueLock::getKey(new MaskImportJob($this->workspace, $first)));
+    expect($lock->get())->toBeTrue();
+    $lock->release();
+    $resume();
+    expect($waiting())->toBe([$first, $second]);
+
+    // One import's job is lost: that import is queued again, and the other's job does not stand for it.
+    DB::table('jobs')->whereRaw("payload::jsonb ->> 'importId' = ?", [(string) $first])->delete();
+    $resume();
+    expect($waiting())->toBe([$first, $second]);
+
+    workUntilEmpty();
+
+    expect(($this->status)($first))->toBe('finished')
+        ->and(($this->status)($second))->toBe('finished');
 });
 
 it('writes nothing for a run whose lease another run took while it waited on the bridge, and ends it', function (string $step, int $retries = 3) {
