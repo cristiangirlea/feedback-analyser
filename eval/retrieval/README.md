@@ -68,7 +68,8 @@ preparation alone and writes `eval/results/retrieval/held-out/comparison/`.
 Each run starts a scratch PostgreSQL without a published port and removes it on exit.
 The app command `evaluation:search` refuses a database whose name does not end in
 `_test`, one that holds a workspace, and a role that can pass the row security. It
-rolls its work back, so each of the three repeats starts empty. The app deletes the
+rolls its work back, and the tables are emptied before each of the three repeats, so that
+all of them start from the same statistics. The app deletes the
 stored segments before embedding, since Ask reads only comments.
 
 The product gives the rerank step five seconds. The run allows it 120, so that a busy

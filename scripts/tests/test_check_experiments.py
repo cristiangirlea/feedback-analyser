@@ -258,6 +258,11 @@ fi
                   or "experiments.py" in call]
         self.assertEqual([re.search(r"(?:experiments.py|artisan) ([a-z:]+)", call)[1] for call in stages],
                          ["prepare", "migrate", *["evaluation:search"] * 6, "tune", "score"])
+        # Statistics of an undone repeat would slow the next, so each starts from empty tables.
+        for index, call in enumerate(calls):
+            if "evaluation:search" in call:
+                self.assertIn("truncate users, workspaces, models", calls[index - 1])
+        self.assertTrue(any("autovacuum=off" in call for call in calls))
         self.assertIn("score retrieval --group comparison", stages[-1])
         self.assertIn("eval/results/retrieval:/results", stages[-1])
         fetched = next(call for call in calls if "scripts/fetch_data.py fetch" in call)
