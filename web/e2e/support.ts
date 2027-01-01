@@ -47,9 +47,9 @@ async function fixtureDatabase(): Promise<pg.Client> {
 
 /**
  * Revokes a token in an open transaction: the API still accepts it, until a request locks its row
- * and waits. `finish` commits once one waits, so that request alone finds the token revoked.
+ * and waits. `once` then runs what it is given and commits, so that request alone finds the token revoked.
  */
-export async function revokeDuringRequest(token: string, workspace: number): Promise<{ finish: () => Promise<void> }> {
+export async function revokeDuringRequest(token: string, workspace: number): Promise<{ once: (act: () => Promise<void>) => Promise<void> }> {
   const client = await fixtureDatabase();
   await client.query('begin');
   await client.query("select set_config('app.workspace_id', $1, true)", [String(workspace)]);
@@ -57,11 +57,12 @@ export async function revokeDuringRequest(token: string, workspace: number): Pro
   const revoked = await client.query('update api_tokens set revoked_at = now() where prefix = $1', [prefix]);
   expect(revoked.rowCount).toBe(1);
   return {
-    async finish() {
+    async once(act) {
       try {
         await expect.poll(async () => (await client.query(
           'select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))',
         )).rowCount, { timeout: 20_000 }).toBeGreaterThan(0);
+        await act();
         await client.query('commit');
       } finally {
         await client.end();

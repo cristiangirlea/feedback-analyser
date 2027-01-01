@@ -8,6 +8,9 @@ import {
 const narrow = async (page: Page) => expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 const form = (page: Page) => page.getByRole('form', { name: 'Ask a question' });
 const ask = (page: Page) => page.getByRole('button', { name: 'Ask', exact: true });
+const useSession = (page: Page, value: string) => page.context().addCookies([
+  { name: SESSION_COOKIE, value, url: WEB_ORIGIN, httpOnly: true, secure: true, sameSite: 'Strict' },
+]);
 const question = (page: Page) => page.getByLabel('Question', { exact: true });
 
 async function tabTo(page: Page, target: Locator) {
@@ -280,6 +283,8 @@ test('an answer that comes after the person moved on leaves the new page alone',
     await pending;
     await route.continue();
   });
+  const opened: string[] = [];
+  page.on('request', (request) => { if (request.isNavigationRequest()) opened.push(new URL(request.url()).pathname); });
   const reply = page.waitForResponse('**/actions/ask');
   await ask(page).click();
   await page.getByRole('link', { name: 'Comments', exact: true }).click();
@@ -291,6 +296,7 @@ test('an answer that comes after the person moved on leaves the new page alone',
   const { id } = await response.json();
   // Long enough for the page to act on the answer.
   await page.waitForTimeout(1000);
+  expect(opened).toEqual([]);
   await expect(page).toHaveURL(/\/comments/);
   await expect(words).toHaveValue('half a thought');
   await page.goto('/ask');
@@ -308,12 +314,9 @@ test('a session that ends during the wait leaves the newer one of another tab al
   await question(page).fill(text);
   await page.getByLabel('Language').fill('absent');
   const revoked = await revokeDuringRequest(await sessionToken(page), r.workspace);
-  const sent = page.waitForRequest('**/actions/ask');
   const reply = page.waitForResponse('**/actions/ask');
   await ask(page).click();
-  await sent;
-  await page.context().addCookies([{ name: SESSION_COOKIE, value: newer, url: WEB_ORIGIN, httpOnly: true, secure: true, sameSite: 'Strict' }]);
-  await revoked.finish();
+  await revoked.once(() => useSession(page, newer));
   expect((await reply).status()).toBe(401);
   await expect(page.locator('main').getByRole('alert')).toContainText('session has ended');
   await expect(question(page)).toHaveValue(text);
@@ -340,6 +343,25 @@ test.describe('ordinary question post', () => {
     await expect(answer).toHaveURL(/\/ask\/\d+$/);
     await expect(answer.locator('main')).toContainText(text);
     await expect(answer.locator('main')).toContainText('I found no comments that answer this.');
+    await r.api.dispose();
+  });
+
+  test('without script a session that ends during the wait leaves the newer one alone', async ({ page, context }) => {
+    const other = await reader(page);
+    const newer = await sessionToken(page);
+    const r = await reader(page);
+    await page.goto('/ask');
+    const text = `${STORED_MARKER} Who was signed in here?`;
+    await question(page).fill(text);
+    await page.getByLabel('Language').fill('absent');
+    const revoked = await revokeDuringRequest(await sessionToken(page), r.workspace);
+    const [answer] = await Promise.all([
+      context.waitForEvent('page'), ask(page).click({ noWaitAfter: true }), revoked.once(() => useSession(page, newer)),
+    ]);
+    await expect(answer).toHaveURL(/\/login\?expired=1$/);
+    await expect(question(page)).toHaveValue(text);
+    expect(await sessionToken(page)).toBe(newer);
+    await other.api.dispose();
     await r.api.dispose();
   });
 });
@@ -413,7 +435,7 @@ test('an empty workspace explains why it cannot answer yet and an unreachable se
   const admin = await loadFirstAccount();
   const person = await createPerson(admin, 'viewer');
   const token = await apiSignIn(admin.api, person, person.own.id);
-  await page.context().addCookies([{ name: SESSION_COOKIE, value: token, url: WEB_ORIGIN, httpOnly: true, secure: true, sameSite: 'Strict' }]);
+  await useSession(page, token);
   await page.goto('/ask');
   await expect(page.getByText('No questions yet.')).toBeVisible();
   await expect(form(page)).toHaveAttribute('data-interactive', 'true');

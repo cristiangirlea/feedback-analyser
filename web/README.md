@@ -118,6 +118,8 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   its body, so a 401 with an empty or unreadable body counts the same. A 401 that arrives later in
   the same page (the token was revoked in between) sends the person to `/login?expired=1`, and
   that request clears the cookie.
+  A 401 that ends the long wait for an answer clears nothing: another tab can have put
+  a newer session in the cookie.
 - **Forms never put a password in an address.** Forms for changes have `method="post"` and the
   handler as `action`. Editing and deciding on a draft need script to keep refused text in the page.
 - **Refusals use the site’s own words.** Messages are written here and chosen by the API's
