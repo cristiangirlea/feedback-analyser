@@ -319,6 +319,9 @@ class ImagePins(unittest.TestCase):
             ("scripts/a.sh", "  local image=postgres:16"),
             ("scripts/a.sh", "docker run --rm redis:7"),
             ("scripts/a.sh", "docker run --rm redis"),
+            ("scripts/a.sh", "DB_IMAGE=postgres"),
+            ("scripts/a.sh", f"docker pull alpine:3@{self.A} && docker run redis:7"),
+            ("scripts/a.sh", f"docker pull alpine@{self.A} # pinned by digest"),
             ("scripts/a.sh", "if ! docker pull alpine:latest; then"),
             ("scripts/a.sh", 'out="$(docker run --name "a b" --env=X=1 -d o/db:1.2-pg16 true)"'),
             ("scripts/a.sh", "docker container create --network none \\\n  alpine:3.20 true"),
@@ -333,11 +336,12 @@ class ImagePins(unittest.TestCase):
         for command, image in (
             ("docker run --env=X=1 o/db:1 true", "o/db:1"),
             ("docker run --rm -d o/db:1 true", "o/db:1"),
-            ("docker run --network none -v a:/b o/db:1 true", "o/db:1"),
+            ("docker run --network none -v cache:/b o/db:1 true", "o/db:1"),
             ('docker run ${more[@]+"${more[@]}"} "${less[@]}" o/db:1 true', "o/db:1"),
             ('docker run --name "a b" "$IMAGE" o/db:1', "$IMAGE"),
             ("(docker pull o/db:1)", "o/db:1"),
             ("docker image pull o/db:1; true", "o/db:1"),
+            ("docker run -dit o/db:1 sh", "o/db:1"),
         ):
             with self.subTest(command=command):
                 self.assertEqual(list(check_repo.docker_images(command)), [(1, image)])

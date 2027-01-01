@@ -58,7 +58,7 @@ HOME_PATH = re.compile(r"/(?:Users|home)/[A-Za-z0-9_.-]+")
 EM_DASH = chr(0x2014)
 SHELL_TOOLS = ("Bash", "PowerShell")
 # The options of `docker run` that take no value; after any other one comes its value.
-DOCKER_FLAGS = {"--rm", "--detach", "-d", "--init", "--interactive", "-i", "--tty", "-t", "-it", "--quiet", "-q", "--read-only", "--privileged"}
+DOCKER_FLAG = re.compile(r"--(?:rm|detach|init|interactive|tty|quiet|read-only|privileged)|-[ditq]+")
 RULE_ENTRY = re.compile(r"^(Bash|PowerShell)\((.*)\)$", re.DOTALL)
 JOB_HEADER = re.compile(r"""^  (?:"([^"]*)"|'([^']*)'|([^\s:#"'][^:]*?))\s*:""")
 JOB_IF = re.compile(r"^    if:(.*)$")
@@ -326,24 +326,25 @@ def docker_images(text):
     for number, line in enumerate(lines, 1):
         if line.lstrip().startswith("#"):
             continue
-        start = re.search(r"(?:^|[\s;&|(])docker\s+(?:image\s+|container\s+)?(?:pull|run|create)\s(.*)", line)
-        if not start:
+        starts = list(re.finditer(r"(?:^|[\s;&|(])docker\s+(?:image\s+|container\s+)?(?:pull|run|create)\s", line))
+        if not starts:
             continue
-        command, after = start[1], number
+        command, after = line, number
         while command.endswith("\\") and after < len(lines):
             command = command[:-1] + lines[after]
             after += 1
         # A quoted part is one word, whatever it holds.
-        words = iter(re.findall(r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"'])+""", command))
-        for word in words:
-            # An array holds options; its images are found where a variable gets them.
-            if re.match(r'"?\$\{\w+\[@\]', word):
-                continue
-            if not word.startswith("-"):
-                yield number, word.strip("\"'").rstrip(";)")
-                break
-            if "=" not in word and word not in DOCKER_FLAGS:
-                next(words, None)
+        for start in starts:
+            words = iter(re.findall(r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"'])+""", command[start.end():]))
+            for word in words:
+                # An array holds options; its images are found where a variable gets them.
+                if re.match(r'"?\$\{\w+\[@\]', word):
+                    continue
+                if not word.startswith("-"):
+                    yield number, word.strip("\"'").rstrip(";)")
+                    break
+                if "=" not in word and not DOCKER_FLAG.fullmatch(word):
+                    next(words, None)
 
 
 def image_references(path_name, text, contexts=()):
@@ -377,11 +378,12 @@ def image_references(path_name, text, contexts=()):
         for number, line in enumerate(lines, 1):
             if not line.lstrip().startswith("#"):
                 found += [(number, name) for _, name in re.findall(r"\b\w*image=([\"'])([a-z][\w./:@-]*)\1", line, re.I)]
-                found += [(number, name) for name in re.findall(r"\b\w*image=([a-z][\w.-]*[/:@][\w./:@-]*)", line, re.I)]
+                found += [(number, name) for name in re.findall(r"\b\w*image=([a-z][\w.-]*[/:@][\w./:@-]*|[a-z]+(?=\s|$))", line, re.I)]
         found += [(number, name) for number, name in docker_images(text) if "$" not in name]
     for number, reference in found:
         comment = lines[number - 1].partition(" #")[2].split()
-        yield number, reference, comment[0] if comment else None
+        # A word without a digit is an explanation, not a tag.
+        yield number, reference, comment[0] if comment and re.search(r"\d", comment[0]) else None
 
 
 def image_pin_failures(files):
