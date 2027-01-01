@@ -263,9 +263,10 @@ step "mypy strict" python -m mypy
 echo "-- pytest against a private PostgreSQL"
 database="$project-db"
 tried_database=1
+postgres_image="pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f" # 0.8.7-pg16
 docker run --detach --name "$database" --network none --tmpfs /var/lib/postgresql/data \
   -e POSTGRES_DB=analyst_test -e POSTGRES_USER=check_admin -e POSTGRES_PASSWORD=check-only-not-a-secret \
-  pgvector/pgvector:0.8.7-pg16 >/dev/null
+  "$postgres_image" >/dev/null
 deadline=$((SECONDS + 60))
 until docker exec "$database" pg_isready -q -h 127.0.0.1 -U check_admin -d analyst_test; do
   if [ "$SECONDS" -ge "$deadline" ]; then
