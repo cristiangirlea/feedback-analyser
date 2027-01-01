@@ -3,6 +3,7 @@ start_database() {
   local database="$run-db" storage="$run-postgres" owner=feedback_owner_test
   local admin=check_admin owner_password="scratch-owner-$suffix" password="scratch-app-$suffix"
   local db=feedback_test
+  local image="pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f" # 0.8.7-pg16
   local role=()
   if [ "${1:-}" = investigations ]; then
     database="$run-investigationdb"
@@ -16,7 +17,7 @@ start_database() {
   owned_volume "$storage"
   docker run --detach --name "$database" --label "$label" --network "$network" \
     -v "$storage:/var/lib/postgresql/data" -e "POSTGRES_DB=$db" -e "POSTGRES_USER=$admin" \
-    -e "POSTGRES_PASSWORD=scratch-admin-$suffix" pgvector/pgvector:0.8.7-pg16 \
+    -e "POSTGRES_PASSWORD=scratch-admin-$suffix" "$image" \
     -c log_error_verbosity=terse -c log_min_error_statement=panic -c log_parameter_max_length_on_error=0 \
     -c autovacuum=off >/dev/null
   local deadline=$((SECONDS + 90))

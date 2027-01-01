@@ -318,6 +318,67 @@ def themes_locks_failures():
     return failures
 
 
+def image_references(path_name, text):
+    """Yield (line, reference, tag) for each image a file pulls or builds from."""
+    base = os.path.basename(path_name)
+    stages = {"scratch"}
+    for number, line in enumerate(text.splitlines(), 1):
+        code, _, comment = line.partition(" #")
+        tag = comment.split()[0] if comment.split() else None
+        if "Dockerfile" in base:
+            syntax = re.match(r"#\s*syntax\s*=\s*(\S+)", line, re.I)
+            if syntax:
+                yield number, syntax[1], tag
+            start = re.match(r"\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", line, re.I)
+            if start:
+                if start[1].lower() not in stages:
+                    yield number, start[1], tag
+                stages.add((start[2] or "").lower())
+            elif not line.lstrip().startswith("#"):
+                # A bare name is a stage or a named build context.
+                for name in re.findall(r"(?:--|[\s,])from=([^\s,]+)", line):
+                    if re.search(r"[:/@]", name):
+                        yield number, name, tag
+        elif base.endswith((".yaml", ".yml")):
+            image = re.match(r"\s*(?:-\s+)?(?:image|x-[\w-]*image):\s*(?:&\S+\s+)?[\"']?([^\s\"'#]+)", line)
+            # A variable names an image that the stack builds itself; an alias points at a line read here.
+            if image and not image[1].startswith(("$", "*")):
+                yield number, image[1], tag
+        elif base.endswith(".sh") and not line.lstrip().startswith("#"):
+            found = [match[1] for match in re.findall(r"\b\w*image=([\"'])([a-z][\w./:@-]*)\1", code, re.I)]
+            found += re.findall(r"(?<![\w./:$}@-])((?:[a-z0-9][\w.-]*/)+[a-z0-9][\w.-]*:\w[\w.-]*|[a-z][\w-]*:(?!\d+(?:\.\d+){3})\d+\.\d[\w.-]*)(?![\w./:@-])", code)
+            for name in dict.fromkeys(found):
+                yield number, name, tag
+
+
+def image_pin_failures(files):
+    """Every image by digest, and one digest for one tag. `files` is a list of (path, text)."""
+    failures = []
+    known = {}
+    for path_name, text in files:
+        for number, reference, tag in image_references(path_name, text):
+            name, _, digest = reference.partition("@")
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                failures.append(f"{path_name}:{number}: {reference} has no digest")
+                continue
+            repository, inline = re.fullmatch(r"(.*?)(?::([^:/]+))?", name).groups()
+            tag = inline or tag
+            first = known.setdefault((repository, tag), (digest, f"{path_name}:{number}"))
+            if tag and first[0] != digest:
+                failures.append(f"{path_name}:{number}: {repository} {tag} has another digest than {first[1]}")
+    return failures
+
+
+def image_pins_failures():
+    files = []
+    for name in project_files():
+        base = os.path.basename(name)
+        # The tests name invented images.
+        if os.path.isfile(name) and not name.startswith("scripts/tests/") and ("Dockerfile" in base or base.endswith((".yaml", ".yml", ".sh"))):
+            files.append((name, read_text(name)))
+    return image_pin_failures(files)
+
+
 def wording_hits(path_name, text):
     hits = []
     for number, line in enumerate(text.splitlines(), 1):
@@ -402,6 +463,7 @@ CHECKS = [
     ("settings", settings_file_failures),
     ("ci-private-guard", ci_failures),
     ("themes-locks", themes_locks_failures),
+    ("image-pins", image_pins_failures),
     ("public-wording", public_wording_failures),
     ("no-plan-inputs", plan_inputs_failures),
 ]

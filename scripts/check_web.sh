@@ -22,7 +22,7 @@ fi
 # Git Bash would rewrite the container paths below into Windows paths.
 export MSYS_NO_PATHCONV=1
 
-POSTGRES_IMAGE="pgvector/pgvector:0.8.7-pg16"
+POSTGRES_IMAGE="pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f" # 0.8.7-pg16
 # The front proxy that turns the app's FastCGI into HTTP, pinned by digest.
 NGINX_IMAGE="nginx@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de"
 WAIT_SECONDS="${CHECK_WEB_WAIT_SECONDS:-90}"

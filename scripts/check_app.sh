@@ -34,7 +34,7 @@ if [ "${CHECK_BRIDGE:-0}" = "1" ] && [ -n "${CHECK_BRIDGE_MODELS:-}" ]; then
   esac
 fi
 
-POSTGRES_IMAGE="pgvector/pgvector:0.8.7-pg16"
+POSTGRES_IMAGE="pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f" # 0.8.7-pg16
 WAIT_SECONDS="${CHECK_APP_WAIT_SECONDS:-60}"
 
 # A random suffix per run, so two checks on one machine never share a name.

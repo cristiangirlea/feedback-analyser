@@ -265,6 +265,64 @@ class ThemesLocks(unittest.TestCase):
         self.assertEqual(failures, ["file: no pip install from a requirements file"])
 
 
+class ImagePins(unittest.TestCase):
+    A = "sha256:" + "a" * 64
+    B = "sha256:" + "b" * 64
+
+    def failures(self, name, text):
+        return check_repo.image_pin_failures([(name, text)])
+
+    def test_the_repository_passes(self):
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(check_repo.ROOT)
+        self.assertEqual(check_repo.image_pins_failures(), [])
+
+    def test_images_with_a_digest_pass(self):
+        dockerfile = (
+            f"# syntax=docker/dockerfile:1@{self.A}\nFROM --platform=linux/amd64 php:8@{self.A} AS base\n"
+            f"FROM base\nFROM scratch\nCOPY --from=base a b\nCOPY --from=tool/box@{self.A} a b\nRUN --mount=type=cache,from=base true\n"
+        )
+        stack = f"x-llm-image: &llm ghcr.io/o/llm@{self.A} # 1\n    image: *llm\n    image: ${{PREFIX:-a}}/app:local\n"
+        script = f'DB_IMAGE="o/db@{self.A}" # 1.2\nimage="check:run-$id"\ntried_image=1\ndocker run -v "$data:/data" "$DB_IMAGE" curl host:8080 a:192.0.2.1\n# o/db:1.2\n'
+        for name, text in (("app/check.Dockerfile", dockerfile), ("compose.yaml", stack), ("scripts/a.sh", script)):
+            with self.subTest(name=name):
+                self.assertEqual(self.failures(name, text), [])
+
+    def test_an_image_without_a_digest_fails(self):
+        for name, line in (
+            ("a/Dockerfile", "# syntax=docker/dockerfile:1"),
+            ("a/Dockerfile", "FROM php:8.4 AS base"),
+            ("a/check.Dockerfile", "from --platform=linux/amd64 php"),
+            ("a/Dockerfile", "COPY --from=composer:2 /a /b"),
+            ("a/Dockerfile", "RUN --mount=type=bind,from=o/tool,target=/t true"),
+            ("compose.yaml", "    image: o/db:1"),
+            ("compose.yaml", '    image: "redis"'),
+            ("compose.yaml", "x-db-image: &db o/db:1"),
+            (".github/workflows/ci.yml", "      - image: o/db:1"),
+            ("scripts/a.sh", 'DB_IMAGE="postgres"'),
+            ("scripts/a.sh", "docker run --rm o/db:1.2-pg16 \\"),
+            ("scripts/a.sh", "docker run --rm alpine:3.20 true"),
+            ("scripts/a.sh", "docker pull ghcr.io/o/db:latest"),
+            ("compose.yaml", "    image: o/db@sha256:abc"),
+        ):
+            with self.subTest(name=name, line=line):
+                failures = self.failures(name, "\n" + line + "\n")
+                self.assertEqual(len(failures), 1, failures)
+                self.assertTrue(failures[0].startswith(f"{name}:2: "), failures)
+
+    def test_one_tag_has_one_digest_everywhere(self):
+        first = ("compose.yaml", f"    image: o/db@{self.A} # 1-pg16\n")
+        for name, text in (
+            ("scripts/a.sh", f'DB_IMAGE="o/db@{self.B}" # 1-pg16\n'),
+            ("a/Dockerfile", f"FROM o/db:1-pg16@{self.B}\n"),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(len(check_repo.image_pin_failures([first, (name, text)])), 1)
+                self.assertEqual(check_repo.image_pin_failures([first, (name, text.replace(self.B, self.A))]), [])
+                self.assertEqual(check_repo.image_pin_failures([first, (name, text.replace("1-pg16", "2-pg16"))]), [])
+
+
 class WordingHits(unittest.TestCase):
     def test_clean_text_passes(self):
         self.assertEqual(check_repo.wording_hits("a.md", "Plain text.\nRun scripts/check.sh.\n"), [])

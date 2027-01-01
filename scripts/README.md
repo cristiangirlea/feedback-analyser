@@ -2,6 +2,8 @@
 
 - `check.sh` is what CI runs; each part adds its steps there.
 - `check_repo.py` holds the repository checks that `check.sh` calls.
+  One of them refuses an image without a digest in a Dockerfile, a Compose or workflow file or a script, and two digests for one tag.
+  It reads a script's `*_IMAGE="..."` and names with a tag, so keep an image in such a variable.
 - `fetch_data.py` fetches and verifies the pinned public datasets (see `docs/data.md`).
 - `demo_seed.sh` loads the demo workspace into a running stack (below).
 

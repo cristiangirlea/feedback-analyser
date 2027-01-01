@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
 # Targets: `check` (lint, type check, unit tests and the production build run in it with no
 # network), `e2e` (the Playwright runner) and the default, the production image: the Next.js
