@@ -168,6 +168,7 @@ def test_no_mentions_do_not_disagree() -> None:
         "Late parcel again. It reflects poor service.",
         "Customer 1: Late parcel. Customer 2: No delivery.",
         "Late parcel / No delivery | late parcel",
+        "Customer says: Late parcel again. Comments: No delivery",
     ],
 )
 def test_a_copy_gets_one_repair(action: str) -> None:
@@ -200,6 +201,21 @@ def test_a_copy_with_a_task_is_an_action() -> None:
 )
 def test_an_action_may_use_words_of_a_comment(action: str) -> None:
     assert not investigation.only_copies(action, {"11": "Late parcel again.", "12": "No delivery"})
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        "Contact the customer.",
+        "Refund the customer.",
+        "Hello, this is the support team, please send us your order number.",
+        "This suggests a packing fault and we need to check the packing line.",
+        "I tried to contact the shop twice. This indicates we should call the depot.",
+    ],
+)
+def test_short_actions_and_remarks_with_a_task_pass(action: str) -> None:
+    shown = {"1": "I tried to contact the shop twice", "2": "They refused to refund the order"}
+    assert not investigation.only_copies(action, shown)
 
 
 def test_joined_parts_of_comments_are_a_copy() -> None:

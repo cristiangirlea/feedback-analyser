@@ -17,9 +17,11 @@ LOOKS = ("recent", "negative", "mixed", "earlier_period", "later_period", "relat
 TYPES = ("reply_template", "internal_ticket", "help_article")
 CAUSE_LIMIT = 300
 ACTION_LIMIT = 1200
-# Words that label a copied comment and say nothing themselves.
-LABELS = frozenset(
-    {"and", "comment", "comments", "customer", "dear", "hello", "hi", "id", "quote", "step"}
+# What stands around a copied comment and says nothing itself.
+FILLERS = frozenset({"and", "dear", "hello", "hi"})
+LABEL = (
+    r"\b(?:comment|customer|id|quote|step)s?\s*#?\s*\d+\b|"
+    r"\b(?:comment|customer|quote)s?(?:\s+\w+)?\s*:"
 )
 PROMPT = 2944
 MARGIN = 256
@@ -393,7 +395,7 @@ def citations(evidence: object, shown: dict[str, str]) -> list[str]:
 def only_copies(action: str, shown: dict[str, str]) -> bool:
     def words(text: str) -> list[str]:
         found = re.findall(r"[^\W\d_]+", text.casefold())
-        return [word for word in found if len(word) > 1 and word not in LABELS]
+        return [word for word in found if len(word) > 1 and word not in FILLERS]
 
     comments = [f" {' '.join(words(text))} " for text in shown.values()]
 
@@ -403,9 +405,10 @@ def only_copies(action: str, shown: dict[str, str]) -> bool:
     # A remark about a comment is no action either.
     remark = (
         r"\b(?:this (?:comment|is)|(?:this|it) (?:reflects|indicates|suggests|shows))\b"
-        r"(?:(?!, so\b)[^.!?\n])*"
+        r"(?:(?!, so\b|\bplease\b|\bwe\b)[^.!?\n])*"
     )
     text = re.sub(remark, "", action.replace(r"\n", "\n"), flags=re.I)
+    text = re.sub(LABEL, " ", text, flags=re.I)
     ends = r"[.!?;:,/|\n\u2013\u2014\u2026\u3002\uff01\uff0c\uff1b\uff1f]|\s-\s"
     for chunk in re.split(ends, text):
         part = words(chunk)
