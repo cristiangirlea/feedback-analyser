@@ -271,7 +271,7 @@ run the product.
 
 The app answers Ask requests synchronously through the Laravel AI SDK. Three of the ten
 request workers can answer at once, with one answer per user. PostgreSQL session locks
-enforce both limits across processes. PHP-FPM ends a request after four minutes.
+enforce both limits across processes. Each service call and early read has its own time limit.
 The internal `tools` proxy on `analyst_net` takes the five investigation calls back to the app
 through its FastCGI socket. It publishes no port. The public proxy and its private listener for
 the web server serve only the public API from that socket. The public investigation routes
