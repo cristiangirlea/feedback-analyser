@@ -1,11 +1,11 @@
 # D5: Where the held-out question set lives
 
-Status: Proposal taken as written on approval, 2026-12-05
+Status: Proposal taken as written on approval, 2026-12-05; where the set is kept decided 2027-01-01
 Date: 2026-12-05
 
 ## Decision
 
-The held-out question set is kept outside this repository. When a new set replaces it, the old set is published in full.
+The held-out question set is kept in a private repository and copied to a folder outside every checkout for a run. When a new set replaces it, the old set is published in full.
 
 ## Why
 

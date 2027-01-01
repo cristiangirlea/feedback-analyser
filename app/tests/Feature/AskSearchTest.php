@@ -77,7 +77,7 @@ beforeEach(function () {
     $this->fusion = fn (): FusionVersion => AskCorpus::fusion($model, app(RankingRegistry::class));
 
     $this->ask = fn (bool $rerank, int $limit = AskSearch::KEPT, ?Scope $scope = null): SearchResult => app(WorkspaceContext::class)->run($this->workspace, function () use ($rerank, $limit, $scope): SearchResult {
-        config(['ask.rerank' => $rerank]);
+        config(['ask.search' => 'fused', 'ask.rerank' => $rerank]);
 
         return app(AskSearch::class)->search(
             ASK_QUESTION,
@@ -116,6 +116,24 @@ function expectNoCommentText(string $text): void
 
 it('registers the bridge reranker with the retrieval package', function () {
     expect(app(Reranker::class))->toBeInstanceOf(BridgeReranker::class);
+});
+
+it('by default takes the nearest comments, without the words, and sends the bridge nothing to rerank', function () {
+    $search = fn (string $words, int $limit): SearchResult => app(WorkspaceContext::class)->run($this->workspace, fn (): SearchResult => app(AskSearch::class)->search(
+        $words, Scope::where(CommentCorpus::SCOPE_COLUMN, $this->workspace), $this->vector, $limit,
+    ));
+    $result = $search(ASK_QUESTION, 2);
+    $similarity = fn (string $text): float => array_sum(array_map(fn (float $a, float $b): float => $a * $b, StubBridge::vectorOf(ASK_QUESTION), StubBridge::vectorOf($text)));
+    $stored = app(WorkspaceContext::class)->run($this->workspace, fn (): array => DB::table('comments')->pluck('masked_text', 'id')->all());
+    $nearest = collect($stored)->map($similarity)->sortDesc()->keys()->take(2)->all();
+
+    expect($result->mode)->toBe(Mode::Vector)
+        ->and($result->rankingVersion)->toBe(($this->fusion)()->vectorVersion)
+        ->and($result->keys())->toBe($nearest)
+        ->and($search('wombat numbat', 2)->keys())->toBe($nearest)
+        ->and($result->reranker)->toBeNull()
+        ->and($this->bridge->rerankSubmissions())->toBe(0)
+        ->and(($this->record)($result->recordId))->toMatchArray(['mode' => 'vector', 'reranker' => null]);
 });
 
 it('with reranking off runs the fused mode, records it without a reranker and sends the bridge nothing to rerank', function () {
@@ -270,14 +288,22 @@ it('turns a bridge that is not configured into the typed failure', function () {
     expect(($this->records)())->toBe(0);
 });
 
-it('builds the request with the mode the setting names, and refuses a setting that is not a boolean', function () {
+it('builds the request with the mode the settings name, and refuses any other value', function () {
     $scope = Scope::where(CommentCorpus::SCOPE_COLUMN, $this->workspace);
     $vector = $this->vector;
 
-    config(['ask.rerank' => true]);
-    $on = app(AskSearch::class)->request(ASK_QUESTION, $scope, $vector, ($this->fusion)()->name);
+    config(['ask.search' => 'fused', 'ask.rerank' => true]);
+    $on = app(AskSearch::class)->request(ASK_QUESTION, $scope, $vector, ($this->fusion)());
     config(['ask.rerank' => false]);
-    $off = app(AskSearch::class)->request(ASK_QUESTION, $scope, $vector, ($this->fusion)()->name);
+    $off = app(AskSearch::class)->request(ASK_QUESTION, $scope, $vector, ($this->fusion)());
+
+    // The rerank setting changes nothing in a vector search.
+    foreach ([true, false] as $rerank) {
+        config(['ask.search' => 'vector', 'ask.rerank' => $rerank]);
+        $nearest = app(AskSearch::class)->request(ASK_QUESTION, $scope, $vector, ($this->fusion)());
+        expect([$nearest->mode, $nearest->query, $nearest->ranking])->toBe([Mode::Vector, '', ($this->fusion)()->vectorVersion])
+            ->and($nearest->vector)->toBe($vector);
+    }
 
     expect($on->mode)->toBe(Mode::FusedRerank)
         ->and($off->mode)->toBe(Mode::Fused)
@@ -285,29 +311,36 @@ it('builds the request with the mode the setting names, and refuses a setting th
         ->and($on->ranking)->toBe(($this->fusion)()->name)
         ->and($on->query)->toBe(ASK_QUESTION);
 
-    config(['ask.rerank' => null]);
+    config(['ask.search' => 'fused', 'ask.rerank' => null]);
     expect(fn () => AskSearch::mode())->toThrow(InvalidArgumentException::class);
+    foreach (['keyword', 'Vector', '', null, true] as $other) {
+        config(['ask.search' => $other, 'ask.rerank' => true]);
+        expect(fn () => AskSearch::mode())->toThrow(InvalidArgumentException::class, 'ASK_SEARCH takes vector or fused.');
+    }
 });
 
-it('reads the setting from ASK_RERANK, on unless set', function () {
-    $read = function (?string $value): mixed {
-        $value === null ? putenv('ASK_RERANK') : putenv("ASK_RERANK={$value}");
-        $_ENV['ASK_RERANK'] = $value;
-        $_SERVER['ASK_RERANK'] = $value;
+it('reads the settings from the environment: a vector search, and reranking on, unless set', function () {
+    $read = function (string $name, string $key, ?string $value): mixed {
+        $value === null ? putenv($name) : putenv("{$name}={$value}");
+        $_ENV[$name] = $value;
+        $_SERVER[$name] = $value;
         if ($value === null) {
-            unset($_ENV['ASK_RERANK'], $_SERVER['ASK_RERANK']);
+            unset($_ENV[$name], $_SERVER[$name]);
         }
 
-        return (require base_path('config/ask.php'))['rerank'];
+        return (require base_path('config/ask.php'))[$key];
     };
 
     try {
-        expect($read(null))->toBeTrue()
-            ->and($read('false'))->toBeFalse()
-            ->and($read('true'))->toBeTrue()
-            ->and($read('maybe'))->toBeNull();
+        expect($read('ASK_RERANK', 'rerank', null))->toBeTrue()
+            ->and($read('ASK_RERANK', 'rerank', 'false'))->toBeFalse()
+            ->and($read('ASK_RERANK', 'rerank', 'true'))->toBeTrue()
+            ->and($read('ASK_RERANK', 'rerank', 'maybe'))->toBeNull()
+            ->and($read('ASK_SEARCH', 'search', null))->toBe('vector')
+            ->and($read('ASK_SEARCH', 'search', 'fused'))->toBe('fused');
     } finally {
-        $read(null);
+        $read('ASK_RERANK', 'rerank', null);
+        $read('ASK_SEARCH', 'search', null);
     }
 });
 

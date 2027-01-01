@@ -44,7 +44,7 @@ beforeEach(function () {
     enterWorkspace($this->other, $workspace->id);
 
     $this->ask = fn (bool $rerank): SearchResult => app(WorkspaceContext::class)->run($workspace->id, function () use ($rerank, $workspace): SearchResult {
-        config(['ask.rerank' => $rerank]);
+        config(['ask.search' => 'fused', 'ask.rerank' => $rerank]);
 
         return app(AskSearch::class)->search('parcel', Scope::where(CommentCorpus::SCOPE_COLUMN, $workspace->id), new QueryVector(($this->vector)(1), AskCorpus::model($this->old)));
     });

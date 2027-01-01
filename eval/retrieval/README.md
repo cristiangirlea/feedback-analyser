@@ -59,6 +59,11 @@ questions vector refuses, so it could never have qualified. A maintainer changed
 to "no larger" after the development results were seen and before any held-out
 run. The choice between two modes that qualify was added at the same time.
 
+The [held-out results](../results/retrieval/held-out/comparison/page.md) come from one run with
+the published thresholds. Neither fused mode qualified, so vector is Ask's default. No system met
+both parts of the bar: vector reached the hit rate and returned something for 11 of the 31
+questions without answers, one more than the bar allows.
+
 ## Running
 
 ```sh

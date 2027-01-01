@@ -1,0 +1,426 @@
+{
+  "commit": "d419069e612bdbc817575ec03b37194ad49600eb",
+  "modified": false,
+  "part": "held-out",
+  "seed": "feedback-retrieval-408",
+  "runs": {
+    "questions": {
+      "inputs": {
+        "group": "questions",
+        "part": "held-out",
+        "experiment": "retrieval",
+        "texts": 2000,
+        "items": 108,
+        "corpus": "469c3c832bdc63c9aa0993c87f41534b491b027aa12ce67be8d9ce2f16420e52",
+        "questions": "b4776bbe729c9f8bdf3b3c06671e71b55432df6e86b06b0e7fd5cba648a0d8bb",
+        "development": "b0bdc60a72bf000703e6f01f9a210acff014671ef49bfcf0fb28a8d360967fe3"
+      },
+      "repeats": [
+        {
+          "date": "2027-01-01T16:09:34Z",
+          "sha256": "9a76003ed689a9bd592dfc4075e3b53a22640a75b765d2bdf3f43f2ce444a567",
+          "stage": "search",
+          "texts": 2000,
+          "items": 108,
+          "slowest_ms": {
+            "keyword": 244,
+            "vector": 247,
+            "fused": 333,
+            "fused-rerank": 1060,
+            "vector-first": 67,
+            "fused-first": 294
+          },
+          "models": {
+            "mask": {
+              "name": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
+              "revision": "Xenova/bert-base-NER@8e892123e8b7c2c0c2bd1dcb598b7d244c4e53aa,Xenova/bert-base-NER-uncased@5e99d439d48710336764eea7b6f8ff87f2f40ae4",
+              "file_hash": "redact/model.onnx:7de0a4606c65b60da275a72f37b76a102c41e2b79c6463096a9d0cb800bf3f2c,redact/tokenizer.json:343989712a36cd8b253efeaf8baf6a08b9d2583f78e395e83832e8ee9f8d8ee1,redact-uncased/model.onnx:37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7,redact-uncased/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+            },
+            "embed": {
+              "name": "sentence-transformers/all-MiniLM-L6-v2",
+              "revision": "sentence-transformers/all-MiniLM-L6-v2@1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+              "file_hash": "embed/model.onnx:6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452,embed/tokenizer.json:be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037"
+            },
+            "rerank": {
+              "name": "cross-encoder/ms-marco-TinyBERT-L2-v2",
+              "revision": "cross-encoder/ms-marco-TinyBERT-L2-v2@81d1926f67cb8eee2c2be17ca9f793c7c3bd20cc",
+              "file_hash": "rerank/model.onnx:0eac39ee56a3edf98d0beee17fa1bb368a5a1d8c8671b5afd6dd71677f8d8496,rerank/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+            }
+          },
+          "settings": {
+            "mask": {
+              "entities": [
+                "PER"
+              ],
+              "min_score": 0.85,
+              "timeout": 20000,
+              "limit": 8192,
+              "per_job": 32
+            },
+            "window_chars": 512,
+            "batch_texts": 32,
+            "first_window": true,
+            "limit": 10,
+            "keyword": "keyword-en-v1",
+            "fusion": "fuse-v1-f60ecf3020da9483404eed31a20069af1775250611f0a73105bb5aa4",
+            "vector": "vec-v1-f60ecf3020da9483404eed31a20069af1775250611f0a73105bb5aa4",
+            "timeout_ms": 5000,
+            "rerank_timeout_ms": 120000,
+            "request_timeout_ms": 10000,
+            "retries": 3,
+            "embed_timeout_ms": 20000,
+            "retry_base_ms": 250,
+            "retry_max_ms": 4000
+          },
+          "seconds": 496.012568742
+        },
+        {
+          "date": "2027-01-01T16:17:59Z",
+          "sha256": "9a76003ed689a9bd592dfc4075e3b53a22640a75b765d2bdf3f43f2ce444a567",
+          "stage": "search",
+          "texts": 2000,
+          "items": 108,
+          "slowest_ms": {
+            "keyword": 317,
+            "vector": 514,
+            "fused": 703,
+            "fused-rerank": 10952,
+            "vector-first": 84,
+            "fused-first": 333
+          },
+          "models": {
+            "mask": {
+              "name": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
+              "revision": "Xenova/bert-base-NER@8e892123e8b7c2c0c2bd1dcb598b7d244c4e53aa,Xenova/bert-base-NER-uncased@5e99d439d48710336764eea7b6f8ff87f2f40ae4",
+              "file_hash": "redact/model.onnx:7de0a4606c65b60da275a72f37b76a102c41e2b79c6463096a9d0cb800bf3f2c,redact/tokenizer.json:343989712a36cd8b253efeaf8baf6a08b9d2583f78e395e83832e8ee9f8d8ee1,redact-uncased/model.onnx:37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7,redact-uncased/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+            },
+            "embed": {
+              "name": "sentence-transformers/all-MiniLM-L6-v2",
+              "revision": "sentence-transformers/all-MiniLM-L6-v2@1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+              "file_hash": "embed/model.onnx:6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452,embed/tokenizer.json:be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037"
+            },
+            "rerank": {
+              "name": "cross-encoder/ms-marco-TinyBERT-L2-v2",
+              "revision": "cross-encoder/ms-marco-TinyBERT-L2-v2@81d1926f67cb8eee2c2be17ca9f793c7c3bd20cc",
+              "file_hash": "rerank/model.onnx:0eac39ee56a3edf98d0beee17fa1bb368a5a1d8c8671b5afd6dd71677f8d8496,rerank/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+            }
+          },
+          "settings": {
+            "mask": {
+              "entities": [
+                "PER"
+              ],
+              "min_score": 0.85,
+              "timeout": 20000,
+              "limit": 8192,
+              "per_job": 32
+            },
+            "window_chars": 512,
+            "batch_texts": 32,
+            "first_window": true,
+            "limit": 10,
+            "keyword": "keyword-en-v1",
+            "fusion": "fuse-v1-f60ecf3020da9483404eed31a20069af1775250611f0a73105bb5aa4",
+            "vector": "vec-v1-f60ecf3020da9483404eed31a20069af1775250611f0a73105bb5aa4",
+            "timeout_ms": 5000,
+            "rerank_timeout_ms": 120000,
+            "request_timeout_ms": 10000,
+            "retries": 3,
+            "embed_timeout_ms": 20000,
+            "retry_base_ms": 250,
+            "retry_max_ms": 4000
+          },
+          "seconds": 652.666065833
+        },
+        {
+          "date": "2027-01-01T16:29:07Z",
+          "sha256": "9a76003ed689a9bd592dfc4075e3b53a22640a75b765d2bdf3f43f2ce444a567",
+          "stage": "search",
+          "texts": 2000,
+          "items": 108,
+          "slowest_ms": {
+            "keyword": 256,
+            "vector": 184,
+            "fused": 660,
+            "fused-rerank": 1838,
+            "vector-first": 113,
+            "fused-first": 558
+          },
+          "models": {
+            "mask": {
+              "name": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
+              "revision": "Xenova/bert-base-NER@8e892123e8b7c2c0c2bd1dcb598b7d244c4e53aa,Xenova/bert-base-NER-uncased@5e99d439d48710336764eea7b6f8ff87f2f40ae4",
+              "file_hash": "redact/model.onnx:7de0a4606c65b60da275a72f37b76a102c41e2b79c6463096a9d0cb800bf3f2c,redact/tokenizer.json:343989712a36cd8b253efeaf8baf6a08b9d2583f78e395e83832e8ee9f8d8ee1,redact-uncased/model.onnx:37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7,redact-uncased/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+            },
+            "embed": {
+              "name": "sentence-transformers/all-MiniLM-L6-v2",
+              "revision": "sentence-transformers/all-MiniLM-L6-v2@1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+              "file_hash": "embed/model.onnx:6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452,embed/tokenizer.json:be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037"
+            },
+            "rerank": {
+              "name": "cross-encoder/ms-marco-TinyBERT-L2-v2",
+              "revision": "cross-encoder/ms-marco-TinyBERT-L2-v2@81d1926f67cb8eee2c2be17ca9f793c7c3bd20cc",
+              "file_hash": "rerank/model.onnx:0eac39ee56a3edf98d0beee17fa1bb368a5a1d8c8671b5afd6dd71677f8d8496,rerank/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+            }
+          },
+          "settings": {
+            "mask": {
+              "entities": [
+                "PER"
+              ],
+              "min_score": 0.85,
+              "timeout": 20000,
+              "limit": 8192,
+              "per_job": 32
+            },
+            "window_chars": 512,
+            "batch_texts": 32,
+            "first_window": true,
+            "limit": 10,
+            "keyword": "keyword-en-v1",
+            "fusion": "fuse-v1-f60ecf3020da9483404eed31a20069af1775250611f0a73105bb5aa4",
+            "vector": "vec-v1-f60ecf3020da9483404eed31a20069af1775250611f0a73105bb5aa4",
+            "timeout_ms": 5000,
+            "rerank_timeout_ms": 120000,
+            "request_timeout_ms": 10000,
+            "retries": 3,
+            "embed_timeout_ms": 20000,
+            "retry_base_ms": 250,
+            "retry_max_ms": 4000
+          },
+          "seconds": 654.819572405
+        }
+      ],
+      "identical": true
+    },
+    "claims": {
+      "inputs": {
+        "group": "claims",
+        "part": "held-out",
+        "experiment": "retrieval",
+        "texts": 5183,
+        "items": 188,
+        "corpus": "346ec6853d6237ad24046446d39f877ff8890383c8f467ad462059f3c8a5e077",
+        "questions": "e6357320268bb9bba5c007a0e96d6c43f7bf3ecfbadb277493c5cb3743c366e7"
+      },
+      "repeats": [
+        {
+          "date": "2027-01-01T16:40:41Z",
+          "sha256": "f26cf883a836817de6c2f88f05e670c7c6ea52a43af382a407fb806c371ce4ed",
+          "stage": "search",
+          "texts": 5183,
+          "items": 188,
+          "slowest_ms": {
+            "keyword": 925,
+            "vector": 495,
+            "fused": 1294,
+            "fused-rerank": 2208,
+            "vector-first": 185,
+            "fused-first": 1388
+          },
+          "models": {
+            "mask": {
+              "name": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
+              "revision": "Xenova/bert-base-NER@8e892123e8b7c2c0c2bd1dcb598b7d244c4e53aa,Xenova/bert-base-NER-uncased@5e99d439d48710336764eea7b6f8ff87f2f40ae4",
+              "file_hash": "redact/model.onnx:7de0a4606c65b60da275a72f37b76a102c41e2b79c6463096a9d0cb800bf3f2c,redact/tokenizer.json:343989712a36cd8b253efeaf8baf6a08b9d2583f78e395e83832e8ee9f8d8ee1,redact-uncased/model.onnx:37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7,redact-uncased/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+            },
+            "embed": {
+              "name": "sentence-transformers/all-MiniLM-L6-v2",
+              "revision": "sentence-transformers/all-MiniLM-L6-v2@1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+              "file_hash": "embed/model.onnx:6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452,embed/tokenizer.json:be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037"
+            },
+            "rerank": {
+              "name": "cross-encoder/ms-marco-TinyBERT-L2-v2",
+              "revision": "cross-encoder/ms-marco-TinyBERT-L2-v2@81d1926f67cb8eee2c2be17ca9f793c7c3bd20cc",
+              "file_hash": "rerank/model.onnx:0eac39ee56a3edf98d0beee17fa1bb368a5a1d8c8671b5afd6dd71677f8d8496,rerank/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+            }
+          },
+          "settings": {
+            "mask": {
+              "entities": [
+                "PER"
+              ],
+              "min_score": 0.85,
+              "timeout": 20000,
+              "limit": 8192,
+              "per_job": 32
+            },
+            "window_chars": 512,
+            "batch_texts": 32,
+            "first_window": true,
+            "limit": 10,
+            "keyword": "keyword-en-v1",
+            "fusion": "fuse-v1-f60ecf3020da9483404eed31a20069af1775250611f0a73105bb5aa4",
+            "vector": "vec-v1-f60ecf3020da9483404eed31a20069af1775250611f0a73105bb5aa4",
+            "timeout_ms": 5000,
+            "rerank_timeout_ms": 120000,
+            "request_timeout_ms": 10000,
+            "retries": 3,
+            "embed_timeout_ms": 20000,
+            "retry_base_ms": 250,
+            "retry_max_ms": 4000
+          },
+          "seconds": 3302.734941902
+        },
+        {
+          "date": "2027-01-01T17:35:52Z",
+          "sha256": "f26cf883a836817de6c2f88f05e670c7c6ea52a43af382a407fb806c371ce4ed",
+          "stage": "search",
+          "texts": 5183,
+          "items": 188,
+          "slowest_ms": {
+            "keyword": 717,
+            "vector": 480,
+            "fused": 1298,
+            "fused-rerank": 1726,
+            "vector-first": 92,
+            "fused-first": 771
+          },
+          "models": {
+            "mask": {
+              "name": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
+              "revision": "Xenova/bert-base-NER@8e892123e8b7c2c0c2bd1dcb598b7d244c4e53aa,Xenova/bert-base-NER-uncased@5e99d439d48710336764eea7b6f8ff87f2f40ae4",
+              "file_hash": "redact/model.onnx:7de0a4606c65b60da275a72f37b76a102c41e2b79c6463096a9d0cb800bf3f2c,redact/tokenizer.json:343989712a36cd8b253efeaf8baf6a08b9d2583f78e395e83832e8ee9f8d8ee1,redact-uncased/model.onnx:37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7,redact-uncased/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+            },
+            "embed": {
+              "name": "sentence-transformers/all-MiniLM-L6-v2",
+              "revision": "sentence-transformers/all-MiniLM-L6-v2@1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+              "file_hash": "embed/model.onnx:6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452,embed/tokenizer.json:be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037"
+            },
+            "rerank": {
+              "name": "cross-encoder/ms-marco-TinyBERT-L2-v2",
+              "revision": "cross-encoder/ms-marco-TinyBERT-L2-v2@81d1926f67cb8eee2c2be17ca9f793c7c3bd20cc",
+              "file_hash": "rerank/model.onnx:0eac39ee56a3edf98d0beee17fa1bb368a5a1d8c8671b5afd6dd71677f8d8496,rerank/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+            }
+          },
+          "settings": {
+            "mask": {
+              "entities": [
+                "PER"
+              ],
+              "min_score": 0.85,
+              "timeout": 20000,
+              "limit": 8192,
+              "per_job": 32
+            },
+            "window_chars": 512,
+            "batch_texts": 32,
+            "first_window": true,
+            "limit": 10,
+            "keyword": "keyword-en-v1",
+            "fusion": "fuse-v1-f60ecf3020da9483404eed31a20069af1775250611f0a73105bb5aa4",
+            "vector": "vec-v1-f60ecf3020da9483404eed31a20069af1775250611f0a73105bb5aa4",
+            "timeout_ms": 5000,
+            "rerank_timeout_ms": 120000,
+            "request_timeout_ms": 10000,
+            "retries": 3,
+            "embed_timeout_ms": 20000,
+            "retry_base_ms": 250,
+            "retry_max_ms": 4000
+          },
+          "seconds": 2979.773271645
+        },
+        {
+          "date": "2027-01-01T18:25:34Z",
+          "sha256": "f26cf883a836817de6c2f88f05e670c7c6ea52a43af382a407fb806c371ce4ed",
+          "stage": "search",
+          "texts": 5183,
+          "items": 188,
+          "slowest_ms": {
+            "keyword": 994,
+            "vector": 367,
+            "fused": 1037,
+            "fused-rerank": 1692,
+            "vector-first": 93,
+            "fused-first": 769
+          },
+          "models": {
+            "mask": {
+              "name": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
+              "revision": "Xenova/bert-base-NER@8e892123e8b7c2c0c2bd1dcb598b7d244c4e53aa,Xenova/bert-base-NER-uncased@5e99d439d48710336764eea7b6f8ff87f2f40ae4",
+              "file_hash": "redact/model.onnx:7de0a4606c65b60da275a72f37b76a102c41e2b79c6463096a9d0cb800bf3f2c,redact/tokenizer.json:343989712a36cd8b253efeaf8baf6a08b9d2583f78e395e83832e8ee9f8d8ee1,redact-uncased/model.onnx:37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7,redact-uncased/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+            },
+            "embed": {
+              "name": "sentence-transformers/all-MiniLM-L6-v2",
+              "revision": "sentence-transformers/all-MiniLM-L6-v2@1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+              "file_hash": "embed/model.onnx:6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452,embed/tokenizer.json:be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037"
+            },
+            "rerank": {
+              "name": "cross-encoder/ms-marco-TinyBERT-L2-v2",
+              "revision": "cross-encoder/ms-marco-TinyBERT-L2-v2@81d1926f67cb8eee2c2be17ca9f793c7c3bd20cc",
+              "file_hash": "rerank/model.onnx:0eac39ee56a3edf98d0beee17fa1bb368a5a1d8c8671b5afd6dd71677f8d8496,rerank/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+            }
+          },
+          "settings": {
+            "mask": {
+              "entities": [
+                "PER"
+              ],
+              "min_score": 0.85,
+              "timeout": 20000,
+              "limit": 8192,
+              "per_job": 32
+            },
+            "window_chars": 512,
+            "batch_texts": 32,
+            "first_window": true,
+            "limit": 10,
+            "keyword": "keyword-en-v1",
+            "fusion": "fuse-v1-f60ecf3020da9483404eed31a20069af1775250611f0a73105bb5aa4",
+            "vector": "vec-v1-f60ecf3020da9483404eed31a20069af1775250611f0a73105bb5aa4",
+            "timeout_ms": 5000,
+            "rerank_timeout_ms": 120000,
+            "request_timeout_ms": 10000,
+            "retries": 3,
+            "embed_timeout_ms": 20000,
+            "retry_base_ms": 250,
+            "retry_max_ms": 4000
+          },
+          "seconds": 2709.92121596
+        }
+      ],
+      "identical": true
+    }
+  },
+  "images": {
+    "app": "sha256:92190f5cff429367d8db8d9a063bf062ce05ac4d6bd7e1d27a50f3716ba4d7a6",
+    "bridge": "ghcr.io/cristiangirlea/php-python-ai-bridge-worker-onnx@sha256:782f5f1ae287a61a85aa5a61a1d9562c25ebcead250f35c73b9c1ee6976eecd5",
+    "tool": "sha256:3aa571f70fb9871417881238e6e61974f7af2c65c916ea7124339adfd432335b"
+  },
+  "bootstrap": {
+    "seed": 402,
+    "repeats": 1000
+  },
+  "tuning_sha256": "f031486bf1674f687787243b5e630fb4c678bfc1b7df5cfe77348caa6a0e9a5d",
+  "bar": {
+    "hit_rate": 0.72,
+    "returned_share": 0.3333333333333333,
+    "met": {
+      "keyword": false,
+      "vector": false,
+      "fused": false,
+      "fused-rerank": false,
+      "vector-first": false,
+      "fused-first": false
+    }
+  },
+  "defaults": {
+    "fused": {
+      "questions_low": 0.0,
+      "claims_low": -0.021276595744680882,
+      "returned": 0.3548387096774194,
+      "vector_returned": 0.3548387096774194,
+      "hit_rate": 0.7662337662337663,
+      "qualifies": false
+    },
+    "fused-rerank": {
+      "questions_low": -0.1298701298701299,
+      "claims_low": -0.05319148936170215,
+      "returned": 0.41935483870967744,
+      "vector_returned": 0.3548387096774194,
+      "hit_rate": 0.7142857142857143,
+      "qualifies": false
+    }
+  },
+  "default": "vector"
+}

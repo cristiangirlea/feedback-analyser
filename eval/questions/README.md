@@ -4,6 +4,9 @@ Can a system find the reviews that answer a staff question, answer from that evi
 decline when the corpus has no answer? This set supplies the questions, relevant review ids
 and reference answers for that check.
 
+The held-out part is kept in a private repository. For a run, a maintainer copies it to a folder
+outside every checkout.
+
 A maintainer chooses an existing private folder outside every Git worktree. Keep it private
 throughout, including the generator output, sheets, handwritten questions, held-out items and
 split key. The commands below run from the evaluation folder with Python 3.10 or later. The
