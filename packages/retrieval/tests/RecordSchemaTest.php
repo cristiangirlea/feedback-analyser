@@ -217,4 +217,28 @@ final class RecordSchemaTest extends TestCase
             DB::unprepared('DROP FUNCTION IF EXISTS public.other_retrieval_searches_refuse_update()');
         }
     }
+
+    public function test_the_answers_table_takes_the_prefix_and_goes_without_touching_the_others(): void
+    {
+        $prefixed = $this->connection('answers', ['prefix' => 'tenant_']);
+        $name = 'tenant_retrieval_answers_refuse_update';
+
+        try {
+            RecordSchema::createAnswers($prefixed);
+
+            self::assertSame(['public.tenant_retrieval_answers'], $this->triggerTables($name));
+            self::assertSame(['public'], $this->functionSchemas($name));
+            self::assertFalse($prefixed->getSchemaBuilder()->hasTable('retrieval_searches'));
+            self::assertTrue($prefixed->getSchemaBuilder()->hasTable('retrieval_answers'));
+        } finally {
+            RecordSchema::dropAnswers($prefixed);
+        }
+
+        self::assertFalse($prefixed->getSchemaBuilder()->hasTable('retrieval_answers'));
+
+        self::assertSame([], $this->triggerTables($name));
+        self::assertSame([], $this->functionSchemas($name));
+        self::assertSame(['public.retrieval_answers'], $this->triggerTables('retrieval_answers_refuse_update'));
+        self::assertSame(['public.retrieval_searches'], $this->triggerTables('retrieval_searches_refuse_update'));
+    }
 }

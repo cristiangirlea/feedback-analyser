@@ -35,6 +35,8 @@ final readonly class Settings
         public ?string $connection = null,
         public int $timeoutMilliseconds = 5000,
         public int $rerankTimeoutMilliseconds = 5000,
+        public int $answerTimeoutMilliseconds = 60_000,
+        public bool $storeAnswerText = true,
     ) {
         if ($ranking === '') {
             throw new InvalidConfiguration('retrieval.ranking must name a ranking version.');
@@ -47,6 +49,9 @@ final readonly class Settings
         }
         if ($rerankTimeoutMilliseconds < 1 || $rerankTimeoutMilliseconds > self::MAX_RERANK_TIMEOUT_MILLISECONDS) {
             throw new InvalidConfiguration('retrieval.rerank_timeout_ms must be between 1 and '.self::MAX_RERANK_TIMEOUT_MILLISECONDS.'.');
+        }
+        if ($answerTimeoutMilliseconds < 1 || $answerTimeoutMilliseconds > self::MAX_TIMEOUT_MILLISECONDS) {
+            throw new InvalidConfiguration('retrieval.answer_timeout_ms must be between 1 and '.self::MAX_TIMEOUT_MILLISECONDS.'.');
         }
         if ($maxQueryLength < 1) {
             throw new InvalidConfiguration('retrieval.max_query_length must be at least 1.');
@@ -69,6 +74,12 @@ final readonly class Settings
         // A config published before reranking existed has no such key, and gets the default.
         $rerankTimeout = $config['rerank_timeout_ms'] ?? 5000;
 
+        $answerTimeout = array_key_exists('answer_timeout_ms', $config) ? $config['answer_timeout_ms'] : 60_000;
+        $storeAnswerText = array_key_exists('store_answer_text', $config) ? $config['store_answer_text'] : true;
+
+        if (! is_int($answerTimeout) || ! is_bool($storeAnswerText)) {
+            throw new InvalidConfiguration('The answer timeout must be an integer and store_answer_text must be a boolean.');
+        }
         if (! is_string($ranking) || ! is_int($defaultLimit) || ! is_int($maxQueryLength) || ! is_bool($storeQueryText) || ! is_bool($queryDigest) || ! is_int($timeout) || ! is_int($rerankTimeout)) {
             throw new InvalidConfiguration('The retrieval configuration is incomplete or has a value of the wrong type.');
         }
@@ -79,7 +90,7 @@ final readonly class Settings
             throw new InvalidConfiguration('retrieval.connection must be a connection name or null.');
         }
 
-        return new self($ranking, $defaultLimit, $maxQueryLength, $storeQueryText, $queryDigest, $queryDigestKey, $connection, $timeout, $rerankTimeout);
+        return new self($ranking, $defaultLimit, $maxQueryLength, $storeQueryText, $queryDigest, $queryDigestKey, $connection, $timeout, $rerankTimeout, $answerTimeout, $storeAnswerText);
     }
 
     /**

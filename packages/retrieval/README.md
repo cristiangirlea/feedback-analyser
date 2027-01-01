@@ -2,9 +2,9 @@
 
 A Composer package for Laravel 13 on PostgreSQL. It searches a table the host describes, only
 inside a scope the host names, ranks the rows with a named and versioned ranking, and writes one
-record per search.
+record per search. It also answers questions with checked citations.
 
-Version 0.1.0 has four modes: keyword, vector, fused, and fused with rerank. See "Not built yet" below.
+Version 0.1.0 has four modes: keyword, vector, fused, and fused with rerank.
 
 ## What it does
 
@@ -26,6 +26,8 @@ Version 0.1.0 has four modes: keyword, vector, fused, and fused with rerank. See
   versioned fusion definition.
 - **Fused search with rerank**: the fused list's candidates scored by a reranker the host
   supplies, and the best kept by that score. The package calls no model itself.
+- **Answers with checked citations.** The package decides whether to answer, asks a writer the
+  host supplies, checks each claim against the passages and records the outcome.
 - **A record of every search that returns.** One row in `retrieval_searches`, written in the same
   call, with the ranking version, also when the result is empty. The id comes back with the
   results. "The search record" below states where this ends.
@@ -236,7 +238,7 @@ cut by PostgreSQL from the stored text, without highlight markers.
 Every exception the package raises extends `Citable\Retrieval\Exceptions\RetrievalException`.
 Refusals before any query: `ScopeRequired`, `UndeclaredColumn`, `InvalidScope`,
 `InvalidIdentifier`, `InvalidCorpus`, `InvalidQuery`, `InvalidVector`, `LimitOutOfBounds`,
-`UnknownRanking`, `InvalidConfiguration`, `InvalidBudget`. A failed rerank step is `RerankFailed`
+`UnknownRanking`, `InvalidConfiguration`, `InvalidBudget`, `InvalidThreshold`. A failed rerank step is `RerankFailed`
 (see "The fused mode with rerank"). A ranking name in a request must look like a ranking version name (lower
 case letters, digits, dots, dashes, underscores, at most 64); any other value is refused without
 being repeated in the message. A database error during the search or while writing its record,
@@ -433,6 +435,142 @@ $this->app->instance(Reranker::class, new ScriptedReranker(delayMilliseconds: 20
 $this->app->instance(Reranker::class, new ScriptedReranker(failure: new RerankFailed(RerankFailed::BUSY)));
 ```
 
+## Wire a writer
+
+Bind an implementation of `Citable\Retrieval\Answer\Writer` in a service provider before
+resolving `Answerer`. The host chooses how to write claims. For example, an adapter can turn
+the rows from its own client into the package's values.
+
+```php
+use Citable\Retrieval\Answer\Answerer;
+use Citable\Retrieval\Answer\AnswerRequest;
+use Citable\Retrieval\Answer\Citation;
+use Citable\Retrieval\Answer\Claim;
+use Citable\Retrieval\Answer\Writer;
+use Citable\Retrieval\Answer\WrittenAnswer;
+
+final class ArticleWriter implements Writer
+{
+    public function __construct(private ArticleClient $client) {}
+
+    public function write(#[\SensitiveParameter] string $question, #[\SensitiveParameter] array $passages, int $budgetMilliseconds): WrittenAnswer
+    {
+        $rows = $this->client->draft($question, $passages, $budgetMilliseconds);
+
+        return new WrittenAnswer('articles@2', array_map(
+            static fn (array $row): Claim => new Claim($row['text'], array_map(
+                static fn (array $source): Citation => new Citation($source['key'], $source['quote']),
+                $row['citations'],
+            )),
+            $rows,
+        ));
+    }
+}
+
+// In register()
+$this->app->bind(Writer::class, ArticleWriter::class);
+```
+
+The question goes to the writer. Its search can use different words, or just a vector.
+
+```php
+$answer = app(Answerer::class)->answer(new ArticleCorpus, new AnswerRequest(
+    question: 'When did the parcel arrive?',
+    search: new SearchRequest('parcel arrival', $scope, limit: 5),
+    writerBudgetMilliseconds: 30000,
+));
+
+$answer->isRefusal();
+$answer->outcome;
+$answer->claims;
+$answer->dropped;
+$answer->citedKeys(); // distinct keys in order of first citation
+$answer->search;      // the SearchResult
+$answer->writer;      // null if the writer never ran
+$answer->recordId;
+```
+
+A question must be non-blank UTF-8 without NUL characters, within `max_query_length`.
+The writer receives one `Passage` per remaining hit, with its key and full text in hit order.
+One query reads the keys again with the original scope and filters. A row deleted or moved
+out of scope since the search is left out. A change to the text reaches the writer, and that
+same text is used for the checks.
+
+## Thresholds
+
+A threshold belongs to a mode, a model and a corpus. Measure it on representative questions.
+The package supplies no default. Give it as `threshold: $measuredThreshold` on `AnswerRequest`.
+
+| Mode | `SearchResult::decidingScore` | Rule |
+| --- | --- | --- |
+| Keyword | First hit's keyword score | The ranking floor already decided. Omit the threshold. |
+| Vector | First hit's similarity | At or above the threshold |
+| Fused | Best similarity in the whole vector list before fusion, even if the limit cuts that row | At or above the threshold |
+| Fused with rerank | Best reranker score | At or above the threshold |
+
+No hits means a null score. Fused hits from words alone also have a null score.
+A keyword threshold, or a missing or non-finite threshold in any other mode, raises
+`InvalidThreshold` before SQL. A missing writer raises `InvalidConfiguration`.
+
+## Citation checks
+
+For each claim the first failed check sets its `DropReason`.
+
+1. At least one citation (`NoCitation`).
+2. Every key belonged to a passage the writer saw (`UnknownKey`).
+3. Each quote is non-blank and occurs byte for byte in its own passage (`InvalidQuote`).
+   Case, spacing and Unicode representation matter.
+4. The claim text is non-blank (`BlankClaim`).
+
+A single bad citation drops the whole claim. Two citations of the same passage are fine.
+The kept claims stay in order. Each `DroppedClaim` holds the claim and its reason for the
+caller to inspect. An exact quote can still fail to support the claim. These checks cannot
+judge meaning or truth.
+
+Keys match by type and value. For an integer column, if a model returns a key as text,
+convert it in the adapter only if `(string) (int) $key === $key`. This round trip rejects
+overflow, leading zeroes and trailing characters. Leave text keys as text.
+
+## Refusals and failures
+
+`AnswerOutcome::Answered` means at least one claim passed. The other outcomes are refusals.
+
+- `NothingFound` means no hits or no passages left to send.
+- `BelowThreshold` means a score too low or no vector score for fused hits.
+- `NoClaims` means the writer returned no claims or all were dropped.
+
+The first two skip the writer. A search with no hits or an insufficient score also skips
+the passage read. A refusal has an answer record.
+
+A writer must return a name and version as one string of 1 to 255 characters without control
+characters, and a list of claims with lists of citations. Text must be valid UTF-8 without
+NUL characters. The limits on `WrittenAnswer` are inclusive.
+
+| Constant | Maximum |
+| --- | ---: |
+| `MAX_CLAIMS` | 100 |
+| `MAX_CITATIONS_PER_CLAIM` | 32 |
+| `MAX_CLAIM_LENGTH` | 4096 characters |
+| `MAX_QUOTE_LENGTH` | 2048 characters |
+
+Malformed values and exceeded limits fail the whole call with
+`Citable\Retrieval\Exceptions\AnswerFailed` and reason `MALFORMED`. A writer can throw
+`AnswerFailed` itself, for example with `BUSY` or `UNREACHABLE`. Only the reason survives in a
+fresh exception. A wrong return type is `MALFORMED`, other unexpected exceptions are `FAILED`.
+An answer or failure after the budget is always `TIMED_OUT`. The writer must enforce its own
+deadline because PHP cannot interrupt a call that never returns. `answer_timeout_ms` defaults
+to 60000. Both that setting and the request override take 1 to 600000 milliseconds. An invalid
+override raises `InvalidBudget` before SQL.
+
+The passage read and record insert share what remains of the search's statement budget.
+Reranking and writing the claims have separate budgets. Outside a caller's transaction the
+writer runs between the passage read's transaction and the answer insert's transaction.
+Inside a caller's transaction those steps share a savepoint after the search, and the writer
+works under the caller's own `statement_timeout`. A failed
+writer leaves the completed search record and no answer record. A caller's rollback removes
+both database records. Database errors raise `SearchFailed`. The search record's limits on
+transactions, external recorders and logging also apply here.
+
 ## The search record
 
 `retrieval_searches` holds one row per search: a random UUID as its id, the time, the corpus
@@ -525,23 +663,92 @@ blocked.
 
 To store records elsewhere, bind your own `Citable\Retrieval\Record\SearchRecorder`.
 
+## The answer record
+
+A new installation publishes the table's migration with the others. An existing one adds a migration
+of its own, since publishing again can copy the older files a second time under new dates:
+
+```php
+return new class extends Migration
+{
+    // The framework opens the migration's transaction on this connection.
+    public function getConnection(): ?string
+    {
+        return config('retrieval.connection');
+    }
+
+    public function up(): void
+    {
+        RecordSchema::createAnswers(DB::connection($this->getConnection()));
+    }
+
+    public function down(): void
+    {
+        RecordSchema::dropAnswers(DB::connection($this->getConnection()));
+    }
+};
+```
+
+`RecordSchema` lives in `Citable\Retrieval\Record`. Hosts that only search can leave out the
+`retrieval_answers` table. Each returned answer has a
+random UUID, time, search record id, corpus, scope column and value for row policies, mode,
+deciding score, threshold, outcome, writer, kept claims and citations as JSON, counts by drop
+reason and the writer's duration in microseconds. The writer and duration are null when
+the writer did not run. The same row policy as for searches can use the three scope fields.
+The table refuses updates.
+
+The answer record never holds a question or a dropped claim's text. Only the search record
+can keep the search words, subject to `store_query_text`. With `store_answer_text` on
+(the default), kept claims include text and citation quotes. Switch it off to keep just the
+citation keys grouped by claim. The setting applies before a custom recorder receives its
+`AnswerRecord`. Bind `Citable\Retrieval\Record\AnswerRecorder` to replace the database recorder.
+An exception your recorder throws reaches the caller as it is, so keep the texts out of it.
+
+## Testing an application's answers
+
+Use `Citable\Retrieval\Testing\AssertsAnswers` in a PHPUnit test case. Bind a
+`Citable\Retrieval\Testing\ScriptedWriter` before the application builds the service that asks: a
+service built earlier keeps the writer that was bound then. For example, with
+article 12 in the scope, its text might include the words “arrived on Friday”.
+
+```php
+$writer = new ScriptedWriter(new WrittenAnswer('fixture@1', [
+    new Claim('It arrived on Friday.', [new Citation(12, 'arrived on Friday')]),
+    new Claim('No source', []),
+]));
+$this->app->instance(Writer::class, $writer);
+
+$answer = $this->app->make(ArticleQuestions::class)->ask('When did it arrive?');
+self::assertAnsweredWithKeys($answer, [12]);
+self::assertDroppedFor($answer, DropReason::NoCitation);
+```
+
+A separate test can use a fresh scripted writer and a scope with no matching articles.
+
+```php
+$writer = new ScriptedWriter;
+$this->app->instance(Writer::class, $writer);
+
+$answer = $this->app->make(ArticleQuestions::class)->ask('When did it arrive?');
+self::assertRefusedFor($answer, AnswerOutcome::NothingFound);
+self::assertWriterNotCalled($writer);
+```
+
+`DropReason` and `AnswerOutcome` live in `Citable\Retrieval\Answer`. The keys assertion expects
+exactly the distinct keys in order of first citation. A closure in place of the fixed answer
+receives the question, passages and budget. Use `delayMilliseconds` to simulate a slow call
+and `failure` to throw after the delay. `calls()` retains every question, passage list and budget.
+Keep the scripted writer out of production.
+
 ## Settings
 
 `config/retrieval.php`: `connection`, `ranking`, `default_limit`, `max_query_length` (1000
 characters; a longer query is refused), `timeout_ms` (the time budget of one search, 5000),
-`rerank_timeout_ms` (the time budget of the rerank step, 5000), `store_query_text`, `query_digest`
-and `query_digest_key`.
+`rerank_timeout_ms` (the time budget of the rerank step, 5000), `store_query_text`, `query_digest`,
+`query_digest_key`, `answer_timeout_ms` and `store_answer_text`.
 
-A host upgrading from a version without reranking publishes the migrations again and runs them:
-`2026_12_22_000000_add_reranker_to_retrieval_searches_table` adds the nullable `reranker` column.
-
-## Not built yet
-
-- The decision whether to answer for the vector and fused modes, and answers with checked
-  citations.
-- A query syntax that passes operators through (phrases, exclusion). `QuerySyntax` has one case,
-  `Words`.
-- A test kit for hosts beyond the scripted reranker.
+A host upgrading from a version without reranking adds a migration of its own that calls
+`RecordSchema::addReranker()` and `dropReranker()` in the same way, for the nullable `reranker` column.
 
 ## Tests
 

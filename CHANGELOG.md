@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Search by meaning and by words over a workspace's comments, as the groundwork for Ask. There is no Ask page yet.
 - In the retrieval package, a corpus can keep several vectors for each row in a table of their own.
 - A checked set of questions about product reviews, and the steps that make one, to measure search and answers.
+- Measured results for the four search modes behind Ask, on the checked questions and on a public set of claims, in `eval/results/retrieval/`. They cover the part of the questions used for tuning; the part held back is not measured yet.
+- Twenty fixed investigation tasks on invented comments, and the first results of the bundled model in `eval/results/investigations/`. It keeps to its limits and follows no instruction planted in a comment, but none of its drafts proposes an action yet, so correct a draft before you approve it.
 
 ### Changed
 
