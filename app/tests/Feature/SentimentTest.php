@@ -290,7 +290,7 @@ it('queues masked sentiment without text in payloads logs or runs', function () 
     });
     importFile($this->editor, $this->source, "comment\n\"Ada Lovelace wrote from planted@example.test. Private parcel.\"\n");
     $this->bridge->classifyScript(['bad_label', 'ok']);
-    Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0, '--max-jobs' => 30]);
+    workUntilEmpty(['--max-jobs' => 30]);
     $sent = ['[PER] wrote from [EMAIL]. Private parcel.', '[PER] wrote from [EMAIL]. ', 'Private parcel.'];
     expect(($this->sent)())->toBe([$sent, $sent])
         ->and(($this->labels)())->toHaveCount(3)
@@ -337,7 +337,7 @@ it('queues a missed sentiment job once on scheduled resume', function () {
     $payload = DB::table('jobs')->sole()->payload;
     expect(json_decode($payload, true)['displayName'])->toBe(SentimentWorkspaceJob::class)
         ->and($payload)->not->toContain('Good.');
-    Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0, '--max-jobs' => 5]);
+    workUntilEmpty(['--max-jobs' => 5]);
     expect(($this->labels)())->toHaveCount(1);
 });
 
@@ -536,7 +536,7 @@ it('resumes sentiment when only a derived label is missing', function () {
     Cache::forgetDriver('database');
     expect(Artisan::call('sentiment:resume'))->toBe(0)
         ->and(DB::table('jobs')->count())->toBe(1);
-    Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0]);
+    workUntilEmpty();
 
     expect(($this->labels)()->where('derived', true))->toHaveCount(1)
         ->and(($this->sent)())->toBe([['Good']]);
@@ -600,7 +600,7 @@ it('labels backfilled segments through the queue', function () {
     config(['queue.default' => 'database', 'cache.default' => 'database']);
     Cache::forgetDriver('database');
     expect(Artisan::call('segments:backfill', ['--workspace' => $this->workspace]))->toBe(0);
-    Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0, '--max-jobs' => 5]);
+    workUntilEmpty(['--max-jobs' => 5]);
     expect(($this->labels)())->toHaveCount(3)
         ->and(($this->labels)()->where('comment_id', $comment->id)->sole()->derived)->toBeTrue()
         ->and(everywhere('embeddings')->count())->toBe(3)
@@ -620,7 +620,7 @@ it('reports the original sentiment failure without leaking text', function () {
     config(['queue.default' => 'database', 'cache.default' => 'database']);
     Cache::forgetDriver('database');
     Artisan::call('sentiment:resume');
-    Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0, '--max-jobs' => 5]);
+    workUntilEmpty(['--max-jobs' => 5]);
     $output = Artisan::output();
     $failure = DB::table('failed_jobs')->sole();
     expect($failure->attempts)->toBe(3)
@@ -646,7 +646,7 @@ it('finishes an empty sentiment job silently even with missing files', function 
         $logged[] = $event->message;
     });
     ($this->inside)(fn () => SentimentQueue::dispatch($this->workspace));
-    Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0, '--max-jobs' => 5]);
+    workUntilEmpty(['--max-jobs' => 5]);
     expect($logged)->toBe([])
         ->and(everywhere('analysis_runs')->count())->toBe(1)
         ->and(DB::table('jobs')->count())->toBe(0)

@@ -812,6 +812,8 @@ class ModelPinTest(unittest.TestCase):
         self.assertIn("still change-me", server)
         for flag in ("--cache-ram 0", "--threads-http 2", "--no-slots", "--no-webui", "--parallel 1", "--timeout"):
             self.assertIn(flag, server, flag)
+        # Stored answers and theme runs keep the name the server reports, so it must not be a path.
+        self.assertIn('--alias "$$LLM_MODEL_FILE"', server)
         self.assertIn("-gt 8192", server)
         self.assertIn("1 to 8192", server)
         self.assertIn("LLM_API_KEY: ${LLM_API_KEY:-}", server)

@@ -7,6 +7,7 @@ use App\Search\CommentCorpus;
 use App\Support\Rows;
 use Citable\Retrieval\Outcome;
 use Citable\Retrieval\Ranking\RankingRegistry;
+use Citable\Retrieval\Record\RecordSchema;
 use Citable\Retrieval\Record\SearchRecorder;
 use Citable\Retrieval\Retriever;
 use Citable\Retrieval\Scope;
@@ -15,10 +16,21 @@ use Citable\Retrieval\Settings;
 use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 final class CommentSearch
 {
+    public static function record(string $id, int $workspaceId): ?object
+    {
+        return DB::table(RecordSchema::TABLE)
+            ->where('id', $id)
+            ->where('corpus', CommentCorpus::NAME)
+            ->where('scope_column', CommentCorpus::SCOPE_COLUMN)
+            ->where('scope_value', (string) $workspaceId)
+            ->first(['results', 'ranking_version', 'result_limit']);
+    }
+
     /** @return array{id: string|null, keys: list<int>, outcome: string, ranking_version: string, limit: int} */
     public static function run(CommentFilter $filter, int $workspaceId, ?int $timeout = null): array
     {

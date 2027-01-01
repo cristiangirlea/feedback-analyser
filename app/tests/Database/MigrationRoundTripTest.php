@@ -601,3 +601,26 @@ it('rolls cancellation back to a final failure under forced row security', funct
             and array_length(conkey, 1) = 2 and confdeltype = 'c'
         SQL))->toBe(2);
 });
+
+it('restores question outcomes across workspaces when migrated again', function () {
+    $options = ['--database' => 'round_trip'];
+    $path = 'database/migrations/2027_01_06_000000_record_ask_outcomes.php';
+    $this->artisan('migrate', $options)->assertSuccessful();
+    $database = DB::connection('round_trip');
+    foreach ([7 => 'Late', 8 => null] as $id => $answer) {
+        $database->select("select set_config('app.workspace_id', ?, false)", [(string) $id]);
+        $database->insert("insert into workspaces (id, name) values (?, 'W')", [$id]);
+        $database->insert("insert into questions (workspace_id, masked_question, retrieval_mode, outcome, answer)
+            values (?, 'When?', 'keyword', ?, ?)", [$id, $answer === null ? 'nothing_found' : 'answered', $answer]);
+    }
+    $database->select("select set_config('app.workspace_id', '', false)");
+    $this->artisan('migrate:rollback', $options + ['--path' => $path])->assertSuccessful();
+    expect($database->getSchemaBuilder()->hasColumn('questions', 'outcome'))->toBeFalse();
+    $this->artisan('migrate', $options)->assertSuccessful();
+    expect($database->scalar("select relforcerowsecurity from pg_class where oid = 'questions'::regclass"))->toBeTrue()
+        ->and($database->scalar("select attnotnull from pg_attribute where attrelid = 'questions'::regclass and attname = 'outcome'"))->toBeTrue();
+    foreach ([7 => 'answered', 8 => 'no_claims'] as $id => $outcome) {
+        $database->select("select set_config('app.workspace_id', ?, false)", [(string) $id]);
+        expect($database->scalar('select outcome from questions'))->toBe($outcome);
+    }
+});
