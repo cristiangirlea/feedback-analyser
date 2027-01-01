@@ -7,6 +7,7 @@ use App\Models\AgentRun;
 use App\Models\AgentRunSource;
 use App\Models\Comment;
 use App\Models\Import;
+use App\Models\Question;
 use App\Models\Segment;
 use App\Models\Source;
 use App\Models\Theme;
@@ -52,6 +53,8 @@ final readonly class SourceDeletion
             ->orWhereJsonContains('departed_source_ids', [$source->id]));
         app(Investigations::class)->forgetSource($source->id, (clone $themes)->select('id'), $userId);
 
+        $this->forgetQuotes($source->id);
+
         $modelId = Workspace::query()->whereKey($workspaceId)->value('embedding_model_id');
         if ($affected !== [] && is_int($modelId)) {
             ThemeCentres::removing($modelId, $source->id);
@@ -77,6 +80,31 @@ final readonly class SourceDeletion
                 $this->uploads->delete($workspaceId, (string) $name);
             }
         });
+    }
+
+    private function forgetQuotes(int $source): void
+    {
+        $comments = Comment::query()->where('source_id', $source);
+        // A typed citation lets the workspace and comment id index serve each lookup under row security.
+        $citedSource = Comment::query()->select('source_id')->whereColumn('comments.id', 'citation.comment_id');
+        $questions = Question::query()->whereExists(fn ($query) => $query
+            ->selectRaw('1')
+            ->fromRaw('jsonb_to_recordset(questions.citations) citation(comment_id bigint)')
+            ->where($citedSource, '=', $source));
+
+        foreach ($questions->lockForUpdate()->lazyById() as $question) {
+            $citations = $question->citations;
+            $removed = (clone $comments)->whereKey(array_column($citations, 'comment_id'))->pluck('id');
+            foreach ($citations as $index => $citation) {
+                if ($removed->containsStrict($citation['comment_id'])) {
+                    $citations[$index]['quote'] = null;
+                }
+            }
+            $question->citations = $citations;
+            if (! $question->save()) {
+                throw new \LogicException('The quotes could not be removed.');
+            }
+        }
     }
 
     private function retainWords(Theme $theme, bool $affected): void

@@ -24,6 +24,7 @@
         "brick/math": "^1.0.0",
         "citable/retrieval": "^0.1",
         "cristiangirlea/php-python-ai-bridge": "^0.7",
+        "laravel/ai": "^1.5",
         "laravel/framework": "^13.0",
         "laravel/mcp": "~1.4.0"
     },

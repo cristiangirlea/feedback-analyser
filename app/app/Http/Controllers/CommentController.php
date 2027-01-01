@@ -9,20 +9,17 @@ use App\Enums\RowStatus;
 use App\Http\Present;
 use App\Models\Comment;
 use App\Models\ImportRow;
-use App\Search\CommentCorpus;
 use App\Themes\Mentions;
 use Citable\Retrieval\Exceptions\InvalidConfiguration;
 use Citable\Retrieval\Exceptions\InvalidQuery;
 use Citable\Retrieval\Exceptions\SearchFailed;
 use Citable\Retrieval\Outcome;
-use Citable\Retrieval\Record\RecordSchema;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
 use JsonException;
@@ -167,12 +164,7 @@ final class CommentController extends Controller
      */
     private function recordedSearch(string $id, int $workspaceId): array
     {
-        $record = DB::table(RecordSchema::TABLE)
-            ->where('id', $id)
-            ->where('corpus', CommentCorpus::NAME)
-            ->where('scope_column', CommentCorpus::SCOPE_COLUMN)
-            ->where('scope_value', (string) $workspaceId)
-            ->first(['results', 'ranking_version', 'result_limit']);
+        $record = CommentSearch::record($id, $workspaceId);
         $results = is_object($record) && is_string($record->results ?? null) ? json_decode($record->results, true) : null;
 
         if (! is_object($record) || ! is_array($results)) {

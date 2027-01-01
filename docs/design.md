@@ -324,7 +324,7 @@ closes that.
 | `theme_assignments` | Segment to theme, distance, the run that made it |
 | `analysis_runs` | Each pipeline run: kind, settings, model versions, timings, status |
 | `alerts` | A theme that crossed its trend rule, with the numbers behind it |
-| `questions` | Every Ask: the question (masked), filters, retrieval mode and scores, retrieved ids, answer, citations, check results, user feedback |
+| `questions` | Masked question, filters, retrieval mode, ranking version, ids and scores, outcome, writer and prompt version, answer, citations, checks and user feedback |
 | `agent_run_sources` | Which sources supplied comments or the names of related themes to a run. One row per workspace, run and source, removed with either parent |
 | `agent_run_tokens` | One run in one workspace, a unique prefix, the hash of the whole token, expiry and revocation |
 | `agent_runs`, `drafts` | Each investigation, its job, deadline, counters, decision, status and reason code. Its draft holds the action, text, evidence ids, brief, revision, reviewer and review time. The authority on a run's status |
@@ -486,7 +486,9 @@ can mask. The admission rate is the number of results kept divided by the time t
 A fixed pipeline, not an agent. The retrieval package (below) carries the steps; the app gives it
 the corpus, the workspace scope, the reranker and the model:
 
-1. **Filter** in SQL by what the user picked: period, source, theme, sentiment, rating.
+1. **Filter** within the workspace by source, import, period, rating and language. Labels, theme
+   and theme sentiment restrict the search to matching comment ids, up to 100. The masked
+   question supplies the search words and the first window for embedding.
 2. **Retrieve** two candidate lists of comments: keyword search (PostgreSQL full-text ranking) and
    vector search (pgvector through Laravel's vector columns, cosine). Merge them by reciprocal
    rank fusion. Each list contributes up to 100 distinct comments. Keep the top 100.
@@ -510,14 +512,17 @@ the corpus, the workspace scope, the reranker and the model:
    other mode has its own threshold, set from E5's development split, with the same comparison: at
    or above it answers, under it refuses: "I found no comments that answer this."
 5. **Write** the answer through the package's writer interface, which the app fills with the
-   Laravel AI SDK on the local model. The writer sees the top comments only and returns structured
-   output: a list of claims, each with the ids of the comments that support it and a short quote.
+   Laravel AI SDK on the local model. The writer shares the message budget among the top
+   comments. A long comment reaches the model cut at its end. The model says whether the
+   comments answer the question and returns up to five claims with supporting ids and quotes.
 6. **Check** before showing: every cited id was in the retrieved set, every quote is an exact
    substring of its comment, every claim has at least one citation. A claim that fails is dropped.
    If none survive, the answer becomes the refusal.
-7. **Record** the question (masked like any stored text), the mode, what was retrieved, the
-   answer, the check results and the user's thumbs up or down in `questions`. Feedback feeds the
-   evaluation set, after hand review.
+7. **Record** the answer or refusal in `questions`. A failed call writes no question. The writer
+   is null when the decision skipped the model. The recorder and source deletion lock the same
+   workspace row. A deleted comment leaves its id and a null quote, even if it disappeared
+   while the model wrote. The answer keeps its own words and loses its evidence when all its
+   quotes are gone.
 
 The figures under an answer are exact, and each is a filter: how many comments the answer cites,
 how many were read (the 10 that reached the model), and how many are in the filters the user
@@ -541,7 +546,9 @@ nothing about feedback. It needs neither the bridge nor the Laravel AI SDK: both
 | The record of each search and answer: mode, ranking version, retrieved ids and scores, check results | A reranker, optional. Here the bridge |
 | A test kit: a scripted writer and assertions, so an application can test its own Ask without a model | Where the record is stored. Here the `questions` table |
 
-The app masks a question before it reaches the package, so the record holds masked text only.
+The app masks a question before it reaches the package. Its recorder reads the search record
+in the transaction that writes the question. Only `questions` holds the quotes. No transaction
+stays open while the bridge or the model works.
 
 The [retrieval design](../eval/retrieval/README.md) gives the splits, refusal thresholds and paired comparisons.
 

@@ -500,7 +500,7 @@ services:
         # The key goes in by the environment, so no command line shows it.
         export LLAMA_API_KEY="$$LLM_API_KEY"
         unset LLM_API_KEY
-        exec /app/llama-server --model "/models/$$LLM_MODEL_FILE" --host 0.0.0.0 --port 8080 \
+        exec /app/llama-server --model "/models/$$LLM_MODEL_FILE" --alias "$$LLM_MODEL_FILE" --host 0.0.0.0 --port 8080 \
           --threads "$$LLM_THREADS" --ctx-size "$$LLM_CONTEXT" --parallel 1 --threads-http 2 --cache-ram 0 \
           --timeout 300 --no-slots --no-webui --jinja
     environment:

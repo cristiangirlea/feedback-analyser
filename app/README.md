@@ -200,14 +200,46 @@ version with another text search configuration comes with a migration that repla
 trigger's function and rewrites the column in batches, without the table rewrite a generated
 column would need; for that reason the ranking version is not a setting.
 
-**Ask** searches the same view with the same keyword ranking, through `AskCorpus`, which adds
+## Ask
+
+Call `app(Ask::class)->answer($question, $filter)` in the current workspace outside a
+transaction. The optional `CommentFilter` takes the list filters except search words. Labels
+and themes together can select up to 100 matching ids. Ask masks the question, embeds its
+first window and returns the stored `Question`, including for a refusal.
+
+In `questions.filters`, `label` is an empty list when no label filter was given. It is
+`null` when a label filter was given but no comment matched the full filter. Otherwise
+it holds the exact label names and values matched in a stored comment. A language
+filter is recorded when a comment matched, otherwise as null. When nothing matched, the
+search record names only the workspace.
+
+The Laravel AI SDK calls `LLM_BASE_URL` with `LLM_API_KEY` and `LLM_MODEL` (default `default`).
+The writer uses strict JSON, thinking off, temperature zero and 768 output tokens. The marked
+message has 8,000 bytes. Short comments leave room for others. A long comment reaches the
+model cut at its end, at a sentence or word boundary. Only HTTP 400 or 413 gets one more
+attempt with 2,200 bytes within the same 120 seconds. A comment cut to nothing is
+omitted. If none fit, the writer fails with `model_refused` before sending that request.
+
+`ModelFailure` carries only `model_not_configured`, `model_unreachable`, `model_slow`,
+`model_busy`, `model_refused` or `model_invalid_answer`. A failure stores no question.
+A valid response that declines to answer stores a refusal. Deleting a source clears its
+quotes and leaves the answer text. `citationDeleted($index)` and `lostEvidence()` read that
+state from the quotes.
+
+An unreadable or unmaskable question raises `InvalidQuery`. A masking service failure
+raises `MaskingFailed`. Recording sets a local statement timeout of 30 seconds before
+locking the workspace, independent of the search budget. If the lock wait times out,
+`AnswerNotStored` reports that the answer could not be stored, without the question
+or answer text.
+
+Ask searches the same view with the same keyword ranking, through `AskCorpus`, which adds
 the vectors of one model. Only vector and fused searches join `comment_vectors`, a read-only
 view with the caller's rights. It exposes the workspace id, comment id, model id and each
 comment window's vector from the workspace's current model.
 The policies on `embeddings` and `workspaces` apply. Segment vectors never enter the view.
 Deleting a comment, its source or its workspace removes its vectors by cascade.
 
-In the current workspace, call `app(AskSearch::class)->search($maskedQuestion, $scope, $vector)`.
+For retrieval alone, call `app(AskSearch::class)->search($maskedQuestion, $scope, $vector)`.
 The scope must name that workspace by its integer id. The caller supplies a `QueryVector`
 with the values it computed and `AskCorpus::model($model)` for the registered model that
 made them. The identity is the SHA-224 digest of the JSON list of name, revision and file hash.
@@ -667,7 +699,7 @@ policy. Timestamps without a time zone hold UTC.
 | `theme_rules` | A person's edit as a rule of the themes package: kind (`must_link`, `cannot_link`, `items_in_theme`), the theme for `items_in_theme`, the segment ids in groups (JSON) | Ids only, by constraint: a list of non-empty lists of whole numbers, two or more lists for `cannot_link` and one otherwise. Removed with its theme |
 | `theme_suggestions` | A merge (two themes, their distance) or a split (a theme, its parts as lists of segment ids) a grouping run suggested, and the run | Never applied by the stage. Ids and a number only, by constraint |
 | `alerts` | Theme, Monday of the week and the figures at the time of the alert (JSON) | One per workspace, theme and week. Removed with the theme |
-| `questions` | Masked question, filters, retrieval mode, ranking version, scores, retrieved ids, answer, citations, check results, model, feedback (up, down) | |
+| `questions` | Masked question, filters, retrieval mode, ranking version, scores, retrieved ids, outcome, writer, answer, citations, check results, feedback (up, down) | |
 | `agent_runs` | Theme, alert, starter, status, reason code, tool calls, analyst job, deadline, next check, start, continuations and decision | Queued, running, awaiting approval, approved, rejected, not enough evidence, stopped, failed or cancelled |
 | `agent_run_sources` | Run and source | Unique together in a workspace. Removed with the run or source |
 | `agent_run_tokens` | Run, prefix, hash, expiry and revocation | Removed with the run |

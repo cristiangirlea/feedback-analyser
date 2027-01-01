@@ -468,6 +468,9 @@ llm_step() {
   rm -f "$scratch/llm-auth.hdr"
   answer="$("$PY" deploy/llm_probe.py validate "$status" <"$scratch/llm-answer.json" 2>&1)" || fail "the chat answer is not what the schema asks for: $answer"
   echo "deploy: model server answered in ${took}s: $answer"
+  # Stored answers keep this name, so a path in the container must not come back.
+  "$PY" -c 'import json, sys; sys.exit(json.load(sys.stdin).get("model") != sys.argv[1])' "$model_file" <"$scratch/llm-answer.json" \
+    || fail "the model server does not report its model as $model_file"
 
   # The highest the server's memory has been, files it has cached included, against its limit.
   peak="$(exec_in llm sh -c 'cat /sys/fs/cgroup/memory.peak 2>/dev/null || cat /sys/fs/cgroup/memory/memory.max_usage_in_bytes' | tr -d '\r')"

@@ -51,7 +51,7 @@ const ALLOWED_WAYS_ROUND = [
     // Counts once through the model and once with a bare query, to show the database's policy on its own.
     'Jobs/ProbeWorkspace.php' => ['DB::table('],
     // Reads the retrieval package's search records, which have no model: by the workspace in the query and under their policy.
-    'Http/Controllers/CommentController.php' => ['DB::table('],
+    'Comments/CommentSearch.php' => ['DB::table('],
     // Reads the queue's own jobs table, which has no model and holds no workspace rows, to see whether a job already waits.
     'Embedding/EmbeddingQueue.php' => ['DB::connection('],
     // The same table, for the same reason.
