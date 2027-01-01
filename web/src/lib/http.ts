@@ -32,7 +32,7 @@ const CONTENT_TYPES: Record<string, InputKind> = {
 // Far above an email, a password and an id; anything longer is not one of this site's forms.
 const BODY_LIMIT_BYTES = 8 * 1024;
 
-async function readText(request: Request): Promise<string | 'too_large' | 'malformed'> {
+async function readText(request: Request, limit: number): Promise<string | 'too_large' | 'malformed'> {
   if (!request.body) return '';
   const reader = request.body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -43,7 +43,7 @@ async function readText(request: Request): Promise<string | 'too_large' | 'malfo
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > BODY_LIMIT_BYTES) {
+      if (size > limit) {
         await reader.cancel();
         return 'too_large';
       }
@@ -56,14 +56,14 @@ async function readText(request: Request): Promise<string | 'too_large' | 'malfo
 }
 
 // The body of a handler's request, or the 4xx that says why it was not read; never an exception.
-export async function readInput(request: Request, accepted: InputKind[]): Promise<Input | NextResponse> {
+export async function readInput(request: Request, accepted: InputKind[], limit = BODY_LIMIT_BYTES): Promise<Input | NextResponse> {
   const type = (request.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
   const kind = CONTENT_TYPES[type];
   if (!kind || !accepted.includes(kind)) {
     return json({ error: 'content_type', message: 'This kind of request is not accepted here.' }, 415);
   }
 
-  const text = await readText(request);
+  const text = await readText(request, limit);
   if (text === 'too_large') return json({ error: 'too_large', message: 'This request is too long.' }, 413);
   const malformed = json({ error: 'malformed', message: 'This request could not be read.' }, 400);
   if (text === 'malformed') return malformed;

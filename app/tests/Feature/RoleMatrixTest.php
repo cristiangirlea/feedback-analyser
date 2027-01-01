@@ -2,7 +2,7 @@
 
 use App\Enums\Role;
 
-require_once __DIR__.'/../Support/themes.php';
+require_once __DIR__.'/../Support/tools.php';
 
 /**
  * Each role on each protected endpoint. A case names its route, so the last
@@ -45,6 +45,13 @@ function roleMatrix(): array
         'skip a held row' => ['POST api/v1/workspaces/{workspace}/imports/{import}/skip', ['hold' => '00000000-0000-4000-8000-000000000000'], [409, 409, 403]],
         'resume a held import' => ['POST api/v1/workspaces/{workspace}/imports/{import}/resume', ['hold' => '00000000-0000-4000-8000-000000000000'], [409, 409, 403]],
         'list bad rows' => ['GET api/v1/workspaces/{workspace}/imports/{import}/rows', [], [200, 200, 200]],
+        'start investigation' => ['POST api/v1/workspaces/{workspace}/themes/{theme}/investigations', [], [201, 201, 403]],
+        'list investigations' => ['GET api/v1/workspaces/{workspace}/investigations', [], [200, 200, 200]],
+        'show investigation' => ['GET api/v1/workspaces/{workspace}/investigations/{investigation}', [], [200, 200, 200]],
+        'edit draft' => ['PATCH api/v1/workspaces/{workspace}/investigations/{investigation}/draft', ['revision' => 1, 'type' => 'help_article'], [200, 200, 403]],
+        'approve draft' => ['POST api/v1/workspaces/{workspace}/investigations/{investigation}/approve', ['revision' => 1], [200, 200, 403]],
+        'reject draft' => ['POST api/v1/workspaces/{workspace}/investigations/{investigation}/reject', ['revision' => 1], [200, 200, 403]],
+        'export investigation' => ['GET api/v1/workspaces/{workspace}/investigations/{investigation}/export', [], [200, 200, 200]],
         'list alerts' => ['GET api/v1/workspaces/{workspace}/alerts', [], [200, 200, 200]],
         'show trend' => ['GET api/v1/workspaces/{workspace}/themes/{theme}/trend', [], [200, 200, 200]],
         'read board' => ['GET api/v1/workspaces/{workspace}/themes/board', [], [200, 200, 200]],
@@ -86,10 +93,13 @@ it('gives each role exactly what it may do', function (Role $role, string $route
     $forActor = inviteTo($elsewhere->workspace, $actor->user->email);
 
     [$method, $template] = explode(' ', $route);
-    if (str_contains($template, '{theme}')) {
+    if (str_contains($template, '{theme}') || str_contains($template, '{investigation}')) {
         stubBridge();
         $writes = themeWriteCases($founder);
         $theme = explode('/', $writes['accept theme'][1])[5];
+        if (str_contains($template, '{investigation}')) {
+            $run = reviewFixture($founder, (int) $theme, str_ends_with($template, '/export') ? 'approved' : 'awaiting_approval');
+        }
         foreach ($writes as [, $path, $fields]) {
             if (str_ends_with($template, '/'.basename($path))) {
                 $body = $fields;
@@ -97,6 +107,7 @@ it('gives each role exactly what it may do', function (Role $role, string $route
         }
     }
     $uri = strtr($template, [
+        '{investigation}' => (string) ($run ?? ''),
         '{theme}' => $theme ?? '',
         '{workspace}' => (string) $workspace->id,
         '{user}' => (string) $target->user->id,

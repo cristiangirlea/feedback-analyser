@@ -2,6 +2,9 @@
 
 namespace App\Imports;
 
+use App\Investigations\Investigations;
+use App\Models\AgentRun;
+use App\Models\AgentRunSource;
 use App\Models\Comment;
 use App\Models\Import;
 use App\Models\Segment;
@@ -13,6 +16,7 @@ use App\Models\ThemeRule;
 use App\Models\ThemeSuggestion;
 use App\Models\Workspace;
 use App\Support\Audit;
+use App\Support\NestedLoops;
 use App\Themes\ThemeCentres;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
@@ -27,6 +31,7 @@ final readonly class SourceDeletion
 {
     /** @var array<string, class-string<Model>> table => model, in the order they are emptied */
     public const array REMOVES = [
+        'agent_run_sources' => AgentRunSource::class,
         'comments' => Comment::class,
         'imports' => Import::class,
     ];
@@ -41,7 +46,11 @@ final readonly class SourceDeletion
         $stored = Import::query()->where('source_id', $source->id)->orderBy('id')->lockForUpdate()->pluck('stored_name')->filter()->all();
 
         $segments = Segment::query()->whereIn('comment_id', Comment::query()->where('source_id', $source->id)->select('id'));
-        $affected = ThemeAssignment::query()->whereIn('segment_id', $segments->select('id'))->distinct()->pluck('theme_id')->all();
+        $affected = NestedLoops::without(fn () => ThemeAssignment::query()->whereIn('segment_id', $segments->select('id'))->distinct()->pluck('theme_id')->all());
+
+        $themes = Theme::query()->where(fn ($query) => $query->whereIn('id', $affected)
+            ->orWhereJsonContains('departed_source_ids', [$source->id]));
+        app(Investigations::class)->forgetSource($source->id, (clone $themes)->select('id'), $userId);
 
         $modelId = Workspace::query()->whereKey($workspaceId)->value('embedding_model_id');
         if ($affected !== [] && is_int($modelId)) {
@@ -55,8 +64,6 @@ final readonly class SourceDeletion
         $source->delete();
         ThemeSuggestion::query()->where(fn ($query) => $query->whereIn('theme_id', $affected)->orWhereIn('other_theme_id', $affected))->delete();
         // An edit can leave words behind after the last member of a source moves away.
-        $themes = Theme::query()->where(fn ($query) => $query->whereIn('id', $affected)
-            ->orWhereJsonContains('departed_source_ids', [$source->id]));
         foreach ($themes->lazyById() as $theme) {
             $theme->departed_source_ids = array_values(array_diff($theme->departed_source_ids, [$source->id]));
             $this->retainWords($theme, in_array($theme->id, $affected, true));
@@ -76,15 +83,16 @@ final readonly class SourceDeletion
     {
         $members = Segment::query()->whereIn('id', ThemeAssignment::query()->where('theme_id', $theme->id)->select('segment_id'));
         if ($affected && ! $members->exists() && $theme->named_by === 'model' && ! ThemeRule::query()->where('theme_id', $theme->id)->exists()
-            && ! Theme::query()->where('merged_into_id', $theme->id)->exists()) {
+            && ! Theme::query()->where('merged_into_id', $theme->id)->exists()
+            && ! AgentRun::query()->where('theme_id', $theme->id)->exists()) {
             $theme->delete();
 
             return;
         }
 
         $wanted = array_flip(array_column($theme->keywords, 'term'));
-        $kept = [];
-        if ($wanted !== []) {
+        $kept = $wanted === [] ? [] : NestedLoops::without(function () use ($members, $wanted): array {
+            $kept = [];
             foreach ($members->cursor() as $member) {
                 $text = preg_replace('/\[[A-Z][A-Z0-9_]*\]/', ' ', $member->masked_text);
                 preg_match_all('/\p{L}{2,}/u', mb_convert_case((string) $text, MB_CASE_FOLD, 'UTF-8'), $words);
@@ -97,7 +105,9 @@ final readonly class SourceDeletion
                     break;
                 }
             }
-        }
+
+            return $kept;
+        });
         $theme->keywords = array_values(array_filter($theme->keywords, fn ($keyword) => isset($kept[$keyword['term']])));
         if ($theme->named_by === 'model' && ($affected || $theme->model_named || $wanted !== [] || $theme->description !== null)) {
             $theme->name = Theme::nameFrom($theme->keywords);

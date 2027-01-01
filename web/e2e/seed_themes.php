@@ -1,6 +1,10 @@
 <?php
 
+use App\Investigations\Brief;
+use App\Models\AgentRun;
 use App\Models\Alert;
+use App\Models\Draft;
+use App\Models\Membership;
 use App\Models\Sentiment;
 use App\Models\AnalysisRun;
 use App\Models\Comment;
@@ -46,6 +50,9 @@ app(WorkspaceContext::class)->run($workspace, function () use ($workspace): void
 
         $members = [];
         $comments = Comment::query()->orderBy('id')->get();
+        if ($bulk) {
+            $comments[25]->update(['masked_text' => 'Umbrella number 26 leaked. <script>alert(1)</script> [link](https://example.invalid/)']);
+        }
         foreach ($comments as $index => $comment) {
             $text = $comment->masked_text;
             $pieces = $bulk || $index < 3 ? [$text] : explode(' ', $text);
@@ -79,6 +86,7 @@ app(WorkspaceContext::class)->run($workspace, function () use ($workspace): void
             }
         }
         ThemeCentres::placed($model->id, $run->id);
+        seedInvestigations($themes, $comments, $bulk);
         if ($bulk) {
             // Two finished weeks with different denominators exercise each trend and an alert.
             $sentiment = RegisteredModel::query()->createOrFirst([
@@ -129,3 +137,56 @@ app(WorkspaceContext::class)->run($workspace, function () use ($workspace): void
         }
     });
 });
+
+function seedInvestigations(array $themes, $comments, bool $bulk): void
+{
+    $owner = Membership::query()->where('role', 'owner')->sole()->user_id;
+    $counts = ['mentions' => 2, 'negative' => 1, 'mixed' => 0];
+    $brief = [
+        'changed' => 'More reports of delays.', 'cause_guess' => 'A late dispatch.',
+        'type' => 'internal_ticket', 'text' => 'Check the dispatch dates.', 'doubt' => true,
+        'figures' => $counts + [
+            'first' => $counts + ['from' => '2026-10-12', 'to' => '2026-11-08', 'comments' => 8, 'share' => 0.25],
+            'second' => $counts + ['from' => '2026-11-09', 'to' => '2026-11-15', 'comments' => 4, 'share' => 0.5],
+        ],
+        'evidence' => [
+            ['comment_id' => $comments[0]->id, 'quote' => $bulk ? 'Umbrella number 1' : 'parcel came late'],
+            ['comment_id' => $comments[1]->id, 'quote' => $bulk ? 'Umbrella number 2' : 'Great fit'],
+        ],
+    ];
+    $seed = function (int $theme, string $status, array $data, ?string $reason = null, bool $approved = false) use ($themes, $owner): void {
+        $run = new AgentRun(['theme_id' => $themes[$theme]->id, 'started_by' => $owner, 'status' => $status]);
+        $run->reason = $reason;
+        $decision = $approved ? 'approved' : (in_array($status, ['approved', 'rejected'], true) ? $status : null);
+        $run->decision = $decision;
+        $run->saveOrFail();
+        if ($data === []) {
+            return;
+        }
+        $draft = new Draft(Brief::fields($data) + ['agent_run_id' => $run->id, 'status' => $decision ?? 'pending']);
+        if ($decision !== null) {
+            $draft->reviewer_id = $owner;
+            $draft->reviewed_at = now();
+        }
+        $draft->saveOrFail();
+    };
+    if (! $bulk) {
+        $seed(0, 'approved', $brief);
+
+        return;
+    }
+    $seed(0, 'awaiting_approval', $brief);
+    $seed(1, 'awaiting_approval', $brief);
+    $seed(2, 'awaiting_approval', $brief);
+    $seed(3, 'running', []);
+    $seed(4, 'stopped', [], 'tool_calls');
+    $seed(0, 'rejected', $brief);
+    $seed(0, 'failed', $brief, 'analyst_failed', approved: true);
+    $brief['evidence'][1] = ['comment_id' => $comments[25]->id, 'quote' => $comments[25]->masked_text];
+    $seed(0, 'approved', $brief);
+    foreach ($brief['evidence'] as &$citation) {
+        $citation['quote'] = null;
+    }
+    $seed(0, 'approved', $brief);
+    $seed(0, 'failed', [], 'age_limit');
+}

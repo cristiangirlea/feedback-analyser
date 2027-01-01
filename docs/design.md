@@ -116,9 +116,10 @@ A: Most complaints mention parcels held at one depot [1][2][4], and several
 or:  "I found no comments that answer this." (the refusal path)
 ```
 
-Approval queue (0.3): a list of drafts made by the agent. Each shows the theme, the evidence, the
-proposed action and its text. A person edits, approves or rejects. Approving exports the draft;
-nothing is sent anywhere by the system.
+Approval queue (0.3). The queue lists investigations, including those that ended without a
+draft. A person checks the proposed action against both periods and the quoted comments,
+edits the draft and approves or rejects the saved revision. Once an approved investigation
+has finished or failed, anyone in the workspace can download it. The system sends nothing on their behalf.
 
 ## 4. The approach
 
@@ -271,7 +272,9 @@ run the product.
 The app also calls the model server directly, through the Laravel AI SDK, to write Ask answers.
 The internal `tools` proxy on `analyst_net` takes the five investigation calls back to the app
 through its FastCGI socket. It publishes no port. The public proxy and its private listener for
-the web server serve only the public API from that socket.
+the web server serve only the public API from that socket. The public investigation routes
+read the queue, record edits and decisions and serve downloads. Only the worker contacts
+the analyst. Approval queues a resume job and sends nothing outside the installation.
 
 Rules that hold across the parts:
 
@@ -322,8 +325,9 @@ closes that.
 | `analysis_runs` | Each pipeline run: kind, settings, model versions, timings, status |
 | `alerts` | A theme that crossed its trend rule, with the numbers behind it |
 | `questions` | Every Ask: the question (masked), filters, retrieval mode and scores, retrieved ids, answer, citations, check results, user feedback |
+| `agent_run_sources` | Which sources supplied comments or the names of related themes to a run. One row per workspace, run and source, removed with either parent |
 | `agent_run_tokens` | One run in one workspace, a unique prefix, the hash of the whole token, expiry and revocation |
-| `agent_runs`, `drafts` | Each investigation, its job, deadline, counters, decision, status and reason code. Its draft holds the action, text, evidence ids, brief, revision and reviewer. The authority on a run's status |
+| `agent_runs`, `drafts` | Each investigation, its job, deadline, counters, decision, status and reason code. Its draft holds the action, text, evidence ids, brief, revision, reviewer and review time. The authority on a run's status |
 | `models` | Registry of pinned models: task, name, revision, file hash |
 | `audit_log` | Who did what: imports, deletions, theme edits, approvals, token use, every agent tool call. Append-only; ids and actions, never comment text |
 
@@ -561,8 +565,13 @@ figures -> plan -> gather -> draft -> verify -> approval -> finish
 | Gather | Code calls `search_comments` or `related_themes`. Only a cut preview from this run can lead to `get_comment`. |
 | Draft | The model describes the change, cites ids and quotes, labels a possible cause as a guess and proposes a reply template, internal ticket or help article. It can ask for one unused look without search words, at most twice. |
 | Verify | Check the text, exact quotes and ids shown. One correction names only the failed fields. A model in doubt can ask for a look that is left, and the run gathers again. Otherwise a second failure or fewer than two distinct citations ends the run with insufficient evidence. Doubt alone ends nothing: the brief carries it as `doubt` for the person who decides. The app checks the shape and the quotes against current masked comments in the workspace before storing a pending draft. |
-| Approval | `agent.investigate` returns `awaiting_approval` at a PostgreSQL-backed interrupt. No worker waits. An editor can reject or supply final text. The app masks changes and records the decision before sending `agent.resume` without a run token. |
-| Finish | The graph returns the approved brief or rejection without model or tool access. The app owns the record and audits each transition. The screen, revision checks and export come later. |
+| Approval | `agent.investigate` pauses at `awaiting_approval`. An editor can change the action, text, account of the change, possible cause and evidence. The app masks staff text before the write, checks the whole brief and increments the draft revision. New citations must belong to the theme. |
+| Finish | Approving or rejecting takes the stored revision. Approval checks the quotes again. The app records the decision and queues `agent.resume` without a run token. The graph confirms the decision and, for approval, the text it received. The app keeps its own draft. |
+
+The queue lists runs newest first, with a status filter and the number awaiting approval.
+An old revision or a decision already made gives a conflict. An approved draft becomes
+available for download in Markdown or JSON once its run finishes, also when the run
+failed after the decision. No worker waits for a decision.
 
 Steps, tool calls and model tokens have separate budgets. A worker saves a debit before a call.
 If it dies before saving the answer, repeating the call costs another debit. Near the deadline
@@ -580,7 +589,9 @@ The ten-second statement timeout covers admission and the separate repeatable sn
 for the read. PostgreSQL enforces read-only access except for `search_comments`, whose keyword
 search writes a retrieval record.
 Search results contain at most 500 code points of each masked comment. Only `get_comment` returns
-the full masked text.
+the full masked text. Before returning comments or the names of related themes, the app records
+the sources behind them in a short transaction with a key share on each source. A source that
+disappeared since the read gives the same response as a missing comment.
 
 LangGraph is used here and nowhere else. The pipeline and Ask are plain code: they are fixed
 sequences and gain nothing from a framework. The agent is a stateful flow that pauses for a person
@@ -828,9 +839,14 @@ decision (decision D8).
   logging schema.
 - Deleting a source removes its comments, segments, vectors, labels and import rows. A stored
   answer or draft keeps its text, but each citation to a deleted comment loses its quote and reads
-  "source deleted"; one left with no citation is marked as having lost its evidence. A paused
-  agent run that read the source is cancelled, and its checkpoints are deleted. Source deletion
-  ships with import; each later feature that adds a citing table extends its test.
+  "source deleted"; one left with no citation is marked as having lost its evidence. A queued, running
+  or paused investigation that read the source or whose theme drew on it ends as `cancelled`,
+  even during a resume. Its tokens are revoked, its checkpoints disappear and a late answer
+  has no effect. A pending draft is cancelled. A decision already recorded stays on the draft.
+- Downloads require a viewer in the workspace. JSON identifies people by id alone. Markdown
+  holds the theme's name and the quotes in code blocks, where CommonMark makes no link, and
+  escapes the text of the draft, which cannot hold an address.
+  The response forbids caching and content type detection.
 - Retention is a workspace setting, off by default: comments older than a set number of months
   are deleted the same way.
 - A workspace can be exported (its masked comments, themes, answers and drafts as files) and

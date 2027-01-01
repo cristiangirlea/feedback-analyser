@@ -575,8 +575,8 @@ test('beyond the most pages the site follows, the switcher says there are more',
   const person = await viewer();
   const cap = WORKSPACE_PAGES * LIST_PAGE_SIZE;
   let last = person.own;
-  // Two memberships exist already; this makes two more than the site lists.
-  for (let n = 0; n < cap; n += 1) last = await createWorkspace(admin.api, person.sharedToken);
+  // More than the site lists, and more than the first page of /me (50 here) holds.
+  for (let n = 0; n < 50; n += 1) last = await createWorkspace(admin.api, person.sharedToken);
 
   await installToken(page, await apiSignIn(admin.api, person, last.id));
   await page.goto('/workspaces');

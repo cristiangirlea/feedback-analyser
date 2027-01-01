@@ -105,3 +105,17 @@ export async function forwardUpload(
 
   return interpret(response, true);
 }
+
+export async function download(path: string, options: { token: string; address?: string }): Promise<Response | Exclude<ApiResult, { kind: 'ok' }>> {
+  try {
+    const response = await fetch(`${apiBase()}/api/v1${path}`, {
+      headers: headersFor(options), cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (response.status === 200) return response;
+    const failure = await interpret(response, true);
+    if (failure.kind !== 'ok') return failure;
+  } catch {
+    return { kind: 'unreachable' };
+  }
+  return { kind: 'unreachable' };
+}

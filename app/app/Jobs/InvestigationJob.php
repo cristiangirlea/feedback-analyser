@@ -251,27 +251,7 @@ final class InvestigationJob extends WorkspaceJob
 
     private function approved(AgentRun $run, mixed $brief): bool
     {
-        $draft = Draft::query()->where('agent_run_id', $run->id)->sole();
-
-        return $this->matches($brief, $draft->brief + ['text' => $draft->text, 'type' => $draft->type]);
-    }
-
-    // PostgreSQL may reorder object keys, but a change of value or type must fail.
-    private function matches(mixed $actual, mixed $expected): bool
-    {
-        if (! is_array($expected)) {
-            return $actual === $expected;
-        }
-        if (! is_array($actual) || count($actual) !== count($expected)) {
-            return false;
-        }
-        foreach ($expected as $key => $value) {
-            if (! array_key_exists($key, $actual) || ! $this->matches($actual[$key], $value)) {
-                return false;
-            }
-        }
-
-        return true;
+        return is_array($brief) && ($brief['text'] ?? null) === Draft::query()->where('agent_run_id', $run->id)->sole()->text;
     }
 
     protected function whenFailed(Throwable $e): void

@@ -1,5 +1,7 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
+import { queueQuery, readQueue } from '@/lib/investigations';
+import { pageCaller } from '@/lib/page';
 import { readSession } from '@/lib/session';
 import { SIGN_IN_AGAIN, failureText } from '@/lib/failure';
 
@@ -37,6 +39,9 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   }
 
   const { user, workspace } = state.session;
+  const page = await pageCaller();
+  const queue = page && await readQueue(page.caller, 'awaiting_approval', undefined, 1);
+  if (queue?.kind === 'expired') redirect(SIGN_IN_AGAIN);
   return (
     <>
       <a
@@ -48,7 +53,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       <header className="border-b border-slate-300 bg-white">
         <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-3 p-4">
           <p className="font-semibold">Feedback analyser</p>
-          <nav aria-label="Account" className="flex flex-wrap items-center gap-4 text-sm">
+          <nav aria-label="Account" className="flex min-w-0 flex-wrap [overflow-wrap:anywhere] items-center gap-4 text-sm">
             <p>
               Signed in as <span data-testid="user-name" className="font-medium">{user.name}</span>
             </p>
@@ -65,6 +70,14 @@ export default async function AppLayout({ children }: { children: React.ReactNod
             <Link href="/themes" prefetch={false} className="underline focus-visible:outline focus-visible:outline-2">
               Themes
             </Link>
+            <span>
+              {/* A link inside the site keeps this header, and with it an old count. */}
+              <a href={`/investigations?${queueQuery(workspace.id)}`} className="underline focus-visible:outline focus-visible:outline-2">
+                Investigations
+              </a>
+              {queue?.kind === 'ok' ? <> (<a href={`/investigations?${queueQuery(workspace.id, 'awaiting_approval')}`}
+                className="underline focus-visible:outline focus-visible:outline-2">{queue.value.waiting} waiting</a>)</> : null}
+            </span>
             <Link href="/workspaces" prefetch={false} className="underline focus-visible:outline focus-visible:outline-2">
               Switch workspace
             </Link>

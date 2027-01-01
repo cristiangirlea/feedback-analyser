@@ -3,8 +3,10 @@
 namespace App\Support;
 
 use App\Enums\Role;
+use App\Models\ApiToken;
 use App\Models\Membership;
 use App\Models\Workspace;
+use Illuminate\Auth\AuthenticationException;
 use Illuminate\Database\Eloquent\Builder;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
@@ -26,6 +28,13 @@ final class WorkspaceLocks
 
         if ($id === null || Workspace::query()->lockForUpdate()->find($id) === null) {
             throw new NotFoundHttpException;
+        }
+    }
+
+    public function bearer(ApiToken $token): void
+    {
+        if (! ApiToken::lockBearer($token)?->isUsable()) {
+            throw new AuthenticationException;
         }
     }
 
