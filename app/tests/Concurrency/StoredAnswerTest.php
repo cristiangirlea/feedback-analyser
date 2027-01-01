@@ -2,19 +2,36 @@
 
 use App\Ask\AnswerNotStored;
 use App\Ask\Ask;
+use App\Ask\AskPlaces;
 use App\Ask\MaskingFailed;
 use App\Ask\ModelFailure;
 use App\Comments\CommentFilter;
 use App\Embedding\EmbeddingProcessor;
+use App\Enums\Role;
+use App\Models\AnalysisRun;
+use App\Models\AuditEntry;
+use App\Models\Comment;
 use App\Models\Question;
+use App\Models\RegisteredModel;
+use App\Models\Segment;
+use App\Models\Sentiment;
+use App\Models\ThemeAssignment;
 use App\Support\WorkspaceContext;
 use Citable\Retrieval\Answer\AnswerOutcome;
+use Citable\Retrieval\Answer\Citation;
+use Citable\Retrieval\Answer\Claim;
+use Citable\Retrieval\Answer\Writer;
+use Citable\Retrieval\Answer\WrittenAnswer;
 use Citable\Retrieval\Exceptions\InvalidQuery;
 use Citable\Retrieval\Exceptions\InvalidScope;
 use Citable\Retrieval\Exceptions\InvalidVector;
 use Citable\Retrieval\Exceptions\RerankFailed;
 use Citable\Retrieval\Mode;
+use Citable\Retrieval\Record\SearchRecord;
+use Citable\Retrieval\Record\SearchRecorder;
+use Citable\Retrieval\Retriever;
 use Citable\Retrieval\Settings;
+use Citable\Retrieval\Testing\ScriptedWriter;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Client\Events\RequestSending;
 use Illuminate\Log\Events\MessageLogged;
@@ -24,6 +41,7 @@ use Laravel\Ai\Events\AgentPrompted;
 use Tests\Support\StubModel;
 
 require_once __DIR__.'/server.php';
+require_once __DIR__.'/../Support/themes.php';
 
 const RAW_ASK = 'Parcel questionMarker for privateMarker@example.test?';
 const MASKED_ASK = 'Parcel questionMarker for [EMAIL]?';
@@ -32,6 +50,7 @@ beforeEach(function () {
     $this->artisan('migrate', ['--database' => 'migration'])->assertSuccessful();
     $this->owner = actor();
     $workspace = $this->owner->workspace;
+    $this->questions = "api/v1/workspaces/{$workspace->id}/questions";
     $this->context = app(WorkspaceContext::class);
     $this->context->set($workspace->id);
     $this->bridge = stubBridge($transport);
@@ -96,7 +115,10 @@ it('masks before every downstream call and stores only checked claims in one row
         ->and($row->citations)->toEqual([
             ['claim' => 0, 'comment_id' => $this->id, 'quote' => 'commentMarker was late'],
             ['claim' => 1, 'comment_id' => $this->id, 'quote' => 'Parcel'],
-        ])->and($row->check_results)->toEqual(['dropped' => ['invalid_quote' => 1], 'threshold' => -3.347517967224121, 'deciding_score' => 1])
+        ])->and($row->check_results)->toEqual([
+            'claim_bytes' => [18, 13], 'citation_numbers' => [1, 2], 'read_ids' => [$this->id],
+            'dropped' => ['invalid_quote' => 1], 'threshold' => -3.347517967224121, 'deciding_score' => 1,
+        ])
         ->and(substr_count($row->toJson(), 'commentMarker'))->toBe(1)
         ->and($row->toJson())->not->toMatch('/privateMarker|discardMarker/')
         ->and(json_encode([$record, $this->logged], JSON_THROW_ON_ERROR))->not->toMatch('/privateMarker|questionMarker|commentMarker|discardMarker/')
@@ -426,3 +448,375 @@ it('serialises recording and deletion in both orders', function (bool $deleteFir
         proc_close($process);
     }
 })->with(['deletion first' => true, 'recording first' => false]);
+
+function checkQuestionFigures(object $actor, array $data, array $cited, array $read, ?array $inFilters): void
+{
+    $base = "api/v1/workspaces/{$actor->workspace->id}/comments";
+    foreach (['cited' => $cited, 'read' => $read, 'in_filters' => $inFilters] as $part => $expected) {
+        $figure = $data['figures'][$part];
+        if ($expected === null) {
+            expect($figure)->toBe(['count' => 0, 'query' => null]);
+
+            continue;
+        }
+        expect($figure['count'])->toBe(count($expected), $part)
+            ->and($figure['query'])->toBeString();
+        $ids = [];
+        $cursor = null;
+        do {
+            $page = call($actor->token, 'GET', $base.'?'.$figure['query'].'&per_page=1&cursor='.urlencode((string) $cursor))->assertOk();
+            $page->assertJsonPath('meta.total', count($expected));
+            if ($part !== 'in_filters') {
+                $page->assertJsonPath('meta.query.question', $data['id'])->assertJsonPath('meta.query.part', $part);
+            }
+            array_push($ids, ...array_column($page->json('data'), 'id'));
+            $cursor = $page->json('meta.next_cursor');
+        } while ($cursor !== null && count($ids) <= count($expected));
+        expect($ids)->toBe($expected, $part);
+    }
+}
+
+it('serves exact claims and shared citations through deletion', function () {
+    $viewer = actor(Role::Viewer, $this->owner->workspace);
+    $this->context->set($viewer->workspace->id);
+    Comment::query()->whereKey($this->id)->update(['commented_at' => '2026-11-02 09:00:00']);
+    $late = new Citation($this->id, 'commentMarker was late');
+    $parcel = new Citation($this->id, 'Parcel');
+    $writer = new ScriptedWriter(new WrittenAnswer('scripted', [
+        new Claim("Târziu.\nAgain.", [$late, $parcel, $late]),
+        new Claim("  A second\r\nclaim. ", [$late]),
+    ]));
+    $this->app->instance(Writer::class, $writer);
+    $post = call($viewer->token, 'POST', $this->questions, ['question' => RAW_ASK])->assertCreated();
+    $data = $post->json('data');
+    $url = $this->questions.'/'.$data['id'];
+    $claims = [
+        ['text' => "Târziu.\nAgain.", 'citations' => [1, 2]],
+        ['text' => "  A second\r\nclaim. ", 'citations' => [1]],
+    ];
+    $citation = ['comment_id' => $this->id, 'date' => '2026-11-02T09:00:00Z', 'rating' => 2, 'source_name' => 'Reviews', 'deleted' => false];
+    expect($data['claims'])->toBe($claims)
+        ->and($data['citations'])->toEqual([['number' => 1, 'quote' => 'commentMarker was late'] + $citation, ['number' => 2, 'quote' => 'Parcel'] + $citation])
+        ->and($data['masked_question'])->toBe(MASKED_ASK)
+        ->and($data['retrieval_mode'])->toBe('fused_rerank')
+        ->and($data['outcome'])->toBe('answered')
+        ->and($data['confidence'])->toBeNull()
+        ->and($data['lost_evidence'])->toBeFalse()
+        ->and($writer->calls()[0]['question'])->toBe(MASKED_ASK)
+        ->and($post->getContent())->not->toContain('privateMarker');
+    call($viewer->token, 'GET', $url)->assertOk()->assertExactJson(['data' => $data]);
+    $row = inWorkspace($viewer->workspace, fn () => Question::query()->sole());
+    $audit = inWorkspace($viewer->workspace, fn () => AuditEntry::query()->where('action', 'question.asked')->sole());
+    expect([$audit->subject_type, $audit->subject_id, $audit->user_id])->toBe(['question', $row->id, $viewer->user->id]);
+    expect($row->id)->toBe($data['id'])->and($row->masked_question)->toBe(MASKED_ASK)
+        ->and($row->toJson())->not->toContain('privateMarker');
+    checkQuestionFigures($viewer, $data, [$this->id], [$this->id, $this->other], [$this->id, $this->other]);
+
+    call($this->owner->token, 'DELETE', "api/v1/workspaces/{$viewer->workspace->id}/sources/{$this->source->id}")->assertNoContent();
+    $after = call($viewer->token, 'GET', $url)->assertOk()->json('data');
+    expect($after['claims'])->toBe($claims)->and($after['lost_evidence'])->toBeTrue()
+        ->and(array_column($after['citations'], 'number'))->toBe([1, 2])
+        ->and(array_column($after['citations'], 'quote'))->toBe([null, null])
+        ->and(array_column($after['citations'], 'deleted'))->toBe([true, true])
+        ->and(json_encode([$after, $this->logged]))->not->toMatch('/privateMarker|commentMarker/');
+    checkQuestionFigures($viewer, $after, [], [$this->other], [$this->other]);
+});
+
+it('pages decisions newest first and distinguishes a skipped writer from a refusal', function () {
+    $writer = new ScriptedWriter;
+    $this->app->instance(Writer::class, $writer);
+    $editor = actor(Role::Editor, $this->owner->workspace);
+    $post = fn () => call($editor->token, 'POST', $this->questions, ['question' => RAW_ASK])->assertCreated()->json('data');
+    config(['ask.thresholds.fused_rerank' => 1.01, 'ask.bands.fused_rerank' => [1.1, 1.2]]);
+    $below = $post();
+    expect($below['outcome'])->toBe('below_threshold')->and($writer->calls())->toBe([]);
+    $both = [$this->id, $this->other];
+    checkQuestionFigures($this->owner, $below, [], [], $both);
+    config(['ask.thresholds.fused_rerank' => 0.5]);
+    $declined = $post();
+    expect($declined['outcome'])->toBe('no_claims')->and($writer->calls())->toHaveCount(1);
+    checkQuestionFigures($this->owner, $declined, [], $both, $both);
+    $cursor = '';
+    foreach ([$declined, $below] as $index => $question) {
+        $row = array_intersect_key($question, array_flip(['id', 'masked_question', 'outcome', 'feedback', 'created_at']));
+        $page = call($this->owner->token, 'GET', $this->questions.'?per_page=1'.$cursor)->assertOk()
+            ->assertJsonPath('meta.total', 2)->assertJsonPath('meta.per_page', 1);
+        expect($page->json('data'))->toEqual([$row])->and($row['created_at'])->toEndWith('Z')
+            ->and($question['claims'])->toBe([])->and($question['citations'])->toBe([])
+            ->and($question['confidence'])->toBeNull()->and($question['lost_evidence'])->toBeFalse()
+            ->and($page->json('meta.next_cursor') === null)->toBe($index === 1);
+        $cursor = '&cursor='.urlencode((string) $page->json('meta.next_cursor'));
+    }
+    call($this->owner->token, 'GET', $this->questions.'?cursor=bad')->assertJsonValidationErrors('cursor');
+});
+
+it('links every applied question filter to the current comments', function () {
+    config(['limits.api.per_token' => 200, 'limits.api.per_user' => 200]);
+    $workspace = $this->owner->workspace;
+    $comment = Comment::query()->findOrFail($this->id);
+    $comment->update(['commented_at' => '2026-11-02 23:59:59', 'labels' => ['a]b' => ' post & + ']]);
+    $import = DB::table('imports')->insertGetId([
+        'workspace_id' => $workspace->id, 'source_id' => $this->source->id, 'file_hash' => str_repeat('a', 64), 'status' => 'done',
+    ]);
+    DB::table('import_rows')->insert([
+        'workspace_id' => $workspace->id, 'import_id' => $import, 'line_number' => 1, 'dedup_key' => $comment->dedup_key, 'status' => 'stored',
+    ]);
+    $theme = DB::table('themes')->insertGetId(['workspace_id' => $workspace->id, 'name' => 'Delivery', 'status' => 'active', 'named_by' => 'model']);
+    $model = RegisteredModel::query()->create(['task' => 'classify', 'name' => 'test', 'revision' => 'r', 'file_hash' => 'h']);
+    $workspace->forceFill(['sentiment_model_id' => $model->id])->save();
+    $run = AnalysisRun::query()->create(['kind' => 'themes_group', 'status' => 'succeeded']);
+    $part = Segment::query()->create(['comment_id' => $comment->id, 'ordinal' => 0, 'start_offset' => 0, 'end_offset' => 6, 'masked_text' => 'Parcel']);
+    ThemeAssignment::query()->create(['theme_id' => $theme, 'segment_id' => $part->id, 'analysis_run_id' => $run->id]);
+    Sentiment::query()->create(['segment_id' => $part->id, 'model_id' => $model->id, 'label' => 'negative', 'score' => 1]);
+    $this->app->instance(Writer::class, new ScriptedWriter(new WrittenAnswer('scripted', [new Claim('Late.', [new Citation($this->id, 'late')])])));
+    $filters = [
+        'source' => $this->source->id, 'import' => $import, 'from' => '2026-11-02', 'to' => '2026-11-02',
+        'rating' => 2, 'language' => 'en', 'theme' => $theme, 'theme_sentiment' => 'negative',
+        'label' => [['name' => 'a]b', 'value' => ' post & + ']],
+    ];
+    $only = [$this->id];
+    foreach ([...array_keys($filters), 'all'] as $key) {
+        $sent = $key === 'all' ? $filters : [$key => $filters[$key]];
+        if ($key === 'theme_sentiment') {
+            $sent['theme'] = $theme;
+        }
+        $data = call($this->owner->token, 'POST', $this->questions, ['question' => RAW_ASK] + $sent)->assertCreated()->json('data');
+        expect(array_intersect_key($data['filters'], $sent))->toEqual($sent);
+        checkQuestionFigures($this->owner, $data, $only, $only, $only);
+    }
+    inWorkspace($workspace, fn () => Comment::query()->whereKey($this->id)->update(['rating' => 5]));
+    $after = call($this->owner->token, 'GET', $this->questions.'/'.$data['id'])->assertOk()->json('data');
+    checkQuestionFigures($this->owner, $after, $only, $only, []);
+});
+
+it('never widens an unmatched typed filter or stores its text', function () {
+    foreach ([['language' => 'hiddenMarker'], ['labels' => [['name' => 'channel', 'value' => 'hiddenMarker']]]] as $filter) {
+        $post = call($this->owner->token, 'POST', $this->questions, ['question' => RAW_ASK] + $filter)->assertCreated();
+        $data = $post->json('data');
+        expect($data['outcome'])->toBe('nothing_found')->and($data['filters']['language'])->toBeNull()
+            ->and($data['filters']['label'])->toBe(isset($filter['labels']) ? null : []);
+        checkQuestionFigures($this->owner, $data, [], [], null);
+        call($this->owner->token, 'GET', $this->questions.'/'.$data['id'])->assertExactJson(['data' => $data]);
+        $stored = inWorkspace($this->owner->workspace, fn () => [DB::table('questions')->get(), DB::table('retrieval_searches')->get()]);
+        expect(json_encode([$stored, $data, $this->logged]))->not->toMatch('/hiddenMarker|privateMarker/');
+    }
+});
+
+it('limits read to the comments in the successful prompt', function () {
+    Comment::query()->whereKey($this->other)->update(['masked_text' => str_repeat('x', 3000).' Parcel']);
+    $this->server->script(['status' => 413], StubModel::reply($this->answer));
+    $data = call($this->owner->token, 'POST', $this->questions, ['question' => RAW_ASK])->assertCreated()->json('data');
+    $requests = $this->server->requests();
+    expect($requests)->toHaveCount(2)
+        ->and($requests[0]['body']['messages'][1]['content'])->toContain(str_repeat('x', 3000))
+        ->and($requests[1]['body']['messages'][1]['content'])->not->toContain('xxxx');
+    checkQuestionFigures($this->owner, $data, [$this->id], [$this->id], [$this->id, $this->other]);
+});
+
+function expectQuestionFailure(object $test, string $code, int $status = 503, array $fields = []): void
+{
+    $response = call($test->owner->token, 'POST', $test->questions, $fields + ['question' => RAW_ASK]);
+    $response->assertStatus($status)->assertExactJson(['code' => $code]);
+    $test->context->set($test->owner->workspace->id);
+    expect(Question::query()->count())->toBe(0)
+        ->and(json_encode([$test->logged, $response->json()]))->not->toMatch('/privateMarker|questionMarker|commentMarker|answerMarker/');
+}
+
+it('rejects invalid questions and wide filters before masking', function () {
+    foreach ([" \u{2004}", "bad\0text", 7] as $input) {
+        expectQuestionFailure($this, 'invalid_question', 422, ['question' => $input]);
+    }
+    foreach ([['q' => 'privateMarker'], ['part' => 'read'], ['theme_sentiment' => 'mixed'], ['from' => 'tomorrow'],
+        ['label' => [['name' => 'secret', 'value' => []]]], ['source' => [1]], ['rating' => true]] as $fields) {
+        expectQuestionFailure($this, 'invalid_fields', 422, $fields);
+    }
+    expectQuestionFailure($this, 'question_too_long', 422, ['question' => str_repeat('é', 513)]);
+    config(['masking.max_text_chars' => 100]);
+    expectQuestionFailure($this, 'question_too_long', 422, ['question' => str_repeat('é', 101)]);
+    DB::insert("insert into comments (workspace_id, source_id, masked_text, dedup_key, labels)
+        select ?, ?, 'Parcel', lpad(n::text, 64, '0'), ?::jsonb from generate_series(1, 100) n",
+        [$this->owner->workspace->id, $this->source->id, '{"channel":"post"}']);
+    expectQuestionFailure($this, 'filter_too_broad', 422, ['label' => [['name' => 'channel', 'value' => 'post']]]);
+    DB::insert("insert into segments (workspace_id, comment_id, ordinal, start_offset, end_offset, masked_text)
+        select workspace_id, id, 0, 0, 6, 'Parcel' from comments where workspace_id = ? and source_id = ?",
+        [$this->owner->workspace->id, $this->source->id]);
+    expectQuestionFailure($this, 'filter_too_broad', 422, ['theme' => 'none']);
+    expect($this->bridge->submissions())->toBe(0);
+    $this->app->instance(Writer::class, new ScriptedWriter);
+    call($this->owner->token, 'POST', $this->questions, ['question' => str_repeat('é', 100)])->assertCreated();
+});
+
+it('maps bridge and search failures without leaking the request', function () {
+    $this->bridge->otherwise('bad_span');
+    expectQuestionFailure($this, 'question_unmaskable', 422);
+    $this->bridge->otherwise('crashed');
+    expectQuestionFailure($this, 'masking_failed');
+    $this->bridge->otherwise('ok');
+    $this->bridge->embedScript(['wrong_dimensions']);
+    expectQuestionFailure($this, 'embedding_failed');
+    $this->bridge->rerankScript(['refuse']);
+    expectQuestionFailure($this, 'rerank_failed');
+    $this->app->instance(SearchRecorder::class, new class implements SearchRecorder
+    {
+        public function record(SearchRecord $record): void
+        {
+            throw new PDOException('questionMarker');
+        }
+    });
+    app()->forgetInstance(Retriever::class);
+    expectQuestionFailure($this, 'search_failed');
+    $this->owner->workspace->forceFill(['embedding_model_id' => null])->save();
+    expectQuestionFailure($this, 'no_embedding_model', 409);
+    config(['retrieval.timeout_ms' => 0]);
+    app()->forgetInstance(Settings::class);
+    app()->forgetInstance(Retriever::class);
+    expectQuestionFailure($this, 'search_not_configured');
+});
+
+it('returns only fixed model and storage failure codes', function () {
+    foreach ([500 => 'model_unreachable', 429 => 'model_busy', 408 => 'model_slow', 422 => 'model_refused'] as $status => $code) {
+        $this->server->script(['status' => $status, 'body' => ['error' => 'answerMarker']]);
+        expectQuestionFailure($this, $code);
+    }
+    $this->server->script(StubModel::reply('answerMarker'));
+    expectQuestionFailure($this, 'model_invalid_answer');
+    config(['ai.providers.openai-compatible.url' => '']);
+    expectQuestionFailure($this, 'model_not_configured');
+    $this->app->instance(Writer::class, new ScriptedWriter);
+    Question::saving(fn () => false);
+    expectQuestionFailure($this, 'answer_not_stored');
+});
+
+it('keeps an unexpected question fault a private server error', function () {
+    Question::saving(fn () => throw new LogicException('questionMarker commentMarker answerMarker'));
+    $this->app->instance(Writer::class, new ScriptedWriter);
+    call($this->owner->token, 'POST', $this->questions, ['question' => RAW_ASK])
+        ->assertStatus(500)->assertExactJson(['message' => 'Server Error']);
+    expect(json_encode($this->logged))->not->toMatch('/privateMarker|questionMarker|commentMarker|answerMarker/')
+        ->and(inWorkspace($this->owner->workspace, fn () => Question::query()->count()))->toBe(0);
+});
+
+it('checks the bearer under the recording locks after the writer returns', function () {
+    $locks = [];
+    DB::listen(function ($query) use (&$locks) {
+        if (preg_match('/from "(workspaces|memberships|api_tokens)".* for update$/', $query->sql, $match)) {
+            $locks[] = $match[1];
+        }
+    });
+    foreach (['revoked_at' => now(), 'expires_at' => now()->subMinute()] as $field => $time) {
+        $token = tokenFor($this->owner->workspace, $this->owner->user);
+        $this->app->instance(Writer::class, new ScriptedWriter(function () use ($token, $field, $time, &$locks) {
+            $locks = [];
+            DB::table('api_tokens')->where('id', $token->token->id)->update([$field => $time]);
+
+            return new WrittenAnswer('scripted', []);
+        }));
+        call($token->plainText, 'POST', $this->questions, ['question' => RAW_ASK])->assertUnauthorized();
+        expect($locks)->toBe(['workspaces', 'memberships', 'api_tokens'])
+            ->and(inWorkspace($this->owner->workspace, fn () => Question::query()->count()))->toBe(0);
+    }
+});
+
+it('shares three places across sessions and releases them on all exits', function () {
+    $places = app(AskPlaces::class);
+    $user = $this->owner->user->id;
+    $second = tokenFor($this->owner->workspace, $this->owner->user);
+    $busy = function () use ($second) {
+        call($second->plainText, 'POST', $this->questions, ['question' => RAW_ASK])->assertStatus(503)
+            ->assertHeader('Retry-After', '5')->assertExactJson(['code' => 'ask_busy']);
+        expect($this->bridge->submissions())->toBe(0);
+    };
+    $places->run($user, function () use ($busy) {
+        $busy();
+
+        return new Question;
+    }) ?? $this->fail('The first user could not ask.');
+    $hold = function (int $number) use (&$hold, $places, $busy, $user): Question {
+        if ($number === 0) {
+            $busy();
+            expect(DB::scalar("select count(distinct pid) from pg_locks where locktype = 'advisory'
+                and database = (select oid from pg_database where datname = current_database()) and objsubid = 2 and granted"))->toBe(3);
+            throw new RuntimeException('finished');
+        }
+
+        return $places->run($user + $number, fn () => $hold($number - 1));
+    };
+    expect(fn () => $hold(3))->toThrow(RuntimeException::class, 'finished')
+        ->and(inWorkspace($this->owner->workspace, fn () => Question::query()->count()))->toBe(0);
+    $this->app->instance(Writer::class, new ScriptedWriter);
+    $places->run($user + 1, fn () => $places->run($user + 2, function () {
+        call($this->owner->token, 'POST', $this->questions, ['question' => RAW_ASK])->assertCreated();
+
+        return new Question;
+    })) ?? $this->fail('A failed answer still holds a place.');
+});
+
+it('returns both locks when the answering session dies', function () {
+    $places = app(AskPlaces::class);
+    $user = $this->owner->user->id;
+    $places->run($user, function () use ($places, $user) {
+        $pid = DB::scalar("select pid from pg_locks where locktype = 'advisory' and objsubid = 2 and classid = 0 and objid = ?
+            and database = (select oid from pg_database where datname = current_database()) and granted", [$user]);
+        expect($pid)->toBeInt()->not->toBe(DB::scalar('select pg_backend_pid()'));
+        expect(DB::scalar('select pg_terminate_backend(?, 3000)', [$pid]))->toBeTrue();
+        $result = $places->run($user, fn () => $places->run($user + 1, fn () => $places->run($user + 2, fn () => new Question)));
+        expect($result)->toBeInstanceOf(Question::class);
+
+        return new Question;
+    }) ?? $this->fail('No place to start.');
+});
+
+it('changes feedback and confines the question and its comment lists', function () {
+    $this->app->instance(Writer::class, new ScriptedWriter);
+    $data = call($this->owner->token, 'POST', $this->questions, ['question' => RAW_ASK])->assertCreated()->json('data');
+    $viewer = actor(Role::Viewer, $this->owner->workspace);
+    $url = $this->questions.'/'.$data['id'];
+    foreach (['up', 'down', null] as $rating) {
+        $data['feedback'] = $rating;
+        call($viewer->token, 'PUT', $url.'/feedback', ['feedback' => $rating])->assertOk()->assertExactJson(['data' => $data]);
+        call($viewer->token, 'GET', $url)->assertOk()->assertExactJson(['data' => $data]);
+        call($viewer->token, 'GET', $this->questions)->assertOk()->assertJsonPath('data.0.feedback', $rating);
+    }
+    $ratings = inWorkspace($viewer->workspace, fn () => AuditEntry::query()->where('action', 'question.feedback')
+        ->where('subject_id', $data['id'])->pluck('user_id')->all());
+    expect($ratings)->toBe(array_fill(0, 3, $viewer->user->id));
+    foreach (['', ' up ', 'bad', false, 1, []] as $value) {
+        call($viewer->token, 'PUT', $url.'/feedback', ['feedback' => $value])->assertUnprocessable()->assertExactJson(['code' => 'invalid_feedback']);
+    }
+    call($viewer->token, 'PUT', $url.'/feedback?feedback=up', ['other' => 1])->assertUnprocessable()->assertExactJson(['code' => 'invalid_feedback']);
+    $other = actor();
+    $foreign = "api/v1/workspaces/{$other->workspace->id}";
+    commentIn($other->workspace, sourceIn($other->workspace), 'A different parcel.');
+    call($other->token, 'PUT', $foreign.'/questions/'.$data['id'].'/feedback', ['feedback' => 'down'])->assertNotFound();
+    call($other->token, 'GET', $foreign.'/questions/'.$data['id'])->assertNotFound();
+    foreach (['read', 'cited'] as $part) {
+        foreach ([$data['id'], 999999] as $id) {
+            call($other->token, 'GET', "{$foreign}/comments?question={$id}&part={$part}")->assertOk()
+                ->assertJsonPath('meta.total', 0)->assertJsonPath('data', []);
+        }
+    }
+    $base = "api/v1/workspaces/{$viewer->workspace->id}/comments?";
+    $query = $data['figures']['read']['query'];
+    call($viewer->token, 'GET', $base.$query.'&rating=3')->assertOk()->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $this->other);
+    foreach ([$query.'&q=privateMarker' => 'question', $query.'&part=cited' => 'part', 'question=1' => 'part',
+        'part=read' => 'question', 'question=1&part=unknown' => 'part', 'question[]=1&part=read' => 'question'] as $sent => $field) {
+        call($viewer->token, 'GET', $base.$sent)->assertUnprocessable()->assertJsonValidationErrors($field);
+    }
+    call($viewer->token, 'GET', $url)->assertJsonPath('data.feedback', null);
+});
+
+it('bands confidence at the recorded threshold and both mode edges', function () {
+    expect(config('ask.bands'))->toBe(['keyword' => null, 'vector' => null, 'fused' => null, 'fused_rerank' => null]);
+    $this->server->script(StubModel::reply($this->answer));
+    $row = app(Ask::class)->answer(RAW_ASK);
+    expect($row->confidence())->toBeNull();
+    config(['ask.thresholds.fused_rerank' => 9.0, 'ask.bands.fused_rerank' => [0.5, 1.0], 'ask.bands.fused' => [5.0, 6.0]]);
+    call($this->owner->token, 'GET', $this->questions.'/'.$row->id)->assertOk()->assertJsonPath('data.confidence', 'high');
+    foreach ([[0.24999, null], [0.25, 'low'], [0.25001, 'low'], [0.49999, 'low'], [0.5, 'medium'], [0.50001, 'medium'],
+        [0.99999, 'medium'], [1.0, 'high'], [1.00001, 'high']] as [$score, $expected]) {
+        $row->check_results = ['threshold' => 0.25, 'deciding_score' => $score];
+        expect($row->confidence())->toBe($expected);
+    }
+    $row->outcome = AnswerOutcome::NoClaims;
+    expect($row->confidence())->toBeNull();
+});

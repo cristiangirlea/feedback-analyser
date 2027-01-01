@@ -60,6 +60,10 @@ Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <
 | `POST /workspaces/{workspace}/imports/{import}/skip` | editor | With `hold`, the id the report gave: quarantines the held row with its reason, marks it skipped, and masking goes on with the next rows. 409 with `reason` `import_not_held` when nothing holds the import, `hold_changed` when another hold does, and `held_unresolved` when the hold ran out (the import has then failed) |
 | `POST /workspaces/{workspace}/imports/{import}/resume` | editor | With `hold`, as above: ends the hold and tries the held row again with a fresh count of retries. The same 409s |
 | `GET /workspaces/{workspace}/imports/{import}/rows` | viewer | The rows behind a count as line, status, reason code and whether a person skipped it: `show` is `rejected` (the default), `read`, `new` or `duplicate`, and `reason` narrows it. `meta.total` comes from the same filter and the same statement as the list |
+| `POST /workspaces/{workspace}/questions` | viewer | Answer in the request and return the stored detail with 201, including a refusal |
+| `GET /workspaces/{workspace}/questions` | viewer | Questions newest first with a cursor and total |
+| `GET /workspaces/{workspace}/questions/{question}` | viewer | One question with its answer, evidence and counts |
+| `PUT /workspaces/{workspace}/questions/{question}/feedback` | viewer | Set or clear the feedback and return the detail |
 | `GET /workspaces/{workspace}/comments` | viewer | The comments of a filter, with `meta.total` from the same filter; with `q`, the best matches of a keyword search inside it (see "Comments") |
 | `GET /workspaces/{workspace}/comments/{comment}` | viewer | One comment: masked text, its spans, source, import, date, rating, language and labels |
 | `GET /workspaces/{workspace}/alerts` | viewer | Alerts for open themes, newest week first. Set `status` for one theme status |
@@ -119,6 +123,7 @@ reading of it, and every part of it is optional:
 | `label[<n>][name]=<column>&label[<n>][value]=<value>` | A label column with that value; up to five, one per column, all must hold. `<n>` is a whole number written plainly (`0`, `1`, `100`; never `00`, `01` or an empty `[]`), of at most 18 digits, and each pair gives its name and its value once. The column travels as a value, so any column name (`0`, `a]b`) reads back as itself; name and value are taken exactly as sent, neither trimmed nor emptied |
 | `theme` | A theme id, including an archived theme, or `none` for at least one unassigned segment |
 | `theme_sentiment` | With a theme id or `none`, `negative` when all labelled segments in that group are negative, or `mixed` when their labels disagree |
+| `question`, `part` | Together, a question id and `cited` for comments with surviving quotes or `read` for comments the model saw |
 | `q` | Search words, at most 1,000 characters of UTF-8 without a NUL, checked as sent before a cursor or a search reads them (see below) |
 
 Each of these keys, `per_page` and `cursor` included, may be given once: a repeated key, a key
@@ -128,6 +133,10 @@ and the label names and values, a value loses its surrounding white space, and a
 filter. A value that cannot be read answers 422 naming the parameter, never repeating a column or a value
 that was sent. A label column must be a name an import would read, and a label value text the
 import would take (valid UTF-8 without a NUL); anything else is that 422, never a server error. An id of another workspace's source or import matches nothing.
+
+A foreign or unknown question id matches nothing. The question and part can accompany the
+other filters. Both appear in `meta.query` when applied. Search words with a question give
+422 on `question`.
 
 A foreign or unknown theme id matches nothing. A theme and search words together give 422 on
 `theme`. A theme id adds `theme_ranges` to each listed comment, as pairs of `start` and `end`
@@ -202,6 +211,58 @@ column would need; for that reason the ranking version is not a setting.
 
 ## Ask
 
+Send a JSON object with `question` and any of `source`, `import`, `from`, `to`, `rating`,
+`language`, `theme`, `theme_sentiment` and `label` at the top level. These follow the comment
+list rules. Use a list of `{"name":"channel","value":"post"}` pairs for `label`. The spelling
+`labels` is also accepted on input. Send no `q`. The question must be non-blank text without
+a NUL. The shortest of the masking limit, bridge input limit, embedding window and search
+limit applies before any service call, by default 512 Unicode code points.
+
+The list accepts `per_page` and `cursor`. Its `data` holds rows in descending id order, and
+`meta` holds `total`, `per_page` and `next_cursor` (null on the last page). Each row has `id`,
+`masked_question`, `outcome`, `feedback` and `created_at` (UTC). The outcomes are `answered`,
+`nothing_found`, `below_threshold` and `no_claims`. All four are stored and return 201 on POST.
+Send just `feedback` on PUT, with `"up"`, `"down"` or null. One rating belongs to the question
+and any viewer can replace it or take it back.
+
+POST, GET by id and PUT return the same detail under `data`. It adds these fields to the row.
+
+- `filters` holds the applied filter fields, including `label`, with no search words.
+- `retrieval_mode` is the recorded mode. `claims` is a list of `text` and `citations` (numbers
+  starting at 1). The `citations` list gives `number`, `comment_id`, `quote`, `date` (UTC),
+  `rating`, `source_name` and `deleted`. A date or rating can be null. A deleted citation
+  keeps its number and id, with `deleted` true and the other fields null. `lost_evidence`
+  is true when the last quote has gone. A refusal has two empty lists and no lost evidence.
+- `figures` has `cited`, `read` and `in_filters`, each with `count` and `query`. Append the
+  query string to the comments address after `?`. An empty string lists all comments.
+  A null query has no link and a zero count. The first two count distinct surviving comments
+  quoted and sent in the successful prompt respectively. Skipping the writer gives zero read.
+  The third applies the original filters to today's comments.
+- `confidence` is null for a refusal or missing bands. For an answer the recorded threshold
+  starts `low`. The two scores in `ask.bands` for that mode start `medium` and `high`,
+  inclusive. All four entries are null pending measurement.
+
+A failure returns `code` alone. Usual authentication, pagination and server errors still apply.
+
+| Status | Codes |
+| --- | --- |
+| 422 | `invalid_fields`, `invalid_question`, `question_too_long`, `question_unmaskable`, `filter_too_broad`, `invalid_feedback` |
+| 409 | `no_embedding_model` |
+| 503 | `ask_busy` (with `Retry-After: 5`), `masking_failed`, `embedding_failed`, `search_not_configured`, `search_failed`, `rerank_failed`, `answer_not_stored` and the six model codes below |
+
+Missing and foreign questions give 404. The usual API limits apply. Before masking, Ask
+takes non-blocking PostgreSQL advisory locks for the user and one of three places across the
+installation. Each answer has a separate session for these locks alone. Closing it releases
+both locks on success, failure or worker death. There is no transaction during service calls.
+The recording transaction locks the workspace, memberships and bearer and checks access again.
+The audit log records the user and question ids with `question.asked` or `question.feedback`.
+Neither action includes text or a rating.
+
+The default budgets in seconds are 55 for masking, 55 for embedding, 5 for search, 5 for
+reranking, 120 for the writer including its retry and 30 for a storage statement. That is
+270 seconds with one such wait. Storage can run several statements and the total excludes
+other database work. PHP-FPM therefore ends any request at 240 seconds of wall time.
+
 Call `app(Ask::class)->answer($question, $filter)` in the current workspace outside a
 transaction. The optional `CommentFilter` takes the list filters except search words. Labels
 and themes together can select up to 100 matching ids. Ask masks the question, embeds its
@@ -210,8 +271,14 @@ first window and returns the stored `Question`, including for a refusal.
 In `questions.filters`, `label` is an empty list when no label filter was given. It is
 `null` when a label filter was given but no comment matched the full filter. Otherwise
 it holds the exact label names and values matched in a stored comment. A language
-filter is recorded when a comment matched, otherwise as null. When nothing matched, the
-search record names only the workspace.
+filter is recorded when a comment matched, otherwise as null. A single `unmatched_language`
+flag distinguishes that case from an omitted language. Either discarded filter prevents a
+wider link. When nothing matched, the search record names only the workspace.
+
+`check_results` keeps the byte length of each checked claim in the joined answer, citation
+numbers assigned before a quote can disappear, and the ids sent in the final prompt.
+This preserves embedded line breaks, shared numbers and omissions on a shorter retry.
+Earlier rows use the original writer's single lines, surviving quotes and retrieved ids.
 
 The Laravel AI SDK calls `LLM_BASE_URL` with `LLM_API_KEY` and `LLM_MODEL` (default `default`).
 The writer uses strict JSON, thinking off, temperature zero and 768 output tokens. The marked
@@ -744,7 +811,6 @@ Each of these is decided by the work that first uses it.
   `filters`, `scores`, `citations`, `check_results`). `column_mapping` and `report` are described
   under "Imports".
 - **A vector index** on `embeddings` and `themes`: its kind and parameters wait for measurement.
-- **Who asked a question** is recorded in the audit log.
 - **Separate permissions for an API token**. It carries the current role of the person who made it.
 - **Retrying a failed job from its record**: the record keeps no payload, so the code that owns
   the work dispatches it again.

@@ -3,6 +3,7 @@
 namespace App\Providers;
 
 use App\Analyst\AnalystCalls;
+use App\Ask\ModelWriter;
 use App\Embedding\EmbeddingSettings;
 use App\Http\Middleware\AuthenticateApiToken;
 use App\Http\Middleware\ReservingThrottle;
@@ -28,6 +29,7 @@ use App\Support\RequestBody;
 use App\Support\WorkspaceContext;
 use App\Support\WorkspaceSession;
 use App\Themes\ThemesSettings;
+use Citable\Retrieval\Answer\Writer;
 use Citable\Retrieval\Rerank\Reranker;
 use Illuminate\Bus\Dispatcher;
 use Illuminate\Cache\RateLimiter as FrameworkRateLimiter;
@@ -87,6 +89,7 @@ class AppServiceProvider extends ServiceProvider
 
         // The retrieval package's fused mode with rerank scores its candidates through the bridge.
         $this->app->bind(Reranker::class, BridgeReranker::class);
+        $this->app->bind(Writer::class, ModelWriter::class);
 
         $this->app->singleton(MigrationConnection::class);
         $this->app->singleton(DispatchGuard::class);

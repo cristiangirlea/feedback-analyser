@@ -57,7 +57,11 @@ function writeFixture(): array
     $theme = (int) explode('/', $themes['accept theme'][1])[5];
     $run = reviewFixture($owner, $theme);
     $base = "api/v1/workspaces/{$owner->workspace->id}";
+    $question = questionIn($owner->workspace);
     $writes = [
+        // Ask needs a committed fixture, so StoredAnswerTest checks its locks after the writer returns.
+        'ask' => ['POST', "{$base}/questions", ['question' => 'Why?']],
+        'rate question' => ['PUT', "{$base}/questions/{$question}/feedback", ['feedback' => 'up']],
         'start investigation' => ['POST', "{$base}/themes/{$theme}/investigations", []],
         'edit draft' => ['PATCH', "{$base}/investigations/{$run}/draft", ['revision' => 1, 'type' => 'help_article']],
         'approve draft' => ['POST', "{$base}/investigations/{$run}/approve", ['revision' => 1]],
@@ -84,6 +88,7 @@ function rowCounts(): array
         'sources' => everywhere('sources')->pluck('name', 'id')->all(),
         'imports' => everywhere('imports')->pluck('status', 'id')->all(),
         'import rows' => everywhere('import_rows')->count(),
+        'questions' => everywhere('questions')->pluck('feedback', 'id')->all(),
         'runs' => everywhere('agent_runs')->pluck('status', 'id')->all(),
         'drafts' => everywhere('drafts')->pluck('revision', 'id')->all(),
         'audit entries' => everywhere('audit_log')->count(),
@@ -116,7 +121,7 @@ it('writes nothing when the bearer token was revoked after the request was authe
     'remove a member', 'revoke an invitation', 'create a token', 'revoke a token',
     'create a source', 'rename a source', 'delete a source', 'upload a file', 'start an import',
     'skip a held row', 'resume a held import',
-    'start investigation', 'edit draft', 'approve draft', 'reject draft',
+    'rate question', 'start investigation', 'edit draft', 'approve draft', 'reject draft',
     'accept theme', 'archive theme', 'rename theme', 'move segments', 'merge themes', 'split theme',
 ])->with(['revoked', 'expired']);
 
@@ -172,7 +177,7 @@ it('takes its locks in one order: memberships in a single query by id, then toke
     'remove a member', 'revoke an invitation', 'create a token', 'revoke a token',
     'create a source', 'rename a source', 'delete a source', 'upload a file', 'start an import',
     'skip a held row', 'resume a held import',
-    'start investigation', 'edit draft', 'approve draft', 'reject draft',
+    'rate question', 'start investigation', 'edit draft', 'approve draft', 'reject draft',
     'accept theme', 'archive theme', 'rename theme', 'move segments', 'merge themes', 'split theme',
 ]);
 

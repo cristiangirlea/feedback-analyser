@@ -11,6 +11,14 @@ return [
         'fused_rerank' => -3.347517967224121,
     ],
 
+    // The lower edges of medium and high confidence, once measured.
+    'bands' => [
+        'keyword' => null,
+        'vector' => null,
+        'fused' => null,
+        'fused_rerank' => null,
+    ],
+
     // Rerank the fused candidates through the bridge and keep the best by its score; off keeps the fused list's best.
     'rerank' => filter_var(env('ASK_RERANK', true), FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE),
 

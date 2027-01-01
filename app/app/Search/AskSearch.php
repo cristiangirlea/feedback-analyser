@@ -28,6 +28,8 @@ final readonly class AskSearch
     // The comments that reach the writer.
     public const int KEPT = 10;
 
+    public const int NO_MODEL = 1;
+
     public function __construct(private Retriever $retriever, private RankingRegistry $rankings) {}
 
     public static function mode(): Mode
@@ -68,7 +70,7 @@ final readonly class AskSearch
     {
         return RegisteredModel::query()->join('workspaces', 'workspaces.embedding_model_id', '=', 'models.id')
             ->where('workspaces.id', $workspace)->where('models.task', EmbeddingProcessor::TASK)
-            ->first(['models.*']) ?? throw new InvalidVector('Ask needs a current embedding model.');
+            ->first(['models.*']) ?? throw new InvalidVector('Ask needs a current embedding model.', self::NO_MODEL);
     }
 
     private static function checkLimit(int $limit): void

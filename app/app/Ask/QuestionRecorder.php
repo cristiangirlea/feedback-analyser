@@ -5,10 +5,13 @@ namespace App\Ask;
 use App\Comments\CommentSearch;
 use App\Models\Comment;
 use App\Models\Question;
+use App\Support\Audit;
 use App\Support\WorkspaceContext;
 use App\Support\WorkspaceLocks;
+use Citable\Retrieval\Answer\Writer;
 use Citable\Retrieval\Record\AnswerRecord;
 use Citable\Retrieval\Record\AnswerRecorder;
+use Closure;
 use Illuminate\Support\Facades\DB;
 use LogicException;
 use PDOException;
@@ -19,10 +22,15 @@ final class QuestionRecorder implements AnswerRecorder
 
     public private(set) int $id;
 
-    /** @param array<string, mixed> $filters */
+    /**
+     * @param  array<string, mixed>  $filters
+     * @param  (Closure(): int)|null  $lockForWrite
+     */
     public function __construct(
         #[\SensitiveParameter] private readonly string $question,
         #[\SensitiveParameter] private readonly array $filters,
+        private readonly Writer $writer,
+        private readonly ?Closure $lockForWrite,
     ) {}
 
     public function record(#[\SensitiveParameter] AnswerRecord $record): void
@@ -34,8 +42,16 @@ final class QuestionRecorder implements AnswerRecorder
 
         try {
             DB::select("select set_config('statement_timeout', ?, true)", [self::STORE_TIMEOUT_SECONDS.'s'], false);
-            app(WorkspaceLocks::class)->workspace();
+            $user = null;
+            if ($this->lockForWrite === null) {
+                app(WorkspaceLocks::class)->workspace();
+            } else {
+                $user = ($this->lockForWrite)();
+            }
             $this->store($record, $workspace);
+            if ($user !== null) {
+                Audit::record('question.asked', 'question', $this->id, $user);
+            }
         } catch (PDOException) {
             throw new AnswerNotStored('The answer could not be stored.');
         }
@@ -54,11 +70,20 @@ final class QuestionRecorder implements AnswerRecorder
                 $citations[] = [
                     'claim' => $index,
                     'comment_id' => $citation['key'],
-                    'quote' => $live->containsStrict($citation['key']) ? $citation['quote'] : null,
+                    'quote' => $citation['quote'],
                 ];
             }
         }
 
+        // Number before losing quotes so distinct quotes still have distinct numbers after deletion.
+        $numbers = Question::citationNumbers($citations);
+        foreach ($citations as $index => $citation) {
+            if (! $live->containsStrict($citation['comment_id'])) {
+                $citations[$index]['quote'] = null;
+            }
+        }
+        $texts = array_column($record->claims, 'text');
+        $read = $this->writer instanceof ModelWriter ? $this->writer->readIds : $ids;
         $row = new Question([
             'masked_question' => $this->question,
             'filters' => $this->filters,
@@ -68,9 +93,12 @@ final class QuestionRecorder implements AnswerRecorder
             'retrieved_ids' => $ids,
             'outcome' => $record->outcome,
             'writer' => $record->writer,
-            'answer' => $record->claims === [] ? null : implode("\n", array_column($record->claims, 'text')),
+            'answer' => $record->claims === [] ? null : implode("\n", $texts),
             'citations' => $citations,
             'check_results' => [
+                'claim_bytes' => array_map(strlen(...), $texts),
+                'citation_numbers' => $numbers,
+                'read_ids' => $record->writer === null ? [] : $read,
                 'dropped' => $record->droppedCounts,
                 'threshold' => $record->threshold,
                 'deciding_score' => $record->decidingScore,
