@@ -23,7 +23,6 @@ use App\Models\Workspace;
 use App\Search\AskCorpus;
 use App\Search\AskSearch;
 use App\Support\WorkspaceContext;
-use Citable\Retrieval\Mode;
 use Citable\Retrieval\QueryVector;
 use Citable\Retrieval\Ranking\RankingRegistry;
 use Citable\Retrieval\Retriever;
@@ -62,7 +61,7 @@ final class EvaluationSearchCommand extends Command
             return $this->report($error, self::INVALID);
         }
 
-        $original = Config::getMany(['ask.rerank', 'queue.default', 'imports.dedup_key']);
+        $original = Config::getMany(['ask.search', 'ask.rerank', 'queue.default', 'imports.dedup_key']);
         $this->item = 'line 1';
         $this->failure = 'unsafe_database';
         $this->key = 'fa-eval-'.bin2hex(random_bytes(16));
@@ -242,8 +241,9 @@ final class EvaluationSearchCommand extends Command
                 if (! $first) {
                     $results['keyword'] = $timed('keyword', fn () => $retriever->search($corpus, new SearchRequest($query, $scope, AskSearch::KEPT)));
                 }
-                $results['vector'] = $timed('vector'.$suffix, fn () => $retriever->search($corpus, new SearchRequest('', $scope, AskSearch::KEPT, Mode::Vector, $fusion->vectorVersion, $vector)));
-                Config::set('ask.rerank', false);
+                Config::set('ask.search', 'vector');
+                $results['vector'] = $timed('vector'.$suffix, fn () => $ask->search($query, $scope, $vector));
+                Config::set(['ask.search' => 'fused', 'ask.rerank' => false]);
                 $results['fused'] = $timed('fused'.$suffix, fn () => $ask->search($query, $scope, $vector));
                 if (! $first) {
                     Config::set('ask.rerank', true);

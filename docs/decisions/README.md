@@ -8,7 +8,7 @@ This folder holds short notes recording the product decisions made for the feedb
 | D2 | [Public repository](D02-public-repository.md) | Proposal taken as written on approval, 2026-12-05 |
 | D3 | [Licence](D03-licence.md) | Proposal taken as written on approval, 2026-12-05 |
 | D4 | [Which model family writes and which reviews](D04-writer-and-reviewer.md) | Proposal taken as written on approval, 2026-12-05 |
-| D5 | [Where the held-out question set lives](D05-held-out-question-set.md) | Proposal taken as written on approval, 2026-12-05 |
+| D5 | [Where the held-out question set lives](D05-held-out-question-set.md) | Proposal taken as written on approval, 2026-12-05; where the set is kept decided 2027-01-01 |
 | D6 | [Encrypted copy of original text](D06-encrypted-original-text.md) | Proposal taken as written on approval, 2026-12-05 |
 | D7 | [Bridge additions as one release](D07-bridge-release.md) | Proposal taken as written on approval, 2026-12-05 |
 | D8 | [Publishing the question set or results outside the repository](D08-publishing-outside-repository.md) | Proposal taken as written on approval, 2026-12-05 |

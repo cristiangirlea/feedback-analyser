@@ -59,7 +59,7 @@ final readonly class Ask
         $masked = $this->mask($question);
         $vector = $this->embed($masked, $model);
         $fusion = AskCorpus::fusion($model, $this->rankings);
-        $search = $this->search->request($masked, $scope, $vector, $fusion->name);
+        $search = $this->search->request($masked, $scope, $vector, $fusion);
         $request = new AnswerRequest($masked, $search, Config::float('ask.thresholds.'.$search->mode->value));
 
         $recorder = new QuestionRecorder($masked, $filters);

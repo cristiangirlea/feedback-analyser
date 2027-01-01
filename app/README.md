@@ -232,8 +232,8 @@ locking the workspace, independent of the search budget. If the lock wait times 
 `AnswerNotStored` reports that the answer could not be stored, without the question
 or answer text.
 
-Ask searches the same view with the same keyword ranking, through `AskCorpus`, which adds
-the vectors of one model. Only vector and fused searches join `comment_vectors`, a read-only
+Ask searches the same view through `AskCorpus`, which adds the vectors of one model. A fused
+search uses the same keyword ranking; a vector search takes no words. Only vector and fused searches join `comment_vectors`, a read-only
 view with the caller's rights. It exposes the workspace id, comment id, model id and each
 comment window's vector from the workspace's current model.
 The policies on `embeddings` and `workspaces` apply. Segment vectors never enter the view.
@@ -245,18 +245,21 @@ with the values it computed and `AskCorpus::model($model)` for the registered mo
 made them. The identity is the SHA-224 digest of the JSON list of name, revision and file hash.
 Ask registers `vec-v1-` and `fuse-v1-` followed by that digest, once per model in the worker. A different
 definition under either name is refused. A query from another model, or a workspace with no
-current model, raises `InvalidVector`. Both Ask modes need comparable vectors.
+current model, raises `InvalidVector`. Every Ask mode needs comparable vectors.
 
 A search reads the current model first and then binds its id in the search statement, so it needs
 no transaction or lock around the two. Call it with no transaction open, as one of the caller's
 would stay open while the bridge reranks. When a
-rebuild switches models in between, that one search has no vectors left and answers by words.
+rebuild switches models in between, that one search has no vectors left. A vector search finds
+nothing. A fused one finds comments by their words, but without reranking it has no similarity to
+decide by, so Ask answers that it found none.
 The nearest window gives the comment its cosine similarity. The floor is zero until measured.
-A comment without a vector can still match by words. Each list contributes up to 100 comments.
-With `ASK_RERANK` on, the bridge scores up to 100 fused candidates. With it off, fusion sets the
-final order. Ask keeps up to ten comments and records the fusion version and each returned id
-once, with its scores and ranks. `RETRIEVAL_TIMEOUT_MS` limits the database work only; the rerank
-has its own budget, `RETRIEVAL_RERANK_TIMEOUT_MS`. `ASK_RERANK` also takes `off` and `0`.
+`ASK_SEARCH` is `vector` by default, which finds no comment that has no vector yet. With `fused`,
+such a comment can still match by words, and each of the two lists contributes up to 100 comments.
+`ASK_RERANK` counts in a fused search only: on, the bridge scores up to 100 fused candidates; off,
+fusion sets the final order. Ask keeps up to ten comments and records the ranking version and each
+returned id once, with its scores and ranks. `RETRIEVAL_TIMEOUT_MS` limits the database work only;
+the rerank has its own budget, `RETRIEVAL_RERANK_TIMEOUT_MS`. `ASK_RERANK` also takes `off` and `0`.
 
 ## How people join
 
@@ -1878,7 +1881,8 @@ Everything comes from the environment. No value below is a real one.
 | `SENTIMENT_MODEL_MANIFEST_DIR` | `MASK_MODEL_MANIFEST_DIR` | Folder containing `classify/manifest.json`. Empty pauses sentiment |
 | `RETRIEVAL_TIMEOUT_MS` | `5000` | The time budget of one search; a search over it answers 503 and writes no record |
 | `RETRIEVAL_RERANK_TIMEOUT_MS` | `5000` | The time budget of the bridge's rerank step in Ask, 1 to 300000; every request of the step ends inside it and takes at most `BRIDGE_REQUEST_TIMEOUT_MS`, the job's own deadline is what is left less one request timeout, a job no longer waited for is cancelled while time is left, and a later answer fails the search, which writes no record |
-| `ASK_RERANK` | `true` | Ask reranks the fused candidates through the bridge's `rerank` task and keeps the best 10 by its score; `false` keeps the best 10 of the fused list. A value other than true or false is refused when a search is built |
+| `ASK_SEARCH` | `vector` | How Ask finds comments: `vector` takes those nearest the question, `fused` merges them with a keyword search. Any other value is refused when a search is built |
+| `ASK_RERANK` | `true` | With `ASK_SEARCH=fused` only: Ask reranks the fused candidates through the bridge's `rerank` task and keeps the best 10 by its score; `false` keeps the best 10 of the fused list. A value other than true or false is refused when a search is built |
 | `RETRIEVAL_QUERY_DIGEST`, `RETRIEVAL_QUERY_DIGEST_KEY` | `false`, none | With the digest on, each search record keeps an HMAC-SHA-256 of the words, keyed with the secret (at least 32 bytes), so equal searches can be told apart without reading them; with it on and no key, every search is refused |
 | `ANALYST_URL`, `ANALYST_TOKEN` | none | The analyst's address (an HTTP(S) origin) and its service token. Without them grouping fails with `analyst_not_configured` |
 | `ANALYST_REQUEST_TIMEOUT_MS` | `2000` | The longest one HTTP call to the analyst may take |

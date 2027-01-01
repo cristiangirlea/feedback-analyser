@@ -488,22 +488,24 @@ the corpus, the workspace scope, the reranker and the model:
 
 1. **Filter** within the workspace by source, import, period, rating and language. Labels, theme
    and theme sentiment restrict the search to matching comment ids, up to 100. The masked
-   question supplies the search words and the first window for embedding.
-2. **Retrieve** two candidate lists of comments: keyword search (PostgreSQL full-text ranking) and
-   vector search (pgvector through Laravel's vector columns, cosine). Merge them by reciprocal
-   rank fusion. Each list contributes up to 100 distinct comments. Keep the top 100.
+   question's first window is embedded, and a fused search also takes its words.
+2. **Retrieve** the 10 comments nearest the question by vector search (pgvector through Laravel's
+   vector columns, cosine). This is the default because neither fused mode met the rule in section
+   11 on held-out data. A setting adds keyword search (PostgreSQL full-text ranking) and merges the
+   two lists by reciprocal rank fusion: each list contributes up to 100 distinct comments, and the
+   top 100 are kept.
    The vector search measures every window of each filtered comment and uses its smallest
    cosine distance. Equal distances go by comment id. The similarity floor is zero until
-   measured. A comment without a vector can still match by words.
+   measured. A comment without a vector is found only by a fused search, by its words.
    The vector and fusion versions identify the embedding model by name, revision and file
    hash. Ask refuses a question vector from a different model and a workspace without a
    current model, since neither allows a comparison.
    Keyword search weights its fields, drops very common terms and has a score floor: a result
    scoring at or above the floor is returned, anything under it is not. It uses an English text
    configuration so word forms match. The ranking has a version name, stored with every search.
-3. **Rerank** the candidates through the bridge and keep the top 10. A setting turns this off,
-   because the bridge's own measurements show reranking can lower quality on some text; without
-   it the top 10 of the fused list are kept. E5 decides which is the default.
+3. **Rerank**, in a fused search only: score the candidates through the bridge and keep the top 10.
+   A setting turns this off, because the bridge's own measurements show reranking can lower quality
+   on some text; without it the top 10 of the fused list are kept.
 4. **Decide whether to answer.** One score decides, and which one depends on the mode: with
    reranking, the reranker's score for the best comment; without it, the best comment's cosine
    similarity from the vector list (a fused rank is not a score). In keyword-only mode the
@@ -682,9 +684,10 @@ Rules:
 - **Two splits.** A development split is in the repository, and stages are tuned on it. A held-out
   split is used only for release numbers. For a public dataset the held-out part is defined by a
   published rule (a seeded hash of the item id), so anyone can rebuild it. The held-out question
-  set is not public until a new one replaces it (decision D5); then it is published in full. What
-  is published about it meanwhile: the recipe, the corpus, the seed, a hash per item and the
-  per-item results, and the results page says that these figures cannot be re-run item by item.
+  set is kept in a private repository until a new one replaces it (decision D5); then it is
+  published in full. What is published about it meanwhile: the recipe, the corpus, the seed, a
+  hash per item and the per-item results, and the results page says that these figures cannot be
+  re-run item by item.
 - **When ours becomes the default.** Fixed here, before the run that decides, so that its
   result cannot pick its own rule. Intervals are 95%, from the paired bootstrap, on public data:
 
@@ -697,6 +700,9 @@ Rules:
   The row for the fused modes was changed after E5's development results were seen and before any
   held-out run. It first asked for fewer no-answer questions, which fused search cannot reach: it
   refuses exactly the questions vector-only refuses. What happens when both qualify is new as well.
+  In the one held-out run neither fused mode qualified, so vector-only is the default. No mode met
+  both published bars there either: vector-only reached the hit rate and returned something for 11
+  of the 31 no-answer questions, where at most a third is allowed.
 
   Added after the first run of E4, and not part of the rules fixed above: a grouping engine, ours or
   the standard one, must also have a V-measure above that of k-means at the same number of groups,
