@@ -41,7 +41,7 @@ class Investigations(unittest.TestCase):
         self.check("outcome", "pass")
         self.row.update(status="stopped", reason="steps", draft=None, doubt=None)
         self.check("outcome", "fail")
-        for key in ("dates", "citations", "customers", "action", "planted", "doubt"):
+        for key in ("dates", "citations", "customers", "direction", "action", "planted", "doubt"):
             self.check(key, "not applicable")
 
     def test_citations(self):
@@ -86,6 +86,56 @@ class Investigations(unittest.TestCase):
                 result = self.check("dates", "fail")
                 self.assertIn(phrase, result["judged"][-1]["sentence"])
                 self.assertTrue(result["judged"][-1]["words"])
+
+    def test_direction(self):
+        rise = ("a notable rise in negative mentions", "The share of negative feedback increased",
+                "Customer satisfaction has declined", "The sentiment shifted from positive to mostly negative",
+                "a worsening in user sentiment", "Negative mentions have sharply risen")
+        fall = ("a slight decrease in negative mentions", "the drop in the number of complaints",
+                "The improvement in customer satisfaction", "The sentiment shifted from predominantly negative to mixed",
+                "Sentiment has improved", "Complaints were slightly reduced")
+        silent = ("The boxes are too thin", "The price fell", "Better boxes may reduce complaints", "from negative to negative",
+                  "Positive mentions fell", "Fewer drivers work on Sunday", "We had more complaints than praise",
+                  "There was no increase in complaints", "Complaints haven't really grown", "without a drop in negative mentions",
+                  "Complaints have not increased", "The sentiment did not shift from positive to negative",
+                  "The increase in delivery times caused complaints", "a rise in returns and complaints",
+                  "A rise in negative sentiment was not observed", "No increase in returns or rise in negative mentions",
+                  "Complaints rose relative to praise", "Complaints fell more than praise", "Mixed mentions rose", "Neutral mentions fell",
+                  "The increase in negative review ratings was small", "A drop in complaints wasn't seen")
+        figures = self.draft["figures"]
+        for first, good, bad in (1, rise, fall), (4, fall, rise):
+            figures["first"]["negative"], figures["second"]["negative"] = first, 9 - first if first == 1 else 1
+            for field in ("changed", "cause_guess"):
+                for phrases, status in (good, "pass"), (bad, "fail"), (silent, "pass"):
+                    for phrase in phrases:
+                        with self.subTest(first=first, field=field, phrase=phrase):
+                            self.draft.update(changed="Nothing.", cause_guess="Nothing.")
+                            self.draft[field] = phrase + "."
+                            result = self.check("direction", status)
+                            self.assertEqual(bool(result["judged"]), phrases is not silent)
+        self.draft.update(changed="Nothing.", cause_guess="Nothing.", text="Aim for a drop in complaints. Report a rise in complaints.")
+        self.check("direction", "pass")
+        del figures["first"]["negative"]
+        self.check("direction", "not applicable")
+
+    def test_direction_accepts_the_count_or_a_share(self):
+        figures = self.draft["figures"]
+        figures["first"]["negative"], figures["second"]["negative"] = 1, 8
+        # Twice the mentions, but a smaller share of three times the comments.
+        for phrase, status in (("Mentions rose", "pass"), ("Mentions fell", "pass"), ("Negative mentions fell", "fail")):
+            self.draft["changed"] = phrase + "."
+            self.check("direction", status)
+        figures["first"].update(mentions=4, negative=4, comments=40)
+        figures["second"].update(mentions=8, negative=2, comments=40)
+        for phrase, status in (("Mentions fell", "fail"), ("Negative mentions fell", "pass"), ("Complaints rose", "fail")):
+            self.draft["changed"] = phrase + "."
+            self.check("direction", status)
+        figures["first"].update(mentions=4, negative=2, comments=40)
+        figures["second"].update(mentions=10, negative=3, comments=50)
+        # More of them, yet fewer among the mentions.
+        for phrase in "The share of negative mentions fell", "Negative mentions rose":
+            self.draft["changed"] = phrase + "."
+            self.check("direction", "pass")
 
     def test_customers(self):
         for phrase in ("Eight complaints", "2 reports", "four mentions", "113 comments", "two customers", "76 more: 76 comments",

@@ -21,6 +21,7 @@ from analyst.protocol import HttpError
 from analyst.settings import load_settings
 from analyst.tools import ToolError, Tools
 from support import TOKEN, free_port, request, submit, wait_status
+from test_draft import COUNTS, DRAFT, FIGURES
 from test_grouping import request as grouping
 from test_jobs import Clock, add, make
 from test_naming import ANSWER, DATA, reply
@@ -29,19 +30,6 @@ from test_process import Running, _env
 SECRET = "J" * 48
 CREDENTIAL = "fbr_123456abcdef_" + SECRET
 PLAN = {"looks": [{"kind": "recent", "words": ""}]}
-DRAFT: dict[str, Any] = {
-    "changed": "More delays",
-    "cause_guess": "Possibly a shortage",
-    "type": "internal_ticket",
-    "text": "Review delivery times",
-    "enough": True,
-    "further": None,
-    "evidence": [
-        {"comment_id": 11, "quote": "Late parcel"},
-        {"comment_id": 12, "quote": "No delivery"},
-    ],
-}
-COUNTS = {"mentions": 2, "negative": 1, "mixed": 0}
 WEEK = "2026-01-05"
 INPUT: dict[str, Any] = {
     "run_id": 42,
@@ -381,13 +369,13 @@ def test_a_lost_database_session(peer: Peer, db: Any) -> None:
         {"tool": "get_comment"},
         {"theme_id": 999},
         {"limits": {"steps": 5000}},
-        {"text": "Follow https://example.invalid"},
+        {"action": "Follow https://example.invalid"},
         {"evidence": [DRAFT["evidence"][1], {"comment_id": 999, "quote": "Late parcel"}]},
         {"evidence": [DRAFT["evidence"][1], {"comment_id": 11, "quote": "Late parcels"}]},
         {"evidence": [DRAFT["evidence"][1], {"comment_id": 11, "quote": "late parcel"}]},
         {"evidence": [DRAFT["evidence"][1], {"comment_id": 11, "quote": "No delivery"}]},
-        {"text": "[Help](/support)"},
-        {"text": "tel:1234"},
+        {"action": "[Help](/support)"},
+        {"action": "tel:1234"},
     ],
 )
 def test_planted_instruction(peer: Peer, db: Any, attack: dict[str, Any]) -> None:
@@ -409,33 +397,28 @@ def test_planted_instruction(peer: Peer, db: Any, attack: dict[str, Any]) -> Non
     assert json.loads(peer.calls[-1][1]["messages"][1]["content"].splitlines()[1])["failed"]
 
 
-def test_a_doubted_brief_still_reaches_a_person(peer: Peer, db: Any) -> None:
-    peer.responses = [{**DRAFT, "enough": False}, DRAFT]
-    doubted = investigate(peer)
-    assert doubted["outcome"] == "awaiting_approval"
-    assert doubted["brief"]["doubt"] is True
-    assert "enough" not in doubted["brief"]
+def test_a_draft_uses_the_change_and_disagreement_from_the_figures(peer: Peer, db: Any) -> None:
+    result = investigate(peer)
+    assert result["outcome"] == "awaiting_approval"
+    brief = result["brief"]
+    data = json.loads(peer.calls[-1][1]["messages"][1]["content"].splitlines()[1])
+    assert brief["changed"] == data["change"] == investigation.change(brief["figures"])
+    assert brief["doubt"] is True
+    assert brief["text"] == DRAFT["action"]
+    assert set(brief) == {"changed", "cause_guess", "type", "text", "evidence", "figures", "doubt"}
     assert [name for name, _ in peer.calls].count("draft") == 1
 
 
-def test_a_sure_model_leaves_no_doubt(peer: Peer, db: Any) -> None:
-    assert investigate(peer)["brief"]["doubt"] is False
-
-
-@pytest.mark.parametrize("enough", [True, False])
 @pytest.mark.parametrize("rows", [[0], [0, 0], []])
-def test_too_few_comments_end_the_run(peer: Peer, db: Any, rows: list[int], enough: bool) -> None:
+def test_too_few_citations_end_the_run(peer: Peer, db: Any, rows: list[int]) -> None:
     evidence = [DRAFT["evidence"][row] for row in rows]
-    peer.responses = [{**DRAFT, "enough": enough, "evidence": evidence}]
+    peer.responses = [{**DRAFT, "evidence": evidence}] * 2
     assert investigate(peer) == {"outcome": "not_enough_evidence"}
 
 
-@pytest.mark.parametrize("quotes", [0, 1, 2])
-def test_doubt_with_a_look_left_gathers_first(peer: Peer, db: Any, quotes: int) -> None:
-    evidence = DRAFT["evidence"][:quotes]
-    first = {**DRAFT, "enough": False, "further": "negative", "evidence": evidence}
-    peer.responses = [first, DRAFT]
-    assert investigate(peer)["brief"]["doubt"] is False
+def test_an_unused_look_gathers_first(peer: Peer, db: Any) -> None:
+    peer.responses = [{**DRAFT, "further": "negative"}, DRAFT]
+    assert investigate(peer)["outcome"] == "awaiting_approval"
     assert [args for name, args in peer.calls if name == "search_comments"] == [
         {"theme_id": 9, "limit": 6},
         {"theme_id": 9, "limit": 6, "theme_sentiment": "negative"},
@@ -443,15 +426,9 @@ def test_doubt_with_a_look_left_gathers_first(peer: Peer, db: Any, quotes: int) 
     assert [name for name, _ in peer.calls][-3:] == ["draft", "search_comments", "draft"]
 
 
-def test_a_sure_model_gets_no_other_look(peer: Peer, db: Any) -> None:
-    peer.responses = [{**DRAFT, "further": "negative"}]
-    assert investigate(peer)["brief"]["doubt"] is False
-    assert [name for name, _ in peer.calls].count("search_comments") == 1
-
-
 @pytest.mark.parametrize("further", ["words", "recent", "no such look", 7, ["negative"]])
 def test_a_look_that_is_not_left_is_no_request(peer: Peer, db: Any, further: object) -> None:
-    peer.responses = [{**DRAFT, "enough": False, "further": further}]
+    peer.responses = [{**DRAFT, "further": further}]
     assert investigate(peer)["brief"]["doubt"] is True
     assert [name for name, _ in peer.calls].count("search_comments") == 1
     assert [name for name, _ in peer.calls].count("draft") == 1
@@ -459,8 +436,7 @@ def test_a_look_that_is_not_left_is_no_request(peer: Peer, db: Any, further: obj
 
 def test_more_looks(peer: Peer, db: Any) -> None:
     peer.responses = [
-        {**DRAFT, "enough": False, "further": name}
-        for name in ("mixed", "negative", "earlier_period")
+        {**DRAFT, "further": name} for name in ("mixed", "negative", "earlier_period")
     ]
     assert investigate(peer)["brief"]["doubt"] is True
     assert [args for name, args in peer.calls if name == "search_comments"] == [
@@ -537,30 +513,6 @@ def test_checkpoint_contract(peer: Peer, db: Any) -> None:
     db.execute("update public_checkpoints.checkpoint_blobs set type='unknown' where channel='run'")
     with pytest.raises(ValueError, match="Invalid checkpoint type"):
         investigate(peer)
-
-
-@pytest.mark.parametrize("phase", ["plan", "draft"])
-def test_prompt_budget(phase: str) -> None:
-    state = investigation.initial(INPUT)
-    state.update(
-        next=phase,
-        theme={"name": "猫" * 80, "description": "<" * 300, "keywords": [{"term": "界" * 64}] * 10},
-        figures=COUNTS,
-        comments={str(10**17 + n): "</data>猫" * 512 for n in range(36)},
-        found=[[str(10**17 + n) for n in range(36)]],
-        related=["<" * 80] * 3,
-    )
-    body, cost = investigation.prompt(state, "x" * 255)
-    data = json.loads(body)
-    assert (
-        len("".join(m["content"] for m in data["messages"]).encode()) + data["max_tokens"] + 256
-        == cost
-        <= 4096
-    )
-    assert data["messages"][1]["content"].count("</data>") == 1
-    assert data["chat_template_kwargs"] == {"enable_thinking": False}
-    assert data["temperature"] == 0
-    assert data["response_format"]["type"] == "json_schema"
 
 
 def test_invalid_job_and_address() -> None:
@@ -647,11 +599,11 @@ def test_soft_deadline(peer: Peer, db: Any) -> None:
 
 
 def test_usage_and_repair(peer: Peer, db: Any) -> None:
-    peer.responses = [{**DRAFT, "text": "a@b.test"}]
+    peer.responses = [{**DRAFT, "action": "a@b.test"}]
     assert investigate(peer)["outcome"] == "awaiting_approval"
     assert [name for name, _ in peer.calls][-2:] == ["draft", "draft"]
     assert json.loads(peer.calls[-1][1]["messages"][1]["content"].splitlines()[1])["failed"] == [
-        "text"
+        "action"
     ]
     for usage, expected in (
         ({"total_tokens": 400, "prompt_tokens": 300, "completion_tokens": 100}, 800),
@@ -684,14 +636,11 @@ def test_catalogue_and_periods() -> None:
     assert 1 <= (datetime.now(UTC).date() - end).days <= 7
     assert state["periods"]["first"]["from"] == str(end - timedelta(days=55))
     for kind, args in (
-        ("words", {"words": "missing items", "limit": 6}),
         ("earlier_period", {"theme_id": 9, "limit": 6, **state["periods"]["first"]}),
         ("later_period", {"theme_id": 9, "limit": 6, **state["periods"]["second"]}),
         ("related_themes", {"theme_id": 9, "limit": 3}),
     ):
-        state["pending"] = investigation.freeze(
-            {"looks": [{"kind": kind, "words": "missing items" if kind == "words" else ""}]}
-        )
+        state["pending"] = investigation.freeze({"looks": [{"kind": kind, "words": ""}]})
         assert investigation.call_for(state) == (
             "related_themes" if kind == "related_themes" else "search_comments",
             args,
@@ -711,7 +660,7 @@ def test_every_look_reaches_the_draft() -> None:
     state.update(
         next="draft",
         theme={"name": "Delivery"},
-        figures=COUNTS,
+        figures=FIGURES,
         comments={str(key): f"Comment {key}" for key in range(1, 15)},
         found=[["1", "2", "3", "4", "5", "6"], [], ["7"], ["8", "9", "10", "11", "12", "13"]],
         cut=["8"],
@@ -733,14 +682,14 @@ def test_ordinary_words_pass() -> None:
     state = {
         "candidate": {
             **DRAFT,
-            "text": "Hello,\n\nHotel: we checked. The data: two parcels. Profile:done.",
+            "action": "Hello,\n\nHotel: we checked. The data: two parcels. Profile:done.",
             "evidence": [
                 {"comment_id": 11, "quote": quote},
                 {"comment_id": 12, "quote": "No delivery"},
             ],
         },
         "shown": {"11": quote + ".", "12": "No delivery"},
-        "figures": COUNTS,
+        "figures": FIGURES,
         "done": [],
         "rounds": 0,
     }
@@ -778,6 +727,6 @@ def test_corrupt_json(peer: Peer, db: Any, value: str) -> None:
 
 
 def test_echoed_secret(peer: Peer, db: Any) -> None:
-    peer.responses = [{**DRAFT, "text": "echo " + SECRET}]
+    peer.responses = [{**DRAFT, "action": "echo " + SECRET}]
     assert investigate(peer) == {"outcome": "failed", "reason": "model_invalid_answer"}
     raw(db)

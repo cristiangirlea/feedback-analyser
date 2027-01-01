@@ -564,11 +564,15 @@ figures -> plan -> gather -> draft -> verify -> approval -> finish
 | --- | --- |
 | Figures | Code calls `theme_stats` and `compare_periods` for the last four complete UTC weeks or the alert week, against the four weeks before it. The brief includes these figures directly. |
 | Plan | Before reading comments, the model chooses one to five looks from a closed list. Code freezes the plan and supplies the tools, dates, ids and limits. Only this first choice can include search words. |
-| Gather | Code calls `search_comments` or `related_themes`. Only a cut preview from this run can lead to `get_comment`. |
-| Draft | The model describes the change, cites ids and quotes, labels a possible cause as a guess and proposes a reply template, internal ticket or help article. It can ask for one unused look without search words, at most twice. |
-| Verify | Check the text, exact quotes and ids shown. One correction names only the failed fields. A model in doubt can ask for a look that is left, and the run gathers again. Otherwise a second failure or fewer than two distinct citations ends the run with insufficient evidence. Doubt alone ends nothing: the brief carries it as `doubt` for the person who decides. The app checks the shape and the quotes against current masked comments in the workspace before storing a pending draft. |
+| Gather | Code calls `search_comments` or `related_themes`. Searches by words stay within the theme. Only a cut preview from this run can lead to `get_comment`. |
+| Draft | Code compares the theme and negative mentions as shares of all comments in each period. A period without comments has no share. The model sees the change, cites exact quotes, guesses a cause and proposes a reply, an internal task or numbered help steps. It can ask for one unused look without search words, at most twice. |
+| Verify | Refuse an action that only repeats comments. One correction names only failed fields. After it, bad quotes can be dropped if the rest passes and two distinct comments remain. The app checks the quotes and theme membership before storing a new draft. |
 | Approval | `agent.investigate` pauses at `awaiting_approval`. An editor can change the action, text, account of the change, possible cause and evidence. The app masks staff text before the write, checks the whole brief and increments the draft revision. New citations must belong to the theme. |
 | Finish | Approving or rejecting takes the stored revision. Approval checks the quotes again. The app records the decision and queues `agent.resume` without a run token. The graph confirms the decision and, for approval, the text it received. The app keeps its own draft. |
+
+The brief flags disagreement when negative mentions and all other mentions each account for
+at least a quarter of the theme's mentions in the later period. If it has none, use the eight
+weeks together. No mentions means no disagreement.
 
 The queue lists runs newest first, with a status filter and the number awaiting approval.
 An old revision or a decision already made gives a conflict. An approved draft becomes

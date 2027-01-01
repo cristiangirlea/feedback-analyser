@@ -8,7 +8,7 @@ import { HEADING, NAME } from '@/components/Theme';
 import { commentsAddress, NO_FILTER } from '@/lib/comment-shapes';
 import { NO_SUCH, one } from '@/lib/imports';
 import { KINDS, publicInvestigation, type Draft, type Period } from '@/lib/investigation-shapes';
-import { canDownload, queueQuery } from '@/lib/investigations';
+import { canDownload, evidenceText, queueQuery } from '@/lib/investigations';
 import { formProblem, OTHER_WORKSPACE_TEXT, UNREACHABLE_TEXT } from '@/lib/messages';
 import { first, idOf, pageCaller, unavailableText, type Params } from '@/lib/page';
 
@@ -97,7 +97,7 @@ export default async function InvestigationPage({ params, searchParams }: {
       ) : null}
       {draft ? (
         <>
-          <p className="mt-3 text-sm">{draft.doubt ? 'The model was unsure about the evidence.' : 'The model expressed no doubt.'}</p>
+          <p className="mt-3 text-sm">{evidenceText(draft.doubt)}</p>
           <div className="grid gap-x-8 md:grid-cols-[minmax(0,1fr)_18rem]">
             <aside className="md:col-start-2 md:row-start-1">
               <h2 className={HEADING}>Figures</h2>

@@ -3,6 +3,7 @@
 namespace App\Investigations;
 
 use App\Bridge\BridgeCalls;
+use App\Enums\AgentRunStatus as Status;
 use App\Models\AgentRun;
 use App\Models\AgentRunToken;
 use App\Models\Comment;
@@ -75,10 +76,10 @@ final class Brief
     }
 
     /**
-     * @param  list<int>|null  $previous  A reviewer may keep keyword hits from outside the theme.
+     * @param  list<int>  $previous  Earlier citations may stay if the theme has changed.
      * @return array{code: string, index?: int}|null
      */
-    public static function problem(AgentRun $run, mixed $brief, ?array $previous = null): ?array
+    public static function problem(AgentRun $run, mixed $brief, array $previous = []): ?array
     {
         if (! is_array($brief) || count($brief) !== 7 || ! is_bool($brief['doubt'] ?? null) || ! self::figures($brief['figures'] ?? null)) {
             return ['code' => 'invalid_brief', 'field' => null];
@@ -124,11 +125,9 @@ final class Brief
             }
         }
 
-        $query = Comment::query()->whereKey(array_keys($ids));
-        if ($previous !== null) {
-            $query->where(fn ($q) => $q->whereIn('id', $previous)->orWhereIn('id', Mentions::matching($run->theme_id, null)));
-        }
-        $comments = $query->orderBy('id')->sharedLock()->pluck('masked_text', 'id');
+        $comments = Comment::query()->whereKey(array_keys($ids))
+            ->where(fn ($q) => $q->whereIn('id', $previous)->orWhereIn('id', Mentions::matching($run->theme_id, null)))
+            ->orderBy('id')->sharedLock()->pluck('masked_text', 'id');
         foreach ($rows as $index => $row) {
             if (! str_contains($comments->get($row['comment_id'], ''), $row['quote'])) {
                 return ['code' => 'invalid_quote', 'index' => $index];
@@ -151,12 +150,23 @@ final class Brief
         ];
     }
 
-    public static function store(AgentRun $run, mixed $brief): bool
+    /** What the run becomes. A citation whose comment left the theme meanwhile is dropped, not blamed on the answer. */
+    public static function store(AgentRun $run, mixed $brief): Status
     {
         if (self::problem($run, $brief) !== null) {
-            return false;
+            $rows = is_array($brief) && is_array($brief['evidence'] ?? null) ? $brief['evidence'] : [];
+            $cited = array_values(array_filter(array_column($rows, 'comment_id'), is_int(...)));
+            if (! is_array($brief) || self::problem($run, $brief, $cited) !== null) {
+                return Status::Failed;
+            }
+            $kept = Mentions::matching($run->theme_id, null)->whereIn('comment_id', $cited)->pluck('comment_id')->all();
+            $brief['evidence'] = array_values(array_filter($rows, fn ($row) => in_array($row['comment_id'], $kept, true)));
+            if (count(array_unique($kept)) < 2) {
+                return Status::NotEnoughEvidence;
+            }
         }
+        Draft::query()->create(self::fields($brief) + ['agent_run_id' => $run->id, 'status' => 'pending']);
 
-        return Draft::query()->create(self::fields($brief) + ['agent_run_id' => $run->id, 'status' => 'pending'])->exists;
+        return Status::AwaitingApproval;
     }
 }

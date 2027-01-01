@@ -30,6 +30,10 @@ one mention. The analyst chooses its looks and drafts through the usual jobs and
   claim stands when its sentence quotes exactly one cited comment. The check reads a
   number right before its noun, so "nine people" and "eight different customers" go
   unjudged. Comments cannot establish customer identity.
+- **Direction** compares a stated rise or fall of the mentions, the negative mentions or the mood
+  with the figures, in the account of the change and the possible cause. The count and its
+  shares can move apart, so a claim fails only when none of them moved that way. Other
+  wordings go unjudged.
 - **Action** looks for an offer, request or promise addressed to the customer,
   a task for the team or a step for the reader, according to the draft type.
   A summary alone fails. The check cannot judge whether an instruction will work.
@@ -43,10 +47,9 @@ Each comment is one piece of text, so no comment has mixed sentiment. The themes
 no centre, so a look for related themes finds none. After an age limit the analyst may
 still be busy with the old run, which adds to the seconds of the next.
 
-A missing draft leaves its checks unjudged. The last three word checks list the
+A missing draft leaves its checks unjudged. The word checks list the
 sentences and matches because a pattern can misjudge them. A language model wrote
-the invented English comments. All alerts share one week. No check compares the
-direction a draft states with the figures, so a rise called a fall passes. Passing says nothing
+the invented English comments. All alerts share one week. Passing says nothing
 about whether a person would approve the draft.
 
 ## Running
