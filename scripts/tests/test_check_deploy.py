@@ -603,13 +603,14 @@ class RealRenderTest(unittest.TestCase):
             shared = {volume for volume, names in users.items() if len(names) > 1}
             self.assertEqual({volume: fillers[volume] for volume in shared}, filled)
 
-    def test_every_service_of_the_apps_image_gets_the_ask_rerank_setting_with_the_apps_default(self):
+    def test_every_service_of_the_apps_image_gets_the_ask_settings_with_the_apps_defaults(self):
         for config in (self.off, self.on):
             users = [n for n, s in config["services"].items() if "APP_KEY" in (s.get("environment") or {})]
             self.assertIn("app", users)
             self.assertIn("worker", users)
             for name in users:
-                self.assertEqual(config["services"][name]["environment"].get("ASK_RERANK"), "true", name)
+                environment = config["services"][name]["environment"]
+                self.assertEqual((environment.get("ASK_SEARCH"), environment.get("ASK_RERANK")), ("vector", "true"), name)
 
     def test_the_profile_adds_the_server_and_its_fetch_and_nothing_else(self):
         self.assertEqual(set(self.on["services"]) - set(self.off["services"]), {"llm", "llm-model"})

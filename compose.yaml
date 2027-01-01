@@ -45,7 +45,9 @@ x-app-env: &app-env
   # The range the proxy and the web server share: the API reads the browser's address from the forwarded header of a peer in it.
   TRUSTED_PROXIES: ${FRONT_SUBNET:-10.214.77.0/24}
   REGISTRATION_OPEN: ${REGISTRATION_OPEN:-false}
-  # Ask reranks its candidates through the bridge, as the app's own default says; "false" keeps the fused list's best.
+  # How Ask finds comments, as the app's own defaults say: "vector", or "fused" to add keywords.
+  ASK_SEARCH: "vector"
+  # In a fused search only: rerank the candidates through the bridge; "false" keeps the fused list's best.
   ASK_RERANK: "true"
 
 # Only the services that call the bridge, the analyst or a model server hold their addresses and tokens.

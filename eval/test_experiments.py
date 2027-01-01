@@ -453,18 +453,43 @@ class Decisions(unittest.TestCase):
         self.assertEqual(record["bar"]["met"], {"equal": True, "hit": False, "share": False})
         self.assertNotIn("Default rule", page)
 
+    def held_out(self, **changes):
+        modes = {name: dict(q=0.01, c=0.02, share=0.25, hit=0.8, claims=0.7) | changes.get(name.replace("-", "_"), {})
+                 for name in ("fused", "fused-rerank")}
+
+        def result(bound, hit):
+            systems = {name: dict(share=0.25, hit=0.7, claims=0.7) for name in r.SYSTEMS} | modes
+            return dict(
+                comparisons=[dict(system=name, baseline="vector", measures=[
+                    dict(name="hit_rate@10", interval=dict(low=mode[bound], high=0.3))]) for name, mode in modes.items()],
+                systems=[dict(name=name, measures=[dict(name=r.SHARE, value=row["share"]),
+                                                   dict(name="hit_rate@10", value=row[hit])])
+                         for name, row in systems.items()])
+
+        repeats = [dict(slowest_ms=dict.fromkeys(r.SYSTEMS, 1))]
+        record = dict(runs=dict(questions=dict(repeats=repeats), claims=dict(repeats=repeats)))
+        return r.summary(dict(questions=result("q", "hit"), claims=result("c", "claims")), True, record), record
+
     def test_default_conditions(self):
-        def choose(q=0.01, c=0.02, share=0.1):
-            def result(low):
-                return dict(comparisons=[dict(system="fused", baseline="vector", measures=[
-                    dict(name="hit_rate@10", interval=dict(low=low, high=0.3))])],
-                    systems=[dict(name=k, measures=[dict(name=r.SHARE, value=v)])
-                             for k, v in (("fused", share), ("vector", 0.25))])
-            return r.default_rule(result(q), result(c), "fused")["default"]
-        self.assertEqual(choose(), "fused")
-        self.assertEqual(choose(q=0), "vector")
-        self.assertEqual(choose(c=0), "vector")
-        self.assertEqual(choose(share=0.25), "vector")
+        alone = dict(q=0)
+        for change, qualifies in ((dict(), True), (dict(share=0.24), True), (dict(share=0.26), False),
+                                  (dict(q=0), False), (dict(c=0), False)):
+            with self.subTest(change=change):
+                page, record = self.held_out(fused=change, fused_rerank=alone)
+                self.assertEqual(record["defaults"]["fused"]["qualifies"], qualifies)
+                self.assertEqual(record["default"], "fused" if qualifies else "vector")
+                self.assertIn(f"Default mode: {record['default']}.", page)
+        self.assertIn("| fused | 0.01 (True) | 0.02 (True) | 0.25 <= 0.25 (True) | 0.8 | yes |", self.held_out()[0])
+
+    def test_default_between_two_that_qualify(self):
+        for fused, rerank, mode in ((0.8, 0.81, "fused-rerank"), (0.81, 0.8, "fused"), (0.8, 0.8, "fused")):
+            with self.subTest(fused=fused, rerank=rerank):
+                record = self.held_out(fused=dict(hit=fused), fused_rerank=dict(hit=rerank))[1]
+                self.assertEqual(record["default"], mode)
+        record = self.held_out(fused=dict(hit=0.81), fused_rerank=dict(claims=0.9))[1]
+        self.assertEqual(record["default"], "fused")
+        # A higher hit rate does not help a mode that does not qualify.
+        self.assertEqual(self.held_out(fused_rerank=dict(hit=0.9, share=0.26))[1]["default"], "fused")
 
 
 class Retrieval(unittest.TestCase):
@@ -705,7 +730,9 @@ class Retrieval(unittest.TestCase):
         fewer = {k: v for k, v in good["systems"].items() if k != "fused"}
         for change in (dict(part="held-out"), dict(corpus="x"), dict(development="x"), dict(predictions="x"),
                        dict(models=dict(embed="x")), dict(settings={}), dict(systems=fewer),
-                       dict(systems={**good["systems"], "fused": dict(threshold="0.7")})):
+                       dict(systems={**good["systems"], "fused": dict(threshold="0.7")}),
+                       dict(systems={**good["systems"], "fused": dict(threshold=0.9)}),
+                       dict(systems={**good["systems"], "vector-first": dict(threshold=0.9)})):
             with self.subTest(change=change), self.assertRaisesRegex(ExperimentError, "invalid development tuning"):
                 check(**change)
 
@@ -791,7 +818,10 @@ class Retrieval(unittest.TestCase):
         self.assertNotIn("bands", read(published / "record.json"))
         self.assertNotIn("Confidence bands", (published / "page.md").read_text(encoding="utf-8"))
         self.assertIn("| fused-rerank | 3 | 3 |", output)
-        self.assertEqual(read(published / "record.json")["defaults"]["fused"]["default"], "vector")
+        record = read(published / "record.json")
+        self.assertEqual([rule["qualifies"] for rule in record["defaults"].values()], [False, False])
+        self.assertEqual(record["default"], "vector")
+        self.assertIn("Default mode: vector.", output)
         result = read(published / "questions-results.json")
         self.assertEqual({row["id"] for row in result["systems"][0]["items"]}, set(manifest["digests"]))
 

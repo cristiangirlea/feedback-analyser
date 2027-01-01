@@ -11,17 +11,19 @@ use Citable\Retrieval\Exceptions\LimitOutOfBounds;
 use Citable\Retrieval\Exceptions\RetrievalException;
 use Citable\Retrieval\Mode;
 use Citable\Retrieval\QueryVector;
+use Citable\Retrieval\Ranking\FusionVersion;
 use Citable\Retrieval\Ranking\RankingRegistry;
 use Citable\Retrieval\Retriever;
 use Citable\Retrieval\Scope;
 use Citable\Retrieval\SearchRequest;
 use Citable\Retrieval\SearchResult;
 use Illuminate\Support\Facades\Config;
+use InvalidArgumentException;
 
 /**
- * The retrieval step of Ask: a fused search of the question inside the workspace's scope, reranked
- * through the bridge when ASK_RERANK is on, and the fused list's best otherwise. The question is
- * masked before it gets here, so neither the bridge nor the search record sees it unmasked.
+ * The retrieval step of Ask: a search for the question inside the workspace's scope. ASK_SEARCH
+ * names it, vector or fused, and ASK_RERANK adds the bridge's rerank to a fused one. The question
+ * is masked before it gets here, so neither the bridge nor the search record sees it unmasked.
  */
 final readonly class AskSearch
 {
@@ -34,18 +36,27 @@ final readonly class AskSearch
 
     public static function mode(): Mode
     {
-        return Config::boolean('ask.rerank') ? Mode::FusedRerank : Mode::Fused;
+        return match (Config::get('ask.search')) {
+            'vector' => Mode::Vector,
+            'fused' => Config::boolean('ask.rerank') ? Mode::FusedRerank : Mode::Fused,
+            default => throw new InvalidArgumentException('ASK_SEARCH takes vector or fused.'),
+        };
     }
 
     /**
      * @param  string  $maskedQuestion  the question after masking
-     * @param  string  $fusion  the fusion version of the workspace's embedding model
+     * @param  FusionVersion  $fusion  the version of the workspace's embedding model; it names the vector version too
      */
-    public function request(#[\SensitiveParameter] string $maskedQuestion, Scope $scope, #[\SensitiveParameter] QueryVector $vector, string $fusion, int $limit = self::KEPT): SearchRequest
+    public function request(#[\SensitiveParameter] string $maskedQuestion, Scope $scope, #[\SensitiveParameter] QueryVector $vector, FusionVersion $fusion, int $limit = self::KEPT): SearchRequest
     {
         self::checkLimit($limit);
 
-        return new SearchRequest($maskedQuestion, $scope, $limit, self::mode(), $fusion, $vector);
+        $mode = self::mode();
+
+        // A vector search takes no words.
+        return $mode === Mode::Vector
+            ? new SearchRequest('', $scope, $limit, $mode, $fusion->vectorVersion, $vector)
+            : new SearchRequest($maskedQuestion, $scope, $limit, $mode, $fusion->name, $vector);
     }
 
     /**
@@ -63,7 +74,7 @@ final readonly class AskSearch
         $model = self::model($workspace);
         $fusion = AskCorpus::fusion($model, $this->rankings);
 
-        return $this->retriever->search(new AskCorpus($model), $this->request($maskedQuestion, $scope, $vector, $fusion->name, $limit));
+        return $this->retriever->search(new AskCorpus($model), $this->request($maskedQuestion, $scope, $vector, $fusion, $limit));
     }
 
     public static function model(int $workspace): RegisteredModel
