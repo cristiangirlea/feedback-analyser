@@ -29,8 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An optional `llm` profile that runs a small language model on the CPU.
 - `demo:seed`, which loads a demo workspace from a public data set.
 - A `tools` service in the Compose stack: five read-only calls on one workspace's themes and comments, for the investigations. It publishes no port, and every call is in the audit log.
-- The groundwork for investigating a theme: the analyst reads the evidence, writes a brief with word-for-word quotes and stops for a person. No page or route starts one yet. `db-init` now makes a third database role, whose password comes from `ANALYST_TOKEN`; run it again after an update or a new token.
+- Investigations of a theme, started from the theme or one of its alerts: the analyst reads the evidence, writes a brief with word-for-word quotes and stops for a person. They need a model server. `db-init` now makes a third database role, whose password comes from `ANALYST_TOKEN`; run it again after an update or a new token.
 - A read-only MCP server at `/api/v1/mcp`, so an assistant can list themes, read their figures and search comments in one workspace. The API token it uses can also change data through the rest of the API, so give it one from a viewer's account.
+- An approval queue for those investigations. Editors can correct a draft, approve it or reject it, and an approved draft can be downloaded as Markdown or JSON. Nothing is sent anywhere. Deleting a source cancels the unfinished investigations that read it.
+- Search by meaning and by words over a workspace's comments, as the groundwork for Ask. There is no Ask page yet.
+- In the retrieval package, a corpus can keep several vectors for each row in a table of their own.
+- A checked set of questions about product reviews, and the steps that make one, to measure search and answers.
 
 ### Changed
 
@@ -40,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Rate limits count exactly when requests arrive at the same moment.
 - A first start of the Compose stack no longer fails now and then because two services fill the same volume at once.
+- Deleting a source no longer hangs when the database has recorded full tables as empty, as can happen beside a large import.
 
 ### Security
 
