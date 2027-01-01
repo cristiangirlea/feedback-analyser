@@ -62,7 +62,8 @@ bash scripts/run_experiments.sh retrieval --held-out --private "$PRIVATE"
 The first command fetches both sets, searches the development questions, tunes and
 writes `eval/results/retrieval/comparison/`. The second needs that folder's
 `tuning.json` and `record.json`, and the private folder with the held-out questions
-and their key. It refuses a folder inside a checkout, mounts it read-only for the
+and their key. It refuses a folder inside a checkout, or inside the folders
+named by `FEEDBACK_DATA_DIR` and `CHECK_BRIDGE_MODELS`, mounts it read-only for the
 preparation alone and writes `eval/results/retrieval/held-out/comparison/`.
 
 Each run starts a scratch PostgreSQL without a published port and removes it on exit.
