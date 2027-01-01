@@ -9,29 +9,18 @@ use Citable\Retrieval\Scope;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Schema\Blueprint;
 
-/** Creates and removes the search record table with the trigger that keeps its rows unchanged. */
+/** Creates and removes the record tables with their update triggers. */
 final class RecordSchema
 {
     public const string TABLE = 'retrieval_searches';
+
+    public const string ANSWERS = 'retrieval_answers';
 
     public const string RERANKER = 'reranker';
 
     public static function create(Connection $connection): void
     {
-        [$table, $function, $trigger] = self::names($connection);
-
-        // First, and without OR REPLACE: a function of that name that is not ours stops the migration.
-        $connection->statement(<<<SQL
-            CREATE FUNCTION {$function}() RETURNS trigger LANGUAGE plpgsql AS \$body\$
-            BEGIN
-                RAISE EXCEPTION 'search records are immutable';
-            END
-            \$body\$
-            SQL);
-
-        // Named with the prefix: index names share one namespace per schema, whatever the table.
-        $index = $connection->getTablePrefix().self::TABLE.'_scope_index';
-        $connection->getSchemaBuilder()->create(self::TABLE, function (Blueprint $table) use ($index): void {
+        self::createTable($connection, self::TABLE, 'search', static function (Blueprint $table): void {
             $table->uuid('id')->primary();
             $table->timestampTz('searched_at', 6);
             $table->string('corpus', 100);
@@ -47,9 +36,51 @@ final class RecordSchema
             $table->unsignedInteger('result_count');
             $table->boolean('floor_refused');
             $table->unsignedBigInteger('duration_us');
+        });
+    }
+
+    public static function createAnswers(Connection $connection): void
+    {
+        self::createTable($connection, self::ANSWERS, 'answer', static function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->timestampTz('answered_at', 6);
+            // The search recorder may store its rows elsewhere.
+            $table->uuid('search_id');
+            $table->string('corpus', 100);
+            $table->string('scope_column', 63);
+            $table->string('scope_value', Scope::MAX_VALUE_LENGTH);
+            $table->string('mode', 32);
+            $table->double('deciding_score')->nullable();
+            $table->double('threshold')->nullable();
+            $table->string('outcome', 32);
+            $table->string('writer', 255)->nullable();
+            $table->jsonb('claims');
+            $table->jsonb('dropped_counts');
+            $table->unsignedBigInteger('writer_duration_us')->nullable();
+        });
+    }
+
+    /** @param  callable(Blueprint): void  $columns */
+    private static function createTable(Connection $connection, string $name, string $kind, callable $columns): void
+    {
+        [$table, $function, $trigger] = self::names($connection, $name);
+
+        // First, and without OR REPLACE: a function of that name that is not ours stops the migration.
+        $connection->statement(<<<SQL
+            CREATE FUNCTION {$function}() RETURNS trigger LANGUAGE plpgsql AS \$body\$
+            BEGIN
+                RAISE EXCEPTION '{$kind} records are immutable';
+            END
+            \$body\$
+            SQL);
+
+        // Named with the prefix: index names share one namespace per schema, whatever the table.
+        $index = $connection->getTablePrefix().$name.'_scope_index';
+        $connection->getSchemaBuilder()->create($name, static function (Blueprint $table) use ($index, $columns, $kind): void {
+            $columns($table);
 
             // A row policy tells tenants apart by corpus, scope column and scope value together.
-            $table->index(['corpus', 'scope_column', 'scope_value', 'searched_at'], $index);
+            $table->index(['corpus', 'scope_column', 'scope_value', $kind === 'search' ? 'searched_at' : 'answered_at'], $index);
         });
 
         $connection->statement(
@@ -74,7 +105,17 @@ final class RecordSchema
 
     public static function drop(Connection $connection): void
     {
-        $table = $connection->getTablePrefix().self::TABLE;
+        self::dropTable($connection, self::TABLE);
+    }
+
+    public static function dropAnswers(Connection $connection): void
+    {
+        self::dropTable($connection, self::ANSWERS);
+    }
+
+    private static function dropTable(Connection $connection, string $name): void
+    {
+        $table = $connection->getTablePrefix().$name;
         $routine = $table.'_refuse_update';
 
         // Where the table and its trigger function are now, as the catalogue has them: the search
@@ -104,9 +145,9 @@ final class RecordSchema
      *
      * @return array{string, string, string}
      */
-    private static function names(Connection $connection): array
+    private static function names(Connection $connection, string $name): array
     {
-        $table = $connection->getTablePrefix().self::TABLE;
+        $table = $connection->getTablePrefix().$name;
         $routine = $table.'_refuse_update';
         $schema = self::schema($connection);
         $qualifier = $schema === null ? '' : Identifier::quote($schema).'.';

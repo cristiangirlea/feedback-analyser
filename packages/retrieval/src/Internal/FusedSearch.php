@@ -24,7 +24,7 @@ final class FusedSearch
 {
     /**
      * @param  bool  $withText  also read each listed row's text column, in the same statement
-     * @return array{list<Hit>, Outcome, array<string, string>} the hits, the outcome, and with $withText each listed row's text by slot()
+     * @return array{list<Hit>, Outcome, array<string, string>, ?float} hits, outcome, texts by slot and the best similarity before fusion
      */
     public function run(
         ConnectionInterface $connection,
@@ -83,7 +83,7 @@ final class FusedSearch
 
         $hits = self::fuse($fusion, [Mode::Keyword->value => $keywordList[0], Mode::Vector->value => $vectorList[0]], $limit);
 
-        return [$hits, self::outcome($hits, $keywordList[1], $vectorList[1]), $withText ? self::texts($rows) : []];
+        return [$hits, self::outcome($hits, $keywordList[1], $vectorList[1]), $withText ? self::texts($rows) : [], $vectorList[0] === [] ? null : $vectorList[0][0]->score];
     }
 
     /**

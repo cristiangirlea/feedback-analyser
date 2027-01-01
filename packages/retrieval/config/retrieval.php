@@ -21,6 +21,12 @@ return [
     // The time budget of the rerank step in milliseconds (1 to 300000), passed to the reranker; a later answer fails the search.
     'rerank_timeout_ms' => filter_var(env('RETRIEVAL_RERANK_TIMEOUT_MS', 5000), FILTER_VALIDATE_INT),
 
+    // The writer has a separate time budget from the database statements.
+    'answer_timeout_ms' => filter_var(env('RETRIEVAL_ANSWER_TIMEOUT_MS', 60000), FILTER_VALIDATE_INT),
+
+    // Switch off to keep only the keys of each claim's citations.
+    'store_answer_text' => filter_var(env('RETRIEVAL_STORE_ANSWER_TEXT', true), FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE),
+
     // When true, the record keeps the query text itself.
     'store_query_text' => filter_var(env('RETRIEVAL_STORE_QUERY_TEXT', true), FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE),
 

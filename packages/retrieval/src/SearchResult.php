@@ -10,6 +10,7 @@ final readonly class SearchResult
     /**
      * @param  list<Hit>  $hits  ordered by score, highest first, then by key; with rerank, by the reranker's score, then by fused rank
      * @param  string|null  $reranker  the reranker's name and version when it ran; null in the other modes and when there was nothing to rerank
+     * @param  float|null  $decidingScore  the score a threshold is compared with; in the fused mode the best similarity of the whole vector list
      */
     public function __construct(
         public string $recordId,
@@ -19,6 +20,7 @@ final readonly class SearchResult
         public string $rankingVersion,
         public int $limit,
         public ?string $reranker = null,
+        public ?float $decidingScore = null,
     ) {}
 
     public function isEmpty(): bool

@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Citable\Retrieval\Tests;
 
+use Citable\Retrieval\Answer\Citation;
+use Citable\Retrieval\Answer\Claim;
+use Citable\Retrieval\Answer\WrittenAnswer;
 use Citable\Retrieval\Mode;
 use Citable\Retrieval\QueryVector;
 use Citable\Retrieval\Rerank\Reranker;
@@ -12,13 +15,14 @@ use Citable\Retrieval\Scope;
 use Citable\Retrieval\SearchRequest;
 use Citable\Retrieval\SearchResult;
 use Citable\Retrieval\Settings;
+use Citable\Retrieval\Testing\ScriptedWriter;
 use Citable\Retrieval\Tests\Fixtures\VectorNotesCorpus;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Support\Facades\DB;
 use PDOException;
 
 /** A host with a separate read connection: every statement of a search stays on the write one. */
-final class WriteConnectionTest extends VectorTestCase
+final class WriteConnectionTest extends AnswerTestCase
 {
     protected function setUp(): void
     {
@@ -110,5 +114,30 @@ final class WriteConnectionTest extends VectorTestCase
         }
 
         self::assertSame(0, $this->recordCount());
+    }
+
+    public function test_an_answer_runs_on_the_write_connection_in_and_outside_a_transaction(): void
+    {
+        $this->note(1, 1, 'parcel');
+        $this->bindWriter();
+        self::assertAnsweredWithKeys($this->ask(), [1]);
+        self::assertSame(1, DB::table('retrieval_answers')->count());
+
+        $pdo = DB::connection('split')->getPdo();
+        $pdo->beginTransaction();
+        try {
+            // Only this transaction sees the row.
+            $pdo->exec("INSERT INTO notes (id, tenant_id, body) VALUES (9, 2, 'parcel')");
+            $this->bindWriter(new ScriptedWriter(new WrittenAnswer('writer@1', [new Claim('A delivery', [new Citation(9, 'parcel')])])));
+            self::assertAnsweredWithKeys($this->ask(scope: Scope::where('tenant_id', 2)), [9]);
+            $records = $pdo->query('SELECT count(*) FROM retrieval_answers');
+            self::assertNotFalse($records);
+            self::assertSame(2, (int) $records->fetchColumn());
+        } finally {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+        }
+        self::assertSame(1, DB::table('retrieval_answers')->count());
     }
 }

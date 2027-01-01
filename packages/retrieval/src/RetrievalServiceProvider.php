@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 namespace Citable\Retrieval;
 
+use Citable\Retrieval\Answer\Answerer;
+use Citable\Retrieval\Answer\Writer;
 use Citable\Retrieval\Ranking\RankingRegistry;
+use Citable\Retrieval\Record\AnswerRecorder;
+use Citable\Retrieval\Record\DatabaseAnswerRecorder;
 use Citable\Retrieval\Record\DatabaseSearchRecorder;
 use Citable\Retrieval\Record\SearchRecorder;
 use Citable\Retrieval\Rerank\Reranker;
@@ -39,6 +43,19 @@ final class RetrievalServiceProvider extends ServiceProvider
             $app->make(Settings::class),
             // Optional: only the fused mode with rerank needs one, and it is refused without.
             $app->bound(Reranker::class) ? $app->make(Reranker::class) : null,
+        ));
+
+        $this->app->singleton(AnswerRecorder::class, static fn (Container $app): AnswerRecorder => new DatabaseAnswerRecorder(
+            $app->make(ConnectionResolverInterface::class),
+            $app->make(Settings::class)->connection,
+        ));
+
+        // Built anew each time, so it holds the writer bound now and not an earlier one.
+        $this->app->bind(Answerer::class, static fn (Container $app): Answerer => new Answerer(
+            $app->make(Retriever::class),
+            $app->make(AnswerRecorder::class),
+            $app->make(Settings::class),
+            $app->bound(Writer::class) ? $app->make(Writer::class) : null,
         ));
     }
 

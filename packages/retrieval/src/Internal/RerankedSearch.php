@@ -28,9 +28,6 @@ use UnexpectedValueException;
  */
 final class RerankedSearch
 {
-    /** The longest reranker name the record keeps. */
-    public const int MAX_NAME_LENGTH = 255;
-
     /** The list name under which a hit keeps its fused rank and score. */
     public const string FUSED_LIST = 'fused';
 
@@ -143,7 +140,7 @@ final class RerankedSearch
     private static function checked(RerankAnswer $answer, #[\SensitiveParameter] array $ranked): array
     {
         $name = $answer->reranker;
-        if ($name === '' || ! Text::storable($name) || preg_match('/\p{Cc}/u', $name) === 1 || mb_strlen($name, 'UTF-8') > self::MAX_NAME_LENGTH) {
+        if (! Text::validName($name)) {
             throw new RerankFailed(RerankFailed::INVALID_NAME);
         }
         // A host without static analysis can put anything in the list.
