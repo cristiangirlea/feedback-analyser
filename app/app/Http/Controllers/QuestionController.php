@@ -28,13 +28,19 @@ use Illuminate\Pagination\Cursor;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 use PhpAiBridge\Client;
 
 final class QuestionController extends Controller
 {
-    private static function refuse(string $code, int $status = 422): never
+    /** @param array<string, string|null> $cause */
+    private static function refuse(string $code, int $status = 422, array $cause = []): never
     {
+        // A refusal is not reported by itself; the log gets fixed codes and setting names, never a message with values.
+        if ($status >= 500 && $code !== 'ask_busy') {
+            Log::error('A question was not answered.', ['code' => $code] + $cause);
+        }
         throw new HttpResponseException(response()->json(['code' => $code], $status, $code === 'ask_busy' ? ['Retry-After' => '5'] : []));
     }
 
@@ -117,16 +123,16 @@ final class QuestionController extends Controller
             self::refuse('embedding_failed', 503);
         } catch (MaskingFailed) {
             self::refuse('masking_failed', 503);
-        } catch (InvalidConfiguration) {
-            self::refuse('search_not_configured', 503);
-        } catch (SearchFailed) {
-            self::refuse('search_failed', 503);
+        } catch (InvalidConfiguration $failure) {
+            self::refuse('search_not_configured', 503, ['setting' => $failure->getMessage()]);
+        } catch (SearchFailed $failure) {
+            self::refuse('search_failed', 503, ['sqlstate' => $failure->sqlState]);
         } catch (RerankFailed) {
             self::refuse('rerank_failed', 503);
         } catch (ModelFailure $failure) {
             self::refuse($failure->reason, 503);
-        } catch (AnswerNotStored) {
-            self::refuse('answer_not_stored', 503);
+        } catch (AnswerNotStored $failure) {
+            self::refuse('answer_not_stored', 503, ['sqlstate' => $failure->sqlState]);
         }
         if ($question === null) {
             self::refuse('ask_busy', 503);

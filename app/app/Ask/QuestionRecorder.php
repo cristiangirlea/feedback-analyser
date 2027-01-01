@@ -52,8 +52,8 @@ final class QuestionRecorder implements AnswerRecorder
             if ($user !== null) {
                 Audit::record('question.asked', 'question', $this->id, $user);
             }
-        } catch (PDOException) {
-            throw new AnswerNotStored('The answer could not be stored.');
+        } catch (PDOException $failure) {
+            throw new AnswerNotStored((string) $failure->getCode());
         }
     }
 
@@ -105,7 +105,7 @@ final class QuestionRecorder implements AnswerRecorder
             ],
         ]);
         if (! $row->save()) {
-            throw new AnswerNotStored('The answer could not be stored.');
+            throw new AnswerNotStored;
         }
         $this->id = $row->id;
     }

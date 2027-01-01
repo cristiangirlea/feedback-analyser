@@ -27,6 +27,7 @@ use Citable\Retrieval\Exceptions\AnswerFailed;
 use Citable\Retrieval\Exceptions\InvalidQuery;
 use Citable\Retrieval\Exceptions\InvalidScope;
 use Citable\Retrieval\Exceptions\InvalidVector;
+use Citable\Retrieval\Exceptions\SearchFailed;
 use Citable\Retrieval\Operator;
 use Citable\Retrieval\QueryVector;
 use Citable\Retrieval\Ranking\RankingRegistry;
@@ -35,8 +36,10 @@ use Citable\Retrieval\Scope;
 use Citable\Retrieval\Settings;
 use Closure;
 use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use LogicException;
+use PDOException;
 
 final readonly class Ask
 {
@@ -59,9 +62,16 @@ final readonly class Ask
         }
 
         $workspace = app(WorkspaceContext::class)->id() ?? throw new InvalidScope('Ask needs a workspace.');
-        $model = AskSearch::model($workspace);
         $filter ??= CommentFilter::fromValues([]);
-        [$scope, $filters] = self::scope($filter, $workspace);
+        try {
+            [$model, $scope, $filters] = DB::transaction(function () use ($workspace, $filter): array {
+                DB::select("select set_config('statement_timeout', ?, true)", [$this->settings->timeoutMilliseconds.'ms'], false);
+
+                return [AskSearch::model($workspace), ...self::scope($filter, $workspace)];
+            });
+        } catch (PDOException $failure) {
+            throw new SearchFailed($failure->getCode());
+        }
         $masked = $this->mask($question);
         $vector = $this->embed($masked, $model);
         $fusion = AskCorpus::fusion($model, $this->rankings);

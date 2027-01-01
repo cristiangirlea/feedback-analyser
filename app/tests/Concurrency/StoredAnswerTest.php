@@ -522,6 +522,58 @@ it('serves exact claims and shared citations through deletion', function () {
     checkQuestionFigures($viewer, $after, [], [$this->other], [$this->other]);
 });
 
+it('opens every cited comment and keeps the rest of an answer that loses one source', function () {
+    $this->app->instance(Writer::class, new ScriptedWriter(new WrittenAnswer('scripted', [
+        new Claim('Parcels were late and damaged.', [new Citation($this->id, 'late'), new Citation($this->other, 'damaged')]),
+    ])));
+    $data = call($this->owner->token, 'POST', $this->questions, ['question' => RAW_ASK])->assertCreated()->json('data');
+    $comments = "api/v1/workspaces/{$this->owner->workspace->id}/comments/";
+    expect(array_column($data['citations'], 'comment_id'))->toBe([$this->id, $this->other]);
+    foreach ($data['citations'] as $citation) {
+        $text = call($this->owner->token, 'GET', $comments.$citation['comment_id'])->assertOk()->getContent();
+        expect($text)->toContain($citation['quote']);
+    }
+
+    call($this->owner->token, 'DELETE', "api/v1/workspaces/{$this->owner->workspace->id}/sources/{$this->source->id}")->assertNoContent();
+    $after = call($this->owner->token, 'GET', $this->questions.'/'.$data['id'])->assertOk()->json('data');
+    expect($after['lost_evidence'])->toBeFalse()
+        ->and($after['claims'])->toBe($data['claims'])
+        ->and(array_column($after['citations'], 'number'))->toBe([1, 2])
+        ->and(array_column($after['citations'], 'deleted'))->toBe([true, false])
+        ->and(array_column($after['citations'], 'quote'))->toBe([null, 'damaged']);
+    checkQuestionFigures($this->owner, $after, [$this->other], [$this->other], [$this->other]);
+});
+
+it('follows the filtered comments after an import and a theme edit', function () {
+    config(['limits.api.per_token' => 200, 'limits.api.per_user' => 200]);
+    $workspace = $this->owner->workspace;
+    $this->app->instance(Writer::class, new ScriptedWriter);
+    $model = DB::table('workspaces')->where('id', $workspace->id)->value('embedding_model_id');
+    $theme = themeFrom($workspace, [segmentIn($workspace, 'Parcel', axis(0))]);
+    $into = themeFrom($workspace, [segmentIn($workspace, 'Desk', axis(1))]);
+    // The helpers place themes under a model of their own; the question needs the one the bridge serves.
+    DB::table('workspaces')->where('id', $workspace->id)->update(['embedding_model_id' => $model]);
+    $ask = fn (array $filter) => call($this->owner->token, 'POST', $this->questions, ['question' => RAW_ASK] + $filter)->assertCreated()->json('data');
+    $listed = fn (string $query) => array_column(call($this->owner->token, 'GET', "api/v1/workspaces/{$workspace->id}/comments?{$query}")->assertOk()->json('data'), 'id');
+    $follow = function (array $data) use ($listed): array {
+        $now = call($this->owner->token, 'GET', $this->questions.'/'.$data['id'])->assertOk()->json('data');
+        $ids = $listed($data['figures']['in_filters']['query']);
+        checkQuestionFigures($this->owner, $now, [], $listed($data['figures']['read']['query']), $ids);
+
+        return $ids;
+    };
+    $rated = $ask(['rating' => 2]);
+    $themed = $ask(['theme' => $theme->id]);
+    expect($follow($rated))->toBe([$this->id])->and($follow($themed))->toHaveCount(1);
+
+    $later = commentIn($workspace, $this->source, 'Parcel came later.', attributes: ['rating' => 2])->id;
+    expect($follow($rated))->toEqualCanonicalizing([$this->id, $later]);
+
+    embeddingModelOf($workspace);
+    call($this->owner->token, 'POST', themeUrl($this->owner, $theme->id).'/merge', ['version' => $theme->version, 'into' => $into->id, 'into_version' => $into->version])->assertOk();
+    expect($follow($themed))->toBe([]);
+});
+
 it('pages decisions newest first and distinguishes a skipped writer from a refusal', function () {
     $writer = new ScriptedWriter;
     $this->app->instance(Writer::class, $writer);
@@ -615,8 +667,11 @@ it('limits read to the comments in the successful prompt', function () {
 
 function expectQuestionFailure(object $test, string $code, int $status = 503, array $fields = []): void
 {
+    $before = count($test->logged);
     $response = call($test->owner->token, 'POST', $test->questions, $fields + ['question' => RAW_ASK]);
     $response->assertStatus($status)->assertExactJson(['code' => $code]);
+    $lines = array_filter(array_slice($test->logged, $before), fn (string $line): bool => str_contains($line, '"code":"'.$code.'"'));
+    expect($lines)->toHaveCount($status === 503 ? 1 : 0);
     $test->context->set($test->owner->workspace->id);
     expect(Question::query()->count())->toBe(0)
         ->and(json_encode([$test->logged, $response->json()]))->not->toMatch('/privateMarker|questionMarker|commentMarker|answerMarker/');
@@ -671,6 +726,31 @@ it('maps bridge and search failures without leaking the request', function () {
     app()->forgetInstance(Settings::class);
     app()->forgetInstance(Retriever::class);
     expectQuestionFailure($this, 'search_not_configured');
+});
+
+it('gives up on a blocked read before masking and logs only its state', function () {
+    config(['retrieval.timeout_ms' => 200]);
+    app()->forgetInstance(Settings::class);
+    // On the driver, so the application's own count of open transactions stays at none.
+    $owner = asOwner()->getPdo();
+    $owner->beginTransaction();
+    $started = microtime(true);
+    try {
+        $owner->exec('lock table comments in access exclusive mode');
+        expectQuestionFailure($this, 'search_failed', fields: ['language' => 'hiddenMarker']);
+    } finally {
+        $owner->rollBack();
+    }
+    expect(microtime(true) - $started)->toBeLessThan(3.0)
+        ->and($this->bridge->submissions())->toBe(0)
+        ->and(implode("\n", $this->logged))->toContain('"sqlstate":"57014"')->not->toContain('hiddenMarker');
+});
+
+it('names the state of a refused storage statement and nothing else', function () {
+    $this->app->instance(Writer::class, new ScriptedWriter);
+    Question::saving(fn () => DB::select('select 1/0 as "questionMarker"'));
+    expectQuestionFailure($this, 'answer_not_stored');
+    expect(implode("\n", $this->logged))->toContain('"sqlstate":"22012"');
 });
 
 it('returns only fixed model and storage failure codes', function () {

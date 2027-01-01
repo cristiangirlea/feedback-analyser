@@ -259,9 +259,13 @@ The audit log records the user and question ids with `question.asked` or `questi
 Neither action includes text or a rating.
 
 The default budgets in seconds are 55 for masking, 55 for embedding, 5 for search, 5 for
-reranking, 120 for the writer including its retry and 30 for a storage statement. That is
-270 seconds with one such wait. Storage can run several statements and the total excludes
-other database work. PHP-FPM therefore ends any request at 240 seconds of wall time.
+reranking, 120 for the writer including its retry and 30 for a storage statement. Each early
+read of the model and the filter also gets the search's 5 seconds. Together that is under five
+minutes in practice, and a caller should wait that long. PHP-FPM sets no limit of its own: the
+line it logs for a request it ends holds the query string, which can be search words.
+
+Every 503 except `ask_busy` leaves one log line with its code, and where there is one the
+SQLSTATE or the name of the wrong setting. No line holds text from the request.
 
 Call `app(Ask::class)->answer($question, $filter)` in the current workspace outside a
 transaction. The optional `CommentFilter` takes the list filters except search words. Labels
