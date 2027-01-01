@@ -225,11 +225,11 @@ def test_joined_parts_of_comments_are_a_copy() -> None:
 
 
 def test_escaped_breaks() -> None:
-    text = r"Check C:\new and \nét.\nCall the depot.\n"
+    text = r"Check stock\new and \nét.\nCall the depot.\n"
     state = draft(action=text, cause_guess=text)
     investigation.verify(state)
-    assert state["brief"]["text"] == "Check C:\\new and \\nét.\nCall the depot.\n"
-    assert state["brief"]["cause_guess"] == "Check C:\\new and \\nét. Call the depot. "
+    assert state["brief"]["text"] == "Check stock\\new and \\nét.\nCall the depot.\n"
+    assert state["brief"]["cause_guess"] == "Check stock\\new and \\nét. Call the depot. "
 
 
 @pytest.mark.parametrize("key", ["cause_guess", "action"])
