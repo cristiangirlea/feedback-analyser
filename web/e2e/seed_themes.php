@@ -1,6 +1,8 @@
 <?php
 
+use App\Comments\CommentFilter;
 use App\Investigations\Brief;
+use App\Models\Question;
 use App\Models\AgentRun;
 use App\Models\Alert;
 use App\Models\Draft;
@@ -87,6 +89,7 @@ app(WorkspaceContext::class)->run($workspace, function () use ($workspace): void
         }
         ThemeCentres::placed($model->id, $run->id);
         seedInvestigations($themes, $comments, $bulk);
+        seedQuestions($themes, $comments, $bulk);
         if ($bulk) {
             // Two finished weeks with different denominators exercise each trend and an alert.
             $sentiment = RegisteredModel::query()->createOrFirst([
@@ -189,4 +192,50 @@ function seedInvestigations(array $themes, $comments, bool $bulk): void
     }
     $seed(0, 'approved', $brief);
     $seed(0, 'failed', [], 'age_limit');
+}
+
+function seedQuestions(array $themes, $comments, bool $bulk): void
+{
+    $seed = function (string $text, string $outcome, array $claims = [], array $citations = [], array $read = [], ?CommentFilter $filter = null): void {
+        $question = new Question([
+            'masked_question' => $text, 'outcome' => $outcome, 'retrieval_mode' => 'fused',
+            'filters' => ($filter ?? CommentFilter::fromValues([]))->applied(),
+            'writer' => $read === [] ? null : 'fixture', 'retrieved_ids' => $read, 'citations' => $citations,
+            'answer' => $claims === [] ? null : implode("\n", $claims),
+            'check_results' => [
+                'claim_bytes' => array_map(strlen(...), $claims),
+                'citation_numbers' => Question::citationNumbers($citations), 'read_ids' => $read,
+            ],
+        ]);
+        if ($outcome === 'below_threshold') {
+            $question->feedback = 'down';
+        }
+        $question->saveOrFail();
+    };
+    if (! $bulk) {
+        $seed('Other workspace only', 'nothing_found');
+
+        return;
+    }
+
+    $filter = CommentFilter::fromValues([
+        'theme' => (string) $themes[43]->id, 'source' => (string) $comments[0]->source_id,
+        'from' => '2026-11-01', 'to' => '2026-11-12', 'language' => 'en', 'rating' => '3',
+    ], [['name' => 'channel', 'value' => 'web']]);
+    $ids = [$comments[0]->id, $comments[52]->id, $comments[53]->id];
+    $seed('Why did the fabric tear?', 'nothing_found', filter: $filter);
+    $seed('Do the handles break?', 'below_threshold', filter: $filter);
+    $seed('What about the seams?', 'no_claims', read: $ids, filter: $filter);
+    $seed('Where was the old leak?', 'answered', ['It leaked at the top.'], [
+        ['claim' => 0, 'comment_id' => 99999999, 'quote' => null],
+    ], [99999999]);
+    $literal = $comments[25]->masked_text;
+    $seed('Question '.$literal, 'answered', ['Claim '.$literal], [
+        ['claim' => 0, 'comment_id' => $comments[25]->id, 'quote' => $literal],
+        ['claim' => 0, 'comment_id' => 99999999, 'quote' => null],
+    ], [$comments[25]->id, 99999999]);
+    $first = ['claim' => 0, 'comment_id' => $ids[0], 'quote' => $comments[0]->masked_text];
+    $seed('Why did the umbrellas leak?', 'answered', ["  Two leaks.\nOne in November.  ", 'Another report mentions a leak.'], [
+        $first, ['claim' => 0, 'comment_id' => $ids[1], 'quote' => 'number 53 leaked'], ['claim' => 1] + $first,
+    ], $ids, $filter);
 }
