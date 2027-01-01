@@ -33,13 +33,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A read-only MCP server at `/api/v1/mcp`, so an assistant can list themes, read their figures and search comments in one workspace. The API token it uses can also change data through the rest of the API, so give it one from a viewer's account.
 - An approval queue for those investigations. Editors can correct a draft, approve it or reject it, and an approved draft can be downloaded as Markdown or JSON. Nothing is sent anywhere. Deleting a source cancels the unfinished investigations that read it.
 - Search by meaning and by words over a workspace's comments, as the groundwork for Ask. There is no Ask page yet.
+- Answers to questions about a workspace's comments, written by the local model and stored with the quotes that support them. The question is masked first, and deleting a source removes its quotes from stored answers. It has no page and no API yet.
 - In the retrieval package, a corpus can keep several vectors for each row in a table of their own.
+- In the retrieval package, answers with checked citations: the application supplies the writer, and a claim comes back only when its quotes are found word for word in the search results. Under a score the application sets, it refuses without calling the writer.
 - A checked set of questions about product reviews, and the steps that make one, to measure search and answers.
 - Measured results for the four search modes behind Ask, on the checked questions and on a public set of claims, in `eval/results/retrieval/`. They cover the part of the questions used for tuning; the part held back is not measured yet.
-- Twenty fixed investigation tasks on invented comments, and the first results of the bundled model in `eval/results/investigations/`. It keeps to its limits and follows no instruction planted in a comment, but none of its drafts proposes an action yet, so correct a draft before you approve it.
+- Twenty fixed investigation tasks on invented comments, and the results of the bundled model in `eval/results/investigations/`. Its drafts keep to the limits, propose an action and quote comments word for word. It often states a possible cause as a fact, and it can quote a comment that also holds a planted instruction, so read a draft before you approve it.
 
 ### Changed
 
+- Investigation drafts propose an action. The change between the two periods and the mark for comments that disagree come from the figures, not from the model. Update the analyst and the app together: an older app refuses the new analyst's searches.
 - Before a restore on a running stack, stop `tools` and `analyst` together with the other services. The steps in `deploy/README.md` name them all.
 
 ### Fixed
