@@ -543,6 +543,15 @@ Retrieval confidence uses the recorded deciding score and threshold. The thresho
 low confidence. Two mode-specific edges start medium and high, inclusive. Confidence is absent
 for refusals and until the edges have been measured for that mode.
 
+The edges come from E5's development questions, by a rule written before their scores were read.
+Take every question a mode returns something for at its threshold, including those the corpus cannot
+answer. Medium starts at the lowest of their scores that at least a third of them are below, and
+high at the lowest that at least two thirds are below. For each band, count the share of questions
+whose returned comments include a relevant one. A mode gets its bands only when that share never
+falls from one band to the next and is higher in high than in low. Otherwise its edges stay empty
+and no confidence is shown. Fixed thirds keep the edges from being fitted to a few dozen questions,
+and the results page gives the share for each band.
+
 Questions about counts ("how many mention delivery?") are not retrieval questions. In 0.2 the page
 points the user to the theme board. In 0.3 the agent answers them with its statistics tools.
 
