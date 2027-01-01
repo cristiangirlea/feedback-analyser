@@ -2,15 +2,20 @@
 
 namespace App\Search;
 
+use App\Embedding\EmbeddingProcessor;
+use App\Models\RegisteredModel;
+use App\Support\WorkspaceContext;
+use Citable\Retrieval\Exceptions\InvalidScope;
+use Citable\Retrieval\Exceptions\InvalidVector;
 use Citable\Retrieval\Exceptions\LimitOutOfBounds;
 use Citable\Retrieval\Exceptions\RetrievalException;
 use Citable\Retrieval\Mode;
 use Citable\Retrieval\QueryVector;
+use Citable\Retrieval\Ranking\RankingRegistry;
 use Citable\Retrieval\Retriever;
 use Citable\Retrieval\Scope;
 use Citable\Retrieval\SearchRequest;
 use Citable\Retrieval\SearchResult;
-use Citable\Retrieval\VectorCorpus;
 use Illuminate\Support\Facades\Config;
 
 /**
@@ -23,7 +28,7 @@ final readonly class AskSearch
     // The comments that reach the writer.
     public const int KEPT = 10;
 
-    public function __construct(private Retriever $retriever) {}
+    public function __construct(private Retriever $retriever, private RankingRegistry $rankings) {}
 
     public static function mode(): Mode
     {
@@ -36,10 +41,7 @@ final readonly class AskSearch
      */
     public function request(#[\SensitiveParameter] string $maskedQuestion, Scope $scope, #[\SensitiveParameter] QueryVector $vector, string $fusion, int $limit = self::KEPT): SearchRequest
     {
-        // Refused rather than capped: a caller that asks for more than the writer reads has a bug.
-        if ($limit < 1 || $limit > self::KEPT) {
-            throw new LimitOutOfBounds('Ask keeps between 1 and '.self::KEPT.' comments.');
-        }
+        self::checkLimit($limit);
 
         return new SearchRequest($maskedQuestion, $scope, $limit, self::mode(), $fusion, $vector);
     }
@@ -47,8 +49,28 @@ final readonly class AskSearch
     /**
      * @throws RetrievalException a RerankFailed when the bridge could not rerank
      */
-    public function search(VectorCorpus $corpus, #[\SensitiveParameter] string $maskedQuestion, Scope $scope, #[\SensitiveParameter] QueryVector $vector, string $fusion, int $limit = self::KEPT): SearchResult
+    public function search(#[\SensitiveParameter] string $maskedQuestion, Scope $scope, #[\SensitiveParameter] QueryVector $vector, int $limit = self::KEPT): SearchResult
     {
-        return $this->retriever->search($corpus, $this->request($maskedQuestion, $scope, $vector, $fusion, $limit));
+        self::checkLimit($limit);
+        $workspace = app(WorkspaceContext::class)->id();
+        if ($workspace === null || ($scope->constraints[CommentCorpus::SCOPE_COLUMN] ?? null) !== $workspace) {
+            throw new InvalidScope('Ask needs the current workspace in its scope.');
+        }
+
+        // No transaction: the search itself binds the model, and one would stay open while the bridge reranks.
+        $model = RegisteredModel::query()->join('workspaces', 'workspaces.embedding_model_id', '=', 'models.id')
+            ->where('workspaces.id', $workspace)->where('models.task', EmbeddingProcessor::TASK)
+            ->first(['models.*']) ?? throw new InvalidVector('Ask needs a current embedding model.');
+        $fusion = AskCorpus::fusion($model, $this->rankings);
+
+        return $this->retriever->search(new AskCorpus($model), $this->request($maskedQuestion, $scope, $vector, $fusion->name, $limit));
+    }
+
+    private static function checkLimit(int $limit): void
+    {
+        // Refused rather than capped: a caller that asks for more than the writer reads has a bug.
+        if ($limit < 1 || $limit > self::KEPT) {
+            throw new LimitOutOfBounds('Ask keeps between 1 and '.self::KEPT.' comments.');
+        }
     }
 }

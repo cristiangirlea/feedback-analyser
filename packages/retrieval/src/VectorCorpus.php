@@ -5,8 +5,7 @@ declare(strict_types=1);
 namespace Citable\Retrieval;
 
 /**
- * A corpus whose rows also carry a pgvector column, so it can be searched in the vector and
- * fused modes. A corpus that is not one is refused for those modes.
+ * A corpus with a pgvector column on its rows, or on a separate table for MultiVectorCorpus.
  */
 interface VectorCorpus extends Corpus
 {

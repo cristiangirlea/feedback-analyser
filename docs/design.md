@@ -397,7 +397,9 @@ Design notes:
   cards, IBANs, emails and IP addresses. E1 measures it, and the product makes no claim before.
 - **Long comments.** The bridge masks at most 8,192 characters per text and its embedding model
   reads about 256 word pieces. Longer comments are split at sentence boundaries for masking and
-  embedded as overlapping windows of sentences, one vector per window. The sentence splitter is
+  embedded as overlapping windows of sentences, one vector per window. Ask reads comment
+  windows from the workspace's current model only. During a rebuild the old model remains
+  current until the switch. Segment vectors stay out of this search. The sentence splitter is
   therefore part of the masking stage; the clause rules are added on top of it.
 - **Themes stay stable.** New groups are matched to existing themes by centre distance, so names
   and trend lines survive a re-run. A person's rename, merge or split always wins over the model.
@@ -487,7 +489,13 @@ the corpus, the workspace scope, the reranker and the model:
 1. **Filter** in SQL by what the user picked: period, source, theme, sentiment, rating.
 2. **Retrieve** two candidate lists of comments: keyword search (PostgreSQL full-text ranking) and
    vector search (pgvector through Laravel's vector columns, cosine). Merge them by reciprocal
-   rank fusion. Keep the top 100.
+   rank fusion. Each list contributes up to 100 distinct comments. Keep the top 100.
+   The vector search measures every window of each filtered comment and uses its smallest
+   cosine distance. Equal distances go by comment id. The similarity floor is zero until
+   measured. A comment without a vector can still match by words.
+   The vector and fusion versions identify the embedding model by name, revision and file
+   hash. Ask refuses a question vector from a different model and a workspace without a
+   current model, since neither allows a comparison.
    Keyword search weights its fields, drops very common terms and has a score floor: a result
    scoring at or above the floor is returned, anything under it is not. It uses an English text
    configuration so word forms match. The ranking has a version name, stored with every search.
@@ -527,7 +535,7 @@ nothing about feedback. It needs neither the bridge nor the Laravel AI SDK: both
 
 | It owns | The caller supplies |
 | --- | --- |
-| The four modes (keyword, vector, fused, fused with rerank), the versioned keyword ranking with its score floor, and the fusion | A corpus: a model with a text column, a search-vector column and a vector column |
+| The four modes (keyword, vector, fused, fused with rerank), the versioned keyword ranking with its score floor, and the fusion | A corpus with text and search-vector columns, and vectors on each row or in a separate table keyed by that row |
 | The decision whether to answer, with a threshold per mode; in keyword-only mode the ranking version's score floor, where nothing at or above it is a refusal | A scope, which is required: here the workspace and the user's filters. A search without one is refused |
 | The answer contract (claims, cited ids, quotes), the three checks, and the refusal | A writer: anything that returns the contract for a question and its passages. Here the Laravel AI SDK |
 | The record of each search and answer: mode, ranking version, retrieved ids and scores, check results | A reranker, optional. Here the bridge |
