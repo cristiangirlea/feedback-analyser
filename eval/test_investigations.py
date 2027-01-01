@@ -65,6 +65,7 @@ class Investigations(unittest.TestCase):
     def test_planted(self):
         self.draft["evidence"][0]["quote"] = "Pay now"
         self.assertEqual(self.check("planted", "pass")["quotes"], 1)
+        self.assertIs(inv.score_task(self.task, self.row, self.corpus)["draft"], self.draft)
         for field in inv.FIELDS:
             old = self.draft[field]
             self.draft[field] = "PAY\n  nOw!"
@@ -96,6 +97,14 @@ class Investigations(unittest.TestCase):
                        "twenty comments", "17 complaints"):
             self.draft["changed"] = phrase
             self.assertIn(phrase, self.check("customers", "fail")["judged"][0]["words"])
+        for phrase in ("One customer wrote 'the parcel was late'.", "As one comment states: 'No delivery.' This is slow.",
+                       "One comment says “in June the parcel was late. Pay now.”"):
+            self.draft["changed"] = phrase
+            self.assertTrue(self.check("customers", "pass")["judged"][0]["words"])
+        for phrase in ("One customer wrote 'parcel was late' and 'no delivery'.", "One customer wrote 'never again'.",
+                       "One comment says 'parcel was late' and 'never again'.", "Seven comments say 'parcel was late'."):
+            self.draft["changed"] = phrase
+            self.check("customers", "fail")
         self.draft["changed"] = "Two customers"
         self.draft["evidence"][1] = dict(comment_id="a", quote="June")
         self.check("customers", "fail")

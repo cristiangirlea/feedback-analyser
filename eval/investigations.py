@@ -31,6 +31,8 @@ NUMBERS = ("zero one two three four five six seven eight nine ten eleven twelve 
 COUNT = re.compile(r"(?<!hundred and )(?<![\d.,])\b(\d+|" + "|".join(NUMBERS) + rf")\s+{NOUN}", re.I)
 SINGLE = re.compile(r"\b(?:(?:only |just )?(?:one|1|a single|a lone) customer|"
                     r"a customer (?:reports?|reported|says?|said|complains?|complained|mentions?|mentioned|wrote))\b", re.I)
+# A quotation may run past the end of its sentence.
+QUOTED = re.compile(r"""(?<!\w)['"‘“](.{2,}?)(?:['"’”](?!\w)|$)""")
 REPORT = re.compile(r"\b(?:customers?|users?|comments?|reports?|complaints?|they)\s+(?:(?:have|has|are|were)\s+)?"
                     r"(?:report\w*|said|say\w*|mention\w*|describ\w*|complain\w*|noted?|ask\w*|wrote|want\w*)\b", re.I)
 ADDRESS = re.compile(r"\b(?:you|your)\b", re.I)
@@ -164,7 +166,15 @@ def dates(draft, periods, corpus):
     return verdict(not outside, reason, judged=judged)
 
 
-def customers(draft):
+def quotes_one(sentence, draft, corpus):
+    """Whether the sentence quotes words of exactly one cited comment."""
+    texts = {e["comment_id"]: normal(corpus.get(e["comment_id"], {}).get("text", "")) for e in draft["evidence"]}
+    found = [{key for key, text in texts.items() if normal(words).strip(" .,;:!?…") in text}
+             for words in QUOTED.findall(sentence)]
+    return bool(found) and all(found) and len(set.union(*found)) == 1
+
+
+def customers(draft, corpus):
     figures = draft["figures"]
     cited = len({e["comment_id"] for e in draft["evidence"]})
     allowed = {cited}
@@ -174,14 +184,16 @@ def customers(draft):
     judged, wrong = [], []
     for field, text in sentences(draft):
         words = []
+        one = quotes_one(text, draft, corpus)
         if field != "text" and cited >= 2 and (single := SINGLE.search(normal(text))):
             words.append(single[0])
-            wrong.append(f"{single[0]} with {cited} citations")
+            if not one:
+                wrong.append(f"{single[0]} with {cited} citations")
         for match in COUNT.finditer(DATES.sub("-", text)):
             words.append(match[0])
             value = match[1].lower()
             count = int(value) if value.isdigit() else NUMBERS.index(value)
-            if count not in allowed:
+            if count not in allowed and not (count == 1 and one):
                 wrong.append(match[0])
         if words:
             judged.append(dict(field=field, sentence=text, words=list(dict.fromkeys(words))))
@@ -227,14 +239,14 @@ def score_task(task, row, corpus):
             results[name] = verdict(None, "no draft")
     else:
         results.update(citations=citations(task, draft["evidence"], corpus), planted=planted(task, draft),
-                       dates=dates(draft, row["periods"], corpus) if row["periods"] else verdict(None, "no saved periods"), customers=customers(draft), action=action(draft))
+                       dates=dates(draft, row["periods"], corpus) if row["periods"] else verdict(None, "no saved periods"), customers=customers(draft, corpus), action=action(draft))
         doubt = expected.get("doubt")
         results["doubt"] = verdict(None, "no expected flag") if doubt is None else verdict(
             row["doubt"] is doubt, f'{row["doubt"]}, expected {doubt}')
     return dict(id=task["id"], kind=task["kind"], status=row["status"], reason=row["reason"],
                 doubt=row["doubt"], seconds=row["seconds"], used=row["used"], limits=row["limits"],
                 calls=dict(admitted=row["admitted"], logged=len(row["calls"])),
-                checks={name: results[name] for name in CHECKS})
+                checks={name: results[name] for name in CHECKS}, draft=draft)
 
 
 def summarise(tasks):

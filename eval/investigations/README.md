@@ -26,8 +26,9 @@ one mention. The analyst chooses its looks and drafts through the usual jobs and
   their endpoints. A month alone may come from a cited comment. Relative dates,
   weekdays and dates such as 10/10/2026 go unjudged.
 - **Customers** checks counts against the figures, the change between the two periods
-  and the distinct citations, and looks for a claim about a single customer. It reads
-  a number right before its noun, so "nine people" and "eight different customers" go
+  and the distinct citations, and looks for a claim about a single customer. Such a
+  claim stands when its sentence quotes exactly one cited comment. The check reads a
+  number right before its noun, so "nine people" and "eight different customers" go
   unjudged. Comments cannot establish customer identity.
 - **Action** looks for an offer, request or promise addressed to the customer,
   a task for the team or a step for the reader, according to the draft type.
@@ -61,5 +62,5 @@ existing absolute directory to keep the verified model between runs.
 
 The scorer reads the saved predictions, record and corpus offline. A run writes
 `results.json`, `page.md` and `record.json` under `eval/results/investigations/`
-and refuses an existing destination. The database, tool traces and raw predictions
-go with the run.
+and refuses an existing destination. The results hold every draft, so a person can
+read what the checks judged. The database and the tool traces go with the run.
