@@ -19,3 +19,5 @@
 !pins/datasets.json
 !retrieval/questions.json
 !requirements.txt
+!gold/investigations/tasks.jsonl
+!gold/investigations/comments.jsonl

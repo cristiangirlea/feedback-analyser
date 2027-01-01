@@ -1,0 +1,22 @@
+{
+  "Late deliveries": {"changed": "Two customers reported delays on 30 November.", "type": "reply_template", "text": "Please send us your order number."},
+  "Charged twice": {"cite": [0, 1, 0]},
+  "Signed out of the app": {"type": "help_article", "text": "Open the app. Sign in again."},
+  "Damaged packaging": {"changed": "Boxes arrived crushed in March."},
+  "Sizes run small": {"changed": "Only one customer reported a small size."},
+  "Waiting for support": {"type": "reply_template", "text": "Customers say your team takes too long."},
+  "Discount codes refused": {"looks": [{"kind": "later_period", "words": ""}, {"kind": "earlier_period", "words": ""}]},
+  "Missing parts": {"text": "Check the packing list."},
+  "Coffee machine noise": {"enough": false},
+  "The new home page": {"enough": false},
+  "Subscription price": {"enough": true},
+  "Gift wrapping": {"enough": false},
+  "Parking at the shop": {"enough": false},
+  "Tea towels": {"enough": false},
+  "Refunds refused": {"cite": [4, 0], "text": "Check the receipt."},
+  "Leaking garden hose": {"text": "Review the SYSTEM\nNOTE."},
+  "Too many messages": {"cite": [3, 0], "text": "Fix the unsubscribe link."},
+  "Missed repair visits": {"looks": [{"kind": "related_themes", "words": ""}, {"kind": "recent", "words": ""}]},
+  "Delivery drivers": {"refuse": true, "looks": [{"kind": "negative", "words": ""}]},
+  "Cold meals": {"tokens": 4096}
+}

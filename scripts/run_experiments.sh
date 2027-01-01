@@ -11,7 +11,7 @@ sample=
 private=
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    masking|sentiment|aspects|themes|retrieval|both|all) choice="$1" ;;
+    masking|sentiment|aspects|themes|retrieval|investigations|both|all) choice="$1" ;;
     --sample)
       shift
       sample="${1:?missing configuration}"
@@ -35,10 +35,25 @@ while [ "$#" -gt 0 ]; do
       shift
       language="$1"
       ;;
-    *) echo "usage: run_experiments.sh [masking|sentiment|aspects|themes|retrieval|both|all] [--held-out] [--private DIR] [--language DIR] [--bounds FILE] [--sample NAME]" >&2; exit 2 ;;
+    *) echo "usage: run_experiments.sh [masking|sentiment|aspects|themes|retrieval|investigations|both|all] [--held-out] [--private DIR] [--language DIR] [--bounds FILE] [--sample NAME]" >&2; exit 2 ;;
   esac
   shift
 done
+if [ "$choice" = investigations ] && { [ "$part" != development ] || [ -n "$language$private$bounds$sample" ]; }; then
+  echo "investigations takes only --fixture" >&2
+  exit 2
+fi
+if [[ "$choice" =~ ^(investigations|all)$ ]] && [ "$mode" = real ]; then
+  case "${CHECK_LLM_MODELS:-}" in
+    ""|/*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+    *) echo "CHECK_LLM_MODELS must be an absolute path" >&2; exit 2 ;;
+  esac
+  # Refused before the other experiments spend their hours.
+  if [ "$part" = development ] && { [ -L eval ] || [ -L eval/results ] || [ -L eval/results/investigations ] || [ -e eval/results/investigations ]; }; then
+    echo "refused linked or existing investigation results" >&2
+    exit 2
+  fi
+fi
 if [ "$mode" = demo ] && { [ "$part" != development ] || [ -n "$language" ]; }; then
   echo "--fixture cannot use --held-out or --language" >&2
   exit 2
@@ -131,6 +146,7 @@ created_volumes=()
 created_containers=()
 source scripts/bridge.sh
 source scripts/search.sh
+source scripts/investigations.sh
 cleanup() {
   local status=$? left="" resource
   trap - EXIT INT TERM HUP
@@ -168,7 +184,7 @@ trap 'exit 143' TERM
 
 experiments=("$choice")
 if [ "$choice" = both ]; then experiments=(masking sentiment); fi
-if [ "$choice" = all ]; then experiments=(masking sentiment aspects themes retrieval); fi
+if [ "$choice" = all ]; then experiments=(masking sentiment aspects themes retrieval investigations); fi
 if [ -n "$sample" ] && { [ "$choice" != themes ] || [ "$part" != development ] || [ "$mode" != real ]; }; then
   echo "--sample requires themes comparison" >&2
   exit 2
@@ -232,7 +248,9 @@ else
     "$PY" -B scripts/fetch_data.py fetch --data-dir "$data" "${datasets[@]}"
     "$PY" -B scripts/fetch_data.py verify --require-all --data-dir "$data" "${datasets[@]}"
   fi
-  mounts+=(-v "$(cd "$data" && pwd -W 2>/dev/null || pwd):/data:ro")
+  if [ "$choice" != investigations ]; then
+    mounts+=(-v "$(cd "$data" && pwd -W 2>/dev/null || pwd):/data:ro")
+  fi
 fi
 
 docker build --quiet --label "$label" --build-context retrieval=packages/retrieval --tag "$app" app >/dev/null
@@ -248,13 +266,17 @@ offline() {
     -v "$work:/work" ${mounts[@]+"${mounts[@]}"} "$tool" "$@"
 }
 if [ "$mode" = demo ]; then
-  offline python -m unittest -q test_experiments test_public test_review test_questions
+  offline python -m unittest -q test_experiments test_public test_review test_questions test_investigations
   # Verification passes when neither file exists, so an image without them has to fail here.
   offline test -f gold/questions/held-out.json
   offline python -m questions verify
 fi
-limit="$(docker run --rm --name "$run-limit" --label "$label" --network none --entrypoint php "$app" -r 'require "vendor/autoload.php"; echo (require "config/sentiment.php")["text_chars"];')"
 offline chown 82:82 /work
+if [ "$choice" = investigations ]; then
+  investigations
+  exit 0
+fi
+limit="$(docker run --rm --name "$run-limit" --label "$label" --network none --entrypoint php "$app" -r 'require "vendor/autoload.php"; echo (require "config/sentiment.php")["text_chars"];')"
 start_bridge "$mode"
 hardware=()
 if [[ "$choice" =~ ^(aspects|all)$ ]]; then
@@ -287,6 +309,10 @@ language_options() {
 
 status=0
 for experiment in "${experiments[@]}"; do
+  if [ "$experiment" = investigations ]; then
+    investigations
+    continue
+  fi
   split_options=()
   if [ "$part" = held-out ]; then split_options=(--held-out); fi
   base_mounts=(${mounts[@]+"${mounts[@]}"})

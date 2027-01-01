@@ -15,8 +15,6 @@ use Generator;
 use Illuminate\Support\Facades\Config;
 use PhpAiBridge\Client;
 use RuntimeException;
-use Symfony\Component\Console\Output\ConsoleOutputInterface;
-use Symfony\Component\Console\Output\OutputInterface;
 
 trait EvaluationInput
 {
@@ -154,13 +152,5 @@ trait EvaluationInput
             throw new RuntimeException('model_changed');
         }
         $this->model = $name;
-    }
-
-    private function report(string $message, int $status): int
-    {
-        $output = $this->output->getOutput();
-        ($output instanceof ConsoleOutputInterface ? $output->getErrorOutput() : $output)->writeln($message, OutputInterface::OUTPUT_RAW);
-
-        return $status;
     }
 }

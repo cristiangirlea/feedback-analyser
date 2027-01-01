@@ -1,0 +1,28 @@
+{
+  "stage": "investigate",
+  "date": "2027-01-01T07:10:39Z",
+  "items": 20,
+  "comments": 150,
+  "model": "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+  "limits": {
+    "steps": 48,
+    "tool_calls": 40,
+    "tokens": 24000
+  },
+  "settings": {
+    "agent.max_age_seconds": 1800,
+    "agent.poll_seconds": 3,
+    "agent.continuations": 4,
+    "agent.retry_seconds": 10
+  },
+  "seconds": 1182.292144393,
+  "commit": "2de010082acd7553ebf50516d6ba531cee64c134",
+  "modified": false,
+  "images": {
+    "app": "sha256:9df8277658c5414a4d50d2b326185bdd5d028fcfaa86a24e7812daa24ad94ffb",
+    "analyst": "sha256:822b5137f3c72d14899c7324562069b9575c4911cd122b9fe9aa6204fe66cd22",
+    "tool": "sha256:ea0e6107255da98ad2843f0c21c3b00b792c2f118bc2a860f741c0c1cb62d81a",
+    "model": "ghcr.io/ggml-org/llama.cpp@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a"
+  },
+  "sha256": "f3c77cf1191b6a606f1b47ba49992b83ecfa2292b11615fcaf56237ffed25714"
+}
