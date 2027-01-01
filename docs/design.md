@@ -551,8 +551,9 @@ answer. Medium starts at the lowest of their scores that at least a third of the
 high at the lowest that at least two thirds are below. For each band, count the share of questions
 whose returned comments include a relevant one. A mode gets its bands only when that share never
 falls from one band to the next and is higher in high than in low. Otherwise, or when equal scores
-make the two edges the same, its edges stay empty and no confidence is shown. Fixed thirds keep the edges from being fitted to a few dozen questions,
-and the results page gives the share for each band.
+make the two edges the same, its edges stay empty and no confidence is shown. Fixed thirds keep
+the edges from being fitted to a few dozen questions, and the results page gives the share for
+each band.
 
 Questions about counts ("how many mention delivery?") are not retrieval questions. In 0.2 the page
 points the user to the theme board. In 0.3 the agent answers them with its statistics tools.

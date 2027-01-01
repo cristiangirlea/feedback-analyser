@@ -38,6 +38,7 @@ use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Laravel\Ai\Events\AgentPrompted;
+use Tests\Support\StubBridge;
 use Tests\Support\StubModel;
 
 require_once __DIR__.'/server.php';
@@ -466,6 +467,14 @@ it('serialises recording and deletion in both orders', function (bool $deleteFir
     }
 })->with(['deletion first' => true, 'recording first' => false]);
 
+// The shipped default and its threshold. The stub's vectors are noise, so both comments get the question's own.
+function askByVector(object $test): void
+{
+    config(['ask.search' => 'vector']);
+    expect(DB::table('embeddings')->whereIn('comment_id', [$test->id, $test->other])
+        ->update(['embedding' => '['.implode(',', StubBridge::vectorOf(MASKED_ASK)).']']))->toBe(2);
+}
+
 function checkQuestionFigures(object $actor, array $data, array $cited, array $read, ?array $inFilters): void
 {
     $base = "api/v1/workspaces/{$actor->workspace->id}/comments";
@@ -494,6 +503,7 @@ function checkQuestionFigures(object $actor, array $data, array $cited, array $r
 }
 
 it('serves exact claims and shared citations through deletion', function () {
+    askByVector($this);
     $viewer = actor(Role::Viewer, $this->owner->workspace);
     $this->context->set($viewer->workspace->id);
     Comment::query()->whereKey($this->id)->update(['commented_at' => '2026-11-02 09:00:00']);
@@ -515,7 +525,7 @@ it('serves exact claims and shared citations through deletion', function () {
     expect($data['claims'])->toBe($claims)
         ->and($data['citations'])->toEqual([['number' => 1, 'quote' => 'commentMarker was late'] + $citation, ['number' => 2, 'quote' => 'Parcel'] + $citation])
         ->and($data['masked_question'])->toBe(MASKED_ASK)
-        ->and($data['retrieval_mode'])->toBe('fused_rerank')
+        ->and($data['retrieval_mode'])->toBe('vector')
         ->and($data['outcome'])->toBe('answered')
         ->and($data['confidence'])->toBeNull()
         ->and($data['lost_evidence'])->toBeFalse()
@@ -540,6 +550,7 @@ it('serves exact claims and shared citations through deletion', function () {
 });
 
 it('opens every cited comment and keeps the rest of an answer that loses one source', function () {
+    askByVector($this);
     $this->app->instance(Writer::class, new ScriptedWriter(new WrittenAnswer('scripted', [
         new Claim('Parcels were late and damaged.', [new Citation($this->id, 'late'), new Citation($this->other, 'damaged')]),
     ])));
@@ -562,14 +573,20 @@ it('opens every cited comment and keeps the rest of an answer that loses one sou
 });
 
 it('follows the filtered comments after an import and a theme edit', function () {
+    askByVector($this);
     config(['limits.api.per_token' => 200, 'limits.api.per_user' => 200]);
     $workspace = $this->owner->workspace;
     $this->app->instance(Writer::class, new ScriptedWriter);
     $model = DB::table('workspaces')->where('id', $workspace->id)->value('embedding_model_id');
-    $theme = themeFrom($workspace, [segmentIn($workspace, 'Parcel', axis(0))]);
+    $part = segmentIn($workspace, 'Parcel', axis(0));
+    $theme = themeFrom($workspace, [$part]);
+    $about = DB::table('segments')->where('id', $part)->value('comment_id');
     $into = themeFrom($workspace, [segmentIn($workspace, 'Desk', axis(1))]);
     // The helpers place themes under a model of their own; the question needs the one the bridge serves.
     DB::table('workspaces')->where('id', $workspace->id)->update(['embedding_model_id' => $model]);
+    // The search compares whole comments, and the helper gives this one a vector for its part only.
+    DB::insert('insert into embeddings (workspace_id, comment_id, window_ordinal, model_id, embedding)
+        select workspace_id, ?, 0, model_id, embedding from embeddings where comment_id = ?', [$about, $this->id]);
     $ask = fn (array $filter) => call($this->owner->token, 'POST', $this->questions, ['question' => RAW_ASK] + $filter)->assertCreated()->json('data');
     $listed = fn (string $query) => array_column(call($this->owner->token, 'GET', "api/v1/workspaces/{$workspace->id}/comments?{$query}")->assertOk()->json('data'), 'id');
     $follow = function (array $data) use ($listed): array {
@@ -581,27 +598,31 @@ it('follows the filtered comments after an import and a theme edit', function ()
     };
     $rated = $ask(['rating' => 2]);
     $themed = $ask(['theme' => $theme->id]);
-    expect($follow($rated))->toBe([$this->id])->and($follow($themed))->toHaveCount(1);
+    expect($follow($rated))->toBe([$this->id])->and($follow($themed))->toBe([$about])
+        ->and($listed($rated['figures']['read']['query']))->toBe([$this->id])
+        ->and($listed($themed['figures']['read']['query']))->toBe([$about]);
 
     $later = commentIn($workspace, $this->source, 'Parcel came later.', attributes: ['rating' => 2])->id;
     expect($follow($rated))->toEqualCanonicalizing([$this->id, $later]);
 
     embeddingModelOf($workspace);
     call($this->owner->token, 'POST', themeUrl($this->owner, $theme->id).'/merge', ['version' => $theme->version, 'into' => $into->id, 'into_version' => $into->version])->assertOk();
-    expect($follow($themed))->toBe([]);
+    expect($follow($themed))->toBe([])
+        ->and($listed($themed['figures']['read']['query']))->toBe([$about]);
 });
 
 it('pages decisions newest first and distinguishes a skipped writer from a refusal', function () {
+    askByVector($this);
     $writer = new ScriptedWriter;
     $this->app->instance(Writer::class, $writer);
     $editor = actor(Role::Editor, $this->owner->workspace);
     $post = fn () => call($editor->token, 'POST', $this->questions, ['question' => RAW_ASK])->assertCreated()->json('data');
-    config(['ask.thresholds.fused_rerank' => 1.01, 'ask.bands.fused_rerank' => [1.1, 1.2]]);
+    config(['ask.thresholds.vector' => 1.01, 'ask.bands.vector' => [1.1, 1.2]]);
     $below = $post();
     expect($below['outcome'])->toBe('below_threshold')->and($writer->calls())->toBe([]);
     $both = [$this->id, $this->other];
     checkQuestionFigures($this->owner, $below, [], [], $both);
-    config(['ask.thresholds.fused_rerank' => 0.5]);
+    config(['ask.thresholds.vector' => 0.5]);
     $declined = $post();
     expect($declined['outcome'])->toBe('no_claims')->and($writer->calls())->toHaveCount(1);
     checkQuestionFigures($this->owner, $declined, [], $both, $both);
@@ -620,6 +641,7 @@ it('pages decisions newest first and distinguishes a skipped writer from a refus
 });
 
 it('links every applied question filter to the current comments', function () {
+    askByVector($this);
     config(['limits.api.per_token' => 200, 'limits.api.per_user' => 200]);
     $workspace = $this->owner->workspace;
     $comment = Comment::query()->findOrFail($this->id);
@@ -659,6 +681,7 @@ it('links every applied question filter to the current comments', function () {
 });
 
 it('never widens an unmatched typed filter or stores its text', function () {
+    askByVector($this);
     foreach ([['language' => 'hiddenMarker'], ['labels' => [['name' => 'channel', 'value' => 'hiddenMarker']]]] as $filter) {
         $post = call($this->owner->token, 'POST', $this->questions, ['question' => RAW_ASK] + $filter)->assertCreated();
         $data = $post->json('data');
@@ -672,6 +695,7 @@ it('never widens an unmatched typed filter or stores its text', function () {
 });
 
 it('limits read to the comments in the successful prompt', function () {
+    askByVector($this);
     Comment::query()->whereKey($this->other)->update(['masked_text' => str_repeat('x', 3000).' Parcel']);
     $this->server->script(['status' => 413], StubModel::reply($this->answer));
     $data = call($this->owner->token, 'POST', $this->questions, ['question' => RAW_ASK])->assertCreated()->json('data');
@@ -794,6 +818,7 @@ it('keeps an unexpected question fault a private server error', function () {
 });
 
 it('checks the bearer under the recording locks after the writer returns', function () {
+    askByVector($this);
     $locks = [];
     DB::listen(function ($query) use (&$locks) {
         if (preg_match('/from "(workspaces|memberships|api_tokens)".* for update$/', $query->sql, $match)) {
@@ -864,6 +889,7 @@ it('returns both locks when the answering session dies', function () {
 });
 
 it('changes feedback and confines the question and its comment lists', function () {
+    askByVector($this);
     $this->app->instance(Writer::class, new ScriptedWriter);
     $data = call($this->owner->token, 'POST', $this->questions, ['question' => RAW_ASK])->assertCreated()->json('data');
     $viewer = actor(Role::Viewer, $this->owner->workspace);
@@ -903,17 +929,27 @@ it('changes feedback and confines the question and its comment lists', function 
 });
 
 it('bands confidence at the recorded threshold and both mode edges', function () {
+    askByVector($this);
     expect(config('ask.bands'))->toBe(['keyword' => null, 'vector' => null, 'fused' => null, 'fused_rerank' => null]);
     $this->server->script(StubModel::reply($this->answer));
     $row = app(Ask::class)->answer(RAW_ASK);
     expect($row->confidence())->toBeNull();
-    config(['ask.thresholds.fused_rerank' => 9.0, 'ask.bands.fused_rerank' => [0.5, 1.0], 'ask.bands.fused' => [5.0, 6.0]]);
+    config(['ask.thresholds.vector' => 9.0, 'ask.bands.vector' => [0.5, 0.9], 'ask.bands.fused' => [5.0, 6.0]]);
     call($this->owner->token, 'GET', $this->questions.'/'.$row->id)->assertOk()->assertJsonPath('data.confidence', 'high');
+    config(['ask.bands.vector' => [0.5, 1.0]]);
     foreach ([[0.24999, null], [0.25, 'low'], [0.25001, 'low'], [0.49999, 'low'], [0.5, 'medium'], [0.50001, 'medium'],
         [0.99999, 'medium'], [1.0, 'high'], [1.00001, 'high']] as [$score, $expected]) {
         $row->check_results = ['threshold' => 0.25, 'deciding_score' => $score];
         expect($row->confidence())->toBe($expected);
     }
+    // Each stored answer keeps to the bands of the search it came from.
+    config(['ask.bands' => ['vector' => [0.3, 0.4], 'fused' => null, 'fused_rerank' => [0.5, 1.0]]]);
+    $row->check_results = ['threshold' => 0.25, 'deciding_score' => 0.75];
+    foreach ([[Mode::Vector, 'high'], [Mode::FusedRerank, 'medium'], [Mode::Fused, null]] as [$mode, $expected]) {
+        $row->retrieval_mode = $mode;
+        expect($row->confidence())->toBe($expected);
+    }
+    $row->retrieval_mode = Mode::Vector;
     $row->outcome = AnswerOutcome::NoClaims;
     expect($row->confidence())->toBeNull();
 });

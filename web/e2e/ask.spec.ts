@@ -1,7 +1,7 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { mainQuestion, reader } from './seed_questions';
 import {
-  SESSION_COOKIE, STORED_MARKER, UNREACHABLE_WEB_ORIGIN, WEB_ORIGIN, apiSignIn, createPerson, loadFirstAccount,
+  MATCHED_QUESTION, SESSION_COOKIE, STORED_MARKER, UNREACHABLE_WEB_ORIGIN, WEB_ORIGIN, apiSignIn, createPerson, loadFirstAccount,
   revokeDuringRequest, sessionToken,
 } from './support';
 
@@ -211,7 +211,8 @@ for (const enabled of [true, false]) {
 test('a double press sends one question and a model failure keeps the form and text private', async ({ page }) => {
   const r = await reader(page);
   const marker = 'private-ask-example';
-  const text = `${STORED_MARKER} ${marker} Why did umbrella 53 leak?`;
+  const text = MATCHED_QUESTION;
+  expect(text).toContain(marker);
   const urls: string[] = [];
   page.on('request', (request) => urls.push(request.url()));
   const detail = await r.read(`questions/${r.main.id}`);

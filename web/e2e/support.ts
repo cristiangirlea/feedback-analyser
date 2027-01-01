@@ -25,6 +25,8 @@ export const HOLD_MARKER = required('HOLD_MARKER');
 export const RESUME_MARKER = required('RESUME_MARKER');
 // A text holding it is masked at once, so its row is stored.
 export const STORED_MARKER = required('STORED_MARKER');
+// The one question a seeded comment has the vector of.
+export const MATCHED_QUESTION = required('MATCHED_QUESTION');
 export const ADDRESS_SIGN_IN_LIMIT = Number(required('ADDRESS_SIGN_IN_LIMIT'));
 export const SESSION_COOKIE = 'fa_session';
 // Visibly fake; the API wants 12 characters or more.
@@ -53,7 +55,7 @@ export async function revokeDuringRequest(token: string, workspace: number): Pro
   const client = await fixtureDatabase();
   await client.query('begin');
   await client.query("select set_config('app.workspace_id', $1, true)", [String(workspace)]);
-  const prefix = token.split('_').slice(0, 2).join('_');
+  const prefix = token.split('_')[1];
   const revoked = await client.query('update api_tokens set revoked_at = now() where prefix = $1', [prefix]);
   expect(revoked.rowCount).toBe(1);
   return {

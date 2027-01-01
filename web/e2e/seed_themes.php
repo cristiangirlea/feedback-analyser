@@ -27,9 +27,16 @@ require getcwd().'/vendor/autoload.php';
 $app = require getcwd().'/bootstrap/app.php';
 $app->make(Kernel::class)->bootstrap();
 
-$workspace = (int) $argv[1];
-app(WorkspaceContext::class)->run($workspace, function () use ($workspace): void {
-    DB::transaction(function () use ($workspace): void {
+// The framework's own handler would end a failed seed with 0.
+set_exception_handler(function (Throwable $failure): never {
+    fwrite(STDERR, $failure->getMessage()."\n");
+    exit(1);
+});
+
+[, $workspace, $matched] = $argv;
+$workspace = (int) $workspace;
+app(WorkspaceContext::class)->run($workspace, function () use ($workspace, $matched): void {
+    DB::transaction(function () use ($workspace, $matched): void {
         $model = RegisteredModel::query()->createOrFirst([
             'task' => 'embed', 'name' => 'stub-embed-not-a-model', 'revision' => str_repeat('1', 40), 'file_hash' => str_repeat('c', 64),
         ]);
@@ -90,6 +97,9 @@ app(WorkspaceContext::class)->run($workspace, function () use ($workspace): void
         ThemeCentres::placed($model->id, $run->id);
         seedInvestigations($themes, $comments, $bulk);
         seedQuestions($themes, $comments, $bulk);
+        if ($bulk) {
+            Embedding::query()->create(['comment_id' => $comments[52]->id, 'window_ordinal' => 0, 'model_id' => $model->id, 'embedding' => $matched]);
+        }
         if ($bulk) {
             // Two finished weeks with different denominators exercise each trend and an alert.
             $sentiment = RegisteredModel::query()->createOrFirst([
