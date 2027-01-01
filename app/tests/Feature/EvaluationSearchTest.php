@@ -117,7 +117,7 @@ it('matches product order and deciding scores in every mode', function () {
         $expected['keyword'] = $search->search($corpus, new SearchRequest($question, $scope, 10));
         $expected['vector'] = $search->search($corpus, new SearchRequest('', $scope, 10, Mode::Vector, $version, $vector));
         foreach (['fused' => false, 'fused-rerank' => true] as $name => $rerank) {
-            config(['ask.rerank' => $rerank]);
+            config(['ask.search' => 'fused', 'ask.rerank' => $rerank]);
             $expected[$name] = app(AskSearch::class)->search($question, $scope, $vector);
         }
         foreach ($expected as $name => $result) {
@@ -161,6 +161,8 @@ it('finds a later window and gives empty lists no score', function () {
         ->and($rows['vector']['ranked'])->toBe(['text-0'])
         ->and($rows['vector-first']['ranked'])->toBe([])
         ->and($rows['vector-first']['score'])->toBeNull()
+        // Found by its words alone, so the two first-window systems differ.
+        ->and($rows['fused-first']['ranked'])->toBe(['text-0'])
         ->and($rows['fused-first']['score'])->toBeNull();
 });
 
@@ -172,6 +174,24 @@ it('returns no deciding score when every list is empty', function () {
         ->and(array_column($rows, 'score'))->toBe([null, null, null, null])
         ->and($this->bridge->rerankSubmissions())->toBe(0);
 });
+
+it('puts the settings back after a run that ends well and one that fails', function (array $script, int $exit) {
+    $settings = ['ask.search' => 'fused', 'ask.rerank' => true, 'queue.default' => 'database', 'imports.dedup_key' => str_repeat('k', 32)];
+    config($settings);
+    $this->bridge->rerankScript($script);
+    expect(($this->search)(['A parcel'], 'parcel'))->toBe($exit);
+    foreach ($settings as $name => $value) {
+        expect(config($name))->toBe($value, $name);
+    }
+
+    // Again with the other values, since a run may end on either.
+    config(['ask.search' => 'vector', 'ask.rerank' => false]);
+    $this->bridge->rerankScript($script);
+    array_map(unlink(...), array_filter([$this->output, $this->output.'.json'], file_exists(...)));
+    expect(($this->search)(['A parcel'], 'parcel'))->toBe($exit)
+        ->and(config('ask.search'))->toBe('vector')
+        ->and(config('ask.rerank'))->toBeFalse();
+})->with(['well' => [['ok'], 0], 'failed' => [['fewer_rankings'], 1]]);
 
 it('aborts a failed stage without files or text', function ($stage, $expected) {
     $logs = [];
