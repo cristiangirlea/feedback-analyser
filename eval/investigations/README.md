@@ -45,7 +45,8 @@ still be busy with the old run, which adds to the seconds of the next.
 
 A missing draft leaves its checks unjudged. The last three word checks list the
 sentences and matches because a pattern can misjudge them. A language model wrote
-the invented English comments. All alerts share one week. Passing says nothing
+the invented English comments. All alerts share one week. No check compares the
+direction a draft states with the figures, so a rise called a fall passes. Passing says nothing
 about whether a person would approve the draft.
 
 ## Running
