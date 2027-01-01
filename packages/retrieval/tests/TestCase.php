@@ -7,6 +7,7 @@ namespace Citable\Retrieval\Tests;
 use Citable\Retrieval\Ranking\RankingRegistry;
 use Citable\Retrieval\Ranking\RankingVersion;
 use Citable\Retrieval\Ranking\ShippedRankings;
+use Citable\Retrieval\Record\AnswerRecorder;
 use Citable\Retrieval\Record\SearchRecorder;
 use Citable\Retrieval\RetrievalServiceProvider;
 use Citable\Retrieval\Retriever;
@@ -103,6 +104,7 @@ abstract class TestCase extends Orchestra
     {
         $this->app()->instance(Settings::class, $settings);
         $this->app()->forgetInstance(SearchRecorder::class);
+        $this->app()->forgetInstance(AnswerRecorder::class);
         $this->app()->forgetInstance(Retriever::class);
 
         return $this->retriever();

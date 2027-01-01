@@ -17,7 +17,9 @@ use Citable\Retrieval\Internal\FusedSearch;
 use Citable\Retrieval\Internal\KeywordSearch;
 use Citable\Retrieval\Internal\RerankedSearch;
 use Citable\Retrieval\Internal\RerankRead;
+use Citable\Retrieval\Internal\RunsStatements;
 use Citable\Retrieval\Internal\ScopeClause;
+use Citable\Retrieval\Internal\SearchContext;
 use Citable\Retrieval\Internal\Text;
 use Citable\Retrieval\Internal\VectorQuery;
 use Citable\Retrieval\Internal\VectorSearch;
@@ -28,20 +30,19 @@ use Citable\Retrieval\Ranking\VectorRankingVersion;
 use Citable\Retrieval\Record\SearchRecord;
 use Citable\Retrieval\Record\SearchRecorder;
 use Citable\Retrieval\Rerank\Reranker;
-use Closure;
 use DateTimeImmutable;
 use DateTimeZone;
 use Illuminate\Database\Connection;
-use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Database\QueryException;
 use PDOException;
-use Throwable;
 use UnexpectedValueException;
 
 /** Runs a scoped search of a corpus and records it in the same call. */
 final readonly class Retriever
 {
+    use RunsStatements;
+
     /** No search returns more rows than this, whatever the request or the settings say. */
     public const int MAX_LIMIT = 100;
 
@@ -85,6 +86,18 @@ final readonly class Retriever
      */
     public function search(Corpus $corpus, #[\SensitiveParameter] SearchRequest $request): SearchResult
     {
+        return $this->searchWithContext($corpus, $request)[0];
+    }
+
+    /**
+     * The same search, with the checked scope and the statement time it used for the answer's passage read.
+     *
+     * @internal
+     *
+     * @return array{SearchResult, SearchContext}
+     */
+    public function searchWithContext(Corpus $corpus, #[\SensitiveParameter] SearchRequest $request): array
+    {
         $started = hrtime(true);
 
         $shape = CorpusShape::of($corpus);
@@ -120,7 +133,7 @@ final readonly class Retriever
             : $connection->transactionLevel() > 0;
 
         // Writes the record with what the statements ($spent nanoseconds so far) left of the budget; the reranker's time is not counted.
-        $write = function (Outcome $outcome, ?string $rerankerName, int $spent, ?string $outerTimeout, Hit ...$hits) use ($connection, $shape, $scope, $limit, $words, $versionName, $digestKey, $request, $started): SearchResult {
+        $write = function (Outcome $outcome, ?string $rerankerName, int $spent, ?string $outerTimeout, ?float $similarity, Hit ...$hits) use ($nested, $connection, $shape, $scope, $limit, $words, $versionName, $digestKey, $request, $started): array {
             $writeStarted = hrtime(true);
             $hits = array_values($hits);
             $record = new SearchRecord(
@@ -145,12 +158,11 @@ final readonly class Retriever
             $this->timeout($connection, $remaining, false);
             $this->recorder->record($record);
 
-            // A local setting outlives a savepoint, so a caller's transaction gets its own value back.
-            if ($outerTimeout !== null) {
-                $connection->select("SELECT set_config('statement_timeout', CAST(? AS text), true)", [$outerTimeout], false);
-            }
+            $this->restoreTimeout($connection, $outerTimeout);
+            $context = new SearchContext($connection, $nested, $shape, $scope, $spent + hrtime(true) - $writeStarted);
+            $decidingScore = $request->mode === Mode::Fused ? $similarity : ($hits[0]->score ?? null);
 
-            return new SearchResult($record->id, $hits, $outcome, $request->mode, $versionName, $limit, $rerankerName);
+            return [new SearchResult($record->id, $hits, $outcome, $request->mode, $versionName, $limit, $rerankerName, $decidingScore), $context];
         };
 
         $sqlState = null;
@@ -166,11 +178,11 @@ final readonly class Retriever
 
                 if ($nested) {
                     // The caller's transaction stays open around the reranker; the package cannot end it.
-                    return $this->underSavepoint($connection, function () use ($read, $write, $query, $limit, $reranker, $rerankBudget): SearchResult {
+                    return $this->underSavepoint($connection, function () use ($read, $write, $query, $limit, $reranker, $rerankBudget): array {
                         $done = $read();
                         [$hits, $rerankerName] = $this->rerank($done, $query, $limit, $reranker, $rerankBudget);
 
-                        return $write($done->outcome, $rerankerName, $done->spentNanoseconds, $done->outerTimeout, ...$hits);
+                        return $write($done->outcome, $rerankerName, $done->spentNanoseconds, $done->outerTimeout, null, ...$hits);
                     });
                 }
 
@@ -178,20 +190,20 @@ final readonly class Retriever
                 $done = $this->inTransaction($connection, $read);
                 [$hits, $rerankerName] = $this->rerank($done, $query, $limit, $reranker, $rerankBudget);
 
-                return $this->inTransaction($connection, static fn (): SearchResult => $write($done->outcome, $rerankerName, $done->spentNanoseconds, null, ...$hits));
+                return $this->inTransaction($connection, static fn (): array => $write($done->outcome, $rerankerName, $done->spentNanoseconds, null, null, ...$hits));
             }
 
-            $work = function () use ($connection, $nested, $shape, $scope, $limit, $query, $keyword, $vector, $fusion, $queryVector, $write): SearchResult {
+            $work = function () use ($connection, $nested, $shape, $scope, $limit, $query, $keyword, $vector, $fusion, $queryVector, $write): array {
                 $budgetStarted = hrtime(true);
                 $outerTimeout = $this->timeout($connection, $this->settings->timeoutMilliseconds, $nested);
-                [$hits, $outcome] = match (true) {
+                $result = match (true) {
                     $fusion !== null && $keyword !== null && $vector !== null && $queryVector !== null => (new FusedSearch)->run($connection, $shape, $scope, $fusion, $keyword, $vector, $query, $queryVector, $limit),
                     $vector !== null && $queryVector !== null => (new VectorSearch)->run($connection, $shape, $scope, $vector, $queryVector, $limit),
                     $keyword !== null => (new KeywordSearch)->run($connection, $shape, $scope, $keyword, $query, $limit),
                     default => throw new UnexpectedValueException('A search resolved no ranking version.'),
                 };
 
-                return $write($outcome, null, hrtime(true) - $budgetStarted, $outerTimeout, ...$hits);
+                return $write($result[1], null, hrtime(true) - $budgetStarted, $outerTimeout, $result[3] ?? null, ...$result[0]);
             };
 
             return $nested ? $this->underSavepoint($connection, $work) : $this->inTransaction($connection, $work);
@@ -217,117 +229,6 @@ final readonly class Retriever
         }
 
         return (new RerankedSearch)->rank($query, $read->ranked, $read->candidates, $limit, $reranker, $budget);
-    }
-
-    // What the statements left of the budget, in milliseconds; none left fails the search.
-    private function remaining(int $spentNanoseconds): int
-    {
-        $remaining = $this->settings->timeoutMilliseconds - intdiv($spentNanoseconds, 1_000_000);
-        if ($remaining < 1) {
-            throw new SearchFailed(SearchFailed::TIMED_OUT);
-        }
-
-        return $remaining;
-    }
-
-    /**
-     * Inside a caller's transaction: a savepoint of the package's own, gone again on every path,
-     * and the framework's transaction level left as it was.
-     *
-     * @param  Closure(): SearchResult  $work
-     */
-    private function underSavepoint(ConnectionInterface $connection, #[\SensitiveParameter] Closure $work): SearchResult
-    {
-        // Random, so it can never be a savepoint of the caller or of the framework.
-        $savepoint = 'retrieval_'.bin2hex(random_bytes(8));
-        $connection->statement("SAVEPOINT {$savepoint}");
-
-        try {
-            $result = $work();
-            $connection->statement("RELEASE SAVEPOINT {$savepoint}");
-
-            return $result;
-        } catch (Throwable $e) {
-            try {
-                $connection->statement("ROLLBACK TO SAVEPOINT {$savepoint}");
-                $connection->statement("RELEASE SAVEPOINT {$savepoint}");
-            } catch (QueryException|PDOException) {
-                // The first failure is the one to report; the caller's rollback clears the rest.
-            }
-
-            throw $e;
-        }
-    }
-
-    /**
-     * Outside a caller's transaction: one transaction, and no open one left behind whatever is
-     * thrown, also by a host's listener on the begin or the commit.
-     *
-     * @template T
-     *
-     * @param  Closure(): T  $work
-     * @return T
-     */
-    private function inTransaction(ConnectionInterface $connection, #[\SensitiveParameter] Closure $work): mixed
-    {
-        $committed = false;
-        try {
-            $connection->beginTransaction();
-            $result = $work();
-            $connection->commit();
-            $committed = true;
-
-            return $result;
-        } finally {
-            if (! $committed) {
-                $this->abandon($connection);
-            }
-        }
-    }
-
-    // Only reached on the path where no transaction was open at entry, so all it undoes is this
-    // call's own; a listener that throws here must not hide the failure that brought us here.
-    private function abandon(ConnectionInterface $connection): void
-    {
-        try {
-            if ($connection->transactionLevel() > 0) {
-                $connection->rollBack();
-            }
-        } catch (Throwable) {
-            // Checked again below through the driver.
-        }
-
-        if ($connection instanceof Connection) {
-            try {
-                $pdo = $connection->getPdo();
-                if ($pdo->inTransaction()) {
-                    $pdo->rollBack();
-                }
-            } catch (Throwable) {
-                // Nothing more can be done on a connection that refuses its own rollback.
-            }
-        }
-    }
-
-    /**
-     * Sets the local statement timeout. Every statement of a search goes to the write connection,
-     * where its transaction and its time limit are; a read connection would see neither.
-     *
-     * @return string|null the timeout that was in force, when asked for it
-     */
-    private function timeout(ConnectionInterface $connection, int $milliseconds, bool $returnPrevious): ?string
-    {
-        $previous = null;
-        if ($returnPrevious) {
-            // A single value, read the same way under any fetch mode; no guess stands in for it.
-            $previous = $connection->scalar("SELECT current_setting('statement_timeout')", [], false);
-            if (! is_string($previous) || $previous === '') {
-                throw new SearchFailed(null);
-            }
-        }
-        $connection->select("SELECT set_config('statement_timeout', CAST(? AS text), true)", [$milliseconds.'ms'], false);
-
-        return $previous;
     }
 
     /**
@@ -375,7 +276,7 @@ final readonly class Retriever
         if ($budget < 1 || $budget > Settings::MAX_RERANK_TIMEOUT_MILLISECONDS) {
             throw new InvalidBudget('A rerank budget is between 1 and '.Settings::MAX_RERANK_TIMEOUT_MILLISECONDS.' milliseconds.');
         }
-        if (preg_match('/\A[\s\p{Z}\p{Cc}]*\z/u', $query) === 1) {
+        if (Text::blank($query)) {
             throw new InvalidQuery('A search in the fused mode with rerank needs words to rerank by.');
         }
 
@@ -392,7 +293,7 @@ final readonly class Retriever
         return $limit;
     }
 
-    private function query(string $query): string
+    private function query(#[\SensitiveParameter] string $query): string
     {
         if (! Text::storable($query)) {
             throw new InvalidQuery('A query is UTF-8 text without NUL characters.');
@@ -402,15 +303,5 @@ final readonly class Retriever
         }
 
         return $query;
-    }
-
-    // Random, version 4: an id tells a caller nothing about searches in other scopes.
-    private static function uuid(): string
-    {
-        $bytes = random_bytes(16);
-        $bytes[6] = chr((ord($bytes[6]) & 0x0F) | 0x40);
-        $bytes[8] = chr((ord($bytes[8]) & 0x3F) | 0x80);
-
-        return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($bytes), 4));
     }
 }

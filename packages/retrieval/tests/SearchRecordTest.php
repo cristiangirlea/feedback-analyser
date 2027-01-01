@@ -307,7 +307,7 @@ final class SearchRecordTest extends TestCase
     {
         self::assertSame(['record'], self::publicMethods(SearchRecorder::class));
         self::assertSame(['__construct', 'record'], self::publicMethods(DatabaseSearchRecorder::class));
-        self::assertSame(['__construct', 'search'], self::publicMethods(Retriever::class));
+        self::assertSame(['__construct', 'search', 'searchWithContext'], self::publicMethods(Retriever::class));
         self::assertTrue((new ReflectionClass(SearchRecord::class))->isReadOnly());
     }
 
