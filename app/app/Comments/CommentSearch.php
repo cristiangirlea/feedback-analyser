@@ -43,9 +43,11 @@ final class CommentSearch
                 ]]);
             }
             if ($labelled === []) {
-                // Nothing to look through, so no search runs and none is recorded.
-                return ['id' => null, 'keys' => [], 'outcome' => Outcome::NoMatch->value, 'ranking_version' => CommentCorpus::ranking()->name, 'limit' => Retriever::MAX_LIMIT];
+                return self::nothingToSearch();
             }
+        } elseif ($filter->language !== null && ! Comment::query()->where('language', $filter->language)->exists()) {
+            // The record keeps the scope, so a typed language reaches it only when a comment already holds it.
+            return self::nothingToSearch();
         }
 
         // Resolved here, so a bad search setting stops searches only, not the list.
@@ -73,6 +75,13 @@ final class CommentSearch
             'ranking_version' => $result->rankingVersion,
             'limit' => $result->limit,
         ];
+    }
+
+    /** @return array{id: null, keys: list<int>, outcome: string, ranking_version: string, limit: int} */
+    private static function nothingToSearch(): array
+    {
+        // No search runs and none is recorded.
+        return ['id' => null, 'keys' => [], 'outcome' => Outcome::NoMatch->value, 'ranking_version' => CommentCorpus::ranking()->name, 'limit' => Retriever::MAX_LIMIT];
     }
 
     /**
