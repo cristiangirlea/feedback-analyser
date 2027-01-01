@@ -57,6 +57,8 @@ DRIVE_PATH = re.compile(r"(?<![A-Za-z0-9_./-])[A-Za-z]:[\\/](?![\\/])[^\s\\/]")
 HOME_PATH = re.compile(r"/(?:Users|home)/[A-Za-z0-9_.-]+")
 EM_DASH = chr(0x2014)
 SHELL_TOOLS = ("Bash", "PowerShell")
+# The options of `docker run` that take no value; after any other one comes its value.
+DOCKER_FLAG = re.compile(r"--(?:rm|detach|init|interactive|tty|quiet|read-only|privileged)|-[ditq]+")
 RULE_ENTRY = re.compile(r"^(Bash|PowerShell)\((.*)\)$", re.DOTALL)
 JOB_HEADER = re.compile(r"""^  (?:"([^"]*)"|'([^']*)'|([^\s:#"'][^:]*?))\s*:""")
 JOB_IF = re.compile(r"^    if:(.*)$")
@@ -318,6 +320,108 @@ def themes_locks_failures():
     return failures
 
 
+def docker_images(text):
+    """Yield (line, image) for each `docker pull`, `run` or `create` of a script."""
+    lines = text.splitlines()
+    for number, line in enumerate(lines, 1):
+        if line.lstrip().startswith("#"):
+            continue
+        starts = list(re.finditer(r"(?:^|[\s;&|(])docker\s+(?:image\s+|container\s+)?(?:pull|run|create)\s", line))
+        if not starts:
+            continue
+        command, after = line, number
+        while command.endswith("\\") and after < len(lines):
+            command = command[:-1] + lines[after]
+            after += 1
+        # A quoted part is one word, whatever it holds.
+        for start in starts:
+            words = iter(re.findall(r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"'])+""", command[start.end():]))
+            for word in words:
+                # An array holds options; its images are found where a variable gets them.
+                if re.match(r'"?\$\{\w+\[@\]', word):
+                    continue
+                if not word.startswith("-"):
+                    yield number, word.strip("\"'").rstrip(";)")
+                    break
+                if "=" not in word and not DOCKER_FLAG.fullmatch(word):
+                    next(words, None)
+
+
+def image_references(path_name, text, contexts=()):
+    """Yield (line, reference, tag) for each image a file pulls or builds from."""
+    base = os.path.basename(path_name)
+    lines = text.splitlines()
+    found = []
+    if "Dockerfile" in base:
+        stages = {"scratch", *contexts}
+        for number, line in enumerate(lines, 1):
+            syntax = re.match(r"#\s*syntax\s*=\s*(\S+)", line, re.I)
+            start = re.match(r"\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", line, re.I)
+            if syntax:
+                found.append((number, syntax[1]))
+            elif start:
+                if start[1].lower() not in stages:
+                    found.append((number, start[1]))
+                stages.add((start[2] or "").lower())
+            elif not line.lstrip().startswith("#"):
+                for name in re.findall(r"(?:--|[\s,])from=([^\s,]+)", line):
+                    if name.lower() not in stages and not name.isdigit():
+                        found.append((number, name))
+    elif base.endswith((".yaml", ".yml")):
+        for number, line in enumerate(lines, 1):
+            image = re.match(r"\s*(?:-\s+)?(?:image|container|x-[\w-]*image):\s*(?:&\S+\s+)?[\"']?([^\s\"'#]+)", line)
+            action = re.match(r"\s*(?:-\s+)?uses:\s*[\"']?docker://([^\s\"'#]+)", line)
+            # A variable names an image the stack builds itself; an alias points at a line read here.
+            if (image or action) and not (image or action)[1].startswith(("$", "*")):
+                found.append((number, (image or action)[1]))
+    elif base.endswith(".sh"):
+        for number, line in enumerate(lines, 1):
+            if not line.lstrip().startswith("#"):
+                found += [(number, name) for _, name in re.findall(r"\b\w*image=([\"'])([a-z][\w./:@-]*)\1", line, re.I)]
+                found += [(number, name) for name in re.findall(r"\b\w*image=([a-z][\w.-]*[/:@][\w./:@-]*|[a-z]+(?=\s|$))", line, re.I)]
+        found += [(number, name) for number, name in docker_images(text) if "$" not in name]
+    for number, reference in found:
+        comment = lines[number - 1].partition(" #")[2].split()
+        # A word without a digit is an explanation, not a tag.
+        yield number, reference, comment[0] if comment and re.search(r"\d", comment[0]) else None
+
+
+def image_pin_failures(files):
+    """Every image by digest with its tag beside it, and one digest for one tag. `files` is a list of (path, text)."""
+    failures = []
+    known = {}
+    contexts = set()
+    for _, text in files:
+        contexts.update(re.findall(r"--build-context[ =]([\w-]+)=", text))
+        for group in re.findall(r"additional_contexts:\s*\{([^}]*)\}", text):
+            contexts.update(re.findall(r"([\w-]+):\s", group))
+    for path_name, text in files:
+        for number, reference, tag in image_references(path_name, text, contexts):
+            name, _, digest = reference.partition("@")
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                failures.append(f"{path_name}:{number}: {reference} has no digest")
+                continue
+            repository, inline = re.fullmatch(r"(.*?)(?::([^:/]+))?", name).groups()
+            tag = inline or tag
+            if not tag:
+                failures.append(f"{path_name}:{number}: {repository} has no tag beside its digest")
+                continue
+            first = known.setdefault((repository, tag), (digest, f"{path_name}:{number}"))
+            if first[0] != digest:
+                failures.append(f"{path_name}:{number}: {repository} {tag} has another digest than {first[1]}")
+    return failures
+
+
+def image_pins_failures():
+    files = []
+    for name in project_files():
+        base = os.path.basename(name)
+        # The tests name invented images.
+        if os.path.isfile(name) and not name.startswith("scripts/tests/") and ("Dockerfile" in base or base.endswith((".yaml", ".yml", ".sh"))):
+            files.append((name, read_text(name)))
+    return image_pin_failures(files)
+
+
 def wording_hits(path_name, text):
     hits = []
     for number, line in enumerate(text.splitlines(), 1):
@@ -402,6 +506,7 @@ CHECKS = [
     ("settings", settings_file_failures),
     ("ci-private-guard", ci_failures),
     ("themes-locks", themes_locks_failures),
+    ("image-pins", image_pins_failures),
     ("public-wording", public_wording_failures),
     ("no-plan-inputs", plan_inputs_failures),
 ]
