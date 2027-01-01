@@ -6,6 +6,8 @@ namespace Citable\Retrieval\Internal;
 
 use Citable\Retrieval\Corpus;
 use Citable\Retrieval\Exceptions\InvalidCorpus;
+use Citable\Retrieval\Exceptions\InvalidIdentifier;
+use Citable\Retrieval\MultiVectorCorpus;
 use Citable\Retrieval\Ranking\VectorRankingVersion;
 use Citable\Retrieval\Ranking\Weights;
 use Citable\Retrieval\VectorCorpus;
@@ -25,6 +27,9 @@ final readonly class CorpusShape
      * @param  array<string, string>  $weightedFields  quoted column name to weight label
      * @param  string|null  $vector  the quoted vector column, for a vector corpus only
      * @param  int|null  $vectorDimensions  its dimension count, for a vector corpus only
+     * @param  string|null  $vectorTable  the quoted table of the vectors, when it is not the corpus table
+     * @param  string|null  $vectorKey  its quoted column with the corpus key
+     * @param  array<string, int|string>  $vectorConstraints  its quoted column to the value it must equal
      */
     private function __construct(
         public string $name,
@@ -39,6 +44,9 @@ final readonly class CorpusShape
         public array $weightedFields,
         public ?string $vector = null,
         public ?int $vectorDimensions = null,
+        public ?string $vectorTable = null,
+        public ?string $vectorKey = null,
+        public array $vectorConstraints = [],
     ) {}
 
     public static function of(Corpus $corpus): self
@@ -90,7 +98,7 @@ final readonly class CorpusShape
     }
 
     /**
-     * @return array{?string, ?int}
+     * @return array{?string, ?int, 2?: string, 3?: string, 4?: array<string, int|string>}
      */
     private static function vector(Corpus $corpus, string $name): array
     {
@@ -102,7 +110,29 @@ final readonly class CorpusShape
             throw new InvalidCorpus("Corpus {$name} declares a vector dimension count outside 1 to ".VectorRankingVersion::MAX_DIMENSIONS.'.');
         }
 
-        return [Identifier::quote($corpus->vectorColumn()), $dimensions];
+        if (! $corpus instanceof MultiVectorCorpus) {
+            return [Identifier::quote($corpus->vectorColumn()), $dimensions];
+        }
+
+        try {
+            $table = Identifier::quoteTable($corpus->vectorTable());
+            $key = Identifier::quote($corpus->vectorKeyColumn());
+            $column = Identifier::quote($corpus->vectorColumn());
+            $constraints = [];
+            foreach ($corpus->vectorConstraints() as $constrained => $value) {
+                if (! is_int($value) && (! is_string($value) || ! Text::storable($value))) {
+                    throw new InvalidCorpus("Corpus {$name} constrains its vectors with a value that is no integer or text.");
+                }
+                $constraints[Identifier::quote((string) $constrained)] = $value;
+            }
+        } catch (InvalidIdentifier) {
+            throw new InvalidCorpus("Corpus {$name} declares an invalid vector table or column name.");
+        }
+        if ($key === $column) {
+            throw new InvalidCorpus("Corpus {$name} uses the vector column as its own key.");
+        }
+
+        return [$column, $dimensions, $table, $key, $constraints];
     }
 
     /**

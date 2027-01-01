@@ -10,8 +10,8 @@ use Illuminate\Database\Eloquent\Model;
 
 /**
  * One vector of a segment, or of a comment's window, with the model that made it. The embedding
- * stage writes them. Anything that reads vectors reads them through ofCurrentModel(), so it never
- * meets the vectors of two models at once.
+ * stage writes them. Anything that reads vectors reads them through ofCurrentModel() or, for Ask,
+ * the view comment_vectors, so it never meets the vectors of two models at once.
  *
  * @property int $id
  * @property int $workspace_id

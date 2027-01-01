@@ -10,7 +10,7 @@ use Citable\Retrieval\Ranking\ShippedRankings;
  * The comments as the retrieval package searches them: masked text only, inside one workspace,
  * through a view that adds the import each comment came from, so a search can be filtered by it.
  */
-final class CommentCorpus implements Corpus
+class CommentCorpus implements Corpus
 {
     public const string NAME = 'comments';
 

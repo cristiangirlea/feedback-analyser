@@ -22,6 +22,8 @@ const DEMO_MARKER_MIGRATION = 'database/migrations/2026_12_09_000001_add_demo_ma
 
 const EMBEDDING_MIGRATION = 'database/migrations/2026_12_10_000000_prepare_tables_for_embedding.php';
 
+const COMMENT_VECTORS_MIGRATION = 'database/migrations/2027_01_05_000000_create_comment_vectors_view.php';
+
 const SHARED_JOBS_MIGRATION = 'database/migrations/2026_12_22_000000_let_masking_jobs_carry_several_rows.php';
 
 /**
@@ -456,6 +458,9 @@ it('rolls the embedding migration back with the vectors and runs it stored, keep
     expect($pending())->toBe([])
         ->and($counts())->toBe([3, ['embed', 'themes'], 1]);
 
+    expect($database->scalar('select count(*) from comment_vectors'))->toBe(3);
+    $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--path' => COMMENT_VECTORS_MIGRATION])->assertSuccessful();
+    expect($database->scalar("select to_regclass('migration_round_trip.comment_vectors')"))->toBeNull();
     $this->artisan('migrate:rollback', ['--database' => 'round_trip', '--path' => EMBEDDING_MIGRATION])->assertSuccessful();
 
     // The vectors and the stage's run are gone; the comment and the other run stay, and the policies are forced again.
@@ -463,9 +468,11 @@ it('rolls the embedding migration back with the vectors and runs it stored, keep
         ->and($database->scalar("select bool_and(relforcerowsecurity) from pg_class where oid in ('embeddings'::regclass, 'analysis_runs'::regclass)"))->toBeTrue();
 
     $this->artisan('migrate', ['--database' => 'round_trip', '--path' => EMBEDDING_MIGRATION])->assertSuccessful();
+    $this->artisan('migrate', ['--database' => 'round_trip', '--path' => COMMENT_VECTORS_MIGRATION])->assertSuccessful();
 
     expect($pending())->toHaveCount(1)
-        ->and($counts())->toBe([0, ['themes'], 1]);
+        ->and($counts())->toBe([0, ['themes'], 1])
+        ->and($database->scalar('select count(*) from comment_vectors'))->toBe(0);
 });
 
 it('rolls grouping back with a null distance under forced row security', function () {

@@ -117,6 +117,35 @@ Schema::table('articles', function (Blueprint $table) {
 });
 ```
 
+For several vectors per row, implement `Citable\Retrieval\MultiVectorCorpus` instead. It extends
+`VectorCorpus` with three methods. Here each article can have any number of passages, and only
+those embedded by one model count.
+
+```php
+public function vectorTable(): string { return 'article_passages'; }
+public function vectorKeyColumn(): string { return 'article_id'; }
+public function vectorColumn(): string { return 'embedding'; }
+public function vectorDimensions(): int { return 768; }
+public function vectorConstraints(): array { return ['model_id' => $this->modelId]; }
+```
+
+The vector table or view may be schema-qualified. Its key column must reference the unique
+corpus key. The host enforces that link and should index it. The constraints compare columns of
+that table with an integer or a text, bound in the search's own statement; an empty list takes
+every vector. The package checks every name and refuses malformed names, other values or a shared
+key and vector column with `InvalidCorpus`.
+
+The scope and filters select corpus rows before distance is measured. Only vectors joined to
+those keys contribute. The package does not repeat the predicates on the vector table, even
+if it has columns with the same names. The contract requires globally unique corpus keys and
+does not assume that the vector table copies any scope columns. The host can apply row policies
+to both tables.
+
+The nearest usable vector represents each row. The smallest cosine distance wins, ignoring
+nulls and vectors of zeros. The limit, floor, candidate count and fusion ranks all apply to
+distinct corpus rows. A row without a usable vector can still match by its words. The excerpt
+and the reranker's text come from the corpus row. The record keeps its key once.
+
 Then register a vector ranking version that names the model, and a fusion version, once at boot:
 
 ```php
@@ -269,7 +298,7 @@ app(RankingRegistry::class)->register(new RankingVersion('keyword-en-strict', sc
 ## The vector mode
 
 The nearest rows to the query vector by pgvector's cosine distance, built with Laravel's query
-builder (`selectVectorDistance` and `orderByVectorDistance`), the vector always bound as a
+builder (`selectVectorDistance`), the vector always bound as a
 parameter. The scope and filters are the same SQL as in the keyword mode and sit inside the query,
 before the limit, so the result is the nearest rows that are already in the scope. Rows come
 nearest first, then by key. A hit's score is its similarity, 1 minus the cosine distance, and a

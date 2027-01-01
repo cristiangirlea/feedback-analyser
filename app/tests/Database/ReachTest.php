@@ -18,9 +18,8 @@ const ABOVE_A_WORKSPACE = ['cache', 'cache_locks', 'failed_jobs', 'jobs', 'model
 // workspace_id; each is under the same forced policy, keyed on those, and append-only.
 const KEYED_BY_SCOPE = ['retrieval_searches'];
 
-// The view the retrieval package searches: read only, and with the caller's rights, so the
-// policies of the comments and import rows under it bind the application.
-const INVOKER_VIEWS = ['comment_search'];
+// The application reads both search views under the policies of the tables beneath them.
+const INVOKER_VIEWS = ['comment_search', 'comment_vectors'];
 
 /**
  * @return list<string> what is wrong with what the application role can reach, one line each
@@ -161,6 +160,8 @@ it('lets the application reach workspace tables under their policy, a short list
         ->and($can('failed_jobs', 'update'))->toBeFalse()
         ->and($can('retrieval_searches', 'insert') && $can('retrieval_searches', 'select'))->toBeTrue()
         ->and($can('retrieval_searches', 'update') || $can('retrieval_searches', 'delete'))->toBeFalse()
+        ->and($can('comment_vectors', 'select'))->toBeTrue()
+        ->and($can('comment_vectors', 'insert') || $can('comment_vectors', 'update') || $can('comment_vectors', 'delete'))->toBeFalse()
         ->and($can('comment_search', 'select'))->toBeTrue()
         ->and($can('comment_search', 'insert') || $can('comment_search', 'update') || $can('comment_search', 'delete'))->toBeFalse()
         ->and(DB::scalar("select has_schema_privilege(current_schema(), 'create')"))->toBeFalse()
