@@ -32,12 +32,13 @@ case "$1" in
       *readyz*) echo '{"status":"ok"}' ;;
       *"node -e"*s.bulk*) printf '4 5' ;;
       *"node -e"*) printf '1 2 3' ;;
+      *StubBridge::vectorOf*) printf '[0.5]' ;;
       *" php -- "*)
         case "$*" in
           *" php -- 1 2 3") which=first ;;
           *" php -- bulk 4 5") which=bulk ;;
-          *" php -- 1") which=themes-first ;;
-          *" php -- 4") which=themes-bulk ;;
+          *" php -- 1 [0.5]") which=themes-first ;;
+          *" php -- 4 [0.5]") which=themes-bulk ;;
           *) exit 1 ;;
         esac
         cat > "$STUB_LOG.$which"

@@ -70,6 +70,9 @@ export default async function AppLayout({ children }: { children: React.ReactNod
             <Link href="/themes" prefetch={false} className="underline focus-visible:outline focus-visible:outline-2">
               Themes
             </Link>
+            <Link href="/ask" prefetch={false} className="underline focus-visible:outline focus-visible:outline-2">
+              Ask
+            </Link>
             <span>
               {/* A link inside the site keeps this header, and with it an old count. */}
               <a href={`/investigations?${queueQuery(workspace.id)}`} className="underline focus-visible:outline focus-visible:outline-2">

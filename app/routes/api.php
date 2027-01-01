@@ -7,6 +7,7 @@ use App\Http\Controllers\InvestigationController;
 use App\Http\Controllers\InvitationController;
 use App\Http\Controllers\McpController;
 use App\Http\Controllers\MemberController;
+use App\Http\Controllers\QuestionController;
 use App\Http\Controllers\SourceController;
 use App\Http\Controllers\ThemeController;
 use App\Http\Controllers\TokenController;
@@ -39,7 +40,7 @@ Route::middleware(['auth.token', 'throttle:api'])->group(function (): void {
     // Ids are bounded so an oversized number is a 404, not a database error.
     Route::prefix('/workspaces/{workspace}')
         ->middleware('workspace.match')
-        ->where(['workspace' => '[0-9]{1,18}', 'user' => '[0-9]{1,18}', 'token' => '[0-9]{1,18}', 'invitation' => '[0-9]{1,18}', 'source' => '[0-9]{1,18}', 'import' => '[0-9]{1,18}', 'comment' => '[0-9]{1,18}', 'theme' => '[0-9]{1,18}', 'investigation' => '[0-9]{1,18}'])
+        ->where(['workspace' => '[0-9]{1,18}', 'user' => '[0-9]{1,18}', 'token' => '[0-9]{1,18}', 'invitation' => '[0-9]{1,18}', 'source' => '[0-9]{1,18}', 'import' => '[0-9]{1,18}', 'comment' => '[0-9]{1,18}', 'theme' => '[0-9]{1,18}', 'investigation' => '[0-9]{1,18}', 'question' => '[0-9]{1,18}'])
         ->group(function (): void {
             Route::get('/', [WorkspaceController::class, 'show'])->name('workspaces.show');
             Route::patch('/', [WorkspaceController::class, 'update'])->name('workspaces.update');
@@ -91,6 +92,11 @@ Route::middleware(['auth.token', 'throttle:api'])->group(function (): void {
                 Route::post('/investigations/{investigation}/'.$action, [InvestigationController::class, 'decide'])->defaults('action', $action)->name('investigations.'.$action);
             }
             Route::get('/investigations/{investigation}/export', [InvestigationController::class, 'export'])->name('investigations.export');
+
+            Route::post('/questions', [QuestionController::class, 'store'])->name('questions.store');
+            Route::get('/questions', [QuestionController::class, 'index'])->name('questions.index');
+            Route::get('/questions/{question}', [QuestionController::class, 'show'])->name('questions.show');
+            Route::put('/questions/{question}/feedback', [QuestionController::class, 'feedback'])->name('questions.feedback');
 
             Route::get('/comments', [CommentController::class, 'index'])->name('comments.index');
             Route::get('/comments/{comment}', [CommentController::class, 'show'])->name('comments.show');

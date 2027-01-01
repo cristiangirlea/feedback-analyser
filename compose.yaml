@@ -200,6 +200,8 @@ services:
         # The guard refuses bad settings and says which model server to use (see the script).
         settings="$$(sh docker/settings-guard.sh)" || exit 1
         eval "$$settings"
+        # The entrypoint cached the settings before the model server was chosen.
+        [ -z "$$settings" ] || php artisan config:cache || exit 1
         mkdir -p -m 0700 "$$PHP_UPLOAD_TMP_DIR"
         exec php-fpm -y /srv/app/docker/php-fpm.socket.conf
     environment:
@@ -255,6 +257,8 @@ services:
       - |
         settings="$$(sh docker/settings-guard.sh)" || exit 1
         eval "$$settings"
+        # The entrypoint cached the settings before the model server was chosen.
+        [ -z "$$settings" ] || php artisan config:cache || exit 1
         exec php artisan queue:work --tries=3 --timeout=60
     environment:
       <<: [*app-env, *model-env, *upload-env, *dedup-env]

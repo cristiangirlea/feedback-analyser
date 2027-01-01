@@ -25,13 +25,13 @@ export type Draft = {
   reviewer: Person | null; reviewed_at: string | null;
 };
 
-function day(value: unknown): value is string {
+export function day(value: unknown): value is string {
   if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(value)) return false;
   const date = new Date(value);
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
-function utc(value: unknown): value is string {
+export function utc(value: unknown): value is string {
   return typeof value === 'string' && !!moment(value) && day(value.slice(0, 10)) && Number.isFinite(Date.parse(value));
 }
 

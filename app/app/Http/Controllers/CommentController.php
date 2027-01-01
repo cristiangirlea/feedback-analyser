@@ -47,18 +47,22 @@ final class CommentController extends Controller
         }
 
         if ($filter->words === null) {
-            $read = fn (): JsonResponse => $this->page(
-                $request,
-                $filter->comments(),
-                'id',
-                fn (Comment $comment): array => Present::comment($comment, null),
-                counted: $filter->comments(),
-                presentAll: fn (Collection $rows): array => $this->presentAll($rows, $filter->theme),
-                given: $query->values(),
-                more: fn (?string $next): array => ['query' => self::applied($filter, 'id', $next)],
-            );
+            $read = function () use ($request, $filter, $query): JsonResponse {
+                $comments = $filter->comments();
 
-            return is_int($filter->theme) ? $this->snapshot($read) : $read();
+                return $this->page(
+                    $request,
+                    $comments,
+                    'id',
+                    fn (Comment $comment): array => Present::comment($comment, null),
+                    counted: clone $comments,
+                    presentAll: fn (Collection $rows): array => $this->presentAll($rows, $filter->theme),
+                    given: $query->values(),
+                    more: fn (?string $next): array => ['query' => self::applied($filter, 'id', $next)],
+                );
+            };
+
+            return is_int($filter->theme) || $filter->question !== null ? $this->snapshot($read) : $read();
         }
 
         return $this->search($query, $filter, $workspaceRow->id);

@@ -848,7 +848,9 @@ class ModelPinTest(unittest.TestCase):
                 self.assertIn(line, part)
             else:
                 self.assertIn('settings="$$(sh docker/settings-guard.sh)" || exit 1', part, name)
-                self.assertIn('eval "$$settings"', part, name)
+                # The cache the entrypoint made has no model server yet, so it is made again before the start.
+                self.assertRegex(part, r'eval "\$\$settings"\n(?: +#.*\n)? +\[ -z "\$\$settings" \] \|\| '
+                                       r'php artisan config:cache \|\| exit 1\n(?:.*\n)*? +exec php', name)
         dev = read("compose.dev.yaml")
         self.assertEqual(dev.count('settings=\\"$$(sh docker/settings-guard.sh)\\" || exit 1; eval \\"$$settings\\"'), 2)
 

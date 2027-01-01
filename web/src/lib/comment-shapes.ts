@@ -100,6 +100,8 @@ export type CommentFilter = {
   language: string | null;
   labels: [string, string][];
   q: string | null;
+  question?: number;
+  part?: 'cited' | 'read';
   theme?: number | 'none' | null;
   themeSentiment?: 'negative' | 'mixed' | null;
 };
@@ -131,8 +133,12 @@ export function appliedQuery(value: unknown): AppliedQuery | null {
   const theme = raw.theme === 'none' ? 'none' : idOrNull(raw.theme ?? null);
   const sentiment = raw.theme_sentiment ?? null;
   if (theme === undefined || (sentiment !== null && (theme === null || (sentiment !== 'negative' && sentiment !== 'mixed')))) return null;
-  if (theme && (raw.q !== null || raw.sort !== 'id')) return null;
+  const question = positiveInteger(raw.question);
+  const part = raw.part;
+  if ((raw.question !== undefined || part !== undefined) && (!question || (part !== 'cited' && part !== 'read'))) return null;
+  if ((theme || question) && (raw.q !== null || raw.sort !== 'id')) return null;
   const filter = {
+    ...(question ? { question, part } : {}),
     ...(theme ? { theme, themeSentiment: sentiment } : {}),
     q: textOrNull(raw.q),
     source: idOrNull(raw.source),
@@ -152,6 +158,10 @@ export function appliedQuery(value: unknown): AppliedQuery | null {
 // The same filter written out: for the page's links and for the call to the API.
 export function filterQuery(filter: CommentFilter, cursor: string | null = null): URLSearchParams {
   const query = new URLSearchParams();
+  if (filter.question && filter.part) {
+    query.set('question', String(filter.question));
+    query.set('part', filter.part);
+  }
   if (filter.theme) query.set('theme', String(filter.theme));
   if (filter.themeSentiment) query.set('theme_sentiment', filter.themeSentiment);
   if (filter.q) query.set('q', filter.q);

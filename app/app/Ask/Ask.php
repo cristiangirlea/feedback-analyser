@@ -22,53 +22,70 @@ use App\Support\OpenTransactions;
 use App\Support\WorkspaceContext;
 use Citable\Retrieval\Answer\Answerer;
 use Citable\Retrieval\Answer\AnswerRequest;
+use Citable\Retrieval\Answer\Writer;
 use Citable\Retrieval\Exceptions\AnswerFailed;
 use Citable\Retrieval\Exceptions\InvalidQuery;
 use Citable\Retrieval\Exceptions\InvalidScope;
 use Citable\Retrieval\Exceptions\InvalidVector;
+use Citable\Retrieval\Exceptions\SearchFailed;
 use Citable\Retrieval\Operator;
 use Citable\Retrieval\QueryVector;
 use Citable\Retrieval\Ranking\RankingRegistry;
 use Citable\Retrieval\Retriever;
 use Citable\Retrieval\Scope;
 use Citable\Retrieval\Settings;
+use Closure;
 use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use LogicException;
+use PDOException;
 
 final readonly class Ask
 {
+    public const int TOO_BROAD = 1;
+
     public function __construct(
         private AskSearch $search,
         private Retriever $retriever,
         private Settings $settings,
         private RankingRegistry $rankings,
         private MaskingClock $clock,
+        private Writer $writer,
     ) {}
 
-    public function answer(#[\SensitiveParameter] string $question, #[\SensitiveParameter] ?CommentFilter $filter = null): Question
+    /** @param (Closure(): int)|null $lockForWrite Locks and checks the caller, returning their user id. */
+    public function answer(#[\SensitiveParameter] string $question, #[\SensitiveParameter] ?CommentFilter $filter = null, ?Closure $lockForWrite = null): Question
     {
         if (array_filter(OpenTransactions::depths()) !== []) {
             throw new LogicException('Ask cannot run inside a transaction.');
         }
 
         $workspace = app(WorkspaceContext::class)->id() ?? throw new InvalidScope('Ask needs a workspace.');
-        $model = AskSearch::model($workspace);
         $filter ??= CommentFilter::fromValues([]);
-        [$scope, $filters] = self::scope($filter, $workspace);
+        try {
+            [$model, $scope, $filters] = DB::transaction(function () use ($workspace, $filter): array {
+                DB::select("select set_config('statement_timeout', ?, true)", [$this->settings->timeoutMilliseconds.'ms'], false);
+
+                return [AskSearch::model($workspace), ...self::scope($filter, $workspace)];
+            });
+        } catch (PDOException $failure) {
+            throw new SearchFailed($failure->getCode());
+        }
         $masked = $this->mask($question);
         $vector = $this->embed($masked, $model);
         $fusion = AskCorpus::fusion($model, $this->rankings);
         $search = $this->search->request($masked, $scope, $vector, $fusion);
         $request = new AnswerRequest($masked, $search, Config::float('ask.thresholds.'.$search->mode->value));
 
-        $recorder = new QuestionRecorder($masked, $filters);
-        $writer = app(ModelWriter::class);
+        $writer = $this->writer;
+        $recorder = new QuestionRecorder($masked, $filters, $writer, $lockForWrite);
         $answerer = new Answerer($this->retriever, $recorder, $this->settings, $writer);
         try {
             $answerer->answer(new AskCorpus($model), $request);
         } catch (AnswerFailed $failure) {
-            throw new ModelFailure($failure->timedOut() ? ModelFailure::SLOW : ($writer->failure ?? ModelFailure::INVALID));
+            $reason = $writer instanceof ModelWriter ? $writer->failure : null;
+            throw new ModelFailure($failure->timedOut() ? ModelFailure::SLOW : ($reason ?? ModelFailure::INVALID));
         }
 
         return Question::query()->findOrFail($recorder->id);
@@ -77,7 +94,7 @@ final readonly class Ask
     /** @return array{Scope, array<string, mixed>} */
     private static function scope(#[\SensitiveParameter] CommentFilter $filter, int $workspace): array
     {
-        if ($filter->words !== null) {
+        if ($filter->words !== null || $filter->question !== null) {
             throw new InvalidScope('Ask uses the question as its search words.');
         }
         $filters = $filter->applied();
@@ -89,6 +106,9 @@ final readonly class Ask
         $matches = $filter->comments()->orderBy('id')->limit($restricted ? Scope::MAX_IN_VALUES + 1 : 1)->pluck('id');
         if ($matches->isEmpty()) {
             // Only a match proves that the typed language, label names and values are already stored.
+            if ($filter->language !== null) {
+                $filters['unmatched_language'] = true;
+            }
             $filters['language'] = null;
             if ($filter->labels !== []) {
                 $filters['label'] = null;
@@ -101,7 +121,7 @@ final readonly class Ask
             return [$filter->scope($workspace), $filters];
         }
         if ($matches->count() > Scope::MAX_IN_VALUES) {
-            throw new InvalidScope('Narrow the theme or label filter.');
+            throw new InvalidScope('Narrow the theme or label filter.', self::TOO_BROAD);
         }
 
         return [$filter->scope($workspace, $matches->all()), $filters];

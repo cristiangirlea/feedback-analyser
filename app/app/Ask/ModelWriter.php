@@ -22,11 +22,15 @@ final class ModelWriter implements Writer
     // The package replaces writer exceptions, so keep only the reason for this call.
     public private(set) ?string $failure = null;
 
+    /** @var list<int> */
+    public private(set) array $readIds = [];
+
     public function __construct(private readonly Dispatcher $events) {}
 
     public function write(#[\SensitiveParameter] string $question, #[\SensitiveParameter] array $passages, int $budgetMilliseconds): WrittenAnswer
     {
         $this->failure = null;
+        $this->readIds = [];
         $deadline = hrtime(true) + $budgetMilliseconds * 1_000_000;
         try {
             $answer = $this->request($question, $passages, $deadline);
@@ -74,6 +78,7 @@ final class ModelWriter implements Writer
             }
             try {
                 $response = $provider->prompt(new AgentPrompt($agent, $message->text, [], $provider, $provider->defaultTextModel(), $timeout));
+                $this->readIds = array_map(intval(...), $message->ids);
                 break;
             } catch (RequestException $error) {
                 if ($budget !== CommentMessage::BYTES || ! in_array($error->getCode(), [400, 413], true)) {
