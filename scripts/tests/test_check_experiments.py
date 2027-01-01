@@ -86,6 +86,10 @@ class ExperimentsScriptTest(unittest.TestCase):
       echo container-id
       exit 0
     fi""")
+            stub = stub.replace("  exec)", """  exec)
+    case "$*" in
+      *"; truncate "*) if [ "${STUB_RESET:-0}" != 0 ]; then exit 1; fi ;;
+    esac""")
             docker.write_text(stub, encoding="utf-8", newline="\n")
             docker.chmod(0o700)
             for name in ("python", "python3"):
@@ -111,7 +115,9 @@ exit "${STUB_FETCH:-1}"
             (checkout / "app/database").mkdir(parents=True)
             shutil.copy(Path(ROOT, "app/database/roles.sql"), checkout / "app/database")
             if settings.get("STUB_PRIVATE"):
-                (folder / "private").mkdir()
+                (folder / "private/nested").mkdir(parents=True)
+                if settings.get("STUB_MOUNTED"):
+                    env[settings["STUB_MOUNTED"]] = (folder / "private").as_posix()
                 (checkout / "inside").mkdir()
                 (checkout / ".git").touch()
             if real:
@@ -326,11 +332,22 @@ fi
                   or "experiments.py" in call]
         self.assertEqual([re.search(r"(?:experiments.py|artisan) ([a-z:]+)", call)[1] for call in stages],
                          ["prepare", "migrate", *["evaluation:search"] * 6, "tune", "score"])
+        # Statistics of an undone repeat would slow the next, so each starts from empty tables.
+        for index, call in enumerate(calls):
+            if "evaluation:search" in call:
+                self.assertRegex(calls[index - 1], r"^exec fa-experiments-[0-9a-f]+-db psql .*-v ON_ERROR_STOP=1 "
+                                 r".*truncate users, workspaces, models, jobs restart identity cascade$")
+        self.assertTrue(any("autovacuum=off" in call for call in calls))
         self.assertIn("score retrieval --group comparison", stages[-1])
         self.assertIn("eval/results/retrieval:/results", stages[-1])
         fetched = next(call for call in calls if "scripts/fetch_data.py fetch" in call)
         self.assertIn("--only amazon-polarity --only scifact", fetched)
         self.assertFalse(any("/private" in call or "/bounds" in call for call in calls))
+
+    def test_retrieval_reset_failure(self):
+        result, calls = self.run_check(real=True, args=("retrieval",), STUB_RESET="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any("evaluation:search" in call for call in calls))
 
     def test_retrieval_held_out(self):
         args = ("retrieval", "--held-out")
@@ -359,6 +376,16 @@ fi
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(reason, result.stderr)
                 self.assertEqual(calls, [])
+
+    def test_private_folder_inside_mounted_folder(self):
+        for name in ("CHECK_BRIDGE_MODELS", "FEEDBACK_DATA_DIR"):
+            for private in ("../private", "../private/nested"):
+                with self.subTest(name=name, private=private):
+                    result, calls = self.run_check(real=True, args=("retrieval", "--held-out", "--private", private),
+                                                   STUB_PRIVATE="1", STUB_BOUNDS="1", STUB_MOUNTED=name)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("inside the model or data folder", result.stderr)
+                    self.assertEqual(calls, [])
 
     def test_language_before_prediction(self):
         for experiment, labels in (("aspects", ("aspects.jsonl", "aspects.json")),

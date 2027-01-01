@@ -72,6 +72,13 @@ if [ "$choice" = retrieval ] && [ "$part" = held-out ]; then
   parent="$private"
   while :; do
     if [ -e "$parent/.git" ]; then echo "refused a private folder inside a checkout" >&2; exit 2; fi
+    # Other containers of the run are given these whole.
+    for given in "${CHECK_BRIDGE_MODELS:-}" "${FEEDBACK_DATA_DIR:-}"; do
+      if [ -n "$given" ] && [ "$parent" -ef "$given" ]; then
+        echo "refused a private folder inside the model or data folder" >&2
+        exit 2
+      fi
+    done
     above="$(dirname "$parent")"
     if [ "$above" = "$parent" ]; then break; fi
     parent="$above"
