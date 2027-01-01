@@ -280,36 +280,67 @@ class ImagePins(unittest.TestCase):
 
     def test_images_with_a_digest_pass(self):
         dockerfile = (
-            f"# syntax=docker/dockerfile:1@{self.A}\nFROM --platform=linux/amd64 php:8@{self.A} AS base\n"
-            f"FROM base\nFROM scratch\nCOPY --from=base a b\nCOPY --from=tool/box@{self.A} a b\nRUN --mount=type=cache,from=base true\n"
+            f"# syntax=docker/dockerfile:1@{self.A}\nFROM --platform=linux/amd64 php:8@{self.A} AS Base\n"
+            f"FROM base\nFROM scratch\nCOPY --from=base a b\nCOPY --from=BASE a b\nCOPY --from=0 a b\nCOPY --from=tool/box:2@{self.A} a b\n"
+            "RUN --mount=type=cache,from=base true\nCOPY --from=package . .\nCOPY --from=other . .\n"
         )
-        stack = f"x-llm-image: &llm ghcr.io/o/llm@{self.A} # 1\n    image: *llm\n    image: ${{PREFIX:-a}}/app:local\n"
-        script = f'DB_IMAGE="o/db@{self.A}" # 1.2\nimage="check:run-$id"\ntried_image=1\ndocker run -v "$data:/data" "$DB_IMAGE" curl host:8080 a:192.0.2.1\n# o/db:1.2\n'
-        for name, text in (("app/check.Dockerfile", dockerfile), ("compose.yaml", stack), ("scripts/a.sh", script)):
-            with self.subTest(name=name):
-                self.assertEqual(self.failures(name, text), [])
+        stack = (
+            "    build: { context: ./a, additional_contexts: { package: ./p } }\n"
+            f"x-llm-image: &llm ghcr.io/o/llm@{self.A} # 1\n    image: *llm\n    image: ${{PREFIX:-a}}/app:local\n"
+            f"      - uses: docker://alpine:3@{self.A}\n    container:\n      - uses: actions/checkout@{'c' * 40} # v7\n"
+        )
+        script = (
+            f'DB_IMAGE="o/db@{self.A}" # 1.2\nimage="check:run-$id"\ntried_image=1 run_image=name-3\n'
+            "docker build --build-context other=packages/other .\n"
+            'docker run --rm --name "$name" ${more[@]+"${more[@]}"} -v "$data:/data" \\\n  --env "A=b c" -e X=1 "$DB_IMAGE" curl host:8080\n'
+            f"docker pull --quiet redis:7@{self.A}\n# docker run o/db:1.2\necho 'use alpine:3.20 here'\ndocker container rm a:1\n"
+        )
+        files = [("app/check.Dockerfile", dockerfile), ("compose.yaml", stack), ("scripts/a.sh", script)]
+        self.assertEqual(check_repo.image_pin_failures(files), [])
 
-    def test_an_image_without_a_digest_fails(self):
+    def test_an_image_without_a_digest_or_its_tag_fails(self):
         for name, line in (
             ("a/Dockerfile", "# syntax=docker/dockerfile:1"),
             ("a/Dockerfile", "FROM php:8.4 AS base"),
             ("a/check.Dockerfile", "from --platform=linux/amd64 php"),
             ("a/Dockerfile", "COPY --from=composer:2 /a /b"),
+            ("a/Dockerfile", "COPY --from=composer /a /b"),
             ("a/Dockerfile", "RUN --mount=type=bind,from=o/tool,target=/t true"),
+            ("a/Dockerfile", f"FROM o/db@{self.A}"),
             ("compose.yaml", "    image: o/db:1"),
             ("compose.yaml", '    image: "redis"'),
             ("compose.yaml", "x-db-image: &db o/db:1"),
+            ("compose.yaml", "    image: o/db@sha256:abc # 1"),
+            ("compose.yaml", f"    image: o/db@{self.A}"),
             (".github/workflows/ci.yml", "      - image: o/db:1"),
+            (".github/workflows/ci.yml", "    container: node:22"),
+            (".github/workflows/ci.yml", "      - uses: docker://alpine:3.20"),
             ("scripts/a.sh", 'DB_IMAGE="postgres"'),
-            ("scripts/a.sh", "docker run --rm o/db:1.2-pg16 \\"),
-            ("scripts/a.sh", "docker run --rm alpine:3.20 true"),
-            ("scripts/a.sh", "docker pull ghcr.io/o/db:latest"),
-            ("compose.yaml", "    image: o/db@sha256:abc"),
+            ("scripts/a.sh", "  local image=postgres:16"),
+            ("scripts/a.sh", "docker run --rm redis:7"),
+            ("scripts/a.sh", "docker run --rm redis"),
+            ("scripts/a.sh", "if ! docker pull alpine:latest; then"),
+            ("scripts/a.sh", 'out="$(docker run --name "a b" --env=X=1 -d o/db:1.2-pg16 true)"'),
+            ("scripts/a.sh", "docker container create --network none \\\n  alpine:3.20 true"),
+            ("scripts/a.sh", f'DB_IMAGE="o/db@{self.A}"'),
         ):
             with self.subTest(name=name, line=line):
                 failures = self.failures(name, "\n" + line + "\n")
                 self.assertEqual(len(failures), 1, failures)
                 self.assertTrue(failures[0].startswith(f"{name}:2: "), failures)
+
+    def test_the_image_of_a_docker_command_is_found_among_its_options(self):
+        for command, image in (
+            ("docker run --env=X=1 o/db:1 true", "o/db:1"),
+            ("docker run --rm -d o/db:1 true", "o/db:1"),
+            ("docker run --network none -v a:/b o/db:1 true", "o/db:1"),
+            ('docker run ${more[@]+"${more[@]}"} "${less[@]}" o/db:1 true', "o/db:1"),
+            ('docker run --name "a b" "$IMAGE" o/db:1', "$IMAGE"),
+            ("(docker pull o/db:1)", "o/db:1"),
+            ("docker image pull o/db:1; true", "o/db:1"),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(list(check_repo.docker_images(command)), [(1, image)])
 
     def test_one_tag_has_one_digest_everywhere(self):
         first = ("compose.yaml", f"    image: o/db@{self.A} # 1-pg16\n")

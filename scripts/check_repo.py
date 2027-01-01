@@ -57,6 +57,8 @@ DRIVE_PATH = re.compile(r"(?<![A-Za-z0-9_./-])[A-Za-z]:[\\/](?![\\/])[^\s\\/]")
 HOME_PATH = re.compile(r"/(?:Users|home)/[A-Za-z0-9_.-]+")
 EM_DASH = chr(0x2014)
 SHELL_TOOLS = ("Bash", "PowerShell")
+# The options of `docker run` that take no value; after any other one comes its value.
+DOCKER_FLAGS = {"--rm", "--detach", "-d", "--init", "--interactive", "-i", "--tty", "-t", "-it", "--quiet", "-q", "--read-only", "--privileged"}
 RULE_ENTRY = re.compile(r"^(Bash|PowerShell)\((.*)\)$", re.DOTALL)
 JOB_HEADER = re.compile(r"""^  (?:"([^"]*)"|'([^']*)'|([^\s:#"'][^:]*?))\s*:""")
 JOB_IF = re.compile(r"^    if:(.*)$")
@@ -318,53 +320,92 @@ def themes_locks_failures():
     return failures
 
 
-def image_references(path_name, text):
+def docker_images(text):
+    """Yield (line, image) for each `docker pull`, `run` or `create` of a script."""
+    lines = text.splitlines()
+    for number, line in enumerate(lines, 1):
+        if line.lstrip().startswith("#"):
+            continue
+        start = re.search(r"(?:^|[\s;&|(])docker\s+(?:image\s+|container\s+)?(?:pull|run|create)\s(.*)", line)
+        if not start:
+            continue
+        command, after = start[1], number
+        while command.endswith("\\") and after < len(lines):
+            command = command[:-1] + lines[after]
+            after += 1
+        # A quoted part is one word, whatever it holds.
+        words = iter(re.findall(r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"'])+""", command))
+        for word in words:
+            # An array holds options; its images are found where a variable gets them.
+            if re.match(r'"?\$\{\w+\[@\]', word):
+                continue
+            if not word.startswith("-"):
+                yield number, word.strip("\"'").rstrip(";)")
+                break
+            if "=" not in word and word not in DOCKER_FLAGS:
+                next(words, None)
+
+
+def image_references(path_name, text, contexts=()):
     """Yield (line, reference, tag) for each image a file pulls or builds from."""
     base = os.path.basename(path_name)
-    stages = {"scratch"}
-    for number, line in enumerate(text.splitlines(), 1):
-        code, _, comment = line.partition(" #")
-        tag = comment.split()[0] if comment.split() else None
-        if "Dockerfile" in base:
+    lines = text.splitlines()
+    found = []
+    if "Dockerfile" in base:
+        stages = {"scratch", *contexts}
+        for number, line in enumerate(lines, 1):
             syntax = re.match(r"#\s*syntax\s*=\s*(\S+)", line, re.I)
-            if syntax:
-                yield number, syntax[1], tag
             start = re.match(r"\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", line, re.I)
-            if start:
+            if syntax:
+                found.append((number, syntax[1]))
+            elif start:
                 if start[1].lower() not in stages:
-                    yield number, start[1], tag
+                    found.append((number, start[1]))
                 stages.add((start[2] or "").lower())
             elif not line.lstrip().startswith("#"):
-                # A bare name is a stage or a named build context.
                 for name in re.findall(r"(?:--|[\s,])from=([^\s,]+)", line):
-                    if re.search(r"[:/@]", name):
-                        yield number, name, tag
-        elif base.endswith((".yaml", ".yml")):
-            image = re.match(r"\s*(?:-\s+)?(?:image|x-[\w-]*image):\s*(?:&\S+\s+)?[\"']?([^\s\"'#]+)", line)
-            # A variable names an image that the stack builds itself; an alias points at a line read here.
-            if image and not image[1].startswith(("$", "*")):
-                yield number, image[1], tag
-        elif base.endswith(".sh") and not line.lstrip().startswith("#"):
-            found = [match[1] for match in re.findall(r"\b\w*image=([\"'])([a-z][\w./:@-]*)\1", code, re.I)]
-            found += re.findall(r"(?<![\w./:$}@-])((?:[a-z0-9][\w.-]*/)+[a-z0-9][\w.-]*:\w[\w.-]*|[a-z][\w-]*:(?!\d+(?:\.\d+){3})\d+\.\d[\w.-]*)(?![\w./:@-])", code)
-            for name in dict.fromkeys(found):
-                yield number, name, tag
+                    if name.lower() not in stages and not name.isdigit():
+                        found.append((number, name))
+    elif base.endswith((".yaml", ".yml")):
+        for number, line in enumerate(lines, 1):
+            image = re.match(r"\s*(?:-\s+)?(?:image|container|x-[\w-]*image):\s*(?:&\S+\s+)?[\"']?([^\s\"'#]+)", line)
+            action = re.match(r"\s*(?:-\s+)?uses:\s*[\"']?docker://([^\s\"'#]+)", line)
+            # A variable names an image the stack builds itself; an alias points at a line read here.
+            if (image or action) and not (image or action)[1].startswith(("$", "*")):
+                found.append((number, (image or action)[1]))
+    elif base.endswith(".sh"):
+        for number, line in enumerate(lines, 1):
+            if not line.lstrip().startswith("#"):
+                found += [(number, name) for _, name in re.findall(r"\b\w*image=([\"'])([a-z][\w./:@-]*)\1", line, re.I)]
+                found += [(number, name) for name in re.findall(r"\b\w*image=([a-z][\w.-]*[/:@][\w./:@-]*)", line, re.I)]
+        found += [(number, name) for number, name in docker_images(text) if "$" not in name]
+    for number, reference in found:
+        comment = lines[number - 1].partition(" #")[2].split()
+        yield number, reference, comment[0] if comment else None
 
 
 def image_pin_failures(files):
-    """Every image by digest, and one digest for one tag. `files` is a list of (path, text)."""
+    """Every image by digest with its tag beside it, and one digest for one tag. `files` is a list of (path, text)."""
     failures = []
     known = {}
+    contexts = set()
+    for _, text in files:
+        contexts.update(re.findall(r"--build-context[ =]([\w-]+)=", text))
+        for group in re.findall(r"additional_contexts:\s*\{([^}]*)\}", text):
+            contexts.update(re.findall(r"([\w-]+):\s", group))
     for path_name, text in files:
-        for number, reference, tag in image_references(path_name, text):
+        for number, reference, tag in image_references(path_name, text, contexts):
             name, _, digest = reference.partition("@")
             if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
                 failures.append(f"{path_name}:{number}: {reference} has no digest")
                 continue
             repository, inline = re.fullmatch(r"(.*?)(?::([^:/]+))?", name).groups()
             tag = inline or tag
+            if not tag:
+                failures.append(f"{path_name}:{number}: {repository} has no tag beside its digest")
+                continue
             first = known.setdefault((repository, tag), (digest, f"{path_name}:{number}"))
-            if tag and first[0] != digest:
+            if first[0] != digest:
                 failures.append(f"{path_name}:{number}: {repository} {tag} has another digest than {first[1]}")
     return failures
 
