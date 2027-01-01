@@ -328,6 +328,9 @@ def language_answers(args, folder, rows):
 
 
 def score_group(args, result):
+    if args.experiment == "investigations":
+        import investigations
+        return investigations.score(args, result)
     if args.experiment == "retrieval":
         import retrieval
         return retrieval.score(args, result)
@@ -426,7 +429,7 @@ def fixture_check(result, reference):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["prepare", "score", "segments", "tune", "sample", "check-language"])
-    parser.add_argument("experiment", choices=["masking", "sentiment", "aspects", "themes", "retrieval"])
+    parser.add_argument("experiment", choices=["masking", "sentiment", "aspects", "themes", "retrieval", "investigations"])
     parser.add_argument("--group")
     parser.add_argument("--private", type=Path)
     parser.add_argument("--held-out", action="store_true")
@@ -447,7 +450,7 @@ def main():
     parser.add_argument("--results", type=Path, default=Path("/results"))
     parser.add_argument("--language", type=Path)
     parser.add_argument("--modified", action="store_true")
-    for name in ("commit", "app", "bridge", "tool"):
+    for name in ("commit", "app", "bridge", "tool", "analyst", "model"):
         parser.add_argument("--" + name)
     args = parser.parse_args()
     try:
@@ -459,6 +462,12 @@ def main():
             raise ExperimentError("fixture cannot use held-out data")
         if args.private and not (args.experiment == "retrieval" and args.action == "prepare" and args.held_out):
             raise ExperimentError("private inputs require held-out retrieval preparation")
+        if args.experiment == "investigations":
+            if (args.action != "score" or args.part != "development" or args.group != "investigations"
+                    or args.language or args.language_record or args.system or args.number is not None
+                    or args.bounds or args.reuse or args.comparison_record or args.extra):
+                raise ExperimentError("invalid investigation options")
+            return score(args)
         if args.experiment == "retrieval":
             import retrieval
             if (args.language or args.reuse or args.system or args.language_record

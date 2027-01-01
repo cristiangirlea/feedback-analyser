@@ -26,6 +26,7 @@ final class EvaluationPredictCommand extends Command
     protected $description = 'Predict on evaluation items without opening a workspace';
 
     use EvaluationInput;
+    use EvaluationReport;
 
     /** @var resource */
     private $file;

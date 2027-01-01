@@ -7,8 +7,9 @@
 
 ## Experiments
 
-Run `bash scripts/run_experiments.sh [masking|sentiment|aspects|themes|retrieval|both|all]` from a checkout with
-Docker, Git and Python 3.10 or later. The default and both run masking and sentiment on development data. All adds aspects, themes and retrieval.
+Run `bash scripts/run_experiments.sh [masking|sentiment|aspects|themes|retrieval|investigations|both|all]` from a checkout with
+Docker, Git and Python 3.10 or later. The default and both run masking and sentiment on
+development data. All adds aspects, themes, retrieval and investigations.
 `--held-out` requires an explicit sentiment, aspects, themes or retrieval run and requests the release split.
 Set `CHECK_BRIDGE_MODELS` to an absolute
 directory to keep model files between runs.
@@ -18,7 +19,7 @@ include the language-model column. The script fetches and verifies the
 datasets, builds the app and scorer images and starts the bridge. The tool installs
 the hashed scorer dependencies and Parquet reader in its image.
 
-Each system predicts three times. The first file supplies the scores. The record
+Except for investigations, each system predicts three times. The first file supplies the scores. The record
 gives the three hashes and whether they match. It marks the commit as modified
 when Git reports changes outside `eval/results/`, including untracked files.
 The script prints each results path. The first development run writes to
@@ -54,6 +55,11 @@ only after that comparison. See the [design](../eval/themes/README.md).
 Run `bash scripts/run_experiments.sh retrieval` to compare Ask's search modes on the
 question set and SciFact. It tunes the refusal thresholds and starts a scratch database.
 Its held-out run also needs `--private DIR`. See the [design](../eval/retrieval/README.md).
+
+Run `bash scripts/run_experiments.sh investigations` for one run per alert with the
+bundled model. Set `CHECK_LLM_MODELS` to an existing absolute directory to reuse it.
+Add `--fixture` for scripted chat answers. The [design](../eval/investigations/README.md)
+lists the checks and limits. Results go in `eval/results/investigations/`.
 
 ## The demo seed
 

@@ -21,8 +21,8 @@ const WAYS_ROUND_THE_MODEL = [
 
 // Match only the named expressions so a second call stays visible.
 const ALLOWED_EXPRESSIONS = [
-    // The lock keeps a workspace from appearing between the scratch check and the rollback.
-    'Console/Commands/EvaluationSearchCommand.php' => [
+    // The lock keeps a workspace from appearing between the scratch check and the end of the transaction.
+    'Console/Commands/EvaluationScratch.php' => [
         "DB::statement('lock table workspaces in share row exclusive mode nowait');",
     ],
     'Models/AgentRunToken.php' => [

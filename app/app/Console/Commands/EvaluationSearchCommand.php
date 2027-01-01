@@ -40,6 +40,8 @@ use Throwable;
 final class EvaluationSearchCommand extends Command
 {
     use EvaluationInput;
+    use EvaluationReport;
+    use EvaluationScratch;
 
     protected $signature = 'evaluation:search {--texts=} {--questions=} {--output=} {--scratch} {--first-window} {--demo}';
 
@@ -55,17 +57,9 @@ final class EvaluationSearchCommand extends Command
         $texts = $this->option('texts');
         $questions = $this->option('questions');
         $output = $this->option('output');
-        foreach ([$texts, $questions, $output] as $path) {
-            if (! is_string($path) || $path === '' || $path === '-' || str_contains($path, '://')) {
-                return $this->report('invalid_options', self::INVALID);
-            }
-        }
-        if (app()->isProduction() && ! $this->option('scratch')) {
-            return $this->report('scratch_required', self::INVALID);
-        }
-        $metadata = $output.'.json';
-        if (file_exists($output) || is_link($output) || file_exists($metadata) || is_link($metadata)) {
-            return $this->report('output_exists', self::INVALID);
+        $error = $this->scratchError($texts, $questions, $output);
+        if ($error !== null) {
+            return $this->report($error, self::INVALID);
         }
 
         $original = Config::getMany(['ask.rerank', 'queue.default', 'imports.dedup_key']);
@@ -94,18 +88,8 @@ final class EvaluationSearchCommand extends Command
             }
             $this->failure = 'output_failed';
             $record['seconds'] = (hrtime(true) - $started) / 1e9;
-            $json = json_encode($record, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)."\n";
-            if (@file_put_contents($folder.'/rows', $rows) !== strlen($rows)
-                || @file_put_contents($folder.'/record', $json) !== strlen($json)
-                || ! @link($folder.'/record', $metadata)) {
-                throw new RuntimeException;
-            }
-            if (! @link($folder.'/rows', $output)) {
-                @unlink($metadata);
-                throw new RuntimeException;
-            }
 
-            return $this->report(rtrim($json), self::SUCCESS);
+            return $this->report($this->publish($folder, $output, $rows, $record), self::SUCCESS);
         } catch (Throwable) {
             return $this->report($this->failure.' '.$this->item, self::FAILURE);
         } finally {
@@ -113,22 +97,6 @@ final class EvaluationSearchCommand extends Command
             @unlink($folder.'/record');
             @unlink($folder.'/rows');
             @rmdir($folder);
-        }
-    }
-
-    private function guardDatabase(): void
-    {
-        if (! DB::scalar(<<<'SQL'
-            select right(current_database(), 5) = '_test' and current_user = ?
-                and not (rolsuper or rolbypassrls or pg_has_role((select relowner from pg_class where oid = 'workspaces'::regclass), 'USAGE'))
-            from pg_roles where rolname = current_user
-            SQL, [Config::string('database.connections.pgsql.username')])) {
-            throw new RuntimeException;
-        }
-        DB::statement('lock table workspaces in share row exclusive mode nowait');
-        // Every comment has a workspace by foreign key. A scoped count can hide them both.
-        if (DB::scalar('select exists (select from app_workspace_ids())')) {
-            throw new RuntimeException;
         }
     }
 

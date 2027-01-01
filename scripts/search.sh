@@ -3,6 +3,15 @@ start_database() {
   local database="$run-db" storage="$run-postgres" owner=feedback_owner_test
   local admin=check_admin owner_password="scratch-owner-$suffix" password="scratch-app-$suffix"
   local db=feedback_test
+  local role=()
+  if [ "${1:-}" = investigations ]; then
+    database="$run-investigationdb"
+    storage="$run-investigationdata"
+    role=(-e ANALYST_TOKEN)
+  fi
+  search_host="$database"
+  search_admin="$admin"
+  search_name="$db"
   search_db=(-e "DB_HOST=$database" -e "DB_DATABASE=$db" -e "DB_USERNAME=$db" -e "DB_PASSWORD=$password")
   owned_volume "$storage"
   docker run --detach --name "$database" --label "$label" --network "$network" \
@@ -17,7 +26,7 @@ start_database() {
     fi
     sleep 1
   done
-  docker exec -i -e "DB_MIGRATION_PASSWORD=$owner_password" -e "DB_PASSWORD=$password" \
+  docker exec -i ${role[@]+"${role[@]}"} -e "DB_MIGRATION_PASSWORD=$owner_password" -e "DB_PASSWORD=$password" \
     "$database" psql -q -v ON_ERROR_STOP=1 -U "$admin" -d "$db" -v "owner=$owner" -v "app=$db" \
     --file=- < app/database/roles.sql >/dev/null
   docker run --rm --name "$run-migrate" --label "$label" --network "$network" \
