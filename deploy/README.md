@@ -533,7 +533,8 @@ does that step alone. It:
   line, that it answers on its own port and reaches nothing outside its network, and that a caller
   with the key reads the model list while `/slots` and `/metrics` are refused;
 - runs the two documented commands that recreate the callers, and reads the model server each of
-  the three has from its own process: the profile's, then the one a set `LLM_BASE_URL` names;
+  the three has from its own process: the profile's, then the one a set `LLM_BASE_URL` names; reads
+  the same from the cached settings `app` and `worker` run on;
 - from a container on `llm_net`, sends one chat request with a JSON Schema
   (`deploy/llm_probe.py`: a name of at most six words and a one-sentence description for three
   masked comments about late deliveries, thinking off, at most 200 tokens, a 180 second timeout):
