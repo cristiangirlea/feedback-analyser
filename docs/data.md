@@ -236,6 +236,7 @@ The [question set](../eval/questions/README.md) uses the pinned amazon_polarity 
 file. A maintainer splits each kind with a private key and publishes only the development
 items, counts and keyed digests. The held-out questions and key stay outside the checkout.
 Language models wrote and checked the first set, its blind sample included.
+The [retrieval experiment](../eval/retrieval/README.md) pairs these splits with SciFact training claims for development and development claims for held-out use.
 
 E3 uses train.xml for development and test.xml only with --held-out. E4 tunes and
 compares on separate parts of train.csv. A held-out run uses the saved bounds on

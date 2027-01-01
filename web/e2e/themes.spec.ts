@@ -435,8 +435,8 @@ test('a viewer opens every board count and returns with the same filter', async 
   await page.goto('/themes');
   expect(before - await r.remaining() - 1).toBeLessThanOrEqual(5);
   await expect(page.getByTestId('workspace-role')).toHaveText('viewer');
-  await page.getByLabel('From').fill('2026-11-12');
-  await page.getByLabel('To').fill('2026-11-15');
+  await page.getByLabel('From', { exact: true }).fill('2026-11-12');
+  await page.getByLabel('To', { exact: true }).fill('2026-11-15');
   await page.getByLabel('Source').selectOption({ label: 'Bulk shop' });
   await page.getByRole('button', { name: 'Show' }).click();
   await expect(page.getByText('Alerts cover all comments', { exact: false })).toBeVisible();
@@ -458,13 +458,13 @@ test('a viewer opens every board count and returns with the same filter', async 
     await link.click();
     if (remaining !== null) expect(remaining - await r.remaining() - 1).toBeLessThanOrEqual(6);
     await expect(page.getByTestId('comments-total')).toHaveText(count);
-    await expect(page.getByLabel('From')).toHaveValue('2026-11-12');
-    await expect(page.getByLabel('To')).toHaveValue('2026-11-15');
+    await expect(page.getByLabel('From', { exact: true })).toHaveValue('2026-11-12');
+    await expect(page.getByLabel('To', { exact: true })).toHaveValue('2026-11-15');
     await expect(page.getByLabel('Source')).toHaveValue(String(bulk.source));
     if (i !== 0) await expect(page.getByLabel('Search words')).toHaveCount(0);
     await r.link('Back to theme board').click();
-    await expect(page.getByLabel('From')).toHaveValue('2026-11-12');
-    await expect(page.getByLabel('To')).toHaveValue('2026-11-15');
+    await expect(page.getByLabel('From', { exact: true })).toHaveValue('2026-11-12');
+    await expect(page.getByLabel('To', { exact: true })).toHaveValue('2026-11-15');
     await expect(page.getByLabel('Source')).toHaveValue(String(bulk.source));
   }
   const fresh = await review(page, 'viewer', true);
@@ -477,7 +477,7 @@ test('a viewer opens every board count and returns with the same filter', async 
 test('the board keeps other filters and a source from a later page', async ({ page }) => {
   const r = await review(page, 'viewer', true);
   const headers = { Authorization: `Bearer ${bulk.owner}` };
-  for (const name of ['Second shop', 'Third shop']) {
+  for (const name of ['Shop in town', 'Third shop']) {
     expect((await r.api.post(`${r.path}/sources`, { headers, data: { name: unique(name) } })).status()).toBe(201);
   }
   await page.goto('/themes?from=2026-12-01&to=2026-11-15&rating=3&language=en&label[0][name]=channel&label[0][value]=web');
@@ -486,8 +486,8 @@ test('the board keeps other filters and a source from a later page', async ({ pa
   await r.link('More sources').click();
   await expect(page.getByText('Rating 3.', { exact: false })).toContainText('channel = web');
   await r.link('First sources').click();
-  await expect(page.getByLabel('To')).toHaveValue('2026-11-15');
-  await page.getByLabel('From').fill('2026-11-12');
+  await expect(page.getByLabel('To', { exact: true })).toHaveValue('2026-11-15');
+  await page.getByLabel('From', { exact: true }).fill('2026-11-12');
   await r.button('Show').click();
   await expect(page.locator('main a[href^="/comments?"]').first()).toHaveText('2 comments');
   await page.locator('main a[href^="/comments?"]').first().click();
@@ -530,7 +530,7 @@ test('theme passages retain masks and code point offsets in the full comment', a
   await expect(page.locator('mark .sr-only').first()).toHaveText('Theme passage begins.');
   await page.goto(`/comments?theme=${delivery.id}&theme_sentiment=negative&from=2026-12-01&to=2026-11-01`);
   await expect(page.getByTestId('filter-problem')).toBeVisible();
-  await page.getByLabel('From').fill('2026-10-01');
+  await page.getByLabel('From', { exact: true }).fill('2026-10-01');
   await r.button('Show').click();
   await expect(page.locator('[name=theme_sentiment]')).toHaveValue('negative');
   await expect(page.locator('[name=theme]')).toHaveValue(String(delivery.id));

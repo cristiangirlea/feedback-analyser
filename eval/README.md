@@ -2,8 +2,8 @@
 
 The app predicts. The tool in this folder builds inputs and matches each answer to its
 reference. The scorer in `packages/evaluation` writes the results and the page. See
-[masking](masking/README.md), [sentiment](sentiment/README.md), [aspects](aspects/README.md) and
-[themes](themes/README.md) for the designs and
+[masking](masking/README.md), [sentiment](sentiment/README.md), [aspects](aspects/README.md),
+[themes](themes/README.md) and [retrieval](retrieval/README.md) for the designs and
 [scripts](../scripts/README.md) for the runs.
 
 The [question set](questions/README.md) uses checked questions about product reviews for

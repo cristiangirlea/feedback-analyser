@@ -17,4 +17,5 @@
 !gold/sentiment-robustness.jsonl
 !thresholds/masking.json
 !pins/datasets.json
+!retrieval/questions.json
 !requirements.txt

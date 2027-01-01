@@ -7,9 +7,9 @@
 
 ## Experiments
 
-Run `bash scripts/run_experiments.sh [masking|sentiment|aspects|themes|both|all]` from a checkout with
-Docker, Git and Python 3.10 or later. The default and both run masking and sentiment on development data. All adds aspects and themes.
-`--held-out` requires an explicit sentiment, aspects or themes run and requests the release split.
+Run `bash scripts/run_experiments.sh [masking|sentiment|aspects|themes|retrieval|both|all]` from a checkout with
+Docker, Git and Python 3.10 or later. The default and both run masking and sentiment on development data. All adds aspects, themes and retrieval.
+`--held-out` requires an explicit sentiment, aspects, themes or retrieval run and requests the release split.
 Set `CHECK_BRIDGE_MODELS` to an absolute
 directory to keep model files between runs.
 Pass `--language DIR` with the [client's](../eval/aspects/README.md) answers and records,
@@ -50,6 +50,10 @@ Add `--sample layer-own` to write the private hand-reading page and key under
 A held-out themes run checks the first published comparison's tuning.json against
 its record. Run `bash scripts/run_experiments.sh themes --held-out`
 only after that comparison. See the [design](../eval/themes/README.md).
+
+Run `bash scripts/run_experiments.sh retrieval` to compare Ask's search modes on the
+question set and SciFact. It tunes the refusal thresholds and starts a scratch database.
+Its held-out run also needs `--private DIR`. See the [design](../eval/retrieval/README.md).
 
 ## The demo seed
 

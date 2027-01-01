@@ -58,6 +58,12 @@ final class ModelProvenance
     }
 
     /** @return array{revision: string, file_hash: string}|null */
+    public static function rerank(): ?array
+    {
+        return self::of(Config::string('masking.model_manifest_dir'), ['rerank' => ['model.onnx', 'tokenizer.json']]);
+    }
+
+    /** @return array{revision: string, file_hash: string}|null */
     public static function classify(): ?array
     {
         return self::of(Config::string('sentiment.model_manifest_dir'), self::CLASSIFY_FILES);

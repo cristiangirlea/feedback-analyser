@@ -8,9 +8,10 @@ choice=both
 language=
 bounds=
 sample=
+private=
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    masking|sentiment|aspects|themes|both|all) choice="$1" ;;
+    masking|sentiment|aspects|themes|retrieval|both|all) choice="$1" ;;
     --sample)
       shift
       sample="${1:?missing configuration}"
@@ -21,6 +22,9 @@ while [ "$#" -gt 0 ]; do
     --bounds)
       shift
       bounds="${1:?missing tuning file}" ;;
+    --private)
+      shift
+      private="${1:?missing private folder}" ;;
     --held-out) part=held-out ;;
     --fixture) mode=demo ;;
     --language)
@@ -31,7 +35,7 @@ while [ "$#" -gt 0 ]; do
       shift
       language="$1"
       ;;
-    *) echo "usage: run_experiments.sh [masking|sentiment|aspects|themes|both|all] [--held-out] [--language DIR] [--bounds FILE] [--sample NAME]" >&2; exit 2 ;;
+    *) echo "usage: run_experiments.sh [masking|sentiment|aspects|themes|retrieval|both|all] [--held-out] [--private DIR] [--language DIR] [--bounds FILE] [--sample NAME]" >&2; exit 2 ;;
   esac
   shift
 done
@@ -40,11 +44,36 @@ if [ "$mode" = demo ] && { [ "$part" != development ] || [ -n "$language" ]; }; 
   exit 2
 fi
 if [[ "$choice" =~ ^(masking|both|all)$ ]] && [ "$part" = held-out ]; then
-  echo "--held-out requires sentiment, aspects or themes" >&2
+  echo "--held-out requires sentiment, aspects, themes or retrieval" >&2
+  exit 2
+fi
+if [ "$choice" = retrieval ] && [ "$part" = held-out ]; then
+  if [ ! -d "$private" ] || [ -L "$private" ]; then
+    echo "held-out retrieval requires --private with the folder of the held-out questions" >&2
+    exit 2
+  fi
+  private="$(cd "$private" && pwd -P)"
+  # The container cannot see what lies above the folder it is given.
+  parent="$private"
+  while :; do
+    if [ -e "$parent/.git" ]; then echo "refused a private folder inside a checkout" >&2; exit 2; fi
+    # Other containers of the run are given these whole.
+    for given in "${CHECK_BRIDGE_MODELS:-}" "${FEEDBACK_DATA_DIR:-}"; do
+      if [ -n "$given" ] && [ "$parent" -ef "$given" ]; then
+        echo "refused a private folder inside the model or data folder" >&2
+        exit 2
+      fi
+    done
+    above="$(dirname "$parent")"
+    if [ "$above" = "$parent" ]; then break; fi
+    parent="$above"
+  done
+elif [ -n "$private" ]; then
+  echo "--private requires held-out retrieval" >&2
   exit 2
 fi
 if [ -n "$language" ]; then
-  if [[ "$choice" =~ ^(masking|themes|all)$ ]]; then
+  if [[ "$choice" =~ ^(masking|themes|retrieval|all)$ ]]; then
     echo "--language requires sentiment or aspects" >&2
     exit 2
   fi
@@ -66,9 +95,9 @@ if [ -n "$bounds" ] && { [ "$choice" != themes ] || [ "$part" != development ] |
   echo "--bounds requires development themes" >&2
   exit 2
 fi
-if [ "$choice" = themes ] && [ "$part" = held-out ]; then
-  bounds=eval/results/themes/comparison/tuning.json
-  for parent in eval eval/results eval/results/themes eval/results/themes/comparison "$bounds"; do
+if [[ "$choice" =~ ^(themes|retrieval)$ ]] && [ "$part" = held-out ]; then
+  bounds="eval/results/$choice/comparison/tuning.json"
+  for parent in eval eval/results "eval/results/$choice" "eval/results/$choice/comparison" "$bounds"; do
     if [ -L "$parent" ]; then echo "refused linked tuning file" >&2; exit 2; fi
   done
   if [ ! -f "$bounds" ]; then echo "missing tuning file" >&2; exit 2; fi
@@ -101,6 +130,7 @@ created_images=()
 created_volumes=()
 created_containers=()
 source scripts/bridge.sh
+source scripts/search.sh
 cleanup() {
   local status=$? left="" resource
   trap - EXIT INT TERM HUP
@@ -138,7 +168,7 @@ trap 'exit 143' TERM
 
 experiments=("$choice")
 if [ "$choice" = both ]; then experiments=(masking sentiment); fi
-if [ "$choice" = all ]; then experiments=(masking sentiment aspects themes); fi
+if [ "$choice" = all ]; then experiments=(masking sentiment aspects themes retrieval); fi
 if [ -n "$sample" ] && { [ "$choice" != themes ] || [ "$part" != development ] || [ "$mode" != real ]; }; then
   echo "--sample requires themes comparison" >&2
   exit 2
@@ -185,6 +215,7 @@ else
     case "$experiment" in
       masking) datasets+=(--only bridge-ner-fixtures) ;;
       sentiment) datasets+=(--only uci-sentiment-sentences --only amazon-polarity) ;;
+      retrieval) datasets+=(--only amazon-polarity --only scifact) ;;
       aspects|themes)
         dataset=mams-atsa
         ext=xml
@@ -258,7 +289,17 @@ status=0
 for experiment in "${experiments[@]}"; do
   split_options=()
   if [ "$part" = held-out ]; then split_options=(--held-out); fi
-  groups="$(offline python experiments.py prepare "$experiment" --limit "$limit" --part "$part" ${split_options[@]+"${split_options[@]}"} ${fixture[@]+"${fixture[@]}"})"
+  base_mounts=(${mounts[@]+"${mounts[@]}"})
+  published=()
+  if [ "$experiment" = retrieval ] && [ "$part" = held-out ]; then
+    directory="$(cd "$(dirname "$bounds")" && pwd -W 2>/dev/null || pwd)"
+    folder="$(cd "$private" && pwd -W 2>/dev/null || pwd)"
+    mounts+=(-v "$folder:/private:ro" -v "$directory/tuning.json:/bounds:ro" -v "$directory/record.json:/comparison-record:ro")
+    published=(--private /private --bounds /bounds --comparison-record /comparison-record)
+  fi
+  groups="$(offline python experiments.py prepare "$experiment" --limit "$limit" --part "$part" ${split_options[@]+"${split_options[@]}"} ${published[@]+"${published[@]}"} ${fixture[@]+"${fixture[@]}"})"
+  mounts=(${base_mounts[@]+"${base_mounts[@]}"})
+  if [ "$experiment" = retrieval ]; then start_database; fi
   if [ -n "$language" ] && [ "$experiment" != masking ]; then
     for group in $groups; do
       if [ "$group" = robustness ]; then continue; fi
@@ -285,15 +326,19 @@ for experiment in "${experiments[@]}"; do
         done
       elif [ "$experiment" = themes ]; then
         predict embed embed "$group" "$number"
+      elif [ "$experiment" = retrieval ]; then
+        search "$group" "$number"
       else
         predict sentiment classify "$group" "$number"
       fi
     done
   done
+  # Both groups of retrieval share one page, since the default needs both.
+  if [ "$experiment" = retrieval ]; then groups=comparison; fi
   for group in $groups; do
     if [ "$group" = tuning ]; then continue; fi
     base_mounts=(${mounts[@]+"${mounts[@]}"})
-    options=(--results /work/results)
+    options=(--results "/work/results/$experiment")
     if [ "$mode" = real ]; then
       result="eval/results/$experiment"
       if [ "$part" = development ] && [ -d "$result/$group" ] && [ ! -L "$result/$group" ]; then
@@ -334,6 +379,14 @@ for experiment in "${experiments[@]}"; do
           --tool "$(docker image inspect "$tool" --format '{{.Id}}')"
         if [ "$mode" = real ]; then echo "saved $result/$saved"; fi
         options+=(--bounds "$tuning")
+      fi
+    elif [ "$experiment" = retrieval ]; then
+      if [ "$part" = held-out ]; then
+        directory="$(cd "$(dirname "$bounds")" && pwd -W 2>/dev/null || pwd)"
+        mounts+=(-v "$directory/tuning.json:/bounds:ro" -v "$directory/record.json:/comparison-record:ro")
+        options+=(--bounds /bounds --comparison-record /comparison-record)
+      else
+        offline python experiments.py tune retrieval ${fixture[@]+"${fixture[@]}"}
       fi
     fi
     code=0

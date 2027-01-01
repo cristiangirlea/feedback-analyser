@@ -1,0 +1,8 @@
+{"id": 11, "claim": "We observed that bean shoots grew towards the light.", "evidence": {"1": [{"sentences": [0], "label": "SUPPORT"}]}, "cited_doc_ids": [8]}
+{"id": 12, "claim": "We observed that thick glass cooled more slowly.", "evidence": {"2": [{"sentences": [0], "label": "SUPPORT"}]}, "cited_doc_ids": [8]}
+{"id": 13, "claim": "We observed that dry soil absorbed the first drops.", "evidence": {"3": [{"sentences": [0], "label": "SUPPORT"}]}, "cited_doc_ids": [8]}
+{"id": 14, "claim": "We observed that crystals formed at the edge of the dish.", "evidence": {"4": [{"sentences": [0], "label": "SUPPORT"}]}, "cited_doc_ids": [8]}
+{"id": 15, "claim": "We observed that the moths rested after dark.", "evidence": {"5": [{"sentences": [0], "label": "SUPPORT"}]}, "cited_doc_ids": [8]}
+{"id": 16, "claim": "We observed that the balloon expanded on ascent.", "evidence": {"6": [{"sentences": [0], "label": "SUPPORT"}]}, "cited_doc_ids": [8]}
+{"id": 17, "claim": "We observed that the highest tide occurred at noon.", "evidence": {}, "cited_doc_ids": [8]}
+{"id": 18, "claim": "We observed that pollen grains settled on the slide.", "evidence": {}, "cited_doc_ids": [8]}

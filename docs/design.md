@@ -543,6 +543,8 @@ nothing about feedback. It needs neither the bridge nor the Laravel AI SDK: both
 
 The app masks a question before it reaches the package, so the record holds masked text only.
 
+The [retrieval design](../eval/retrieval/README.md) gives the splits, refusal thresholds and paired comparisons.
+
 Its second implementation is its own vector-only mode, which is Laravel's vector query and nothing
 else. E5 compares the modes on the question set and on a public retrieval set. For measurement
 only, E6 also counts what would have reached a user with the checks switched off; the product

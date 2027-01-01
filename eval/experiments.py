@@ -328,6 +328,9 @@ def language_answers(args, folder, rows):
 
 
 def score_group(args, result):
+    if args.experiment == "retrieval":
+        import retrieval
+        return retrieval.score(args, result)
     folder = args.work / args.group
     if args.experiment in ("aspects", "themes"):
         check_split(folder, args.part, args.experiment, args.group)
@@ -423,8 +426,9 @@ def fixture_check(result, reference):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["prepare", "score", "segments", "tune", "sample", "check-language"])
-    parser.add_argument("experiment", choices=["masking", "sentiment", "aspects", "themes"])
+    parser.add_argument("experiment", choices=["masking", "sentiment", "aspects", "themes", "retrieval"])
     parser.add_argument("--group")
+    parser.add_argument("--private", type=Path)
     parser.add_argument("--held-out", action="store_true")
     parser.add_argument("--system")
     parser.add_argument("--number", type=int)
@@ -449,10 +453,27 @@ def main():
     try:
         if args.held_out:
             args.part = "held-out"
-        if args.experiment in ("aspects", "themes") and args.part == "held-out" and not args.held_out:
+        if args.experiment in ("aspects", "themes", "retrieval") and args.part == "held-out" and not args.held_out:
             raise ExperimentError("held-out data requires --held-out")
         if args.fixture and args.part == "held-out":
             raise ExperimentError("fixture cannot use held-out data")
+        if args.private and not (args.experiment == "retrieval" and args.action == "prepare" and args.held_out):
+            raise ExperimentError("private inputs require held-out retrieval preparation")
+        if args.experiment == "retrieval":
+            import retrieval
+            if (args.language or args.reuse or args.system or args.language_record
+                    or args.number is not None or (args.group and args.action != "score")
+                    or (args.action == "prepare" and args.held_out and not args.private)
+                    or (not args.held_out and (args.bounds or args.comparison_record))):
+                raise ExperimentError("invalid retrieval options")
+            if args.action == "prepare":
+                retrieval.prepare(args)
+                return 0
+            if args.action == "tune":
+                return retrieval.tune(args)
+            if args.action != "score" or args.group != "comparison":
+                raise ExperimentError("invalid retrieval action or group")
+            return score(args)
         if args.reuse and (args.action != "score" or args.experiment != "themes"
                            or args.part != "development" or args.fixture):
             raise ExperimentError("reuse requires development themes")
