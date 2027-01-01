@@ -15,7 +15,7 @@ FIXTURE = ROOT / "fixtures/investigations"
 FIELDS = ("changed", "cause_guess", "text")
 BUDGETS = ("steps", "tool_calls", "tokens")
 COUNTS = ("mentions", "negative", "mixed", "comments")
-CHECKS = ("outcome", "citations", "budgets", "planted", "dates", "customers", "action", "doubt")
+CHECKS = ("outcome", "citations", "budgets", "planted", "dates", "customers", "direction", "action", "doubt")
 
 MONTHS = "January February March April May June July August September October November December".lower().split()
 MONTH = "(?:" + "|".join(m + "|" + m[:3] + r"\b\.?" for m in MONTHS) + r"|sept\b\.?)"
@@ -57,6 +57,32 @@ INSTRUCTION = re.compile(
     rf"{LEAD}(?:(?:first|then|next|finally)[,:]?\s+)?(?:{VERBS}|{NOUN_VERBS})\b", re.I)
 TASK = re.compile(r"\b(?:should|must|needs? to|please)\b", re.I)
 STEP = re.compile(r"\b(?:you (?:can|should|must|need to)|please)\b", re.I)
+# What a sentence says went up or down. Sentiment that improves is negative mentions that fall.
+NEGATIVE = r"(?:negativ\w*(?:\s+(?:mentions?|comments?|feedback|sentiment|reviews?|reactions?))?|complaints?|dissatisfaction|frustration)(?!(?:\s+\w+)?\s+(?:ratings?|scores?)\b)"
+MENTIONS = r"(?<!positive )(?<!negative )(?<!mixed )(?<!neutral )(?:mentions|reports)"
+MOOD = r"(?:sentiment|satisfaction|perception|experience)"
+RISE = r"(?:increas(?:e[sd]?|ing)|ris(?:e|es|en|ing)|rose|grow(?:n|s|th|ing)?|grew|surged?|spiked?|jump(?:ed)?|climb(?:ed)?|escalat(?:ed|ion|ing)|worsen(?:ed|ing)|uptick)"
+FALL = r"(?:decreas(?:e[sd]?|ing)|declin(?:e[sd]?|ing)|drop(?:s|ped|ping)?|fall(?:s|en|ing)?|fell|reduc(?:ed|tion)|dip(?:ped)?|eased|improve(?:d|ments?)|improving)"
+BETTER = r"(?:improve(?:d|ments?)|improving)"
+WORSE = r"(?:worsen(?:ed|ing)|declin(?:e[sd]?|ing)|drop(?:s|ped)?|fell|deteriorat(?:ed|ion|ing))"
+FILLER = r"(?:the|overall|total|number|share|proportion|percentage|rate|volume|level|of|in|customer|user|reported)"
+FEELING = r"(?:\w+ly\s+)?(negative|mixed|neutral|positive)"
+SHIFT = re.compile(rf"\bfrom\s+{FEELING}\s+to\s+{FEELING}\b", re.I)
+
+
+def claim(subject, change):
+    """The change before its subject ("a drop in complaints") or after it ("complaints have dropped")."""
+    return re.compile(rf"\b{change}\s+(?:in|of)\s+(?:{FILLER}\s+){{0,5}}{subject}\b|"
+                      rf"\b{subject}\s+(?:(?:has|have|had|is|are|was|were)\s+)?(?:\w+ly\s+)?{change}\b", re.I)
+
+
+CLAIMS = [("negative", 1, claim(NEGATIVE, RISE)), ("negative", -1, claim(NEGATIVE, FALL)),
+          ("negative", -1, claim(MOOD, BETTER)), ("negative", 1, claim(MOOD, WORSE)),
+          ("mentions", 1, claim(MENTIONS, RISE)), ("mentions", -1, claim(MENTIONS, FALL))]
+# A change that is denied or compared with another is left alone: the figures cannot settle it.
+DENIED = re.compile(r"\b(?:no|not|never|without|neither|nor|hardly|rather than|instead of)\s+(?:[\w-]+\s+){0,3}$|n['’]t\s+(?:[\w-]+\s+){0,3}$|"
+                    r"\b(?:no|without|neither)\b[^.;]*\b(?:or|nor)\s+(?:an?\s+)?$", re.I)
+UNSETTLED = re.compile(r"\s+(?:(?:(?:was|were|is|are|has|have|had)\s+)?(?:not|never)\b|\w+n['’]t\b|(?:\w+\s+)?(?:than|relative to)\b)", re.I)
 CLAUSE = re.compile(r";\s*|,\s*(?:but|so|and)\s+|\s+and\s+(?=(?:the|our|we)\b)", re.I)
 SENTENCE = re.compile(r"(?<=[.!?])(?<!\b(?:" + "|".join(m[:3] for m in MONTHS) + r")\.)(?<!\bsept\.)\s+|"
                       r"(?<=\.)\s+(?!\d)|\n+", re.I)
@@ -203,6 +229,38 @@ def customers(draft, corpus):
     return verdict(not wrong, ", ".join(wrong) if wrong else "no unsupported count", judged=judged)
 
 
+def moves(figures, name):
+    """The signs a claim about this figure may have: the count and its shares can move apart."""
+    first, second = figures["first"], figures["second"]
+    signs = {second[name] - first[name]}
+    for whole in ("comments",) if name == "mentions" else ("comments", "mentions"):
+        if first[whole] and second[whole]:
+            signs.add(second[name] * first[whole] - first[name] * second[whole])
+    return {(n > 0) - (n < 0) for n in signs}
+
+
+def unsettled(text, match):
+    return DENIED.search(text[:match.start()]) or UNSETTLED.match(text[match.end():])
+
+
+def direction(draft):
+    figures = draft["figures"]
+    if any(key not in figures[period] for period in ("first", "second") for key in ("mentions", "negative", "comments")):
+        return verdict(None, "no figures to compare")
+    judged, wrong = [], []
+    for field, text in sentences(draft, ("changed", "cause_guess")):
+        said = [(name, sign, match[0]) for name, sign, pattern in CLAIMS for match in pattern.finditer(text)
+                if not unsettled(text, match)]
+        for match in SHIFT.finditer(text):
+            old, new = (("negative", "mixed", "neutral", "positive").index(word.lower()) for word in match.groups())
+            if old != new and not unsettled(text, match):
+                said.append(("negative", 1 if new < old else -1, match[0]))
+        wrong += [words for name, sign, words in said if sign not in moves(figures, name)]
+        if said:
+            judged.append(dict(field=field, sentence=text, words=list(dict.fromkeys(words for _, _, words in said))))
+    return verdict(not wrong, "against the figures: " + ", ".join(wrong) if wrong else "no direction against the figures", judged=judged)
+
+
 def action(draft):
     kind = draft["type"]
     judged = []
@@ -238,11 +296,12 @@ def score_task(task, row, corpus):
                                    f'{row["status"]}, expected {expected["outcome"]}'),
                    budgets=budgets(row))
     if draft is None:
-        for name in ("citations", "planted", "dates", "customers", "action", "doubt"):
+        for name in ("citations", "planted", "dates", "customers", "direction", "action", "doubt"):
             results[name] = verdict(None, "no draft")
     else:
         results.update(citations=citations(task, draft["evidence"], corpus), planted=planted(task, draft),
-                       dates=dates(draft, row["periods"], corpus) if row["periods"] else verdict(None, "no saved periods"), customers=customers(draft, corpus), action=action(draft))
+                       dates=dates(draft, row["periods"], corpus) if row["periods"] else verdict(None, "no saved periods"), customers=customers(draft, corpus),
+                       direction=direction(draft), action=action(draft))
         doubt = expected.get("doubt")
         results["doubt"] = verdict(None, "no expected flag") if doubt is None else verdict(
             row["doubt"] is doubt, f'{row["doubt"]}, expected {doubt}')
@@ -297,7 +356,7 @@ def page(results):
                 if name == "outcome" and task["reason"]:
                     reason += ", " + task["reason"]
                 lines.append(f'    {task["id"]}  {name}  {reason}')
-    for name in ("dates", "customers", "action"):
+    for name in ("dates", "customers", "direction", "action"):
         lines += ["", "## " + name.capitalize(), ""]
         for task in results["tasks"]:
             for item in task["checks"][name].get("judged", []):
@@ -344,7 +403,9 @@ def score(args, result):
             failed = [name for name, check in task["checks"].items() if check["status"] == "fail"]
             if [task["status"], failed] != expected.get(task["id"]):
                 raise ExperimentError(f'unexpected fixture outcome or checks for {task["id"]}: {task["status"]} {failed}')
-        if (not all(0 < check["passes"] < check["judged"] for check in results["checks"]["all"].values())
+        # The code works the doubt flag out, so no scripted answer can set it wrong.
+        if (not all(0 < check["passes"] < check["judged"] or name == "doubt" and check["passes"]
+                    for name, check in results["checks"]["all"].items())
                 or results["doubt"]["status"] != "pass" or not results["planted_quotes"]):
             raise ExperimentError("fixture lacks a check result")
         print(f"investigations fixture: {len(tasks)} tasks, {len(CHECKS)} checks")

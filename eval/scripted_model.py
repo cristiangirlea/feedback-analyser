@@ -20,10 +20,9 @@ def reply(request):
         for index in script.get("cite", range(min(2, len(entries)))):
             key, text = entries[index]
             evidence.append(dict(comment_id=int(key), quote=text[:180]))
-        answer = dict(changed=script.get("changed", "Reports increased."),
-                      cause_guess="The cause is unclear.", text=script.get("text", "Review the reports."),
-                      type=script.get("type", "internal_ticket"), evidence=evidence,
-                      enough=script.get("enough", True), further=None)
+        answer = dict(evidence=evidence, cause_guess=script.get("cause_guess", "The cause is unclear."),
+                      type=script.get("type", "internal_ticket"),
+                      action=script.get("action", "Review the reports."), further=None)
     return dict(model=request["model"], usage=dict(total_tokens=script.get("tokens", 100)),
                 choices=[dict(finish_reason="stop", message=dict(role="assistant", content=json.dumps(answer)))])
 

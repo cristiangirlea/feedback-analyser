@@ -314,8 +314,11 @@ Time spent awaiting a person does not use it. A run past that limit that nothing
 is ended by the next start or decision on its theme.
 
 The app checks the returned brief and exact quotes against current masked comments before
-committing the pending draft and pause together. The brief's `doubt` says whether the model called
-its own evidence insufficient.
+committing the pending draft and pause together. The brief's `doubt` says that the
+later period's comments disagree, worked out from the figures, or those of all eight
+weeks when that period has no mention. A citation whose comment left the
+theme during the run is dropped. With fewer than two comments left, the run ends with
+insufficient evidence.
 
 The list returns `data` and `meta`. The latter holds `per_page`, `next_cursor`, the filtered
 `total` and `awaiting_approval` across the workspace. Each row has `id`, `status`, `reason`,
@@ -335,7 +338,7 @@ Supply a positive integer `revision` and one or more of `type`, `text`, `changed
 `cause_guess` and `evidence` to edit. Changed text goes through masking outside the transaction.
 The write checks the whole brief, including two to six exact quotes of up to 200 characters
 from at least two comments. Send the replacement list with just `comment_id` and `quote`.
-A new comment must have a segment in the theme. A keyword hit already cited may stay.
+A new comment must have a segment in the theme. A comment already cited may stay after it leaves the theme.
 A successful save advances the revision once.
 
 Approve and reject take only `revision`. Approval checks the stored quotes again.
@@ -410,7 +413,7 @@ cannot call these internal tools. A rejected credential uses the API's failed au
 | --- | --- |
 | `theme_stats` | `theme_id`, optional `weeks` (1 to 52, default 12). Theme details, mentions, negative and mixed counts, weekly figures, alerts and processing state |
 | `compare_periods` | `theme_id`, `first` and `second`. Each has `from` and `to` as inclusive UTC dates, at most 366 days with no overlap. Returns each period's comment count, mentions, negative, mixed and share |
-| `search_comments` | Either `words` for best matches or `theme_id` for newest first, optionally `theme_sentiment`, `from`, `to`, `rating`, `language`, `limit` (1 to 20, default 10). Returns `comments`, `total` and `limited`. A preview stops at 500 code points and `truncated` says whether it was cut |
+| `search_comments` | `words` for best matches, `theme_id` for newest first, or both for the best matches within the theme, optionally `theme_sentiment`, `from`, `to`, `rating`, `language`, `limit` (1 to 20, default 10). Returns `comments`, `total` and `limited`. With both, `total` counts the theme's comments among the 100 best matches of the workspace, and `limited` says that there may be more. A preview stops at 500 code points and `truncated` says whether it was cut |
 | `get_comment` | `comment_id`. Full masked text, date, rating, language and open themes |
 | `related_themes` | `theme_id`, optional `limit` (1 to 10, default 5). Open neighbours by cosine distance under the same embedding model, with shared comment counts |
 

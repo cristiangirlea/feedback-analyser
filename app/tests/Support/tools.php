@@ -116,7 +116,7 @@ function reviewFixture(object $owner, int $theme, string $status = 'awaiting_app
         foreach ($comments->take(2) as $index => $comment) {
             $brief['evidence'][$index]['quote'] = $comment->masked_text;
         }
-        expect(Brief::store($run, $brief))->toBeTrue();
+        expect(Brief::store($run, $brief))->toBe(AgentRunStatus::AwaitingApproval);
         if ($status === 'approved') {
             $run->decision = 'approved';
             $run->save();

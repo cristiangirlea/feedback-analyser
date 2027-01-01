@@ -52,7 +52,7 @@ it('cancels every live phase by a read or a theme and leaves unrelated work alon
         }
         $run->status = $phase === 'resuming' ? Status::Running : Status::from($phase);
         if ($phase === 'resuming' || $phase === 'awaiting_approval') {
-            expect(Brief::store($run, exampleBrief($case)))->toBeTrue();
+            expect(Brief::store($run, exampleBrief($case)))->toBe(Status::AwaitingApproval);
         }
         if ($phase === 'resuming') {
             $run->decision = 'approved';
@@ -158,7 +158,7 @@ it('keeps final drafts and removes just the deleted quotes even when the last th
         $run->status = Status::from($status);
         $run->decision = $status;
         $run->save();
-        expect(Brief::store($run, exampleBrief($case)))->toBeTrue();
+        expect(Brief::store($run, exampleBrief($case)))->toBe(Status::AwaitingApproval);
         Draft::query()->update(['status' => $status, 'reviewer_id' => $run->started_by, 'reviewed_at' => now()]);
         Comment::query()->whereKey($case->ids[0])->update(['source_id' => $extra->id]);
 

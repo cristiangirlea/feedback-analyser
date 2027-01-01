@@ -75,7 +75,7 @@ test('viewer reads literal quotes, periods and deleted sources without editing c
   await r.show(waiting);
   await expect(page.locator('main form, main button')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Possible cause (a guess)' })).toBeVisible();
-  await expect(page.getByText('The model was unsure about the evidence.')).toBeVisible();
+  await expect(page.getByText('The comments disagree: some are negative and some are not.')).toBeVisible();
   await expect(page.getByRole('complementary')).toContainText('25.0%');
   await expect(page.getByRole('complementary')).toContainText('50.0%');
   await expect(page.getByRole('link', { name: /^1 negative from 2026-11-09/ })).toHaveAttribute('href',

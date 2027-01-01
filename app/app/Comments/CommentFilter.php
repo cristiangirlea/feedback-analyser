@@ -58,7 +58,7 @@ final readonly class CommentFilter
      * @param  array<string, string>  $values
      * @param  list<array{name?: string, value?: string}>  $pairs
      */
-    public static function fromValues(array $values, array $pairs = [], bool $board = false): self
+    public static function fromValues(array $values, array $pairs = [], bool $board = false, bool $searchTheme = false): self
     {
         $given = Validator::make($values, [
             'theme' => ['sometimes', 'regex:/^(none|[1-9][0-9]{0,17})$/D'],
@@ -83,7 +83,7 @@ final readonly class CommentFilter
             }
         }
         $theme = $given['theme'] ?? null;
-        if ($theme !== null && trim($values['q'] ?? '') !== '') {
+        if (! $searchTheme && $theme !== null && trim($values['q'] ?? '') !== '') {
             throw ValidationException::withMessages(['theme' => ['Choose a theme or search words, one at a time.']]);
         }
         if (isset($given['theme_sentiment']) && $theme === null) {

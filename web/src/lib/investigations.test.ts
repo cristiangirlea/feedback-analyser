@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { draftProblem, exactQuote, readDecision, readEdit } from './draft.ts';
 import { publicInvestigation, publicQueue, themeAlerts } from './investigation-shapes.ts';
-import { canDownload, queueQuery, stateText } from './investigations.ts';
+import { canDownload, evidenceText, queueQuery, stateText } from './investigations.ts';
 import { UNREACHABLE_TEXT } from './messages.ts';
 
 const starter = { id: 2, name: 'Jo' };
@@ -34,6 +34,11 @@ test('queue checks every row, order, filter and workspace count', () => {
     assert.equal(publicQueue({ ...value, data: [row, { ...row, id: 6, ...change }] }), null);
   }
   assert.equal(queueQuery(7, 'failed', 'a+&'), 'workspace=7&status=failed&cursor=a%2B%26');
+});
+
+test('the evidence describes agreement between comments', () => {
+  assert.equal(evidenceText(true), 'The comments disagree: some are negative and some are not.');
+  assert.equal(evidenceText(false), 'The figures show no clear disagreement.');
 });
 
 test('detail checks periods, evidence and the requested investigation', () => {

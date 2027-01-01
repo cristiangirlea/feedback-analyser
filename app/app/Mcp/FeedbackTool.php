@@ -51,7 +51,12 @@ abstract class FeedbackTool extends McpTool
             $request = app('mcp.request');
             assert($request instanceof Request);
 
-            return Response::structured($this->tool->call($request->get('fields')));
+            $fields = $request->get('fields');
+            if ($this->tool === Tool::SearchComments && isset($fields['words'], $fields['theme_id'])) {
+                return Response::error('Invalid field: words.');
+            }
+
+            return Response::structured($this->tool->call($fields));
         } catch (ValidationException $e) {
             $field = (string) array_key_first($e->errors());
 

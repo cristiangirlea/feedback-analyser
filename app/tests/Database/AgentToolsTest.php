@@ -234,10 +234,23 @@ it('takes only a JSON object and refuses a floating point id', function () {
         ->toBe('{"message":"Invalid tool arguments.","errors":{"0":["Invalid field."]}}');
 });
 
-it('checks exclusive search choices and the comment filter types', function () {
+it('filters word matches by theme before paging within the workspace', function () {
+    $case = $this->case;
+    $outside = investigation('South');
+    $args = ['words' => 'Parcel', 'theme_id' => $case->other, 'limit' => 1];
+    $result = invokeTool($case, 'search_comments', $args)->assertOk()->json('data');
+    expect($result['total'])->toBe(1)
+        ->and(array_column($result['comments'], 'id'))->toBe([$case->ids[0]]);
+    invokeTool($outside, 'search_comments', $args)->assertOk()->assertJsonPath('data.total', 0)->assertJsonCount(0, 'data.comments');
+    invokeTool($case, 'search_comments', ['words' => 'missing'] + $args)->assertOk()->assertJsonPath('data.total', 0);
+    invokeTool($case, 'search_comments', ['theme_id' => $case->theme] + $args)->assertOk()
+        ->assertJsonPath('data.total', 3)->assertJsonCount(1, 'data.comments');
+});
+
+it('checks search choices and the comment filter types', function () {
     $case = $this->case;
     foreach ([
-        [['limit' => 1], 'words'], [['words' => 'parcel', 'theme_id' => $case->theme], 'words'],
+        [['limit' => 1], 'words'],
         [['words' => '   '], 'words'], [['words' => 1], 'words'], [['words' => str_repeat('x', 1001)], 'words'],
         [['words' => 'parcel', 'theme_sentiment' => 'mixed'], 'theme_sentiment'],
         [['theme_id' => $case->theme, 'theme_sentiment' => 'positive'], 'theme_sentiment'],
