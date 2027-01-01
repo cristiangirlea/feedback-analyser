@@ -11,7 +11,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ que
   if (input instanceof NextResponse) return input;
   const id = idFrom((await params).question);
   if (!id) return see('/ask');
-  const back = `/ask/${id}`;
+  const back = `/ask/${id}#rating`;
   const caller = await callerOf(request, back);
   if (caller instanceof NextResponse) return caller;
 
@@ -20,7 +20,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ que
   const result = await callApi('PUT', `/workspaces/${caller.workspaceId}/questions/${id}/feedback`, { ...caller, json: body });
   if (result.kind === 'ok') {
     const question = publicQuestion(result.body.data, id);
-    if (result.status === 200 && question?.feedback === body.feedback) return see(`${back}#rating`);
+    if (result.status === 200 && question?.feedback === body.feedback) return see(back);
   } else {
     const refused = refusal(result, back);
     if (refused) return refused;

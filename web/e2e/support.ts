@@ -34,6 +34,42 @@ export const STOPPED_STATE_FILE = '/tmp/fa-e2e-stopped-state.json';
 // The person and sources the comment set-up made; the check script stores comments there.
 export const COMMENTS_FILE = '/tmp/fa-e2e-comments.json';
 
+async function fixtureDatabase(): Promise<pg.Client> {
+  const client = new pg.Client({
+    host: required('FIXTURE_DB_HOST'),
+    database: required('FIXTURE_DB_NAME'),
+    user: required('FIXTURE_DB_USER'),
+    password: required('FIXTURE_DB_PASSWORD'),
+  });
+  await client.connect();
+  return client;
+}
+
+/**
+ * Revokes a token in an open transaction: the API still accepts it, until a request locks its row
+ * and waits. `finish` commits once one waits, so that request alone finds the token revoked.
+ */
+export async function revokeDuringRequest(token: string, workspace: number): Promise<{ finish: () => Promise<void> }> {
+  const client = await fixtureDatabase();
+  await client.query('begin');
+  await client.query("select set_config('app.workspace_id', $1, true)", [String(workspace)]);
+  const prefix = token.split('_').slice(0, 2).join('_');
+  const revoked = await client.query('update api_tokens set revoked_at = now() where prefix = $1', [prefix]);
+  expect(revoked.rowCount).toBe(1);
+  return {
+    async finish() {
+      try {
+        await expect.poll(async () => (await client.query(
+          'select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))',
+        )).rowCount, { timeout: 20_000 }).toBeGreaterThan(0);
+        await client.query('commit');
+      } finally {
+        await client.end();
+      }
+    },
+  };
+}
+
 /**
  * Sets the sign-in count of the address the API sees this site's requests from to the given hits,
  * its window ending the given seconds from now by the database's clock, so a test starts from a
@@ -43,13 +79,7 @@ export const COMMENTS_FILE = '/tmp/fa-e2e-comments.json';
 export async function setAddressHits(hits: number, seconds: number): Promise<void> {
   const throttleKey = createHash('md5').update(`authaddress:${required('SITE_ADDRESS_AT_API')}`).digest('hex');
   const key = createHmac('sha256', required('RATE_LIMIT_SECRET')).update(throttleKey).digest('hex');
-  const client = new pg.Client({
-    host: required('FIXTURE_DB_HOST'),
-    database: required('FIXTURE_DB_NAME'),
-    user: required('FIXTURE_DB_USER'),
-    password: required('FIXTURE_DB_PASSWORD'),
-  });
-  await client.connect();
+  const client = await fixtureDatabase();
   try {
     await client.query(
       `insert into rate_limits (key, hits, resets_at) values ($1, $2, clock_timestamp() + make_interval(secs => $3))

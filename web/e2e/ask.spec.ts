@@ -2,6 +2,7 @@ import { test, expect, type Locator, type Page } from '@playwright/test';
 import { mainQuestion, reader } from './seed_questions';
 import {
   SESSION_COOKIE, STORED_MARKER, UNREACHABLE_WEB_ORIGIN, WEB_ORIGIN, apiSignIn, createPerson, loadFirstAccount,
+  revokeDuringRequest, sessionToken,
 } from './support';
 
 const narrow = async (page: Page) => expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -82,6 +83,10 @@ test('both claims link to their numbered citations and every surviving quote ope
   await narrow(page);
   await page.locator('#citation-1 a').click();
   await expect(page.getByTestId('comment-text')).toContainText(literal);
+  await page.goto(`/ask/${r.find('When did the first').id}`);
+  await expect(links).toHaveText(['[1]', '[1]']);
+  await expect(page.locator('main')).toContainText('It leaked again.');
+  await expect(page.getByTestId('figures').getByRole('link').nth(1)).toHaveText('3');
   await page.goto(`/ask/${r.find('Where was').id}`);
   await expect(page.locator('main').getByRole('alert')).toHaveText('All the sources for this answer have been deleted.');
   await expect(page.locator('main')).toContainText('It leaked at the top.');
@@ -131,6 +136,8 @@ test('each figure opens its exact rows and the question survives paging and filt
       expect(new URL(page.url()).search).toBe(`?workspace=${r.workspace}`);
     }
   }
+  await page.goto(`/comments?workspace=${r.workspace}&q=umbrella&rating=3`);
+  await expect(page.getByRole('link', { name: 'Ask with these filters' })).toHaveAttribute('href', `/ask?workspace=${r.workspace}&rating=3`);
   await page.goto(`/comments?workspace=${r.workspace}&question=${r.main.id}&part=read&q=test`);
   await expect(page.getByTestId('filter-problem')).toContainText('Choose a question or search words');
   await r.api.dispose();
@@ -181,6 +188,17 @@ for (const enabled of [true, false]) {
         expect((await r.read(`questions/${r.main.id}`)).feedback).toBe(feedback);
       }
       await narrow(page);
+      await r.api.dispose();
+    });
+
+    test('a rating that is not saved says so where the page opens', async ({ page }) => {
+      const r = await reader(page);
+      await page.goto(`/ask/${r.find('Question ').id}`);
+      // A foreign value in the button stands for any refusal.
+      await page.route('**/feedback', (route) => route.continue({ postData: 'feedback=sideways' }));
+      await page.getByRole('button', { name: 'Up', exact: true }).click();
+      const alert = page.locator('main').getByRole('alert').filter({ hasText: 'Choose Up or Down' });
+      await expect(alert).toBeInViewport();
       await r.api.dispose();
     });
   });
@@ -239,12 +257,68 @@ test('a viewer submits by keyboard and lands on the stored masked question', asy
   await tabTo(page, page.getByLabel('Language'));
   await page.keyboard.type('absent');
   await tabTo(page, ask(page));
+  const loaded = page.waitForRequest((request) => request.isNavigationRequest() && /\/ask\/\d+$/.test(request.url()));
   await page.keyboard.press('Enter');
+  await loaded;
   await expect(page).toHaveURL(/\/ask\/\d+$/);
   await expect(page.locator('main')).toContainText('[PER]');
   await expect(page.locator('main')).not.toContainText('Lovelace');
   expect(urls.some((url) => /Lovelace/.test(decodeURIComponent(url)) || url.includes(STORED_MARKER))).toBe(false);
   await narrow(page);
+  await r.api.dispose();
+});
+
+test('an answer that comes after the person moved on leaves the new page alone', async ({ page }) => {
+  const r = await reader(page);
+  await page.goto('/ask');
+  await expect(form(page)).toHaveAttribute('data-interactive', 'true');
+  await question(page).fill(`${STORED_MARKER} Did anyone wait?`);
+  await page.getByLabel('Language').fill('absent');
+  let release!: () => void;
+  const pending = new Promise<void>((done) => { release = done; });
+  await page.route('**/actions/ask', async (route) => {
+    await pending;
+    await route.continue();
+  });
+  const reply = page.waitForResponse('**/actions/ask');
+  await ask(page).click();
+  await page.getByRole('link', { name: 'Comments', exact: true }).click();
+  const words = page.getByLabel('Search words');
+  await words.fill('half a thought');
+  release();
+  const response = await reply;
+  expect(response.status()).toBe(201);
+  const { id } = await response.json();
+  // Long enough for the page to act on the answer.
+  await page.waitForTimeout(1000);
+  await expect(page).toHaveURL(/\/comments/);
+  await expect(words).toHaveValue('half a thought');
+  await page.goto('/ask');
+  await expect(page.locator('main ol li a').first()).toHaveAttribute('href', `/ask/${id}`);
+  await r.api.dispose();
+});
+
+test('a session that ends during the wait leaves the newer one of another tab alone', async ({ page }) => {
+  const other = await reader(page);
+  const newer = await sessionToken(page);
+  const r = await reader(page);
+  await page.goto('/ask');
+  await expect(form(page)).toHaveAttribute('data-interactive', 'true');
+  const text = `${STORED_MARKER} Who was signed in?`;
+  await question(page).fill(text);
+  await page.getByLabel('Language').fill('absent');
+  const revoked = await revokeDuringRequest(await sessionToken(page), r.workspace);
+  const sent = page.waitForRequest('**/actions/ask');
+  const reply = page.waitForResponse('**/actions/ask');
+  await ask(page).click();
+  await sent;
+  await page.context().addCookies([{ name: SESSION_COOKIE, value: newer, url: WEB_ORIGIN, httpOnly: true, secure: true, sameSite: 'Strict' }]);
+  await revoked.finish();
+  expect((await reply).status()).toBe(401);
+  await expect(page.locator('main').getByRole('alert')).toContainText('session has ended');
+  await expect(question(page)).toHaveValue(text);
+  expect(await sessionToken(page)).toBe(newer);
+  await other.api.dispose();
   await r.api.dispose();
 });
 

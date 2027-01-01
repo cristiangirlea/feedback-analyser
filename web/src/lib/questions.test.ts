@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { callApi } from './api.ts';
 import { askCode, askProblem, readAsk, readRating } from './ask.ts';
+import { withCode } from './codes.ts';
 import { appliedQuery, filterQuery } from './comment-shapes.ts';
 import { publicQuestion, questionList } from './question-shapes.ts';
 import { formOf, sentForm } from './sent-filter.ts';
@@ -47,6 +48,14 @@ test('figures stay bound to the question and filters, including discarded and em
     { in_filters: { count: 4, query: 'rating=0&workspace=5' } }, { in_filters: { count: 4, query: 'https://example.invalid/' } },
   ]) assert.equal(publicQuestion({ ...detail, figures: { ...figures, ...change } }), null);
   assert.ok(publicQuestion({ ...detail, filters: { ...filters, rating: null }, figures: { ...figures, in_filters: { count: 4, query: '' } } }));
+  for (const [change, query] of [
+    [{ theme: 'none' }, 'theme=none&rating=0'], [{ import: 7, rating: -2 }, 'import=7&rating=-2'],
+    [{ theme: 4, theme_sentiment: 'mixed', rating: null, label: [{ name: 'a]b', value: 'the web' }] },
+      'theme=4&theme_sentiment=mixed&label%5B0%5D%5Bname%5D=a%5Db&label%5B0%5D%5Bvalue%5D=the+web'],
+  ] as const) {
+    const given = publicQuestion({ ...detail, filters: { ...filters, ...change }, figures: { ...figures, in_filters: { count: 4, query } } });
+    assert.equal(given?.figures.in_filters.query, query);
+  }
   const refusal = {
     ...detail, filters: { ...filters, label: null }, outcome: 'nothing_found', confidence: null, claims: [], citations: [],
     figures: { cited: { ...figures.cited, count: 0 }, read: { ...figures.read, count: 0 }, in_filters: { count: 0, query: null } },
@@ -110,6 +119,11 @@ test('each refusal needs its own status and gives only site words, a field or a 
   assert.match(askProblem('ask_busy')!.message, /5 seconds/);
   assert.match(askProblem('rate', 17)!.message, /17 seconds/);
   assert.equal(askCode({ kind: 'unreachable' }), 'disconnected');
+});
+
+test('a problem code goes before the part of the page it returns to', () => {
+  assert.equal(withCode('/ask/5#rating', 'rate', 17), '/ask/5?error=rate&wait=17#rating');
+  assert.equal(withCode('/comments?workspace=2', 'forbidden'), '/comments?workspace=2&error=forbidden');
 });
 
 test('only submitting a question waits beyond four minutes and reads Ask service codes', async (t) => {

@@ -1,7 +1,6 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { askProblem } from '@/lib/ask';
 import { waitFrom } from '@/lib/messages';
@@ -16,13 +15,19 @@ export function AskForm({ workspace, form, sources, themeName, error, wait }: {
   workspace: number; form: FilterForm; sources: { id: number; name: string }[];
   themeName?: string; error?: string; wait?: string;
 }) {
-  const router = useRouter();
   const interactive = useSyncExternalStore(subscribe, () => true, () => false);
   const sending = useRef(false);
+  const mounted = useRef(true);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState({ code: error, wait: waitFrom(wait) });
   const problem = askProblem(failure.code, failure.wait);
   const earlier = `/ask?workspace=${workspace}#earlier`;
+
+  // An answer that comes after the person moved on must not take them off the new page.
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
     if (failure.code) document.getElementById(problem?.field ?? 'ask-error')?.focus();
@@ -43,7 +48,8 @@ export function AskForm({ workspace, form, sources, themeName, error, wait }: {
       const reply = record(await response.json());
       const id = positiveInteger(reply?.id);
       if (response.status === 201 && id) {
-        router.replace(`/ask/${id}`);
+        // A full load, so a screen reader announces the page after the wait.
+        if (mounted.current) window.location.replace(`/ask/${id}`);
         return;
       }
       const code = response.status === 413 ? 'question_too_long' : reply?.code;

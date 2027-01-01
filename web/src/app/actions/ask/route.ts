@@ -46,7 +46,10 @@ export async function POST(request: Request) {
     if (result.status !== 201 || !question) return failed('disconnected', 503);
     return interactive ? json({ id: question.id }, 201) : see(`/ask/${question.id}`);
   }
-  if (result.kind === 'unauthorised') return failed('expired', 401);
+  if (result.kind === 'unauthorised') {
+    // The cookie stays: during the long wait another tab can have put a newer session in it.
+    return interactive ? json({ code: 'expired', wait: null }, 401) : see('/login?expired=1');
+  }
   if (result.kind === 'rate_limited') return failed('rate', 429, result.retryAfter);
   const code = askCode(result);
   return failed(code, result.kind === 'rejected' ? result.status : 503, code === 'ask_busy' ? 5 : null);

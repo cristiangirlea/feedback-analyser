@@ -196,13 +196,14 @@ function seedInvestigations(array $themes, $comments, bool $bulk): void
 
 function seedQuestions(array $themes, $comments, bool $bulk): void
 {
-    $seed = function (string $text, string $outcome, array $claims = [], array $citations = [], array $read = [], ?CommentFilter $filter = null): void {
+    $seed = function (string $text, string $outcome, array $claims = [], array $citations = [], array $read = [], ?CommentFilter $filter = null, bool $early = false): void {
         $question = new Question([
             'masked_question' => $text, 'outcome' => $outcome, 'retrieval_mode' => 'fused',
             'filters' => ($filter ?? CommentFilter::fromValues([]))->applied(),
             'writer' => $read === [] ? null : 'fixture', 'retrieved_ids' => $read, 'citations' => $citations,
             'answer' => $claims === [] ? null : implode("\n", $claims),
-            'check_results' => [
+            // The first answers were stored without these marks.
+            'check_results' => $early ? [] : [
                 'claim_bytes' => array_map(strlen(...), $claims),
                 'citation_numbers' => Question::citationNumbers($citations), 'read_ids' => $read,
             ],
@@ -229,6 +230,10 @@ function seedQuestions(array $themes, $comments, bool $bulk): void
     $seed('Where was the old leak?', 'answered', ['It leaked at the top.'], [
         ['claim' => 0, 'comment_id' => 99999999, 'quote' => null],
     ], [99999999]);
+    $seed('When did the first one leak?', 'answered', ['It leaked early.', 'It leaked again.'], [
+        ['claim' => 0, 'comment_id' => $ids[0], 'quote' => $comments[0]->masked_text],
+        ['claim' => 1, 'comment_id' => $ids[0], 'quote' => $comments[0]->masked_text],
+    ], $ids, early: true);
     $literal = $comments[25]->masked_text;
     $seed('Question '.$literal, 'answered', ['Claim '.$literal], [
         ['claim' => 0, 'comment_id' => $comments[25]->id, 'quote' => $literal],
