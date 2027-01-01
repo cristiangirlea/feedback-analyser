@@ -109,9 +109,9 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   comment is uploaded with the box unticked, and the columns are then named by position. The
   same file uploaded again with the box the other way is a new upload: the one before it, if it
   was never started, is gone, and its page with the names it showed with it.
-- **The role only hides forms.** A viewer is shown no upload, delete or column form, and an
-  editor no delete form; whether a
-  request is allowed is the API's answer, also when a handler is called directly.
+- **The role only hides forms.** A viewer is shown no upload, delete, column, question
+  or rating form, and an editor no delete form; whether a request is allowed is the API's
+  answer, also when a handler is called directly.
 - **The cookie is cleared in two places only:** at sign-out, and in the response to the request
   for which the API answered 401 for this token (the proxy file does this for pages, the switch
   handler for itself). No address clears it on a plain visit. The API's status is judged before
@@ -242,7 +242,8 @@ Split also reads the preview.
 
 ## Ask
 
-Anyone in the workspace can ask a question. The form shares the comment list's source, date,
+An editor can ask a question and rate the answers. A viewer reads the earlier questions, the
+answers and the current rating, and sees no form, rating buttons or link to ask. The form shares the comment list's source, date,
 rating and language fields. **Ask with these filters** on that list carries the import, labels,
 theme and sentiment too. It leaves out search words. Questions about counts belong on the
 theme board.

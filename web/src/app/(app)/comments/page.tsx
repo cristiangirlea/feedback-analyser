@@ -124,9 +124,9 @@ export default async function CommentsPage() {
         </p>
       </form>
 
-      {applied && !filter.question ? (
+      {applied && !filter.question && (page.canEdit || !searching) ? (
         <p className="mt-3 flex flex-wrap gap-4">
-          <Link href={commentsAddress(active, forAsk).replace('/comments?', '/ask?')} prefetch={false} className={LINK}>Ask with these filters</Link>
+          {page.canEdit ? <Link href={commentsAddress(active, forAsk).replace('/comments?', '/ask?')} prefetch={false} className={LINK}>Ask with these filters</Link> : null}
           {!searching ? <Link href={commentsAddress(active, base).replace('/comments?', '/themes?')} prefetch={false} className={LINK}>Back to theme board</Link> : null}
         </p>
       ) : null}

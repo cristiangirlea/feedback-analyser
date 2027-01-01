@@ -531,10 +531,11 @@ the corpus, the workspace scope, the reranker and the model:
    quotes are gone. The record keeps claim boundaries and citation numbers. Two claims
    quoting the same words of the same comment share a number, even after deletion.
 
-Anyone in the workspace can ask, read previous questions newest first and set, change or
-remove the feedback on an answer. Refusals appear in the same list. Each detail shows the
-masked question and applied filters, outcome, retrieval mode, time, feedback and ordered
-claims. Each citation shows its comment, quote, date, rating and source name while available.
+Anyone in the workspace can read previous questions newest first, with the shared feedback on
+each answer. An editor can ask, and set, change or remove the feedback. Refusals appear in the
+same list. Each detail shows the masked question and applied filters, outcome, retrieval mode,
+time, feedback and ordered claims. Each citation shows its comment, quote, date, rating and
+source name while available.
 
 Each figure links to its comment list. Cited counts distinct surviving comments with quotes.
 Read counts surviving comments in the successful prompt, including when the model declined,
@@ -554,6 +555,14 @@ falls from one band to the next and is higher in high than in low. Otherwise, or
 make the two edges the same, its edges stay empty and no confidence is shown. Fixed thirds keep
 the edges from being fitted to a few dozen questions, and the results page gives the share for
 each band.
+
+Broad questions are often refused. In a trial of the whole stack with 32 invented comments and 13
+invented questions, six were answered, two were rightly refused, and five were refused although
+comments on their subject were stored. "Why are people unhappy with delivery?" scored 0.249 and
+"How good is customer support?" 0.413, under a threshold of 0.544. So did a question in German
+about English comments (0.449), one about paying on the website (0.470) and one holding a masked
+name (0.498). The threshold is the one chosen on the development questions, and a trial this
+small does not change it.
 
 Questions about counts ("how many mention delivery?") are not retrieval questions. In 0.2 the page
 points the user to the theme board. In 0.3 the agent answers them with its statistics tools.
@@ -651,7 +660,7 @@ counts. `theme_stats` gives the same counts, trend and alerts for one id over up
 (10 by default). Dates are inclusive UTC days. Both lists give a total. Search marks a
 candidate limit with `limited` and a preview cut at 500 characters with `truncated`.
 These tools use the same database snapshots and statement timeout as the investigation.
-`ask_feedback` comes with Ask.
+`ask_feedback` is planned and not there yet. Asking through the API needs an editor.
 
 **Comments are untrusted input.** A comment can contain text written to steer a model. Prompts
 present comments as data, tools cannot write, outputs are drafts, and the citation checks do not
@@ -875,10 +884,9 @@ decision (decision D8).
   run authentication share a budget per address. The two token types cannot substitute for one
   another. Before reading, the app audits the action against the investigation run or, for MCP,
   the person and API token. A failed insert stops the call. Arguments and evidence ids stay out.
-  Ask checks the membership and bearer again under lock before recording a result. Its
+  Ask checks the role and bearer again under lock before recording a result. Its
   concurrency limits apply before masking and release when the database session ends.
-- A viewer can read, ask questions and rate answers. An editor can also import, edit themes
-  and approve drafts.
+- A viewer can read. An editor can also import, edit themes, ask and approve drafts.
   An owner also manages members, tokens, settings, deletion and erase.
 - MCP tools are read-only. An API token given to an assistant also works on the rest of the
   API and can change data with its maker's current role. Only owners can create named tokens.

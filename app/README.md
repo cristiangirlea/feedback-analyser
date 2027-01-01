@@ -60,10 +60,10 @@ Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <
 | `POST /workspaces/{workspace}/imports/{import}/skip` | editor | With `hold`, the id the report gave: quarantines the held row with its reason, marks it skipped, and masking goes on with the next rows. 409 with `reason` `import_not_held` when nothing holds the import, `hold_changed` when another hold does, and `held_unresolved` when the hold ran out (the import has then failed) |
 | `POST /workspaces/{workspace}/imports/{import}/resume` | editor | With `hold`, as above: ends the hold and tries the held row again with a fresh count of retries. The same 409s |
 | `GET /workspaces/{workspace}/imports/{import}/rows` | viewer | The rows behind a count as line, status, reason code and whether a person skipped it: `show` is `rejected` (the default), `read`, `new` or `duplicate`, and `reason` narrows it. `meta.total` comes from the same filter and the same statement as the list |
-| `POST /workspaces/{workspace}/questions` | viewer | Answer in the request and return the stored detail with 201, including a refusal |
+| `POST /workspaces/{workspace}/questions` | editor | Answer in the request and return the stored detail with 201, including a refusal |
 | `GET /workspaces/{workspace}/questions` | viewer | Questions newest first with a cursor and total |
 | `GET /workspaces/{workspace}/questions/{question}` | viewer | One question with its answer, evidence and counts |
-| `PUT /workspaces/{workspace}/questions/{question}/feedback` | viewer | Set or clear the feedback and return the detail |
+| `PUT /workspaces/{workspace}/questions/{question}/feedback` | editor | Set or clear the feedback and return the detail |
 | `GET /workspaces/{workspace}/comments` | viewer | The comments of a filter, with `meta.total` from the same filter; with `q`, the best matches of a keyword search inside it (see "Comments") |
 | `GET /workspaces/{workspace}/comments/{comment}` | viewer | One comment: masked text, its spans, source, import, date, rating, language and labels |
 | `GET /workspaces/{workspace}/alerts` | viewer | Alerts for open themes, newest week first. Set `status` for one theme status |
@@ -223,7 +223,7 @@ The list accepts `per_page` and `cursor`. Its `data` holds rows in descending id
 `masked_question`, `outcome`, `feedback` and `created_at` (UTC). The outcomes are `answered`,
 `nothing_found`, `below_threshold` and `no_claims`. All four are stored and return 201 on POST.
 Send just `feedback` on PUT, with `"up"`, `"down"` or null. One rating belongs to the question
-and any viewer can replace it or take it back.
+and any editor can replace it or take it back.
 
 POST, GET by id and PUT return the same detail under `data`. It adds these fields to the row.
 
