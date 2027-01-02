@@ -781,8 +781,14 @@ Rules:
 - **The judge is measured too.** The judge is a model from a different family than the one that
   wrote the answers. On the reference machine the two do not fit in the graphics card's memory
   together, so E6 runs in two passes: write all answers, swap the model, judge all answers. E6
-  reports how often the judge agrees with a person on a sample. If agreement is low, the judge
-  score is not published. A pass or a failure decided by a loose text pattern is read by hand.
+  reports how often the judge agrees with a person on a sample. The bar was set before any judge
+  result was read: a judged figure is published only when the judge gave the person's verdict on at
+  least 80% of the hand-scored rows of its own part. The two parts are whether the evidence shows a
+  claim (faithfulness) and whether the answer says what the reference answer says (answer
+  correctness). They are never pooled. Beside each agreement stand the agreement on only the rows
+  the person did not mark "supported", with their number, and what a judge that always says
+  "supported" would reach. Neither changes the bar.
+  A pass or a failure decided by a loose text pattern is read by hand.
 - **The check is blind for a sample.** For part of the question set the checker answers from
   the corpus before seeing the generated answer, because a label confirmed after seeing the
   proposal is a review, not a label. The sample is 30 questions. For the first set a language
@@ -814,7 +820,7 @@ feedback: an experiment is a design file, prediction files and reference labels.
 | --- | --- |
 | Checks that need no model | Classification and grouping scores (scikit-learn's functions), retrieval metrics from ids, citation validity, quote exactness, refusal precision and recall |
 | Judged metrics | Faithfulness is scored per claim: the judge sees one claim and the quotes it cites, and says supported, not supported or cannot tell. Answer correctness compares the answer's claims with the reference answer's. Only claims that passed the checks are judged, and every judge call is cached by content hash |
-| The judge, measured | Agreement with a hand-scored sample is reported beside every judged figure; under a stated agreement the judged figure is not published |
+| The judge, measured | Agreement with a hand-scored sample is reported beside every judged figure; under 80% of the rows of its part the judged figure is not published |
 | Results pages | Built from the results JSON under the publication rules above: nothing on a page that is not in the data, intervals from the paired bootstrap, paths scrubbed |
 | Baseline column | Ragas' two judged metrics on the same answers with the same judge, through an adapter installed as an optional extra |
 
