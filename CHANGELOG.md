@@ -32,13 +32,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Investigations of a theme, started from the theme or one of its alerts: the analyst reads the evidence, writes a brief with word-for-word quotes and stops for a person. They need a model server. `db-init` now makes a third database role, whose password comes from `ANALYST_TOKEN`; run it again after an update or a new token.
 - A read-only MCP server at `/api/v1/mcp`, so an assistant can list themes, read their figures and search comments in one workspace. The API token it uses can also change data through the rest of the API, so give it one from a viewer's account.
 - An approval queue for those investigations. Editors can correct a draft, approve it or reject it, and an approved draft can be downloaded as Markdown or JSON. Nothing is sent anywhere. Deleting a source cancels the unfinished investigations that read it.
-- Search by meaning and by words over a workspace's comments, as the groundwork for Ask. There is no Ask page yet.
-- Answers to questions about a workspace's comments, written by the local model and stored with the quotes that support them. The question is masked first, and deleting a source removes its quotes from stored answers. It has no page and no API yet.
+- Search by meaning over a workspace's comments, as the groundwork for Ask, or by meaning and words together with `ASK_SEARCH` set to `fused` in the Compose file.
+- Ask, as a page and an API: a question about a workspace's comments gets an answer from the local model with numbered quotes, or a plain refusal. Every figure opens the comments behind it. Editors can ask and rate an answer; every member can read them. The question is masked before it is stored, and deleting a source removes its quotes. Broad questions are often refused, even when comments exist.
+- An answer shows low, medium or high confidence, from how often the search was right on the questions used for tuning. With `ASK_SEARCH` set to `fused` and no rerank, none is shown.
 - In the retrieval package, a corpus can keep several vectors for each row in a table of their own.
 - In the retrieval package, answers with checked citations: the application supplies the writer, and a claim comes back only when its quotes are found word for word in the search results. Under a score the application sets, it refuses without calling the writer.
 - A checked set of questions about product reviews, and the steps that make one, to measure search and answers.
-- Measured results for the four search modes behind Ask, on the checked questions and on a public set of claims, in `eval/results/retrieval/`. They cover the part of the questions used for tuning; the part held back is not measured yet.
+- Measured results for the four search modes behind Ask in `eval/results/retrieval/`, on the questions used for tuning, on the part held back and on a public set of claims. On the questions held back no mode met both bars: search by meaning returned something for 11 of 31 questions that have no answer, where 10 were allowed.
+- A measurement of the answers Ask writes, with a sheet for scoring by hand. It has no results yet.
 - Twenty fixed investigation tasks on invented comments, and the results of the bundled model in `eval/results/investigations/`. Its drafts keep to the limits, propose an action and quote comments word for word. It often states a possible cause as a fact, and it can quote a comment that also holds a planted instruction, so read a draft before you approve it.
+- The steps to publish a version: signed images for AMD64 and ARM64, and a bundle that starts the stack from them without a build. No version is published yet.
+- An owner can erase a workspace with everything in it, its audit log and uploads included, on a page that asks for its name and the owner's password. Accounts stay, and so do copies in the nightly backups until they are replaced.
+- A restore counts the rows of every table against the dump, and a difference leaves the running database as it was.
 
 ### Changed
 
@@ -50,7 +55,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rate limits count exactly when requests arrive at the same moment.
 - A first start of the Compose stack no longer fails now and then because two services fill the same volume at once.
 - Deleting a source no longer hangs when the database has recorded full tables as empty, as can happen beside a large import.
+- Searching the comment list with a language that no comment has no longer stores the typed text in the search record.
+- Imports that wait while the workers are stopped queue one masking job each, not one more at every resume.
 
 ### Security
 
 - Updated PHP packages past the advisories published in December 2026, the most serious in `egulias/email-validator`.
+- Every base image is pinned by digest, and the repository check refuses one that is not.
