@@ -1,5 +1,5 @@
 {
-  "commit": "db178f52c1225d18af9225932a31fa12ceb52907",
+  "commit": "105b2563c130cbe8b9228ee2d9d40b728a12ba86",
   "modified": false,
   "part": "development",
   "seed": "feedback-retrieval-408",
@@ -17,18 +17,18 @@
       },
       "repeats": [
         {
-          "date": "2027-01-01T02:57:40Z",
+          "date": "2027-01-02T00:47:57Z",
           "sha256": "434372216e6fc7f6d8bd2acc3063ca83688cd3f24c547488861f058e2092f696",
           "stage": "search",
           "texts": 2000,
           "items": 106,
           "slowest_ms": {
-            "keyword": 81,
-            "vector": 28,
-            "fused": 103,
-            "fused-rerank": 390,
-            "vector-first": 16,
-            "fused-first": 90
+            "keyword": 90,
+            "vector": 44,
+            "fused": 119,
+            "fused-rerank": 421,
+            "vector-first": 22,
+            "fused-first": 104
           },
           "models": {
             "mask": {
@@ -72,21 +72,21 @@
             "retry_base_ms": 250,
             "retry_max_ms": 4000
           },
-          "seconds": 275.976616182
+          "seconds": 335.274185029
         },
         {
-          "date": "2027-01-01T03:02:18Z",
+          "date": "2027-01-02T00:53:35Z",
           "sha256": "434372216e6fc7f6d8bd2acc3063ca83688cd3f24c547488861f058e2092f696",
           "stage": "search",
           "texts": 2000,
           "items": 106,
           "slowest_ms": {
-            "keyword": 74,
-            "vector": 27,
-            "fused": 95,
-            "fused-rerank": 310,
-            "vector-first": 18,
-            "fused-first": 90
+            "keyword": 80,
+            "vector": 45,
+            "fused": 107,
+            "fused-rerank": 360,
+            "vector-first": 21,
+            "fused-first": 96
           },
           "models": {
             "mask": {
@@ -130,21 +130,21 @@
             "retry_base_ms": 250,
             "retry_max_ms": 4000
           },
-          "seconds": 272.308012804
+          "seconds": 293.001954671
         },
         {
-          "date": "2027-01-01T03:06:52Z",
+          "date": "2027-01-02T00:58:30Z",
           "sha256": "434372216e6fc7f6d8bd2acc3063ca83688cd3f24c547488861f058e2092f696",
           "stage": "search",
           "texts": 2000,
           "items": 106,
           "slowest_ms": {
-            "keyword": 73,
-            "vector": 38,
-            "fused": 95,
-            "fused-rerank": 362,
-            "vector-first": 16,
-            "fused-first": 90
+            "keyword": 77,
+            "vector": 30,
+            "fused": 100,
+            "fused-rerank": 334,
+            "vector-first": 23,
+            "fused-first": 95
           },
           "models": {
             "mask": {
@@ -188,7 +188,7 @@
             "retry_base_ms": 250,
             "retry_max_ms": 4000
           },
-          "seconds": 275.028178164
+          "seconds": 286.504525782
         }
       ],
       "identical": true
@@ -205,18 +205,18 @@
       },
       "repeats": [
         {
-          "date": "2027-01-01T03:11:29Z",
+          "date": "2027-01-02T01:03:19Z",
           "sha256": "4c48817311a0235f0294687e8dbc31eaf476ad65b5540e724dda125e4e5e199a",
           "stage": "search",
           "texts": 5183,
           "items": 505,
           "slowest_ms": {
-            "keyword": 759,
-            "vector": 278,
-            "fused": 1005,
-            "fused-rerank": 2872,
-            "vector-first": 79,
-            "fused-first": 806
+            "keyword": 740,
+            "vector": 259,
+            "fused": 1006,
+            "fused-rerank": 1496,
+            "vector-first": 81,
+            "fused-first": 820
           },
           "models": {
             "mask": {
@@ -260,21 +260,21 @@
             "retry_base_ms": 250,
             "retry_max_ms": 4000
           },
-          "seconds": 3352.362483946
+          "seconds": 3453.351310683
         },
         {
-          "date": "2027-01-01T04:07:24Z",
+          "date": "2027-01-02T02:00:54Z",
           "sha256": "4c48817311a0235f0294687e8dbc31eaf476ad65b5540e724dda125e4e5e199a",
           "stage": "search",
           "texts": 5183,
           "items": 505,
           "slowest_ms": {
-            "keyword": 698,
-            "vector": 243,
+            "keyword": 730,
+            "vector": 248,
             "fused": 935,
-            "fused-rerank": 2757,
-            "vector-first": 162,
-            "fused-first": 846
+            "fused-rerank": 1500,
+            "vector-first": 89,
+            "fused-first": 808
           },
           "models": {
             "mask": {
@@ -318,21 +318,21 @@
             "retry_base_ms": 250,
             "retry_max_ms": 4000
           },
-          "seconds": 3376.515458253
+          "seconds": 3417.822976138
         },
         {
-          "date": "2027-01-01T05:03:43Z",
+          "date": "2027-01-02T02:57:54Z",
           "sha256": "4c48817311a0235f0294687e8dbc31eaf476ad65b5540e724dda125e4e5e199a",
           "stage": "search",
           "texts": 5183,
           "items": 505,
           "slowest_ms": {
-            "keyword": 696,
-            "vector": 237,
-            "fused": 914,
-            "fused-rerank": 1558,
+            "keyword": 732,
+            "vector": 251,
+            "fused": 910,
+            "fused-rerank": 3031,
             "vector-first": 75,
-            "fused-first": 788
+            "fused-first": 803
           },
           "models": {
             "mask": {
@@ -376,22 +376,109 @@
             "retry_base_ms": 250,
             "retry_max_ms": 4000
           },
-          "seconds": 3334.204975247
+          "seconds": 3407.699710118
         }
       ],
       "identical": true
     }
   },
   "images": {
-    "app": "sha256:4fa37d49997f165dd9a9adf7e4664ccb69b6862e3a0dd3c230f55ff58ce09158",
+    "app": "sha256:29781c29af9857b80d1f8cb2d9309735b38f1075195e0e1bee58dabfecacf718",
     "bridge": "ghcr.io/cristiangirlea/php-python-ai-bridge-worker-onnx@sha256:782f5f1ae287a61a85aa5a61a1d9562c25ebcead250f35c73b9c1ee6976eecd5",
-    "tool": "sha256:f6d199f98a42bbadbfc56cf09d8762812f33b7c9011047b47ab82ca410d533da"
+    "tool": "sha256:fdeb949206caf772b8c33aa4ff5219c54f864970d2f960ad8b56ad09dd7fa367"
   },
   "bootstrap": {
     "seed": 402,
     "repeats": 1000
   },
   "tuning_sha256": "f031486bf1674f687787243b5e630fb4c678bfc1b7df5cfe77348caa6a0e9a5d",
+  "bands": {
+    "vector": {
+      "edges": [
+        0.6124526176700716,
+        0.6645182561498111
+      ],
+      "questions": [
+        24,
+        24,
+        23
+      ],
+      "right": [
+        15,
+        20,
+        20
+      ],
+      "holds": true
+    },
+    "fused": {
+      "edges": [
+        null,
+        null
+      ],
+      "questions": [
+        24,
+        24,
+        23
+      ],
+      "right": [
+        15,
+        22,
+        21
+      ],
+      "holds": false
+    },
+    "fused-rerank": {
+      "edges": [
+        0.41002848744392395,
+        4.370730876922607
+      ],
+      "questions": [
+        21,
+        21,
+        20
+      ],
+      "right": [
+        15,
+        16,
+        18
+      ],
+      "holds": true
+    },
+    "vector-first": {
+      "edges": [
+        null,
+        null
+      ],
+      "questions": [
+        25,
+        25,
+        24
+      ],
+      "right": [
+        16,
+        22,
+        20
+      ],
+      "holds": false
+    },
+    "fused-first": {
+      "edges": [
+        null,
+        null
+      ],
+      "questions": [
+        25,
+        25,
+        24
+      ],
+      "right": [
+        17,
+        22,
+        21
+      ],
+      "holds": false
+    }
+  },
   "bar": {
     "hit_rate": 0.72,
     "returned_share": 0.3333333333333333,

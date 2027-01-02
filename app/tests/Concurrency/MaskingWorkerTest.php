@@ -25,34 +25,6 @@ use Tests\Support\StubBridge;
 const MASKING_MARKER = 'marker-7f3a9c@example.test';
 const MASKING_NAME = 'Ada Lovelace';
 
-// Every row of every table of the schema, as one text, the tables read from the catalogue.
-function maskingStoredEverywhere(): string
-{
-    $tables = DB::select(<<<'SQL'
-        select c.relname as name, c.relname = 'workspaces' or exists (
-            select 1 from pg_attribute a where a.attrelid = c.oid and a.attname = 'workspace_id' and not a.attisdropped
-        ) as of_a_workspace
-        from pg_class c
-        join pg_namespace n on n.oid = c.relnamespace
-        where c.relkind in ('r', 'p') and n.nspname = current_schema()
-        order by c.relname
-        SQL);
-    $dump = '';
-
-    foreach ($tables as $table) {
-        $rows = match (true) {
-            in_array($table->name, ['migrations', 'test_pushed_jobs'], true) => asOwner()->table($table->name)->get(),
-            $table->of_a_workspace => everywhere($table->name)->get(),
-            default => DB::table($table->name)->get(),
-        };
-        $dump .= "\n{$table->name}: ".json_encode($rows, JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
-    }
-
-    expect(count($tables))->toBeGreaterThan(20);
-
-    return $dump;
-}
-
 beforeEach(function () {
     $this->artisan('migrate', ['--database' => 'migration'])->assertSuccessful();
     Storage::fake('uploads');
@@ -198,7 +170,7 @@ beforeEach(function () {
     $this->assertNoMarker = function (): void {
         $pushed = asOwner()->table('test_pushed_jobs')->pluck('payload')->all();
         $places = [
-            'the tables, the queue, the pushed payloads and the failure record' => maskingStoredEverywhere(),
+            'the tables, the queue, the pushed payloads and the failure record' => storedEverywhere(),
             'the payloads pushed to the queue' => implode("\n", $pushed),
             'the worker\'s output and log' => implode("\n", $this->outputs),
             'the stub bridge\'s output' => ($this->bridgeOutput)(),

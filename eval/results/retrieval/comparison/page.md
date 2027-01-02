@@ -20,12 +20,24 @@ Milliseconds for one question, the largest of the three runs.
 
 | System | questions | claims |
 | --- | --- | --- |
-| keyword | 81 | 759 |
-| vector | 38 | 278 |
-| fused | 103 | 1005 |
-| fused-rerank | 390 | 2872 |
-| vector-first | 18 | 162 |
-| fused-first | 90 | 846 |
+| keyword | 90 | 740 |
+| vector | 45 | 259 |
+| fused | 119 | 1006 |
+| fused-rerank | 421 | 3031 |
+| vector-first | 23 | 89 |
+| fused-first | 104 | 820 |
+
+## Confidence bands
+
+Questions each system returned something for, in thirds by its deciding score. Right means that a returned comment is a relevant one. Bands hold when a higher one was right at least as often, and high more often than low.
+
+| System | Medium from | High from | Low right | Medium right | High right | Holds |
+| --- | --- | --- | --- | --- | --- | --- |
+| vector | 0.6124526176700716 | 0.6645182561498111 | 15 of 24 | 20 of 24 | 20 of 23 | yes |
+| fused | none | none | 15 of 24 | 22 of 24 | 21 of 23 | no |
+| fused-rerank | 0.41002848744392395 | 4.370730876922607 | 15 of 21 | 16 of 21 | 18 of 20 | yes |
+| vector-first | none | none | 16 of 25 | 22 of 25 | 20 of 24 | no |
+| fused-first | none | none | 17 of 25 | 22 of 25 | 21 of 24 | no |
 
 # Results: `Questions with refusal`
 

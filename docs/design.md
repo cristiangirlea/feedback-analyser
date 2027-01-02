@@ -554,7 +554,7 @@ whose returned comments include a relevant one. A mode gets its bands only when 
 falls from one band to the next and is higher in high than in low. Otherwise, or when equal scores
 make the two edges the same, its edges stay empty and no confidence is shown. Fixed thirds keep
 the edges from being fitted to a few dozen questions, and the results page gives the share for
-each band.
+each band. The bands hold for vector search and for fused search with the rerank step.
 
 Broad questions are often refused. In a trial of the whole stack with 32 invented comments and 13
 invented questions, six were answered, two were rightly refused, and five were refused although

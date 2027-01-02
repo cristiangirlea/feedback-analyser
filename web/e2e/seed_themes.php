@@ -206,9 +206,9 @@ function seedInvestigations(array $themes, $comments, bool $bulk): void
 
 function seedQuestions(array $themes, $comments, bool $bulk): void
 {
-    $seed = function (string $text, string $outcome, array $claims = [], array $citations = [], array $read = [], ?CommentFilter $filter = null, bool $early = false): void {
+    $seed = function (string $text, string $outcome, array $claims = [], array $citations = [], array $read = [], ?CommentFilter $filter = null, bool $early = false, ?float $score = null): void {
         $question = new Question([
-            'masked_question' => $text, 'outcome' => $outcome, 'retrieval_mode' => 'fused',
+            'masked_question' => $text, 'outcome' => $outcome, 'retrieval_mode' => $score === null ? 'fused' : 'vector',
             'filters' => ($filter ?? CommentFilter::fromValues([]))->applied(),
             'writer' => $read === [] ? null : 'fixture', 'retrieved_ids' => $read, 'citations' => $citations,
             'answer' => $claims === [] ? null : implode("\n", $claims),
@@ -216,6 +216,7 @@ function seedQuestions(array $themes, $comments, bool $bulk): void
             'check_results' => $early ? [] : [
                 'claim_bytes' => array_map(strlen(...), $claims),
                 'citation_numbers' => Question::citationNumbers($citations), 'read_ids' => $read,
+                'threshold' => 0.5441663484278704, 'deciding_score' => $score,
             ],
         ]);
         if ($outcome === 'below_threshold') {
@@ -252,5 +253,5 @@ function seedQuestions(array $themes, $comments, bool $bulk): void
     $first = ['claim' => 0, 'comment_id' => $ids[0], 'quote' => $comments[0]->masked_text];
     $seed('Why did the umbrellas leak?', 'answered', ["  Two leaks.\nOne in November.  ", 'Another report mentions a leak.'], [
         $first, ['claim' => 0, 'comment_id' => $ids[1], 'quote' => 'number 53 leaked'], ['claim' => 1] + $first,
-    ], $ids, $filter);
+    ], $ids, $filter, score: 0.65);
 }
