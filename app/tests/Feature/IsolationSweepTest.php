@@ -11,8 +11,11 @@ use App\Models\ThemeAssignment;
 use App\Models\ThemeExemplar;
 use App\Models\ThemeSuggestion;
 
-require_once __DIR__.'/../Support/tools.php';
+require_once __DIR__.'/../Support/writes.php';
+use Database\Factories\UserFactory;
+use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Storage;
 
 /**
@@ -97,10 +100,10 @@ function sweepSnapshot(int $workspaceId): array
     return [
         'name' => everywhere('workspaces')->where('id', $workspaceId)->value('name'),
         'members' => $rows('memberships', ['user_id', 'role']),
-        'tokens' => $rows('api_tokens', ['id', 'name', 'revoked_at']),
+        'tokens' => $rows('api_tokens', ['id', 'name', 'can_write', 'revoked_at']),
         'invitations' => $rows('invitations', ['id', 'email', 'accepted_at', 'revoked_at']),
         'sources' => $rows('sources', ['id', 'name', 'column_mapping']),
-        'imports' => $rows('imports', ['id', 'source_id', 'status', 'rows_read', 'stored_name']),
+        'imports' => $rows('imports', ['id', 'source_id', 'status', 'rows_read', 'stored_name', 'mask_hold_id']),
         'import rows' => $rows('import_rows', ['id', 'import_id', 'line_number', 'status']),
         'questions' => $rows('questions', ['id', 'masked_question', 'answer', 'feedback']),
         'themes' => $rows('themes', ['id', 'name', 'status', 'version']),
@@ -238,7 +241,7 @@ it('refuses every route to a request without a token and to another workspace', 
             expect($response->getContent())->not->toContain(...$victim->values);
 
             // A fresh token each time, since one attempt signs the intruder out.
-            $token = tokenFor($intruder->workspace, $intruder->user)->plainText;
+            $token = tokenFor($intruder->workspace, $intruder->user, canWrite: $method !== 'GET' && $route !== 'POST api/v1/mcp')->plainText;
             $response = call($token, $method, strtr($template, array_map(strval(...), $ids)), $body);
             expect(in_array($response->status(), $allowed, true))->toBeTrue("{$route} as another workspace answered {$response->status()}");
             expect($response->getContent())->not->toContain(...$victim->values);
@@ -252,6 +255,48 @@ it('refuses every route to a request without a token and to another workspace', 
         ->and(Storage::disk('uploads')->allFiles())->toHaveCount(1);
 });
 
+it('refuses every registered API write with a read-only owner token before changing anything', function () {
+    config(['accounts.registration_open' => true]);
+    [$owner, $writes, $elsewhere] = writeFixture();
+    $reader = tokenFor($owner->workspace, $owner->user);
+    $writes['register'] = ['POST', 'api/v1/register', [
+        'name' => 'New Member', 'workspace_name' => 'New Workspace',
+        'email' => 'new@example.test', 'password' => UserFactory::PASSWORD,
+    ]];
+    $writes['login'] = ['POST', 'api/v1/login', ['email' => $owner->user->email, 'password' => UserFactory::PASSWORD]];
+    $writes['create a token'][2]['abilities'] = ['read', 'write'];
+
+    $registered = collect(registeredRoutes())->filter(fn ($route) => str_contains($route, ' api/v1/')
+        && ! str_starts_with($route, 'GET ') && $route !== 'POST api/v1/mcp');
+    $covered = collect($writes)->map(fn ($write) => $write[0].' '.preg_replace('#(?<=/)\d+(?=/|$)#', '*', $write[1]));
+    expect($covered->values()->all())->toEqualCanonicalizing($registered->values()->map(fn ($route) => preg_replace('/\{[a-z]+\}/', '*', $route))->all());
+
+    $logged = [];
+    Event::listen(MessageLogged::class, function (MessageLogged $event) use (&$logged) {
+        $logged[] = [$event->message, $event->context];
+    });
+    $snapshot = fn () => [
+        sweepSnapshot($owner->workspace->id), sweepSnapshot($elsewhere->workspace->id),
+        everywhere('workspaces')->count(), DB::table('users')->count(), Storage::disk('uploads')->allFiles(),
+    ];
+    foreach ($writes as $label => [$method, $uri, $body]) {
+        prepareHeldImport($uri);
+        $before = $snapshot();
+        call($reader->plainText, $method, $uri, $body)->assertForbidden()
+            ->assertExactJson(['message' => 'This token can only read.']);
+        expect($snapshot())->toBe($before, $label);
+    }
+
+    $records = json_encode([$logged, everywhere('audit_log')->get()]);
+    foreach ([$reader->plainText, $writes['accept an invitation'][2]['secret']] as $secret) {
+        expect(str_contains($records, substr($secret, 17)))->toBeFalse();
+    }
+
+    $list = ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list'];
+    $full = call($owner->token, 'POST', 'api/v1/mcp', $list)->assertOk();
+    expect(call($reader->plainText, 'POST', 'api/v1/mcp', $list)->assertOk()->json())->toBe($full->json());
+});
+
 /**
  * The successful paths: a refusal proves little if the list that does answer is not filtered.
  * With rows in two workspaces, every list and show route answers a valid token of one with
@@ -262,8 +307,10 @@ it('returns only the caller\'s workspace from every list and show route', functi
     $ahead = DB::scalar("select nextval('sources_id_seq') - nextval('workspaces_id_seq') - 1");
     $sequence = $ahead > 0 ? 'workspaces_id_seq' : 'sources_id_seq';
     DB::select('select nextval(?::regclass) from generate_series(1, ?)', [$sequence, abs($ahead)]);
+    $this->freezeTime();
     $a = plantWorkspace('Alpha');
     $b = plantWorkspace('Beta');
+    $reader = tokenFor($a->owner->workspace, $a->owner->user);
     expect($a->ids['{source}'])->toBe($b->owner->workspace->id);
 
     $reads = collect(registeredRoutes())->filter(fn (string $route): bool => str_starts_with($route, 'GET api/'))->values()->all();
@@ -307,9 +354,12 @@ it('returns only the caller\'s workspace from every list and show route', functi
         [$other->owner->user->id, $other->member->user->id],
     ));
 
+    $before = sweepSnapshot($a->owner->workspace->id);
     foreach ($shows as $route => $own) {
         $uri = strtr(substr($route, 4).(str_ends_with($route, '/retention/preview') ? '?months=1' : ''), array_map(strval(...), $a->ids));
         $response = call($a->owner->token, 'GET', $uri)->assertOk();
+        expect(call($reader->plainText, 'GET', $uri)->assertOk()->getContent())->toBe($response->getContent(), $route);
+        call($reader->plainText, 'HEAD', $uri)->assertOk()->assertContent('');
 
         expect($response->getContent())->toContain(...$own)->not->toContain(...$b->values);
         // Different tables can assign the same number, so check each resource against its own id.
@@ -320,6 +370,13 @@ it('returns only the caller\'s workspace from every list and show route', functi
         }
         expect($foreignIds($response->json(), $b))->toBe([], "{$route} carries a person of the other workspace");
     }
+
+    $base = 'api/v1/workspaces/'.$a->owner->workspace->id;
+    $export = $base.'/investigations/'.$a->ids['{investigation}'].'/export?format=markdown';
+    expect(call($reader->plainText, 'GET', $export)->assertOk()->getContent())
+        ->toBe(call($a->owner->token, 'GET', $export)->assertOk()->getContent());
+    call($reader->plainText, 'GET', $base.'/comments?q=masked')->assertOk()->assertJsonPath('data.0.id', $a->ids['{comment}']);
+    expect(sweepSnapshot($a->owner->workspace->id))->toBe($before);
 
     // The same holds the other way round, so neither workspace is special.
     foreach (array_keys($shows) as $route) {

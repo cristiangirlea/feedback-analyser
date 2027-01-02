@@ -190,11 +190,11 @@ function joinWorkspace(Workspace $workspace, User $user, Role $role): Membership
     );
 }
 
-function tokenFor(Workspace $workspace, User $user, string $name = 'test token', ?DateTimeInterface $expiresAt = null): IssuedToken
+function tokenFor(Workspace $workspace, User $user, string $name = 'test token', ?DateTimeInterface $expiresAt = null, bool $canWrite = false): IssuedToken
 {
     return app(WorkspaceContext::class)->run(
         $workspace->id,
-        fn (): IssuedToken => app(ApiTokens::class)->issue($user, $name, $expiresAt),
+        fn (): IssuedToken => app(ApiTokens::class)->issue($user, $name, $canWrite, $expiresAt),
     );
 }
 
@@ -220,7 +220,7 @@ function actor(Role $role = Role::Owner, ?Workspace $workspace = null, array $us
     $workspace ??= Workspace::factory()->create();
     $user = User::factory()->create($userAttributes);
     joinWorkspace($workspace, $user, $role);
-    $issued = tokenFor($workspace, $user, $tokenName);
+    $issued = tokenFor($workspace, $user, $tokenName, canWrite: true);
 
     return (object) [
         'user' => $user,

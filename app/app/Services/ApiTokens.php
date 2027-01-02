@@ -30,14 +30,14 @@ final class ApiTokens
      * commits first and stops this one, and the insert never waits on a workspace someone else
      * holds while holding a membership. A caller that already holds those locks says so.
      */
-    public function issue(User $user, string $name, ?DateTimeInterface $expiresAt = null, bool $membershipLocked = false): IssuedToken
+    public function issue(User $user, string $name, bool $canWrite, ?DateTimeInterface $expiresAt = null, bool $membershipLocked = false): IssuedToken
     {
         // A prefix collision is retried with a new one; the savepoint keeps an outer transaction usable.
         for ($attempt = 1; ; $attempt++) {
             $secret = Secret::generate(Secret::TOKEN);
 
             try {
-                $token = DB::transaction(function () use ($user, $name, $expiresAt, $secret, $membershipLocked): ApiToken {
+                $token = DB::transaction(function () use ($user, $name, $canWrite, $expiresAt, $secret, $membershipLocked): ApiToken {
                     if (! $membershipLocked) {
                         $this->locks->workspace();
                         $this->locks->memberships([$user->id]);
@@ -50,6 +50,7 @@ final class ApiTokens
                     return ApiToken::query()->create([
                         'user_id' => $user->id,
                         'name' => $name,
+                        'can_write' => $canWrite,
                         'prefix' => $secret['prefix'],
                         'token_hash' => $secret['hash'],
                         // The column has no time zone, so the instant is stored as UTC.
@@ -71,7 +72,7 @@ final class ApiTokens
     {
         $expiresAt = now()->addMinutes(Config::integer('tokens.sign_in_ttl_minutes'));
 
-        return $this->issue($user, self::SIGN_IN_TOKEN_NAME, $expiresAt, $membershipLocked);
+        return $this->issue($user, self::SIGN_IN_TOKEN_NAME, canWrite: true, expiresAt: $expiresAt, membershipLocked: $membershipLocked);
     }
 
     /**

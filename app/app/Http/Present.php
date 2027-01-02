@@ -51,7 +51,7 @@ final class Present
     /**
      * The hash never leaves the application; the prefix is what a person recognises a token by.
      *
-     * @return array<string, int|string|null>
+     * @return array<string, int|string|list<string>|null>
      */
     public static function token(ApiToken $token): array
     {
@@ -59,6 +59,7 @@ final class Present
             'id' => $token->id,
             'user_id' => $token->user_id,
             'name' => $token->name,
+            'abilities' => $token->can_write ? ['read', 'write'] : ['read'],
             'prefix' => Secret::TOKEN.'_'.$token->prefix,
             'last_used_at' => $token->last_used_at?->toIso8601ZuluString(),
             'expires_at' => $token->expires_at?->toIso8601ZuluString(),

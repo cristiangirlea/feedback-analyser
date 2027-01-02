@@ -151,7 +151,18 @@ serving requests.
 
 ### Roll back a bundle
 
-Stop traffic and take down the new stack with `docker compose down`. Keep the volumes.
+Read-only API tokens need the version that introduced them. An older one would let them write
+with their person's full role. Before going back to one, stop everything that can issue a
+token, then revoke them. Do not go on if the second command fails. Tell the people who use them.
+
+```sh
+docker compose stop proxy web app
+docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+update api_tokens set revoked_at = now() at time zone 'utc' where not can_write and revoked_at is null;
+SQL
+```
+
+Then take down the new stack with `docker compose down`. Keep the volumes.
 Return to the old, verified folder with its original settings and project name. If the
 database is still compatible, run `docker compose up -d --no-build --wait` there.
 

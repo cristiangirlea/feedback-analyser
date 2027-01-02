@@ -1,6 +1,8 @@
 <?php
 
 use App\Enums\Role;
+use App\Mcp\FeedbackTool;
+use App\Mcp\ListThemes;
 use App\Models\AnalysisRun;
 use App\Models\Comment;
 use App\Models\RegisteredModel;
@@ -10,6 +12,7 @@ use App\Models\Theme;
 use App\Models\ThemeAssignment;
 use App\Models\Workspace;
 use App\Support\WorkspaceContext;
+use App\Tools\Tool;
 use Citable\Retrieval\Exceptions\InvalidConfiguration;
 use Citable\Retrieval\Settings;
 use Illuminate\Database\QueryException;
@@ -50,7 +53,8 @@ function mcpAnswer(string $token, string $name, array $arguments = []): array
 }
 
 it('advertises only the three closed read tools and keeps discovery stateless', function () {
-    $token = actor()->token;
+    $owner = actor();
+    $token = tokenFor($owner->workspace, $owner->user)->plainText;
     $send = fn ($method, $params = []) => call($token, 'POST', 'api/v1/mcp', [
         'jsonrpc' => '2.0', 'id' => 'check', 'method' => $method, 'params' => (object) $params,
     ])->assertOk()->assertHeaderMissing('Mcp-Session-Id')->assertJsonPath('id', 'check')->json('result');
@@ -205,11 +209,12 @@ it('lets every role read evidence synchronously in the token workspace', functio
     $context->set(actor()->workspace->id);
     foreach (Role::cases() as $role) {
         $reader = actor($role, $case->workspace);
-        $reply = mcpCall($reader->token, 'list_themes', ['words' => 'Delivery North'])->assertOk();
+        $token = tokenFor($case->workspace, $reader->user)->plainText;
+        $reply = mcpCall($token, 'list_themes', ['words' => 'Delivery North'])->assertOk();
         expect($reply->baseResponse)->not->toBeInstanceOf(StreamedResponse::class)
             ->and($reply->json('result.structuredContent.themes.0.id'))->toBe($case->theme);
-        expect(mcpAnswer($reader->token, 'theme_stats', ['theme_id' => $case->theme])['mentions'])->toBe(3)
-            ->and(mcpAnswer($reader->token, 'search_feedback', ['theme_id' => $case->theme])['total'])->toBe(3)
+        expect(mcpAnswer($token, 'theme_stats', ['theme_id' => $case->theme])['mentions'])->toBe(3)
+            ->and(mcpAnswer($token, 'search_feedback', ['theme_id' => $case->theme])['total'])->toBe(3)
             ->and($context->id())->toBeNull()->and(auth('api')->user())->toBeNull()
             ->and(DB::scalar("select current_setting('app.workspace_id')"))->toBe('');
     }
@@ -580,4 +585,37 @@ it('returns a planted instruction only as the customer text', function () {
     $before['comments'][0]['text'] = $instruction;
     expect($search())->toBe($before)
         ->and(everywhere('audit_log')->orderBy('id')->pluck('action')->all())->toBe(['mcp.search_feedback', 'mcp.search_feedback']);
+});
+
+it('hides an unmarked tool and refuses a direct call before its handler', function () {
+    $owner = actor();
+    $reader = tokenFor($owner->workspace, $owner->user);
+    app()->instance(ListThemes::class, new class extends FeedbackTool
+    {
+        protected string $name = 'unmarked';
+
+        protected Tool $tool = Tool::ListThemes;
+    });
+
+    $list = fn ($token) => call($token, 'POST', 'api/v1/mcp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list'])
+        ->assertOk()->json('result.tools.*.name');
+    expect($list($reader->plainText))->toBe(['search_feedback', 'theme_stats']);
+    $logged = [];
+    Event::listen(MessageLogged::class, function (MessageLogged $event) use (&$logged) {
+        $logged[] = [$event->message, $event->context];
+    });
+    mcpCall($reader->plainText, 'unmarked', ['secret' => $reader->plainText])->assertOk()->assertExactJson([
+        'jsonrpc' => '2.0', 'id' => 7, 'result' => [
+            'isError' => true, 'content' => [['type' => 'text', 'text' => 'This token can only read.']],
+        ],
+    ]);
+    expect(everywhere('audit_log')->count())->toBe(0);
+    mcpCall($reader->plainText, 'theme_stats', ['theme_id' => $reader->plainText])->assertJsonPath('result.isError', true);
+    expect(everywhere('audit_log')->value('subject_id'))->toBe($reader->token->id);
+    $lines = json_encode([$logged, everywhere('audit_log')->get()]);
+    expect(str_contains($lines, substr($reader->plainText, 17)))->toBeFalse();
+
+    expect($list($owner->token))->toContain('unmarked');
+    mcpAnswer($owner->token, 'unmarked');
+    expect(everywhere('audit_log')->count())->toBe(2);
 });

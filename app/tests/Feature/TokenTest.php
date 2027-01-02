@@ -1,8 +1,18 @@
 <?php
 
 use App\Enums\Role;
+use App\Models\ApiToken;
 use App\Models\Workspace;
 use App\Services\ApiTokens;
+use App\Services\IssuedToken;
+use App\Support\WorkspaceContext;
+use Database\Factories\UserFactory;
+use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Http\Request;
+use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Route;
 
 it('shows a new token once and stores only its hash', function () {
     $actor = actor();
@@ -184,4 +194,215 @@ it('compares hashes, so a token equal in everything but its secret is refused', 
     expect($tokens->resolve($actor->token)?->id)->toBe($actor->tokenId)
         ->and($tokens->resolve(substr($actor->token, 0, -1).(str_ends_with($actor->token, 'a') ? 'b' : 'a')))->toBeNull()
         ->and($tokens->resolve(null))->toBeNull();
+});
+
+it('issues only the requested abilities and lists the abilities of sessions too', function () {
+    $actor = actor();
+    $base = "api/v1/workspaces/{$actor->workspace->id}";
+    $login = call(null, 'POST', 'api/v1/login', [
+        'email' => $actor->user->email, 'password' => UserFactory::PASSWORD,
+    ])->assertOk()->json('data.token');
+    $both = ['read', 'write'];
+    $expected = [$both, $both];
+    foreach ([[], ['abilities' => ['read']], ['abilities' => $both], ['abilities' => ['write', 'read']]] as $index => $fields) {
+        $abilities = $index < 2 ? ['read'] : $both;
+        $expected[] = $abilities;
+        $issued = call($login, 'POST', $base.'/tokens', ['name' => 'sign-in'] + $fields)
+            ->assertCreated()->assertJsonPath('data.abilities', $abilities)->assertJsonMissingPath('data.can_write');
+        $token = $issued->json('data.token');
+        call($token, 'GET', 'api/v1/me')->assertOk();
+        $write = call($token, 'POST', $base.'/sources', ['name' => 'Source '.$index]);
+        if ($index < 2) {
+            $write->assertForbidden()->assertExactJson(['message' => 'This token can only read.']);
+        } else {
+            $write->assertCreated();
+        }
+    }
+
+    $list = call($login, 'GET', $base.'/tokens')->assertOk();
+    expect($list->json('data.*.abilities'))->toBe($expected);
+    $list->assertJsonMissingPath('data.0.can_write');
+    call($login, 'POST', $base.'/tokens?abilities[]=read&abilities[]=write', ['name' => 'Report'])
+        ->assertCreated()->assertJsonPath('data.abilities', ['read']);
+});
+
+it('rejects every other ability selection on the abilities field without echoing secrets', function () {
+    $owner = actor();
+    $uri = "api/v1/workspaces/{$owner->workspace->id}/tokens";
+    $logged = [];
+    Event::listen(MessageLogged::class, function (MessageLogged $event) use (&$logged) {
+        $logged[] = [$event->message, $event->context];
+    });
+    foreach ([
+        [], ['write'], ['read', 'read'], ['write', 'write'], ['read', 'write', 'write'],
+        ['unknown'], ['read', 'other'], ['Read'], ['read', ' write '], ['read', true],
+        'read', null, false, 1, [['read']], ['key' => 'read'], (object) ['read'], [$owner->token],
+    ] as $invalid) {
+        $refused = call($owner->token, 'POST', $uri, ['name' => 'Report', 'abilities' => $invalid])
+            ->assertUnprocessable()->assertJsonValidationErrors(['abilities']);
+        expect(array_keys($refused->json('errors')))->toBe(['abilities'])
+            ->and(str_contains($refused->getContent(), substr($owner->token, 17)))->toBeFalse();
+    }
+    $this->withToken($owner->token)->post('/'.$uri, ['name' => 'Report', 'abilities' => ['read', ' write ']])
+        ->assertUnprocessable()->assertJsonValidationErrors(['abilities']);
+
+    expect(everywhere('api_tokens')->count())->toBe(1)
+        ->and(str_contains(json_encode($logged), substr($owner->token, 17)))->toBeFalse()
+        ->and(everywhere('audit_log')->count())->toBe(0);
+});
+
+it('charges refused writes before validation and hides a different workspace first', function () {
+    $owner = actor();
+    $reader = tokenFor($owner->workspace, $owner->user);
+    $other = actor();
+    $base = "api/v1/workspaces/{$owner->workspace->id}";
+    $token = $reader->plainText;
+    config(['limits.api.per_token' => 5, 'limits.api.per_user' => 6]);
+
+    foreach ([$other->workspace->id, 99999999] as $id) {
+        call($token, 'PATCH', "api/v1/workspaces/{$id}")->assertNotFound()->assertExactJson(['message' => 'Not found.']);
+    }
+    foreach (['api/v1/invitations/accept', $base.'/questions', $base.'/tokens'] as $uri) {
+        call($token, 'POST', $uri)->assertForbidden()->assertExactJson(['message' => 'This token can only read.']);
+    }
+    call($token, 'POST', 'api/v1/invitations/accept')->assertTooManyRequests()->assertHeader('Retry-After');
+    call($token, 'GET', 'api/v1/me')->assertTooManyRequests();
+    call($owner->token, 'GET', 'api/v1/me')->assertOk();
+    call($owner->token, 'GET', 'api/v1/me')->assertTooManyRequests();
+});
+
+it('shows an owner that a token was tried, also when it was refused or over its limit', function () {
+    $owner = actor();
+    $used = fn (IssuedToken $token) => everywhere('api_tokens')->where('id', $token->token->id)->value('last_used_at');
+    config(['limits.api.per_user' => 1]);
+
+    $refused = tokenFor($owner->workspace, $owner->user);
+    call($refused->plainText, 'POST', 'api/v1/workspaces', ['name' => 'Another'])->assertForbidden();
+    expect($used($refused))->not->toBeNull();
+
+    $limited = tokenFor($owner->workspace, $owner->user);
+    call($limited->plainText, 'GET', 'api/v1/me')->assertTooManyRequests();
+    expect($used($limited))->not->toBeNull();
+});
+
+it('judges a read-only token by the method a request names, not by the one it was sent with', function () {
+    $ran = [];
+    Route::middleware('api')->any('api/v1/probe', function (Request $request) use (&$ran) {
+        $ran[] = $request->method();
+
+        return response()->noContent();
+    });
+    $owner = actor();
+    $reader = tokenFor($owner->workspace, $owner->user)->plainText;
+    $send = fn (string $token, string $named) => $this->withToken($token)->post('/api/v1/probe', [], ['X-HTTP-Method-Override' => $named]);
+    $form = fn (string $token, string $named) => $this->withToken($token)->post('/api/v1/probe', ['_method' => $named]);
+
+    foreach (['PUT', 'PATCH', 'DELETE'] as $named) {
+        $send($reader, $named)->assertForbidden();
+        $form($reader, $named)->assertForbidden();
+    }
+    expect($ran)->toBe([]);
+
+    // Whatever such a request reaches as a read is a route that reads.
+    foreach (['GET', 'HEAD'] as $named) {
+        $send($reader, $named);
+        $form($reader, $named);
+    }
+    expect(array_diff($ran, ['GET', 'HEAD']))->toBe([]);
+
+    $ran = [];
+    $send($owner->token, 'PATCH')->assertNoContent();
+    $form($owner->token, 'DELETE')->assertNoContent();
+    expect($ran)->toBe(['PATCH', 'DELETE']);
+});
+
+it('creates no token whose abilities nobody chose', function () {
+    $owner = actor();
+
+    $token = fn () => new ApiToken([
+        'user_id' => $owner->user->id, 'name' => 'Report', 'prefix' => 'abcdefgh', 'token_hash' => str_repeat('a', 64),
+    ]);
+    foreach (['save', 'saveQuietly'] as $save) {
+        expect(fn () => app(WorkspaceContext::class)->run($owner->workspace->id, fn () => $token()->{$save}()))
+            ->toThrow(LogicException::class, 'A token is issued with its abilities.');
+    }
+    expect(everywhere('api_tokens')->count())->toBe(1);
+});
+
+it('keeps the read ceiling through role changes and honours revocation and expiry', function () {
+    $owner = actor();
+    $member = actor(Role::Owner, $owner->workspace);
+    $base = "api/v1/workspaces/{$owner->workspace->id}";
+    $issued = call($member->token, 'POST', $base.'/tokens', ['name' => 'Report'])->assertCreated()->json('data');
+    $reader = $issued['token'];
+
+    foreach (['editor', 'viewer', 'owner'] as $role) {
+        call($owner->token, 'PATCH', $base.'/members/'.$member->user->id, ['role' => $role])->assertOk();
+        call($reader, 'GET', $base)->assertOk()->assertJsonPath('data.role', $role);
+        call($reader, 'GET', $base.'/invitations')->assertStatus($role === 'owner' ? 200 : 403);
+        call($reader, 'POST', $base.'/sources', ['name' => 'Survey'])->assertForbidden()
+            ->assertExactJson(['message' => 'This token can only read.']);
+    }
+
+    $revoke = $base.'/tokens/'.$issued['id'];
+    call($reader, 'DELETE', $revoke)->assertForbidden();
+    call($owner->token, 'DELETE', $revoke)->assertNoContent();
+    call($reader, 'GET', 'api/v1/me')->assertUnauthorized();
+    call($reader, 'POST', 'api/v1/logout')->assertUnauthorized();
+
+    $short = tokenFor($owner->workspace, $member->user, expiresAt: now()->addMinute());
+    call($short->plainText, 'GET', 'api/v1/me')->assertOk();
+    $this->travel(2)->minutes();
+    call($short->plainText, 'GET', 'api/v1/me')->assertUnauthorized();
+    call($short->plainText, 'POST', 'api/v1/logout')->assertUnauthorized();
+});
+
+it('checks the write ability again on the locked row', function () {
+    $owner = actor();
+    $changed = false;
+    DB::listen(function (QueryExecuted $query) use ($owner, &$changed): void {
+        if (! $changed && str_contains($query->sql, 'from "memberships"') && str_contains($query->sql, 'for update')) {
+            $changed = true;
+            everywhere('api_tokens')->where('id', $owner->tokenId)->update(['can_write' => false]);
+        }
+    });
+
+    call($owner->token, 'POST', "api/v1/workspaces/{$owner->workspace->id}/sources", ['name' => 'Survey'])
+        ->assertForbidden()->assertExactJson(['message' => 'This token can only read.']);
+    expect($changed)->toBeTrue()->and(everywhere('sources')->count())->toBe(0);
+});
+
+it('keeps the full role for registration, invitation and workspace sign-in sessions', function () {
+    config(['accounts.registration_open' => true]);
+    $owner = actor();
+    $credentials = ['email' => 'join@example.test', 'password' => UserFactory::PASSWORD];
+    $registered = call(null, 'POST', 'api/v1/register', $credentials + [
+        'name' => 'Jo', 'workspace_name' => 'Original', 'abilities' => ['read'],
+    ])->assertCreated()->json('data');
+    $invited = call(null, 'POST', 'api/v1/register', [
+        'invitation' => inviteTo($owner->workspace, 'invited@example.test')['plainText'],
+        'name' => 'Alex', 'password' => UserFactory::PASSWORD,
+    ])->assertCreated()->json('data');
+    $joined = call(null, 'POST', 'api/v1/invitations/accept', $credentials + [
+        'secret' => inviteTo($owner->workspace, $credentials['email'])['plainText'],
+    ])->assertOk()->json('data');
+    $switched = call(null, 'POST', 'api/v1/login', $credentials + [
+        'workspace_id' => $registered['workspace']['id'],
+    ])->assertOk()->json('data');
+
+    foreach ([$registered, $invited, $joined, $switched] as $index => $session) {
+        $base = 'api/v1/workspaces/'.$session['workspace']['id'];
+        call($session['token'], 'POST', $base.'/sources', ['name' => 'Source '.$index])->assertCreated();
+        call($session['token'], 'POST', 'api/v1/logout')->assertNoContent();
+    }
+});
+
+it('protects a new API route without a token rule of its own', function () {
+    Route::middleware('api')->post('api/v1/probe', fn () => response()->noContent());
+    $owner = actor();
+    $reader = tokenFor($owner->workspace, $owner->user);
+    call(null, 'POST', 'api/v1/probe')->assertUnauthorized();
+    call($reader->plainText, 'POST', 'api/v1/probe')->assertForbidden()
+        ->assertExactJson(['message' => 'This token can only read.']);
+    call($owner->token, 'POST', 'api/v1/probe')->assertNoContent();
 });
