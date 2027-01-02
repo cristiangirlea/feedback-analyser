@@ -90,7 +90,7 @@ beforeEach(function () {
 
     $this->file = fn (array $rows): string => "ticket,comment,private note\n".implode("\n", $rows)."\n";
     $this->good = fn (int $n): string => "T-{$n},\"".TEXT_SENTINEL." {$n}\",".UNMAPPED_SENTINEL;
-    $this->work = fn (array $options = []): int => Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0] + $options);
+    $this->work = workUntilEmpty(...);
 
     // Every answer of the API in a test is kept here, whatever its status.
     $this->answers = [];

@@ -152,9 +152,13 @@ def cell(value):
 
 
 def csv_bytes(name, rows):
+    return table_bytes(COLUMNS[name], rows)
+
+
+def table_bytes(header, rows):
     buffer = io.StringIO(newline="")
     writer = csv.writer(buffer, quoting=csv.QUOTE_ALL, lineterminator="\n")
-    writer.writerow(COLUMNS[name])
+    writer.writerow(header)
     for row in rows:
         writer.writerow(map(cell, row))
     return buffer.getvalue().encode("utf-8-sig")

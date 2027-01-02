@@ -3,7 +3,7 @@
 The app predicts. The tool in this folder builds inputs and matches each answer to its
 reference. The scorer in `packages/evaluation` writes the results and the page. See
 [masking](masking/README.md), [sentiment](sentiment/README.md), [aspects](aspects/README.md),
-[themes](themes/README.md), [retrieval](retrieval/README.md) and
+[themes](themes/README.md), [retrieval](retrieval/README.md), [answers](answers/README.md) and
 [investigations](investigations/README.md) for the designs and
 [scripts](../scripts/README.md) for the runs.
 

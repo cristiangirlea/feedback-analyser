@@ -20,7 +20,7 @@ beforeEach(function () {
     $this->source = sourceIn($this->editor->workspace);
     $this->base = "api/v1/workspaces/{$this->editor->workspace->id}";
     $this->report = fn (int $import) => call($this->editor->token, 'GET', "{$this->base}/imports/{$import}")->assertOk();
-    $this->work = fn (array $options = []): int => Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0] + $options);
+    $this->work = workUntilEmpty(...);
     $this->uploads = fn (): array => Storage::disk('uploads')->allFiles();
     $this->status = fn (int $import): string => importOf($this->editor, $import)->status->value;
 });

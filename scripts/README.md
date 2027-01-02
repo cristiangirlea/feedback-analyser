@@ -9,9 +9,9 @@
 
 ## Experiments
 
-Run `bash scripts/run_experiments.sh [masking|sentiment|aspects|themes|retrieval|investigations|both|all]` from a checkout with
+Run `bash scripts/run_experiments.sh [masking|sentiment|aspects|themes|retrieval|answers|investigations|both|all]` from a checkout with
 Docker, Git and Python 3.10 or later. The default and both run masking and sentiment on
-development data. All adds aspects, themes, retrieval and investigations.
+development data. All adds aspects, themes, retrieval, answers and investigations. It needs `--keep DIR` outside fixture mode.
 `--held-out` requires an explicit sentiment, aspects, themes or retrieval run and requests the release split.
 Set `CHECK_BRIDGE_MODELS` to an absolute
 directory to keep model files between runs.
@@ -21,8 +21,9 @@ include the language-model column. The script fetches and verifies the
 datasets, builds the app and scorer images and starts the bridge. The tool installs
 the hashed scorer dependencies and Parquet reader in its image.
 
-Except for investigations, each system predicts three times. The first file supplies the scores. The record
-gives the three hashes and whether they match. It marks the commit as modified
+Except for investigations, each system predicts three times. The first round supplies the
+scores. The answers experiment records changes between rounds. Other repeated experiments
+give the three hashes and whether they match. The record marks the commit as modified
 when Git reports changes outside `eval/results/`, including untracked files.
 The script prints each results path. The first development run writes to
 `eval/results/<experiment>/<set>/`. When that set already exists, the next run
@@ -57,6 +58,11 @@ only after that comparison. See the [design](../eval/themes/README.md).
 Run `bash scripts/run_experiments.sh retrieval` to compare Ask's search modes on the
 question set and SciFact. It tunes the refusal thresholds and starts a scratch database.
 Its held-out run also needs `--private DIR`. See the [design](../eval/retrieval/README.md).
+
+Run `bash scripts/run_experiments.sh answers --keep "$KEEP"` for three rounds of Ask
+on development questions. Use an existing empty absolute directory outside any checkout
+for the private scorer inputs and [hand sheet](../eval/answers/README.md). The fixture
+uses its own volume. A measurement writes to `eval/results/answers/` once.
 
 Run `bash scripts/run_experiments.sh investigations` for one run per alert with the
 bundled model. Set `CHECK_LLM_MODELS` to an existing absolute directory to reuse it.
