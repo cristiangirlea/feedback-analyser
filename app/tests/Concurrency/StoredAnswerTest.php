@@ -528,7 +528,7 @@ it('serves exact claims and shared citations through deletion', function () {
         ->and($data['masked_question'])->toBe(MASKED_ASK)
         ->and($data['retrieval_mode'])->toBe('vector')
         ->and($data['outcome'])->toBe('answered')
-        ->and($data['confidence'])->toBeNull()
+        ->and($data['confidence'])->toBe('high')
         ->and($data['lost_evidence'])->toBeFalse()
         ->and($writer->calls()[0]['question'])->toBe(MASKED_ASK)
         ->and($post->getContent())->not->toContain('privateMarker');
@@ -994,9 +994,14 @@ it('changes feedback and confines the question and its comment lists', function 
 
 it('bands confidence at the recorded threshold and both mode edges', function () {
     askByVector($this);
-    expect(config('ask.bands'))->toBe(['keyword' => null, 'vector' => null, 'fused' => null, 'fused_rerank' => null]);
+    expect(config('ask.bands'))->toBe([
+        'keyword' => null, 'vector' => [0.6124526176700716, 0.6645182561498111],
+        'fused' => null, 'fused_rerank' => [0.41002848744392395, 4.370730876922607],
+    ]);
     $this->server->script(StubModel::reply($this->answer));
     $row = app(Ask::class)->answer(RAW_ASK);
+    expect($row->confidence())->toBe('high');
+    config(['ask.bands.vector' => null]);
     expect($row->confidence())->toBeNull();
     config(['ask.thresholds.vector' => 9.0, 'ask.bands.vector' => [0.5, 0.9], 'ask.bands.fused' => [5.0, 6.0]]);
     call($this->owner->token, 'GET', $this->questions.'/'.$row->id)->assertOk()->assertJsonPath('data.confidence', 'high');

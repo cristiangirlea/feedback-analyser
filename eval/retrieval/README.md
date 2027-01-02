@@ -64,6 +64,11 @@ the published thresholds. Neither fused mode qualified, so vector is Ask's defau
 both parts of the bar: vector reached the hit rate and returned something for 11 of the 31
 questions without answers, one more than the bar allows.
 
+The [development results](../results/retrieval/comparison/page.md) also give the bands of
+retrieval confidence, by the rule in `docs/design.md`. With vector search a returned comment was
+a relevant one for 15 of 24 questions in the low band, 20 of 24 in medium and 20 of 23 in high.
+Medium and high differ by little, and the bands were not measured on the held-out questions.
+
 ## Running
 
 ```sh
