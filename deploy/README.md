@@ -1,11 +1,43 @@
 # deploy
 
-How the stack is run. `compose.yaml` at the repository root is the one definition of it;
-`compose.dev.yaml` is an override for development. This folder holds what they need: the proxy
-and backup images, the scripts that make the settings, and the rules the check holds the files to.
-The OpenTofu module (`deploy/tofu/`), alert rules and the dashboard come later.
+Run the commands below from the folder containing `compose.yaml`. A release bundle contains
+the production stack with images pinned by digest. A checkout also has the build contexts,
+the development override and the checks. References to source files, other guides and
+`scripts/` are for a checkout only.
+
+## Verify a release
+
+Download the archive and its `.sigstore.json` attachment from the same GitHub release into
+an empty directory. Use a recent GitHub CLI with access to GitHub and the container registry.
+Set `version` to the release number without the leading `v`. For a fork, set `repo` to the
+repository you trust. Check the archive before unpacking it, then check the app image named
+by that verified copy. Stop on any failure.
+
+```sh
+set -e
+repo=cristiangirlea/feedback-analyser
+version=0.1.0
+archive="feedback-analyser-$version.tar.gz"
+workflow="$repo/.github/workflows/publish.yml"
+ref="refs/tags/v$version"
+gh attestation verify "$archive" --bundle "$archive.sigstore.json" --repo "$repo" \
+  --signer-workflow "$workflow" --source-ref "$ref"
+tar -xzf "$archive"
+cd "feedback-analyser-$version"
+app=$(docker compose config --images | grep '/app@sha256:' | sort -u)
+test -n "$app"
+gh attestation verify "oci://$app" --repo "$repo" --signer-workflow "$workflow" --source-ref "$ref"
+```
+
+Repeat the image check for `web`, `analyst`, `proxy` and `backup` using their references from
+`docker compose config --images`. The attestation covers the archive as downloaded.
+Keep the extracted Compose file and its mounts unchanged. Compose will accept a tag if
+someone edits the file to use one. Recheck and extract a fresh copy if in doubt.
 
 ## Start
+
+For a new installation, continue in the extracted folder. The same steps in a checkout
+build the product images locally. For an existing installation, use the update steps below.
 
 Needs Docker with Compose v2.24 or newer, and 6 GiB of memory available to Docker (the limits
 below add up to that when everything runs).
@@ -23,8 +55,28 @@ while a database password is still `change-me`, and the app and worker do not st
 value for `BRIDGE_TOKEN` and `ANALYST_TOKEN`, or with an `IMPORT_DEDUP_KEY` that is empty, still
 `change-me` or shorter than 32 characters.
 
-With the example settings the site is at `http://localhost`, on this machine only. For a real
-host, set these in `.env` and start again:
+With the example settings the site is at `http://localhost`, on this machine only. Register the
+first account now, before anyone else can reach the site: with an empty database the first
+registration is allowed even with registration closed, and whoever makes it owns the
+installation. The site has no page for it. Write a file `first-account.json`, with a password of
+at least 12 characters, and send it:
+
+```json
+{"name": "Ada", "email": "ada@example.invalid", "password": "", "workspace_name": "Feedback"}
+```
+
+```sh
+chmod 600 first-account.json
+curl --fail-with-body --output first-account.answer --header 'Accept: application/json' \
+  --header 'Content-Type: application/json' --data @first-account.json \
+  http://localhost/api/v1/register
+```
+
+If it is refused, `first-account.answer` says why. Once it is accepted, delete both files (the
+answer holds a token, which the site does not need) and sign in at `http://localhost`. Keep
+`REGISTRATION_OPEN` off unless anyone may register.
+
+For a real host, set these in `.env` and run `docker compose up -d` again:
 
 ```
 SITE_ADDRESS=feedback.example.invalid
@@ -37,8 +89,7 @@ the proxy gets its certificate by itself from the name and port 80.
 
 ### What the first start does
 
-1. Builds the images of the app, web, analyst, proxy and backup services and pulls the database
-   and bridge images.
+1. Pulls the pinned images. Only a checkout builds the app, web, analyst, proxy and backup.
 2. Starts the database and makes the three roles of `app/database/roles.sql` (`db-init`).
 3. Runs the migrations as the owning role (`migrate`), which then ends. Nothing that serves holds
    that role's credentials.
@@ -51,9 +102,6 @@ Measured once, on one fast connection with a warm image cache: the fetch took 57
 model volume was 742 MiB afterwards, and the bridge was ready about ten seconds after the files
 were there, holding about 630 MiB at rest. These are single measurements, not promises; a slow
 connection or a cold build takes longer. Dumps and the database grow with use.
-
-The first account is made through the API while `REGISTRATION_OPEN=true` (see `app/README.md`,
-"How people join"); close registration again afterwards.
 
 ## Stop, update, logs
 
@@ -68,19 +116,47 @@ docker compose ps                   # state and health of each service
 uploads waiting for their import. Do not
 run it on a stack that matters.
 
-To update, pull the new revision, add the settings it brings, and start again:
+### Update a bundle
 
-```sh
-sh deploy/generate-secrets.sh       # adds a secret the new .env.example has and .env lacks
-docker compose up -d --build
-```
+The folder's name does not matter: `compose.yaml` names the project `feedback-analyser`, so the
+new containers find the same volumes. If you chose another name with `-p` or
+`COMPOSE_PROJECT_NAME`, use it in both folders. If you run the model server, add
+`--profile llm` to each `docker compose down` and `up` here and under the next heading;
+without it Compose leaves that container as it was.
 
-The script keeps every value already in `.env` and adds each missing secret with its comment and a
-new random value; compare `.env` with `.env.example` for any other new setting. The images are
-rebuilt, `migrate` runs again, and the app, worker and scheduler are recreated on the new image, so no
-worker keeps old code. A worker finishes the job it is running first: it is given 90 seconds,
-longer than a job may run. Take a dump before an update that adds migrations:
-`docker compose exec backup backup.sh`.
+1. Verify and extract the new release in a separate directory. Keep the old bundle and its
+   settings.
+2. Let imports finish, then pause incoming traffic with `docker compose stop proxy`. Stop the
+   other clients with the first command
+   under "To restore on a running stack" below. Run `docker compose exec backup backup.sh`
+   and copy the dump off the host. Keep a separate copy of pending uploads if needed.
+3. In the old folder, run `docker compose down` without the volumes option. Copy the old
+   settings file to the new folder, preserving its name and restricting access to its owner.
+   Compare it with the new template and add any new settings.
+4. In the new folder, run `sh deploy/generate-secrets.sh` to fill missing secrets. Keep all
+   existing keys. Start the stack for this machine alone, whatever the settings file says:
+   `HTTP_BIND=127.0.0.1 docker compose up -d --no-build --wait`.
+5. Check `docker compose ps` and open the sign-in page on this machine, for a real host with
+   `curl --fail --resolve feedback.example.invalid:443:127.0.0.1 https://feedback.example.invalid/login`.
+   Then `docker compose up -d --no-build --wait` opens the site to its visitors again.
+
+For a checkout only, update the source revision, run `sh deploy/generate-secrets.sh` for any new
+secret and use `docker compose up -d --build` instead. Both paths run the migrations before
+serving requests.
+
+### Roll back a bundle
+
+Stop traffic and take down the new stack with `docker compose down`. Keep the volumes.
+Return to the old, verified folder with its original settings and project name. If the
+database is still compatible, run `docker compose up -d --no-build --wait` there.
+
+**Switching images does not undo a database migration.** If the old code cannot use the new
+schema, restore the pre-update dump before starting any old app or worker. Use the new
+machine restore steps below from the old folder. Skip the import step if the dump is still
+in the backups volume. Restoring loses writes made since the dump. Reconcile uploads with
+the restored database before reopening the site.
+
+### Logs
 
 Logs are JSON files kept by Docker, at most three of 10 MB per service. The database is set to log
 neither statements nor the detail of an error, because both can quote a row; the check shows that
@@ -124,7 +200,9 @@ to the database.
 ```sh
 docker compose exec backup backup.sh                 # a dump now
 docker compose exec backup restore.sh                # list the dumps, newest first
-docker compose cp backup:/backups/<dump> .           # copy one off this machine
+printf 'Dump filename to copy: '
+read -r dump
+docker compose cp "backup:/backups/$dump" .          # copy it from the volume
 ```
 
 **Uploads are not in the dumps.** A file waits in the `uploads` volume while its import is
@@ -132,9 +210,8 @@ unfinished, and holds unmasked comment text. The clean-up (`imports:clean-upload
 minutes in `scheduler`) deletes the file of an import that failed or was never started after
 `IMPORT_FAILED_UPLOAD_HOURS` (24), of one whose rows have all been masked, and a file no import names
 after an hour. It also removes what a PHP process that died in the middle of an upload left in
-`/srv/uploads/incoming`, once it is an hour old. Nothing in this stack masks rows yet, so the file of an import with new rows stays
-until that stage exists. A dump brings back the imports and their rows, not the files: keep the
-volume when you restore on the same machine. Restored without its file, an import that was never
+`/srv/uploads/incoming`, once it is an hour old. A dump brings back the imports and their rows
+without the files. Keep the volume when you restore on the same machine. Restored without its file, an import that was never
 started cannot be started (409), a queued or running one fails when its job finds no file, and a
 parsed one cannot finish its masking, which reads the rows from the file; upload the file again.
 
@@ -147,11 +224,14 @@ The dumps are on the same machine as the database. Copy them elsewhere on a sche
 nothing here does it for you, and a dump holds comment text and personal data, so protect the
 copy as you protect the database.
 
+For either restore, set `dump` to the filename listed by `restore.sh` and use your database
+name in place of `feedback` if you changed it. Stop at the first error.
+
 To restore on a running stack, stop what uses the database, restore, and start again:
 
 ```sh
 docker compose stop proxy tools web app worker scheduler analyst
-docker compose exec backup restore.sh <dump> --replace=feedback
+docker compose exec backup restore.sh "$dump" --replace=feedback
 docker compose up -d
 ```
 
@@ -170,8 +250,8 @@ To restore on a new machine, with the same `.env`:
 ```sh
 docker compose up -d --wait db                          # waits until the database accepts connections
 docker compose run --rm --no-deps db-init
-docker compose run --rm --no-deps -T backup import.sh <dump> < <dump>   # into the new volume, readable by the restore user
-docker compose run --rm --no-deps backup restore.sh <dump> --replace=feedback
+docker compose run --rm --no-deps -T backup import.sh "$dump" < "$dump"
+docker compose run --rm --no-deps backup restore.sh "$dump" --replace=feedback
 docker compose up -d
 ```
 
@@ -452,7 +532,7 @@ Memory limits: proxy and tools 256 MiB each, web 512, app 512, worker 512, sched
 bridge 2048, models 1024, analyst 512, backup 256, db-init 128; with the `llm` profile, llm 4096 and
 llm-model 256.
 
-## Development
+## Development (checkout only)
 
 The development stack has a project name, volumes and a settings file of its own, so starting it
 cannot replace or reuse a production stack in the same checkout:
@@ -474,7 +554,18 @@ The app accepts tool calls only from the address of `tools` and trusts that prox
 forwarded peer address. Under `next dev` the front end does not read the browser's
 address, so sign-in through the front end counts as one address there.
 
-## The check
+## Release image labels (checkout only)
+
+Buildx Bake reads the production build contexts from Compose. Add `deploy/release.hcl` for
+release builds and supply the repository URL, commit and version as environment variables.
+To inspect the five targets without building them, set `repo` and `version` as above and run
+
+```sh
+SOURCE="https://github.com/$repo" REVISION="$(git rev-parse HEAD)" VERSION="$version" \
+  docker buildx bake -f compose.yaml -f deploy/release.hcl --print app web analyst proxy backup
+```
+
+## The check (checkout only)
 
 `bash scripts/check_deploy.sh` (part of `scripts/check.sh`) runs the stack in a project of its
 own, on its own ports and subnet, and removes everything it made on every exit path, even if a
@@ -516,8 +607,7 @@ second signal arrives during clean-up. The whole script has a deadline
 
 **It does not start the bridge or its model fetch**: that is a download of 742 MiB on every run.
 So the model fetch, the bridge's health check and the `bridge_models` volume are not covered by
-it. They were run by hand once, and no automated run repeats that. Nothing in the stack calls the
-bridge yet.
+it. An import needs the bridge before the app can store a masked comment.
 
 **It starts the `llm` profile's server only when asked**, because that downloads 2.5 GB.
 `CHECK_LLM=1 bash scripts/check_deploy.sh` does it after the steps above, and `CHECK_LLM=only`
@@ -542,6 +632,12 @@ does that step alone. It:
   is not empty. It prints the seconds the call took, and the server's peak memory and what the
   process itself holds;
 - runs the documented removal (the containers, then the volume).
+
+**The release bundle has a check of its own**, which does start the bridge and fetch its model:
+`CHECK_RELEASE=1 bash scripts/check.sh`, or `bash scripts/check_release.sh` alone. It pushes the
+images to a registry on this machine, makes the bundle from their digests, starts it in an empty
+folder and imports two comments. CI on a pull request skips it, so run it after a change to
+`compose.yaml`, a file it mounts or a Dockerfile; the publishing workflow always runs it.
 
 ## Limits
 
