@@ -23,15 +23,15 @@ async function tabTo(page: Page, target: Locator) {
 test.use({ viewport: { width: 320, height: 640 } });
 
 test('a viewer pages through history in order and cannot open a question from another workspace', async ({ page }) => {
-  const r = await reader(page);
+  const r = await reader(page, 'viewer');
   await page.goto('/');
   await page.getByRole('link', { name: 'Ask', exact: true }).click();
   await expect(page.getByTestId('workspace-role')).toHaveText('viewer');
-  await expect(form(page).getByRole('link', { name: 'theme board', exact: true })).toHaveAttribute('href', '/themes');
   await narrow(page);
   const seen: string[] = [];
   for (let n = 0; n < r.history.length; n++) {
     const rows = page.locator('main ol li');
+    await expect(rows.first()).toBeVisible();
     for (const item of await rows.all()) {
       const expected = r.history[seen.length];
       await expect(item.locator('a')).toHaveAttribute('href', `/ask/${expected.id}`);
@@ -51,6 +51,61 @@ test('a viewer pages through history in order and cannot open a question from an
   await page.goto(`/ask/${foreign.id}`);
   await expect(page.locator('main').getByRole('alert')).toHaveText('This question does not exist.');
   await expect(page.locator('main')).not.toContainText(foreign.masked_question);
+  await r.api.dispose();
+});
+
+test('a viewer reads answers and ratings, and can neither ask nor rate', async ({ page }) => {
+  const editor = await reader(page);
+  const rated = editor.find('Question ');
+  const path = `/ask/${rated.id}`;
+  await page.goto(path);
+  await page.getByRole('button', { name: 'Up', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Up', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  const r = await reader(page, 'viewer');
+  const nothingToSend = async () => {
+    await expect(page.getByTestId('workspace-role')).toHaveText('viewer');
+    await expect(page.locator('main').locator('form:not([role="search"]), textarea, a[href^="/ask?"][href*="rating="]')).toHaveCount(0);
+    await expect(page.getByRole('link', { name: /^Ask with/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^(Ask|Up|Down)/ })).toHaveCount(0);
+  };
+  await page.goto(`/ask?workspace=${r.workspace}&rating=3`);
+  await expect(page.locator('main')).toContainText('An editor can ask questions. You can read the answers.');
+  await expect(page.locator('main ol li').filter({ has: page.locator(`a[href="${path}"]`) })).toContainText('Rated up');
+  await nothingToSend();
+  await narrow(page);
+  await page.locator(`main a[href="${path}"]`).click();
+  await expect(page.locator('main')).toContainText('Claim Umbrella number 26 leaked.');
+  await expect(page.locator('main')).toContainText('Rated up');
+  await nothingToSend();
+  await page.goto(`/ask/${r.main.id}`);
+  await expect(page.locator('main')).toContainText('Not rated');
+  await expect(page.locator('#citation-1 a')).toBeVisible();
+  await nothingToSend();
+  await page.goto(`/comments?workspace=${r.workspace}&rating=3`);
+  await expect(page.getByRole('link', { name: 'Back to theme board' })).toBeVisible();
+  await nothingToSend();
+  await page.goto(`/comments?workspace=${r.workspace}&q=umbrella&rating=3`);
+  await expect(page.getByTestId('comments-total')).toBeVisible();
+  await nothingToSend();
+
+  // The handlers themselves, called with the viewer's cookie, are refused by the API.
+  const headers = { Origin: WEB_ORIGIN };
+  const asked = { workspace: String(r.workspace), question: mainQuestion };
+  const script = await page.request.post('/actions/ask', { headers: { ...headers, Accept: 'application/json' }, form: asked });
+  expect(script.status()).toBe(403);
+  expect(await script.json()).toEqual({ code: 'forbidden', wait: null });
+  const plain = await page.request.post('/actions/ask', { headers, maxRedirects: 0, form: asked });
+  const rate = await page.request.post(`/actions/ask/${rated.id}/feedback`, { headers, maxRedirects: 0, form: { feedback: 'down' } });
+  for (const [answer, location] of [[plain, '/ask?error=forbidden'], [rate, `${path}?error=forbidden#rating`]] as const) {
+    expect(answer.headers().location).toBe(location);
+    await page.goto(location);
+    await expect(page.locator('main').getByRole('alert').filter({ hasText: 'Your role in this workspace does not allow this.' })).toHaveCount(1);
+  }
+  const after = await r.read('questions?per_page=50');
+  expect(after).toEqual(r.history);
+  expect(r.find('Question ').feedback).toBe('up');
+  await editor.api.dispose();
   await r.api.dispose();
 });
 
@@ -178,7 +233,7 @@ for (const enabled of [true, false]) {
   test.describe(enabled ? 'with script' : 'without script', () => {
     test.use({ javaScriptEnabled: enabled });
 
-    test('a viewer rates, changes and removes the shared rating by keyboard', async ({ page }) => {
+    test('an editor rates, changes and removes the shared rating by keyboard', async ({ page }) => {
       const r = await reader(page);
       await page.goto(`/ask/${r.main.id}`);
       for (const [choice, feedback] of [['Up', 'up'], ['Down', 'down'], ['Down', null]] as const) {
@@ -250,12 +305,13 @@ test('a double press sends one question and a model failure keeps the form and t
   await r.api.dispose();
 });
 
-test('a viewer submits by keyboard and lands on the stored masked question', async ({ page }) => {
+test('an editor submits by keyboard and lands on the stored masked question', async ({ page }) => {
   const r = await reader(page);
   const urls: string[] = [];
   page.on('request', (request) => urls.push(request.url()));
   await page.goto('/ask');
   await expect(form(page)).toHaveAttribute('data-interactive', 'true');
+  await expect(form(page).getByRole('link', { name: 'theme board', exact: true })).toHaveAttribute('href', '/themes');
   await tabTo(page, question(page));
   await page.keyboard.type(`${STORED_MARKER} Ada Lovelace`);
   await tabTo(page, page.getByLabel('Language'));

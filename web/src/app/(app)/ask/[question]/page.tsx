@@ -113,22 +113,26 @@ export default async function QuestionPage({ params, searchParams }: {
         </>
       )}
       <Figures question={question} workspace={workspace} />
-      <p className="mt-3"><a className={LINK} href={again}>Ask with {unmatched ? 'the saved' : 'these'} filters</a></p>
+      {page.canEdit ? <p className="mt-3"><a className={LINK} href={again}>Ask with {unmatched ? 'the saved' : 'these'} filters</a></p> : null}
       {question.citations.length ? <Citations question={question} /> : null}
-      <h2 id="rating" className={HEADING}>Rate this answer</h2>
-      <p className="text-sm">Everyone shares this rating. Press the selected button again to remove it.</p>
+      <h2 id="rating" className={HEADING}>{page.canEdit ? 'Rate this answer' : 'Rating'}</h2>
       {problem ? <Alert>{problem}</Alert> : null}
-      <form method="post" action={`/actions/ask/${id}/feedback`} className="mt-3 flex gap-3">
-        {(['up', 'down'] as const).map((choice) => {
-          const selected = choice === question.feedback;
-          return (
-            <button type="submit" key={choice} name="feedback" value={selected ? 'remove' : choice} aria-pressed={selected}
-              className={`${BUTTON} aria-pressed:ring-2 aria-pressed:ring-slate-900 aria-pressed:ring-offset-2`}>
-              {choice === 'up' ? 'Up' : 'Down'}{selected ? <span aria-hidden="true"> ✓</span> : null}
-            </button>
-          );
-        })}
-      </form>
+      {page.canEdit ? (
+        <>
+          <p className="text-sm">Everyone shares this rating. Press the selected button again to remove it.</p>
+          <form method="post" action={`/actions/ask/${id}/feedback`} className="mt-3 flex gap-3">
+            {(['up', 'down'] as const).map((choice) => {
+              const selected = choice === question.feedback;
+              return (
+                <button type="submit" key={choice} name="feedback" value={selected ? 'remove' : choice} aria-pressed={selected}
+                  className={`${BUTTON} aria-pressed:ring-2 aria-pressed:ring-slate-900 aria-pressed:ring-offset-2`}>
+                  {choice === 'up' ? 'Up' : 'Down'}{selected ? <span aria-hidden="true"> ✓</span> : null}
+                </button>
+              );
+            })}
+          </form>
+        </>
+      ) : <p>{question.feedback ? `Rated ${question.feedback}` : 'Not rated'}</p>}
     </div>
   );
 }
