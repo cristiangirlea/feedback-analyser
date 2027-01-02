@@ -797,8 +797,10 @@ Rules:
     reported on its test part, which tuning does not touch. When more than one model is tried, the
     candidates and the rule for picking one are written down before either runs. Every candidate is
     local and from another family than the writer.
-  - RAGTruth has labels for faithfulness alone. The instruction for answer correctness is fixed at
-    the same time, and its agreement is first measured on the hand-scored rows.
+  - RAGTruth has labels only for the first part, whether the evidence shows a claim. For answer
+    correctness there is no public set here to tune on towards the target. Its instruction is fixed
+    at the same time, and its agreement is first measured on the hand-scored rows. A public set for
+    it would first be listed in `docs/data.md` with its source and licence.
   - Nothing is tuned on the hand-scored rows or on any verdict on them. Once the judge has run on
     them, it stays as it is.
 - **A loose pattern decides nothing.** A pass or a failure decided by a loose text pattern is read
