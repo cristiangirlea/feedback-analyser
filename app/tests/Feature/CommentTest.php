@@ -691,6 +691,38 @@ it('runs no search when the label filters leave no comment, and says there is no
         ->and(app(WorkspaceContext::class)->run($this->workspace->id, fn () => DB::table('retrieval_searches')->count()))->toBe(0);
 });
 
+it('stores a typed language with a search only when a comment of the workspace already has it', function () {
+    $other = actor(Role::Owner);
+    commentIn($other->workspace, sourceIn($other->workspace), 'Late over there.', [], ['language' => 'typed-elsewhere']);
+
+    foreach (['typed-nowhere', 'typed-elsewhere'] as $typed) {
+        foreach (['', '&'.labelQuery(['product' => 'Bags'])] as $labels) {
+            $answer = call($this->owner->token, 'GET', "{$this->base}?q=late&language={$typed}{$labels}")->assertOk();
+
+            expect($answer->json('data'))->toBe([])
+                ->and($answer->json('meta.total'))->toBe(0)
+                ->and($answer->json('meta.search.outcome'))->toBe('no_match')
+                ->and($answer->json('meta.search.id'))->toBeNull();
+        }
+    }
+    call($this->owner->token, 'GET', "{$this->base}?q=late&language=en")->assertOk()->assertJsonPath('meta.total', 2);
+    // French is stored, though on no comment rated 1: the search runs and is recorded.
+    call($this->owner->token, 'GET', "{$this->base}?q=late&language=fr&rating=1")->assertOk()->assertJsonPath('meta.total', 0);
+
+    app(WorkspaceContext::class)->run($this->workspace->id, function (): void {
+        // Two records, of the languages that are stored: the control that the records are read below.
+        $recorded = DB::table('retrieval_searches')->pluck('scope')
+            ->map(fn (string $scope): string => array_column(json_decode($scope, true)['filters'], 'value', 'column')['language'])->sort()->values()->all();
+        expect($recorded)->toBe(['en', 'fr']);
+
+        $stored = storedEverywhere();
+        expect($stored)->toContain('"corpus":"comments"')
+            ->and(str_contains($stored, 'typed-nowhere'))->toBeFalse()
+            // The other workspace's own comment holds it, and nothing else does.
+            ->and(substr_count($stored, 'typed-elsewhere'))->toBe(1);
+    });
+});
+
 it('pages a search through its own hits: a hit whose source is deleted leaves its place, and nothing moves or repeats', function () {
     $first = call($this->owner->token, 'GET', "{$this->base}?q=late&per_page=1")->assertOk();
     $firstHit = $first->json('data.0');
