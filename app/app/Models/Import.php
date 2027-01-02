@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\Config;
  * @property int $workspace_id
  * @property int $source_id
  * @property string $file_hash
+ * @property bool $comments_expired
  * @property int $rows_read
  * @property int $rows_new
  * @property int $rows_duplicate
@@ -58,6 +59,7 @@ class Import extends Model
         return [
             'status' => ImportStatus::class,
             'has_header' => 'boolean',
+            'comments_expired' => 'boolean',
             'report' => 'array',
             'column_mapping' => 'array',
             'queued_at' => 'datetime',

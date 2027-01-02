@@ -233,7 +233,7 @@ final class QuestionController extends Controller
                 'number' => $number, 'comment_id' => $item['comment_id'], 'quote' => $deleted ? null : $item['quote'],
                 'date' => $comment?->commented_at?->toIso8601ZuluString(), 'rating' => $comment?->rating,
                 'source_name' => $comment === null ? null : $sources->get($comment->source_id), 'deleted' => $deleted,
-            ];
+            ] + ($deleted ? ['note' => ($item['comment_deleted'] ?? false) ? 'comment deleted' : 'source deleted'] : []);
         }
 
         return self::row($question) + [

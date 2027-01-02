@@ -321,13 +321,13 @@ closes that.
 | `segments` | Sentence or clause of a comment: ordinal, offsets, masked text |
 | `embeddings` | One vector per segment and one per comment (one per window for a long comment, section 8), 384 dimensions, with the model id |
 | `sentiments` | Label and score per segment and per comment, with the model id |
-| `themes` | Name, keywords, description, status (proposed, active, merged, archived), centre vector, who named it (model or person), version, naming state and merge destination |
+| `themes` | Name, keywords, description, status (proposed, active, merged, archived), centre vector, who named it (model or person), version, naming state, segments sent for naming, keyword matches, departed sources and merge destination |
 | `theme_exemplars` | Selected segment ids, tied to their membership in the theme |
 | `theme_assignments` | Segment to theme, distance, the run that made it |
 | `analysis_runs` | Each pipeline run: kind, settings, model versions, timings, status |
 | `alerts` | A theme that crossed its trend rule, with the numbers behind it |
 | `questions` | Masked question, filters, retrieval mode, ranking version, ids and scores, outcome, writer and prompt version, answer, citations, checks and user feedback |
-| `agent_run_sources` | Which sources supplied comments or the names of related themes to a run. One row per workspace, run and source, removed with either parent |
+| `agent_run_sources` | Sources, comment ids and any theme ids needed when the origin of text is unknown. One row per workspace, run and source, removed with either parent |
 | `agent_run_tokens` | One run in one workspace, a unique prefix, the hash of the whole token, expiry and revocation |
 | `agent_runs`, `drafts` | Each investigation, its job, deadline, counters, decision, status and reason code. Its draft holds the action, text, evidence ids, brief, revision, reviewer and review time. The authority on a run's status |
 | `models` | Registry of pinned models: task, name, revision, file hash |
@@ -636,9 +636,11 @@ The ten-second statement timeout covers admission and the separate repeatable sn
 for the read. PostgreSQL enforces read-only access except for `search_comments`, whose keyword
 search writes a retrieval record.
 Search results contain at most 500 code points of each masked comment. Only `get_comment` returns
-the full masked text. Before returning comments or the names of related themes, the app records
-the sources behind them in a short transaction with a key share on each source. A source that
-disappeared since the read gives the same response as a missing comment.
+the full masked text. The app finds the comments behind theme text in the same
+snapshot as the tool result, before taking any lock to record the read. It checks the
+comment ids and theme versions under a key share on the workspace, then locks the
+sources in id order and the investigation for update. A missing comment or source or
+a changed theme version gives 404.
 
 LangGraph is used here and nowhere else. The pipeline and Ask are plain code: they are fixed
 sequences and gain nothing from a framework. The agent is a stateful flow that pauses for a person
@@ -926,8 +928,30 @@ decision (decision D8).
   holds the theme's name and the quotes in code blocks, where CommonMark makes no link, and
   escapes the text of the draft, which cannot hold an address.
   The response forbids caching and content type detection.
-- Retention is a workspace setting, off by default: comments older than a set number of months
-  are deleted the same way.
+- Comment retention is off by default. Members can see the setting. An owner can preview
+  and confirm a period of 1 to 120 whole months, or switch it off. Age uses the comment
+  date or, if absent, the time of storage. A preview counts what is due at the next
+  01:15 UTC. Confirmation checks the count and date again before saving. Only comments
+  strictly before midnight UTC on the day of the check minus the chosen months go,
+  using the last day if the target month is shorter.
+  A newly imported comment with an older date goes at the next daily check.
+  Each batch takes the workspace lock and reads the setting again. A theme keeps its
+  model name, description and examples unless it loses a keyword, a segment sent for
+  naming expires, or the origin of the model text is unknown. Moving a segment leaves
+  its id with the text it supplied. A person's name for a theme stays.
+  An investigation, even one waiting for approval, is cancelled if it read or cited a
+  deleted comment or saw theme text that used it. The app records the comments behind
+  the naming inputs and the newest member supporting each keyword shown. Those ids
+  still count after edits or regrouping. For words of unknown origin, a batch touching
+  the theme cancels the reader. An older source-only record covers the whole source.
+  If earlier tools could have missed a read of the investigation's own theme, losing
+  a member or deleting a comment from a departed source also cancels it.
+  Answers and drafts keep their text. Missing quotes read
+  "comment deleted". The source and import history stay. The same file can supply the
+  row again. An unfinished import keeps the original text in its upload even after a
+  comment goes. Search records retain ids and scores as for source deletion. They contain
+  no comment text and later pages omit missing comments. Deletion cannot be undone.
+  Nightly backups keep copies until replaced.
 - A workspace export contains its masked comments, themes, answers and drafts as files.
 - An owner confirms the exact workspace name and their own password to erase a workspace.
   All its rows go, including audit entries, searches, jobs and checkpoints. Accounts stay.

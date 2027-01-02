@@ -1,9 +1,12 @@
 <?php
 
 use App\Enums\Role;
+use App\Imports\DedupKeys;
 use App\Imports\ImportProcessor;
+use App\Imports\MappedRow;
 use App\Jobs\ImportFileJob;
 use App\Jobs\MaskImportJob;
+use App\Jobs\RetainCommentsJob;
 use App\Support\WorkspaceContext;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Events\TransactionCommitted;
@@ -160,4 +163,24 @@ it('takes the workspace, the source and the import in that order, in every trans
 
     expect($this->locks)->toBe(['workspaces', 'sources', 'imports'])
         ->and(everywhere('imports')->count())->toBe(0);
+});
+
+it('makes the import worker wait for retention before deciding whether a row is a duplicate', function () {
+    $w = $this->owner->workspace;
+    $key = (new DedupKeys($w->id, $this->source->id))->for(new MappedRow(2, null, 'one'));
+    commentIn($w, $this->source, 'one', attributes: ['dedup_key' => $key, 'commented_at' => '2000-01-01']);
+    enterWorkspace($this->other, $w->id);
+    app(WorkspaceContext::class)->run($w->id, function () use ($w) {
+        $w->update(['retention_months' => 1]);
+        $this->other->transaction(function () use ($w) {
+            DB::usingConnection('second', fn () => (new RetainCommentsJob($w->id))->handle());
+            expect($this->locks)->toBe(['workspaces', 'sources', 'imports']);
+            $this->locks = [];
+            expect($this->run)->toThrow(QueryException::class, '55P03')
+                ->and($this->locks)->toBe([]);
+        });
+    });
+    expect(($this->run)())->toBe(ImportProcessor::DONE)
+        ->and(rowsOf($this->import)[2])->toBe(['pending', null])
+        ->and(everywhere('comments')->count())->toBe(0);
 });

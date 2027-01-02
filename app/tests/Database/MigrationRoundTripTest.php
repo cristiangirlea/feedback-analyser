@@ -624,3 +624,26 @@ it('restores question outcomes across workspaces when migrated again', function 
         expect($database->scalar('select outcome from questions'))->toBe($outcome);
     }
 });
+
+it('restores retention as off on a populated workspace and indexes the deletion lookups', function () {
+    $options = ['--database' => 'round_trip'];
+    $path = 'database/migrations/2027_01_09_000000_comment_retention.php';
+    $this->artisan('migrate', $options)->assertSuccessful();
+    $database = DB::connection('round_trip');
+    $database->select("select set_config('app.workspace_id', '7', false)");
+    $database->insert("insert into workspaces (id, name, retention_months) values (7, 'Shop', 12)");
+    $database->insert("insert into sources (id, workspace_id, name) values (1, 7, 'Reviews')");
+    $database->insert("insert into comments (workspace_id, source_id, masked_text, dedup_key) values (7, 1, 'Late', 'key')");
+    $this->artisan('migrate:rollback', $options + ['--path' => $path])->assertSuccessful();
+    expect($database->getSchemaBuilder()->hasColumn('workspaces', 'retention_months'))->toBeFalse();
+    $database->insert("insert into themes (workspace_id, name, status, named_by, model_named) values (7, 'Old', 'active', 'model', true)");
+    $database->insert("insert into users (id, name, email, password) values (8, 'User', 'u@example.test', 'unused')");
+    $database->insert("insert into agent_runs (workspace_id, theme_id, started_by, status) select 7, id, 8, 'running' from themes");
+    $this->artisan('migrate', $options)->assertSuccessful();
+    expect($database->scalar('select tracks_theme_reads from agent_runs'))->toBeFalse()
+        ->and($database->scalar('select naming_segment_ids from themes'))->toBeNull()
+        ->and($database->scalar('select retention_months from workspaces'))->toBeNull()
+        ->and($database->scalar('select masked_text from comments'))->toBe('Late');
+    $indexes = $database->select('select indexname from pg_indexes where schemaname = current_schema()');
+    expect(array_column($indexes, 'indexname'))->toContain('comments_by_age');
+});

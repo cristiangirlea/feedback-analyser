@@ -144,7 +144,8 @@ it('refuses every route to a request without a token and to another workspace', 
         'POST api/v1/invitations/accept' => [[[], ['secret' => $theirSecret], [422], 422]],
         'GET api/v1/workspaces/{workspace}' => [[$theirs, [], [404]]],
         'DELETE api/v1/workspaces/{workspace}' => [[$theirs, [], [404]]],
-        'PATCH api/v1/workspaces/{workspace}' => [[$theirs, ['name' => 'Taken Over'], [404]]],
+        'GET api/v1/workspaces/{workspace}/retention/preview' => [[$theirs, [], [404]]],
+        'PATCH api/v1/workspaces/{workspace}' => [[$theirs, ['name' => 'Taken Over', 'retention_months' => 1], [404]]],
         'GET api/v1/workspaces/{workspace}/members' => [[$theirs, [], [404]]],
         'POST api/v1/workspaces/{workspace}/members' => [[$theirs, ['email' => 'ingrid@example.test', 'role' => 'owner'], [404]]],
         'PATCH api/v1/workspaces/{workspace}/members/{user}' => [[$theirs, ['role' => 'viewer'], [404]], [$mixed, ['role' => 'viewer'], [404]]],
@@ -272,6 +273,7 @@ it('returns only the caller\'s workspace from every list and show route', functi
         'GET api/v1/me' => ['Owner Of Alpha', 'Workspace Alpha Holdings'],
         'GET api/v1/workspaces' => ['Workspace Alpha Holdings'],
         'GET api/v1/workspaces/{workspace}' => ['Workspace Alpha Holdings'],
+        'GET api/v1/workspaces/{workspace}/retention/preview' => ['"months":1', '"count":'],
         'GET api/v1/workspaces/{workspace}/members' => ['Owner Of Alpha', 'owner.Alpha@example.test', 'Member Of Alpha', 'member.Alpha@example.test'],
         'GET api/v1/workspaces/{workspace}/invitations' => ['invited.Alpha@example.test'],
         'GET api/v1/workspaces/{workspace}/tokens' => ['owner-token-Alpha', 'member-token-Alpha', $a->owner->prefix, $a->member->prefix],
@@ -306,7 +308,7 @@ it('returns only the caller\'s workspace from every list and show route', functi
     ));
 
     foreach ($shows as $route => $own) {
-        $uri = strtr(substr($route, 4), array_map(strval(...), $a->ids));
+        $uri = strtr(substr($route, 4).(str_ends_with($route, '/retention/preview') ? '?months=1' : ''), array_map(strval(...), $a->ids));
         $response = call($a->owner->token, 'GET', $uri)->assertOk();
 
         expect($response->getContent())->toContain(...$own)->not->toContain(...$b->values);
@@ -321,7 +323,7 @@ it('returns only the caller\'s workspace from every list and show route', functi
 
     // The same holds the other way round, so neither workspace is special.
     foreach (array_keys($shows) as $route) {
-        $uri = strtr(substr($route, 4), array_map(strval(...), $b->ids));
+        $uri = strtr(substr($route, 4).(str_ends_with($route, '/retention/preview') ? '?months=1' : ''), array_map(strval(...), $b->ids));
         expect(call($b->owner->token, 'GET', $uri)->assertOk()->getContent())->not->toContain(...$a->values);
     }
 });
@@ -345,7 +347,7 @@ it('shows a person of two workspaces their own memberships on two routes only, a
     $reads = collect(registeredRoutes())->filter(fn (string $route): bool => str_starts_with($route, 'GET api/'));
 
     foreach ($reads as $route) {
-        $uri = strtr(substr($route, 4), array_map(strval(...), $a->ids));
+        $uri = strtr(substr($route, 4).(str_ends_with($route, '/retention/preview') ? '?months=1' : ''), array_map(strval(...), $a->ids));
         $response = call($a->owner->token, 'GET', $uri)->assertOk();
 
         // Nothing else of the second workspace appears anywhere: no member, token or invitation.

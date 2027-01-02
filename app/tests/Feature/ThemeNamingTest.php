@@ -32,6 +32,7 @@ it('names from the nearest eight and stores only sent exemplars', function () {
         ->and(array_column($input['segments'], 'id'))->toBe(array_map(strval(...), array_slice($ids, 0, 8)))
         ->and($input['segments'][0]['text'])->toBe(str_repeat('界', 500))
         ->and($stub->bodies[0])->toContain('themes.name');
+    expect(inWorkspace($this->workspace, fn () => $theme->fresh()->naming_segment_ids))->toBe(array_slice($ids, 0, 8));
     $data = call($this->editor->token, 'GET', themeUrl($this->editor, $theme->id))->assertOk()->json('data');
     expect($data['version'])->toBe($theme->version + 1)->and($data['name'])->toBe('Delivery delays')->and($data['description'])->toBe('Late parcels')
         ->and($data['exemplars'][0]['id'])->toBe($ids[1])

@@ -21,6 +21,8 @@ function roleMatrix(): array
         'accept an invitation' => ['POST api/v1/invitations/accept', ['secret' => '{secret}'], [200, 200, 200]],
         'show the workspace' => ['GET api/v1/workspaces/{workspace}', [], [200, 200, 200]],
         'erase the workspace' => ['DELETE api/v1/workspaces/{workspace}', [], [422, 403, 403]],
+        'preview retention' => ['GET api/v1/workspaces/{workspace}/retention/preview', [], [200, 403, 403]],
+        'change retention' => ['PATCH api/v1/workspaces/{workspace}', ['retention_months' => 1], [200, 403, 403]],
         'rename the workspace' => ['PATCH api/v1/workspaces/{workspace}', ['name' => 'Renamed'], [200, 403, 403]],
         'list members' => ['GET api/v1/workspaces/{workspace}/members', [], [200, 200, 200]],
         'invite a member' => ['POST api/v1/workspaces/{workspace}/members', ['email' => 'outsider@example.test', 'role' => 'viewer'], [201, 403, 403]],
@@ -133,6 +135,9 @@ it('gives each role exactly what it may do', function (Role $role, string $route
         default => $value,
     }, $body);
 
+    if (str_ends_with($uri, '/retention/preview')) {
+        $uri .= '?months=1';
+    }
     $response = call($actor->token, $method, $uri, $body)->assertStatus($expected);
     if ($method === 'GET' && str_ends_with($template, '/split')) {
         $response->assertJsonPath('data.part_count', 2);

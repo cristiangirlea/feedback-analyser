@@ -53,7 +53,7 @@ function Citations({ question }: { question: Question }) {
         {question.citations.map((item) => (
           <li key={item.number} id={`citation-${item.number}`} tabIndex={-1} className="py-3 target:bg-amber-100">
             <span className="font-semibold">[{item.number}]</span>{' '}
-            {item.deleted ? 'source deleted' : (
+            {item.deleted ? (item.note ?? 'source deleted') : (
               <>
                 <span className="text-sm">
                   {moment(item.date) ?? 'No date'} · <bdi>{item.source_name}</bdi> · {item.rating === null ? 'No rating' : `Rating ${item.rating}`}
@@ -94,7 +94,9 @@ export default async function QuestionPage({ params, searchParams }: {
       <p className="text-sm text-slate-700">{moment(question.created_at) ?? 'No date'} · {question.mode}</p>
       <Filters filter={question.filter} unmatched={unmatched} />
       <h2 className={HEADING}>Answer</h2>
-      {question.lost_evidence ? <Alert>All the sources for this answer have been deleted.</Alert> : null}
+      {question.lost_evidence ? <Alert>{question.citations.some((item) => item.note === 'comment deleted')
+        ? 'All the comments quoted in this answer have been deleted.'
+        : 'All the sources for this answer have been deleted.'}</Alert> : null}
       {question.outcome === 'answered' ? (
         <div className="mt-2 space-y-3">
           {question.claims.map((claim, index) => (

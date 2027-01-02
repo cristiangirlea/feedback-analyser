@@ -144,8 +144,11 @@ export default async function WorkspacesPage({ searchParams }: { searchParams: P
           Switch
         </button>
       </form>
+      <p className="mt-8 border-t pt-4">
+        <Link href="/workspaces/retention" prefetch={false} className={LINK}>Comment retention</Link>
+      </p>
       {workspace.role === 'owner' ? (
-        <p className="mt-8 border-t pt-4 text-red-800">
+        <p className="mt-4 text-red-800">
           <Link href="/workspaces/erase" prefetch={false} className={LINK}>Erase this workspace</Link>
         </p>
       ) : null}

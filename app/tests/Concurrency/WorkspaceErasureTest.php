@@ -8,12 +8,14 @@ use App\Jobs\InvestigationJob;
 use App\Jobs\MaskImportJob;
 use App\Jobs\NameWorkspaceJob;
 use App\Jobs\ProbeWorkspace;
+use App\Jobs\RetainCommentsJob;
 use App\Jobs\SentimentWorkspaceJob;
 use App\Jobs\TrendWorkspaceJob;
 use App\Jobs\WorkspaceJob;
 use App\Models\AgentRun;
 use App\Support\WorkspaceContext;
 use App\Support\WorkspaceLocks;
+use Carbon\CarbonImmutable;
 use Database\Factories\UserFactory;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Events\QueryExecuted;
@@ -79,7 +81,7 @@ it('discards reserved and late jobs after an erase', function () {
         new ImportFileJob($id, $import), new MaskImportJob($id, $import),
         new EmbedWorkspaceJob($id), new SentimentWorkspaceJob($id),
         new GroupWorkspaceJob($id), new NameWorkspaceJob($id),
-        new TrendWorkspaceJob($id), new InvestigationJob($id, 1), new ProbeWorkspace($id),
+        new TrendWorkspaceJob($id), new RetainCommentsJob($id), new InvestigationJob($id, 1), new ProbeWorkspace($id),
     ];
     $classes = [];
     foreach (glob(app_path('Jobs/*.php')) as $file) {
@@ -145,7 +147,7 @@ it('skips a workspace erased after the schedule listed it', function (string $co
     expect($erased)->toBeTrue()
         ->and($this->errors)->toBe([])
         ->and(DB::table('jobs')->count())->toBe(0);
-})->with(['themes:queue group', 'trends:queue', 'embeddings:resume', 'sentiment:resume']);
+})->with(['themes:queue group', 'trends:queue', 'retention:queue', 'embeddings:resume', 'sentiment:resume']);
 
 it('drops a bridge reply when erase commits during processing', function (string $stage) {
     // The worker can fail a job even when neither the log nor the failure table records it.
@@ -448,6 +450,9 @@ function jobForErase(object $owner, string $stage, ?Closure $afterCall = null): 
     if ($stage === 'sentiment') {
         return new SentimentWorkspaceJob($id);
     }
+    if ($stage === 'retention') {
+        return new RetainCommentsJob($id);
+    }
     if ($stage === 'trends') {
         return new TrendWorkspaceJob($id);
     }
@@ -519,7 +524,7 @@ it('ends quietly when erasure commits while a job is working', function (string 
 })->with([
     ['grouping', 'reply'], ['naming', 'reply'], ['investigation', 'reply'],
     ['import', 'lock'], ['masking', 'lock'], ['embedding', 'lock'], ['sentiment', 'lock'],
-    ['grouping', 'lock'], ['naming', 'lock'], ['trends', 'lock'], ['investigation', 'lock'],
+    ['grouping', 'lock'], ['naming', 'lock'], ['trends', 'lock'], ['retention', 'lock'], ['investigation', 'lock'],
 ]);
 
 it('records a job failure without waiting for a workspace writer', function () {
@@ -548,3 +553,27 @@ it('records no failure of a job whose workspace is being erased', function (stri
     eraseAround($this->owner, $first, 'insert into "failed_jobs"', fn () => $job->fail(new RuntimeException));
     expect(DB::table('failed_jobs')->count())->toBe(0)->and($this->errors)->toBe([]);
 })->with(['erase', 'search']);
+
+it('reads the retention setting again after a batch and tolerates erasure', function (string $change) {
+    $this->travelTo(CarbonImmutable::parse('2027-03-31', 'UTC'));
+    $w = $this->owner->workspace;
+    $source = sourceIn($w);
+    foreach (['2025-01-01', '2025-02-01', '2026-12-01'] as $date) {
+        commentIn($w, $source, 'Old', attributes: ['commented_at' => $date]);
+    }
+    $save = fn ($months) => call($this->owner->token, 'PATCH', "/api/v1/workspaces/{$w->id}", ['retention_months' => $months])->assertOk();
+    $save(1);
+    config(['queue.default' => 'database', 'retention.batch_size' => 1]);
+    $this->artisan('retention:queue')->assertSuccessful();
+    expect(workUntilEmpty(['--max-jobs' => 1]))->toBe(0);
+    expect(everywhere('comments')->count())->toBe(2)->and(DB::table('jobs')->count())->toBe(1);
+    if ($change === 'erase') {
+        ($this->erase)();
+        expect(DB::table('jobs')->count())->toBe(0);
+    } else {
+        $save($change === 'off' ? null : 12);
+    }
+    expect(workUntilEmpty())->toBe(0);
+    expect(everywhere('comments')->count())->toBe(['erase' => 0, 'off' => 2, 'raise' => 1][$change])
+        ->and(DB::table('failed_jobs')->count())->toBe(0)->and($this->errors)->toBe([]);
+})->with(['off', 'raise', 'erase']);

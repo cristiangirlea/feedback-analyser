@@ -177,6 +177,9 @@ final readonly class ImportLifecycle
         }, Audit::SUBJECT_IMPORT, $import->id);
 
         if ($status === ImportStatus::Finished) {
+            if ($import->comments_expired) {
+                $import->update(['file_hash' => 'expired:'.$import->id]);
+            }
             $this->release($import);
         }
 

@@ -140,3 +140,11 @@ test('refusals name only checked fields and rows and keep the service wait', () 
     assert.deepEqual(refusal(body), { message: UNREACHABLE_TEXT });
   }
 });
+
+test('a deleted comment keeps a true note in a draft', () => {
+  const lost = { ...citation, quote: null, deleted: true, rating: null, note: 'comment deleted' };
+  const result = publicInvestigation({ ...row, status: 'cancelled', draft: {
+    ...draft, status: 'cancelled', evidence: [lost, draft.evidence[1]],
+  } });
+  assert.equal(result?.draft?.evidence[0].note, 'comment deleted');
+});

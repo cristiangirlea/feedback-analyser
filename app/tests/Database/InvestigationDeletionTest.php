@@ -134,7 +134,7 @@ it('gives no related name when its source goes between the read and the record',
         $read = $read || str_contains($query->sql, 'centre <=>');
     });
     Event::listen(TransactionCommitted::class, function () use (&$read, $case, $extra) {
-        if ($read) {
+        if ($read && DB::transactionLevel() === 0) {
             $read = false;
             DB::transaction(function () use ($case, $extra) {
                 app(WorkspaceLocks::class)->workspace();

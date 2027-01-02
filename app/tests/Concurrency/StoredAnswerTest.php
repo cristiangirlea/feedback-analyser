@@ -8,6 +8,7 @@ use App\Ask\ModelFailure;
 use App\Comments\CommentFilter;
 use App\Embedding\EmbeddingProcessor;
 use App\Enums\Role;
+use App\Jobs\RetainCommentsJob;
 use App\Models\AnalysisRun;
 use App\Models\AuditEntry;
 use App\Models\Comment;
@@ -17,6 +18,7 @@ use App\Models\Segment;
 use App\Models\Sentiment;
 use App\Models\ThemeAssignment;
 use App\Support\WorkspaceContext;
+use Carbon\CarbonImmutable;
 use Citable\Retrieval\Answer\AnswerOutcome;
 use Citable\Retrieval\Answer\Citation;
 use Citable\Retrieval\Answer\Claim;
@@ -1054,3 +1056,57 @@ it('leaves no search record when an erase and a question meet', function (string
         }
     });
 })->with(['erase', 'search']);
+
+it('forgets a quote that expires while the writer answers', function () {
+    $this->travelTo(CarbonImmutable::parse('2027-03-31', 'UTC'));
+    $workspace = $this->owner->workspace;
+    $workspace->update(['retention_months' => 1]);
+    Comment::query()->whereKey($this->id)->update(['commented_at' => '2025-01-01']);
+    $this->server->script(StubModel::reply($this->answer));
+    Event::listen(AgentPrompted::class, function () use ($workspace) {
+        expect(DB::transactionLevel())->toBe(0);
+        (new RetainCommentsJob($workspace->id))->handle();
+    });
+    $row = app(Ask::class)->answer(RAW_ASK);
+    expect($row->lostEvidence())->toBeTrue()->and($row->answer)->toBe('Delivery was late.')
+        ->and($row->toJson().json_encode($this->logged))->not->toContain('commentMarker');
+    call($this->owner->token, 'GET', $this->questions.'/'.$row->id)->assertOk()
+        ->assertJsonPath('data.citations.0.note', 'comment deleted')->assertJsonPath('data.citations.0.quote', null);
+});
+
+it('admits an import, theme edit and answer between committed retention batches', function () {
+    $this->travelTo(CarbonImmutable::parse('2027-03-31', 'UTC'));
+    Comment::query()->update(['commented_at' => '2027-03-30']);
+    Storage::fake('uploads');
+    $w = $this->owner->workspace;
+    $w->update(['retention_months' => 1]);
+    $model = $w->refresh()->embedding_model_id;
+    $theme = themeIn($w, axis(0));
+    $w->refresh()->forceFill(['embedding_model_id' => $model])->save();
+    $old = [];
+    foreach (['2001-01-01', '2002-01-01'] as $date) {
+        $old[] = commentIn($w, $this->source, 'Old', attributes: ['commented_at' => $date])->id;
+    }
+    config(['retention.batch_size' => 1, 'queue.default' => 'database']);
+    $this->artisan('retention:queue')->assertSuccessful();
+    expect(workUntilEmpty(['--max-jobs' => 1]))->toBe(0);
+    app(WorkspaceContext::class)->set($w->id);
+    expect(Comment::query()->whereKey($old)->pluck('id')->all())->toBe([$old[1]]);
+    $connection = asOwner();
+    $connection->transaction(function () use ($w, $connection) {
+        enterWorkspace($connection, $w->id);
+        expect($connection->scalar('select id from workspaces where id = ? for update nowait', [$w->id]))->toBe($w->id);
+    });
+    config(['queue.default' => 'sync']);
+    $id = importFile($this->owner, $this->source, "comment\nA delivery\n");
+    expect(rowsOf($id))->toBe([2 => ['pending', null]]);
+    call($this->owner->token, 'POST', themeUrl($this->owner, $theme).'/archive', ['version' => 1])->assertOk();
+    app(WorkspaceContext::class)->set($w->id);
+    $this->server->script(StubModel::reply($this->answer));
+    expect(app(Ask::class)->answer(RAW_ASK)->claimTexts())->toBe(['Delivery was late.']);
+    config(['queue.default' => 'database']);
+    expect(workUntilEmpty())->toBe(0);
+    expect(everywhere('comments')->whereIn('id', $old)->count())->toBe(0)
+        ->and(everywhere('audit_log')->where('action', 'comments.expired')->count())->toBe(2)
+        ->and(rowsOf($id))->toBe([2 => ['pending', null]]);
+});

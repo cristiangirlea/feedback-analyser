@@ -108,7 +108,7 @@ function asOwner(): ConnectionInterface
 function storedEverywhere(): string
 {
     $tables = DB::select(<<<'SQL'
-        select c.relname as name, c.relname = 'workspaces' or exists (
+        select c.relname as name, c.relrowsecurity or c.relname = 'workspaces' or exists (
             select 1 from pg_attribute a where a.attrelid = c.oid and a.attname = 'workspace_id' and not a.attisdropped
         ) as of_a_workspace
         from pg_class c

@@ -28,16 +28,38 @@ final readonly class Investigations
 {
     public function __construct(private WorkspaceLocks $locks, private RunTokens $tokens) {}
 
-    /** @param Builder<Theme> $themes */
-    public function forgetSource(int $source, Builder $themes, ?int $person): void
+    /**
+     * @param  Builder<Comment>  $comments
+     * @param  list<int>  $sources
+     * @param  list<int>|null  $ids
+     * @param  Builder<Theme>  $themes
+     */
+    public function forgetComments(Builder $comments, array $sources, ?array $ids, Builder $themes, ?int $person): void
     {
-        $reads = AgentRunSource::query()->where('source_id', $source)->select('agent_run_id');
-        $comments = Comment::query()->where('source_id', $source);
-        $drafts = Draft::query()->whereExists((clone $comments)->whereRaw(
-            'comments.id = any(array(select jsonb_array_elements_text(drafts.evidence_ids)::bigint))'
-        ));
+        $records = AgentRunSource::query()->select('agent_run_id');
+        $reads = (clone $records)->whereIn('source_id', $sources);
+        $drafts = Draft::query();
+        if ($ids === null) {
+            $ownTheme = fn ($query) => $query->whereIn('theme_id', $themes);
+            $drafts->whereExists((clone $comments)->whereRaw(
+                'comments.id = any(array(select jsonb_array_elements_text(drafts.evidence_ids)::bigint))'
+            ));
+        } else {
+            $batch = '{'.implode(',', $ids).'}';
+            $touched = $themes->pluck('id')->all();
+            $reads->where(fn ($query) => $query->whereNull('comment_ids')
+                ->orWhereRaw('exists (select 1 from jsonb_array_elements_text(comment_ids) item where item::bigint = any(?::bigint[]))', [$batch]))
+                ->orWhereRaw('exists (select 1 from jsonb_array_elements_text(theme_ids) item where item::bigint = any(?::bigint[]))', ['{'.implode(',', $touched).'}']);
+            // Older tools could read the investigation's theme without recording any of its sources.
+            $ownTheme = fn ($query) => $query->whereIntegerInRaw('theme_id', $touched)->where(fn ($query) => $query
+                ->whereIn('id', (clone $records)->whereNull('comment_ids'))
+                ->orWhere(fn ($query) => $query->where('status', '!=', Status::Queued)
+                    ->where(fn ($query) => $query->where('tracks_theme_reads', false)->orWhereNotIn('id', $records))));
+            $drafts->whereRaw('exists (select 1 from jsonb_array_elements_text(evidence_ids) item where item::bigint = any(?::bigint[]))', [$batch]);
+        }
         $live = AgentRun::query()->whereIn('status', [Status::Queued, Status::Running, Status::AwaitingApproval])
-            ->where(fn ($query) => $query->whereIn('theme_id', $themes)->orWhereIn('id', $reads)
+            ->where(fn ($query) => $query->whereIn('id', $reads)
+                ->orWhere($ownTheme)
                 ->orWhereIn('id', (clone $drafts)->select('agent_run_id')));
 
         foreach ($live->lockForUpdate()->lazyById() as $run) {
@@ -52,6 +74,9 @@ final readonly class Investigations
             foreach ($brief['evidence'] as $index => $row) {
                 if ($removed->containsStrict($row['comment_id'])) {
                     $brief['evidence'][$index]['quote'] = null;
+                    if ($ids !== null) {
+                        $brief['evidence'][$index]['comment_deleted'] = true;
+                    }
                 }
             }
             $draft->brief = $brief;
@@ -202,6 +227,9 @@ final readonly class Investigations
             throw new LogicException('Invalid investigation transition.');
         }
 
+        if ($to === Status::Running && $run->status === Status::Queued) {
+            $run->tracks_theme_reads = true;
+        }
         $run->status = $to;
         $run->reason = $reason;
         $run->next_check = $run->deadline = $run->analyst_job = null;
