@@ -189,6 +189,12 @@ does not start the development stack.
 
 ## Backup and restore
 
+A nightly dump can still contain an erased workspace until `BACKUP_KEEP` nights of
+successful backups have passed. Copies taken elsewhere have their own retention.
+After restoring an older dump, repeat each later erase before reopening access.
+The `workspace.erased` log line gives the workspace id, the person who erased it and
+the time. Keep that log available separately from the dump.
+
 The `backup` service starts once the migrations have finished. It writes a dump of the database
 nightly, from `BACKUP_AT` (UTC, default 03:15), into the `backups` volume, and keeps the newest
 `BACKUP_KEEP` (a whole number of at least 1, default 14). If the service was down at that time it
@@ -232,7 +238,6 @@ To restore on a running stack, stop what uses the database, restore, and start a
 ```sh
 docker compose stop proxy tools web app worker scheduler analyst
 docker compose exec backup restore.sh "$dump" --replace=feedback
-docker compose up -d
 ```
 
 `--replace=<database>` must name the database (`POSTGRES_DB`): the dump name alone does nothing.
@@ -252,6 +257,24 @@ docker compose up -d --wait db                          # waits until the databa
 docker compose run --rm --no-deps db-init
 docker compose run --rm --no-deps -T backup import.sh "$dump" < "$dump"
 docker compose run --rm --no-deps backup restore.sh "$dump" --replace=feedback
+```
+
+**After either restore, before starting the services**, repeat the erases logged after
+the dump. Restoring resets the workspace id sequence, so an id can be used again.
+Finish this step before anyone creates a workspace. If there are later `workspace.erased`
+lines, replace the example numbers below with their `workspace_id` values and run this
+once as the database administrator. Ids absent from the dump match nothing.
+
+```sh
+docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+delete from workspaces where id in (17, 29);
+SQL
+```
+
+Foreign keys cascade the deletion. Once the stack starts, the worker discards remaining
+jobs and `workspaces:sweep` removes orphaned searches, failure records and uploads.
+
+```sh
 docker compose up -d
 ```
 

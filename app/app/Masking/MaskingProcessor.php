@@ -419,8 +419,9 @@ final readonly class MaskingProcessor
     private function onRow(int $importId, string $token, int $rowId, Closure $change): mixed
     {
         return DB::transaction(function () use ($importId, $token, $rowId, $change): mixed {
-            $current = $this->locked($importId, $token);
-            $row = $current === null ? null : ImportRow::query()->lockForUpdate()->find($rowId);
+            // A missing import has lost its lease, so it needs no further submission.
+            $current = $this->locked($importId, $token) ?? throw new LeaseLost;
+            $row = ImportRow::query()->lockForUpdate()->find($rowId);
 
             if (! self::writable($current) || $row === null || $row->status !== RowStatus::Pending) {
                 return null;

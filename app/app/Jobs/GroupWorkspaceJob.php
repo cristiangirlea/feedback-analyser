@@ -52,7 +52,9 @@ final class GroupWorkspaceJob extends WorkspaceJob
             $deadline = $job->deadline ?? app(MaskingClock::class)->now() + $job->timeout;
             $job->deadline = null;
             GroupingProcessor::limit($deadline);
-            app(WorkspaceLocks::class)->workspace();
+            if (app(WorkspaceLocks::class)->ifPresent() === null) {
+                return false;
+            }
             GroupingProcessor::limit($deadline);
             $waiting = DB::table('jobs')
                 ->whereRaw("payload::jsonb ->> 'displayName' = ?", [self::class])

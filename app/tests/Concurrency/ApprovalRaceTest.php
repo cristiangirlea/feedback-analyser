@@ -9,27 +9,6 @@ use Illuminate\Support\Facades\DB;
 require_once __DIR__.'/server.php';
 require_once __DIR__.'/../Support/tools.php';
 
-function reviewWorker(string $token, array $request, Closure $exercise): void
-{
-    $process = proc_open([PHP_BINARY, __DIR__.'/tool_worker.php'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
-        $pipes, null, array_merge(getenv(), concurrencyEnvironment()));
-    expect($process)->toBeResource();
-    try {
-        $pid = (int) concurrencyLine($pipes[1], 30);
-        expect($pid)->toBeGreaterThan(0);
-        fwrite($pipes[0], $token."\n".json_encode($request, JSON_THROW_ON_ERROR)."\n");
-        $exercise($pid, fn () => trim((string) concurrencyLine($pipes[1], 30)), fn () => fwrite($pipes[0], "go\n"));
-    } finally {
-        if (DB::transactionLevel() > 0) {
-            DB::rollBack();
-        }
-        foreach ($pipes as $pipe) {
-            fclose($pipe);
-        }
-        proc_close($process);
-    }
-}
-
 beforeEach(function () {
     $this->artisan('migrate', ['--database' => 'migration'])->assertSuccessful();
 });

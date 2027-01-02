@@ -54,6 +54,8 @@ const ALLOWED_WAYS_ROUND = [
     'Comments/CommentSearch.php' => ['DB::table('],
     // Reads the queue's own jobs table, which has no model and holds no workspace rows, to see whether a job already waits.
     'Embedding/EmbeddingQueue.php' => ['DB::connection('],
+    // Pending and reserved queue rows are identified by their workspace payload.
+    'Workspaces/WorkspaceErasure.php' => ['DB::table('],
     // The same table, for the same reason.
     'Jobs/GroupWorkspaceJob.php' => ['DB::table('],
     'Jobs/NameWorkspaceJob.php' => ['DB::table('],

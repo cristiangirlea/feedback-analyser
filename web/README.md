@@ -21,6 +21,7 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
 
   | Page | Shows |
   | --- | --- |
+  | `/workspaces/erase` | An owner confirms the current workspace name and their own password before erasing it |
   | `/sources` | The sources of the workspace, and for an editor or owner the form that makes one |
   | `/sources/{id}` | A source and its imports, each with its status and counts |
   | `/sources/{id}/upload` | The form that uploads one file, with a box, ticked at first, that says its first row holds the column names |
@@ -50,6 +51,7 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   | `/session/login` | JSON from the page's script, or an ordinary form post | JSON, or for a form a redirect to `/` or to `/login?error=...` |
   | `/session/logout` | a form post | a redirect to `/login`; the cookie is always cleared |
   | `/session/switch` | a form post | a redirect to `/` or to `/workspaces?error=...` |
+  | `/actions/workspaces/erase` | a form post with workspace id, name and password | A refusal at the form or, on success, sign-out and a notice at sign-in |
   | `/actions/sources` | a form post | a redirect to `/sources`, with a notice or `?error=...` |
   | `/actions/sources/{id}/delete` | a form post with the box ticked | a redirect to `/sources`, or back to the question with `?error=...` |
   | `/actions/upload/{id}` | a multipart form post with one file | a redirect to the column chooser, to the earlier import of the same file, or back with `?error=...` |
@@ -112,9 +114,9 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
 - **The role only hides forms.** A viewer is shown no upload, delete, column, question
   or rating form, and an editor no delete form; whether a request is allowed is the API's
   answer, also when a handler is called directly.
-- **The cookie is cleared in two places only:** at sign-out, and in the response to the request
-  for which the API answered 401 for this token (the proxy file does this for pages, the switch
-  handler for itself). No address clears it on a plain visit. The API's status is judged before
+- **The cookie is cleared** at sign-out, after a successful erase and when the API
+  answers 401 for this token (the proxy does this for pages, the switch and erase handlers
+  for their own requests). No address clears it on a plain visit. The API's status is judged before
   its body, so a 401 with an empty or unreadable body counts the same. A 401 that arrives later in
   the same page (the token was revoked in between) sends the person to `/login?expired=1`, and
   that request clears the cookie.

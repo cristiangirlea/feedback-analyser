@@ -16,6 +16,7 @@ use App\Logging\RedactSecrets;
 use App\Masking\MaskingSettings;
 use App\Models\ApiToken;
 use App\Models\FailedJob;
+use App\Models\Workspace;
 use App\Queue\SettlingDatabaseConnector;
 use App\Search\BridgeReranker;
 use App\Segmentation\Segmenter;
@@ -291,13 +292,23 @@ class AppServiceProvider extends ServiceProvider
     {
         try {
             // In a transaction of its own: if the row cannot be written, the caller's transaction is not lost with it.
-            DB::transaction(fn () => FailedJob::query()->create([
-                'job_class' => JobFailures::className($event->job->resolveName()),
-                'job_workspace_id' => $workspaceId,
-                'attempts' => $event->job->attempts(),
-                'exception_class' => $event->exception::class,
-                'failed_at' => now()->utc(),
-            ]));
+            DB::transaction(function () use ($event, $workspaceId): void {
+                // A timeout can arrive before the worker enters the job's workspace.
+                if ($workspaceId !== null && ! app(WorkspaceContext::class)->run(
+                    $workspaceId,
+                    fn () => Workspace::query()->whereKey($workspaceId)->exists(),
+                )) {
+                    return;
+                }
+
+                FailedJob::query()->create([
+                    'job_class' => JobFailures::className($event->job->resolveName()),
+                    'job_workspace_id' => $workspaceId,
+                    'attempts' => $event->job->attempts(),
+                    'exception_class' => $event->exception::class,
+                    'failed_at' => now()->utc(),
+                ]);
+            });
         } catch (Throwable $e) {
             // The record is a convenience; losing it must not hide the failure it is about.
             report($e);
@@ -359,7 +370,9 @@ class AppServiceProvider extends ServiceProvider
     private function authLimits(Request $request): array
     {
         // The same value the lookup uses; an address that cannot be one is refused before any key exists.
-        $email = EmailAddress::fromBody(RequestBody::of($request));
+        $email = EmailAddress::fromBody($request->routeIs('workspaces.destroy')
+            ? ['email' => $request->user()->email]
+            : RequestBody::of($request));
 
         $limits = [
             // First and on its own: an address at its limit reaches no email's counter, and the answer shows only this one.

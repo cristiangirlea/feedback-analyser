@@ -23,6 +23,7 @@ function protectedWrites(object $owner, object $target, int $invitationId, strin
         'sign out' => ['POST', 'api/v1/logout', []],
         'create a workspace' => ['POST', 'api/v1/workspaces', ['name' => 'Another One']],
         'accept an invitation' => ['POST', 'api/v1/invitations/accept', ['secret' => $secretForOwner]],
+        'erase' => ['DELETE', $base, ['name' => $owner->workspace->name, 'password' => UserFactory::PASSWORD]],
         'rename' => ['PATCH', $base, ['name' => 'Renamed']],
         'invite' => ['POST', "{$base}/members", ['email' => 'someone@example.test', 'role' => 'viewer']],
         'change a role' => ['PATCH', "{$base}/members/{$target->user->id}", ['role' => 'editor']],
@@ -117,7 +118,7 @@ it('writes nothing when the bearer token was revoked after the request was authe
     // Nothing at all: the refused write is rolled back whole (here that undoes the planted change too).
     expect($done)->toBeTrue()->and(rowCounts())->toBe($before);
 })->with([
-    'sign out', 'create a workspace', 'accept an invitation', 'rename', 'invite', 'change a role',
+    'sign out', 'create a workspace', 'accept an invitation', 'rename', 'erase', 'invite', 'change a role',
     'remove a member', 'revoke an invitation', 'create a token', 'revoke a token',
     'create a source', 'rename a source', 'delete a source', 'upload a file', 'start an import',
     'skip a held row', 'resume a held import',
@@ -173,7 +174,7 @@ it('takes its locks in one order: memberships in a single query by id, then toke
         ->and(array_count_values($tables)['memberships'])->toBe(1)
         ->and($locks[1]['sql'])->toContain('order by "id" asc');
 })->with([
-    'sign out', 'create a workspace', 'accept an invitation', 'rename', 'invite', 'change a role',
+    'sign out', 'create a workspace', 'accept an invitation', 'rename', 'erase', 'invite', 'change a role',
     'remove a member', 'revoke an invitation', 'create a token', 'revoke a token',
     'create a source', 'rename a source', 'delete a source', 'upload a file', 'start an import',
     'skip a held row', 'resume a held import',

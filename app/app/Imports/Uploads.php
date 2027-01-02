@@ -6,6 +6,7 @@ use App\Models\Import;
 use Generator;
 use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 use Throwable;
@@ -118,9 +119,54 @@ final class Uploads
         return $this->disk()->path($this->location($import->workspace_id, (string) $import->stored_name));
     }
 
+    public function removeWorkspace(int $workspaceId): void
+    {
+        try {
+            if (! $this->disk()->deleteDirectory((string) $workspaceId)) {
+                throw new RuntimeException;
+            }
+        } catch (Throwable $e) {
+            Log::error('workspace.uploads_failed', ['workspace_id' => $workspaceId, 'exception' => $e::class]);
+        }
+    }
+
+    public function sweepWorkspace(int $workspaceId): int
+    {
+        $disk = $this->disk();
+        $directory = (string) $workspaceId;
+        $deleted = 0;
+        foreach ($disk->files($directory) as $file) {
+            if (preg_match('/^[0-9a-f]{40}$/D', basename($file)) !== 1) {
+                continue;
+            }
+            if (! $disk->delete($file)) {
+                throw new RuntimeException;
+            }
+            $deleted++;
+        }
+
+        // Only rmdir refuses a file that arrived after the directory was listed.
+        $path = $disk->path($directory);
+        if (is_dir($path) && scandir($path) === ['.', '..'] && ! @rmdir($path) && is_dir($path)) {
+            throw new RuntimeException;
+        }
+
+        return $deleted;
+    }
+
     public function delete(int $workspaceId, string $storedName): void
     {
         $this->disk()->delete($this->location($workspaceId, $storedName));
+    }
+
+    /** @return Generator<int, int> */
+    public function workspaces(): Generator
+    {
+        foreach ($this->disk()->directories() as $directory) {
+            if (preg_match('/^[1-9][0-9]{0,17}$/D', $directory) === 1) {
+                yield (int) $directory;
+            }
+        }
     }
 
     /**
@@ -132,15 +178,11 @@ final class Uploads
      */
     public function all(): Generator
     {
-        foreach ($this->disk()->directories() as $directory) {
-            if (preg_match('/^[1-9][0-9]{0,17}$/', $directory) !== 1) {
-                continue;
-            }
-
-            foreach ($this->disk()->files($directory) as $file) {
+        foreach ($this->workspaces() as $directory) {
+            foreach ($this->disk()->files((string) $directory) as $file) {
                 $name = basename($file);
 
-                if (preg_match('/^[0-9a-f]{40}$/', $name) !== 1) {
+                if (preg_match('/^[0-9a-f]{40}$/D', $name) !== 1) {
                     continue;
                 }
 
@@ -150,14 +192,14 @@ final class Uploads
                     continue;
                 }
 
-                yield [(int) $directory, $name, max(0, time() - $written)];
+                yield [$directory, $name, max(0, time() - $written)];
             }
         }
     }
 
     private function location(int $workspaceId, string $storedName): string
     {
-        if (preg_match('/^[0-9a-f]{40}$/', $storedName) !== 1) {
+        if (preg_match('/^[0-9a-f]{40}$/D', $storedName) !== 1) {
             throw new RuntimeException('Not the name of an upload.');
         }
 

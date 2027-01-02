@@ -44,6 +44,7 @@ Route::middleware(['auth.token', 'throttle:api'])->group(function (): void {
         ->group(function (): void {
             Route::get('/', [WorkspaceController::class, 'show'])->name('workspaces.show');
             Route::patch('/', [WorkspaceController::class, 'update'])->name('workspaces.update');
+            Route::delete('/', [WorkspaceController::class, 'destroy'])->name('workspaces.destroy');
 
             Route::get('/members', [MemberController::class, 'index'])->name('members.index');
             Route::post('/members', [MemberController::class, 'store'])->name('members.store');
