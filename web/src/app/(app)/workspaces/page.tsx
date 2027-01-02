@@ -16,6 +16,10 @@ function problem(params: Record<string, string | string[] | undefined>): Problem
       return { about: 'workspace', text: 'Choose one of your workspaces.' };
     case 'password':
       return { about: 'password', text: 'Enter your password.' };
+    case 'export-busy':
+      return { about: 'page', text: 'An export of this workspace is already in progress. Try again when it finishes.' };
+    case 'export-changed':
+      return { about: 'page', text: 'Your workspace has changed. Check the current workspace before downloading.' };
     case 'credentials':
       return { about: 'password', text: CREDENTIALS_TEXT };
     case 'rate':
@@ -144,6 +148,23 @@ export default async function WorkspacesPage({ searchParams }: { searchParams: P
           Switch
         </button>
       </form>
+      <section id="export" className="mt-8 max-w-xl space-y-3 border-t pt-4" aria-labelledby="export-heading">
+        <h2 id="export-heading" className="text-xl font-semibold">Export this workspace</h2>
+        {workspace.role === 'owner' ? (
+          <>
+            <p>
+              Download the sources, masked comments, labels, sentiment, themes, questions and answers,
+              citations, investigations, drafts and decisions for <bdi>{workspace.name}</bdi>.
+              The ZIP contains plain text files and a guide to reading them.
+            </p>
+            <p>
+              It leaves out uploads, account details, tokens, hashes, vectors, the audit log and failure records.
+              Masking can miss personal details. Keep the download private.
+            </p>
+            <a className={LINK} href={`/workspaces/${workspace.id}/export`}>Download workspace ZIP</a>
+          </>
+        ) : <p>Your role in this workspace does not allow you to export it.</p>}
+      </section>
       <p className="mt-8 border-t pt-4">
         <Link href="/workspaces/retention" prefetch={false} className={LINK}>Comment retention</Link>
       </p>

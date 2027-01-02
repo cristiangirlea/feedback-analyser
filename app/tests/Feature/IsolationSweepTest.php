@@ -11,6 +11,7 @@ use App\Models\ThemeAssignment;
 use App\Models\ThemeExemplar;
 use App\Models\ThemeSuggestion;
 
+require_once __DIR__.'/../Support/export.php';
 require_once __DIR__.'/../Support/writes.php';
 use Database\Factories\UserFactory;
 use Illuminate\Log\Events\MessageLogged;
@@ -146,6 +147,7 @@ it('refuses every route to a request without a token and to another workspace', 
         // A real secret of the other workspace, held by someone it was not addressed to.
         'POST api/v1/invitations/accept' => [[[], ['secret' => $theirSecret], [422], 422]],
         'GET api/v1/workspaces/{workspace}' => [[$theirs, [], [404]]],
+        'GET api/v1/workspaces/{workspace}/export' => [[$theirs, [], [404]]],
         'DELETE api/v1/workspaces/{workspace}' => [[$theirs, [], [404]]],
         'GET api/v1/workspaces/{workspace}/retention/preview' => [[$theirs, [], [404]]],
         'PATCH api/v1/workspaces/{workspace}' => [[$theirs, ['name' => 'Taken Over', 'retention_months' => 1], [404]]],
@@ -347,7 +349,17 @@ it('returns only the caller\'s workspace from every list and show route', functi
         'GET api/v1/workspaces/{workspace}/comments/{comment}' => ['Masked words of Alpha', 'channel_Alpha', '"label":"PERSON"'],
     ];
 
-    expect(array_keys($shows))->toEqualCanonicalizing($reads);
+    $archive = 'GET api/v1/workspaces/{workspace}/export';
+    expect([...array_keys($shows), $archive])->toEqualCanonicalizing($reads);
+    $uri = strtr(substr($archive, 4), array_map(strval(...), $a->ids));
+    call($reader->plainText, 'GET', $uri)->assertForbidden();
+    call($reader->plainText, 'HEAD', $uri)->assertForbidden();
+    $files = exportFiles(call($a->owner->token, 'GET', $uri)->assertOk()->streamedContent());
+    $unpacked = implode('', $files);
+    expect($unpacked)->toContain('Source Of Alpha', 'Answer for Alpha', 'Masked words of Alpha', 'Theme Of Alpha');
+    foreach ($b->values as $foreign) {
+        expect(str_contains($unpacked, $foreign))->toBeFalse();
+    }
 
     $foreignIds = fn (array $json, object $other): array => array_values(array_intersect(
         collect($json)->dot()->filter(fn ($value, $key) => preg_match('/(^|\.)user_id$|^data\.user\.id$/', (string) $key) === 1)->values()->all(),
@@ -406,6 +418,15 @@ it('shows a person of two workspaces their own memberships on two routes only, a
     foreach ($reads as $route) {
         $uri = strtr(substr($route, 4).(str_ends_with($route, '/retention/preview') ? '?months=1' : ''), array_map(strval(...), $a->ids));
         $response = call($a->owner->token, 'GET', $uri)->assertOk();
+
+        if ($route === 'GET api/v1/workspaces/{workspace}/export') {
+            $unpacked = implode('', exportFiles($response->streamedContent()));
+            foreach ($b->values as $foreign) {
+                expect(str_contains($unpacked, $foreign))->toBeFalse();
+            }
+
+            continue;
+        }
 
         // Nothing else of the second workspace appears anywhere: no member, token or invitation.
         expect($response->getContent())->not->toContain(...$otherValuesOfB);

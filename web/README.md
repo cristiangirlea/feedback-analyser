@@ -289,6 +289,15 @@ A decision can still be finishing. When the status is approved, or failed after 
 `GET /investigations/{id}/export?format=markdown` and `format=json` stream the API file
 with its type, attachment name and cache and content handling headers. Viewers can download.
 
+## Exporting the workspace
+
+`GET /workspaces/{id}/export` streams the API's ZIP of the whole workspace to an owner. The
+page `/workspaces` links to it and the page for erasing links there. The id must be the
+session's current workspace, so a tab left open after a switch downloads nothing. The handler
+checks the type and file name the API gives. It holds back the last 22 bytes until the stream
+ends. Unless they are a ZIP's end record that fits the bytes sent, it fails the download, so the browser never shows a
+broken archive as finished. It gives up after 630 seconds, a little after the API's own limit.
+
 ## A held import
 
 Masking holds an import when one row's jobs keep ending without an answer (see the app's README,

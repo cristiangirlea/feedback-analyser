@@ -20,6 +20,7 @@ function roleMatrix(): array
         'create a workspace' => ['POST api/v1/workspaces', ['name' => 'Another One'], [201, 201, 201]],
         'accept an invitation' => ['POST api/v1/invitations/accept', ['secret' => '{secret}'], [200, 200, 200]],
         'show the workspace' => ['GET api/v1/workspaces/{workspace}', [], [200, 200, 200]],
+        'export the workspace' => ['GET api/v1/workspaces/{workspace}/export', [], [200, 403, 403]],
         'erase the workspace' => ['DELETE api/v1/workspaces/{workspace}', [], [422, 403, 403]],
         'preview retention' => ['GET api/v1/workspaces/{workspace}/retention/preview', [], [200, 403, 403]],
         'change retention' => ['PATCH api/v1/workspaces/{workspace}', ['retention_months' => 1], [200, 403, 403]],
@@ -139,7 +140,7 @@ it('gives each role exactly what it may do', function (Role $role, string $route
         $uri .= '?months=1';
     }
     $reader = tokenFor($workspace, $actor->user);
-    $read = $method === 'GET' || $route === 'POST api/v1/mcp';
+    $read = ($method === 'GET' && $template !== 'api/v1/workspaces/{workspace}/export') || $route === 'POST api/v1/mcp';
     $restricted = call($reader->plainText, $method, $uri, $body)->assertStatus($read ? $expected : 403);
     if (! $read) {
         $restricted->assertExactJson(['message' => 'This token can only read.']);

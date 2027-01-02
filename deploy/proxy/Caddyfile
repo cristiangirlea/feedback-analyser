@@ -34,6 +34,11 @@
 	request_body @other {
 		max_size 1MiB
 	}
+	# A reader that stalls would keep one of the app's workers. An export itself has ten minutes.
+	@export path_regexp ^(/api/v1)?/workspaces/[0-9]+/export/?$
+	timeouts @export {
+		write_timeout 11m
+	}
 }
 
 # Every forwarding field is written here, never passed on from the client.

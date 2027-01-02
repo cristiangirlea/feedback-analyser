@@ -12,6 +12,7 @@ export const ERASE_PROBLEMS: Record<string, string> = {
   changed: 'The current workspace has changed. Check its name before continuing.',
   forbidden: FORBIDDEN_TEXT,
   missing: 'This workspace is no longer available.',
+  exporting: 'An export of this workspace is in progress. Erase the workspace when the export has ended.',
   busy: 'Another change is in progress. Try again in a moment.',
   unreachable: 'The service could not confirm the erase. Check whether the workspace still exists before trying again.',
 };
@@ -35,6 +36,7 @@ export function afterErase(result: ApiResult): { location: string; clear: boolea
     if (result.status === 403) return back('forbidden');
     if (result.status === 404) return back('missing');
     if (result.status === 409) return back('changed');
+    if (result.status === 423) return back('exporting');
     if (result.status === 503) return back('busy');
     if (result.status === 422) {
       const errors = record(result.body.errors);

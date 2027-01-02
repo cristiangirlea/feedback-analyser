@@ -37,6 +37,7 @@ final readonly class WorkspaceErasure
             $this->locks->memberships([$user->id]);
             $this->locks->bearer($token);
             Gate::forUser($user)->authorize('erase', $workspace);
+            ExportSlot::refuseWhileExporting($workspace->id);
 
             $errors = [];
             if ($workspace->name !== $name) {

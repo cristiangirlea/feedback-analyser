@@ -14,6 +14,7 @@ import {
   apiTokens,
   createPerson,
   createWorkspace,
+  fixtureDatabase,
   setAddressHits,
   loadFirstAccount,
   openSignIn,
@@ -893,6 +894,65 @@ for (const javaScriptEnabled of [true, false]) {
     }
   });
 }
+
+for (const javaScriptEnabled of [true, false]) {
+  test(`export a workspace with script ${javaScriptEnabled ? 'on' : 'off'}`, async ({ browser }) => {
+    const context = await browser.newContext({ baseURL: WEB_ORIGIN, javaScriptEnabled });
+    try {
+      const page = await context.newPage();
+      const link = page.getByRole('link', { name: 'Download workspace ZIP' });
+      const person = await viewer();
+      for (const member of [person, await createPerson(admin, 'editor')]) {
+        await installToken(page, member.sharedToken);
+        await page.goto('/workspaces');
+        await expect(page.getByText('Your role in this workspace does not allow you to export it.')).toBeVisible();
+        await expect(link).toHaveCount(0);
+        const refused = await context.request.get(`/workspaces/${member.shared.id}/export`);
+        expect(refused.status()).toBe(403);
+      }
+
+      await installToken(page, await apiSignIn(admin.api, person, person.own.id));
+      await page.goto('/workspaces/erase');
+      await page.getByRole('link', { name: 'export this workspace' }).click();
+      await expect(page).toHaveURL(/\/workspaces#export$/);
+      await expect(page.getByText(/masked comments, labels, sentiment/)).toBeVisible();
+      await expect(page.getByText(/leaves out uploads/)).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Erase this workspace' })).toBeVisible();
+      const stale = await context.request.get(`/workspaces/${person.shared.id}/export`, { maxRedirects: 0 });
+      expect(stale.headers().location).toContain('export-changed');
+      const [file] = await Promise.all([page.waitForEvent('download'), link.click()]);
+      expect(file.suggestedFilename()).toMatch(new RegExp(`^workspace-${person.own.id}-[0-9]{4}-[0-9]{2}-[0-9]{2}[.]zip$`));
+      const chunks = [];
+      for await (const chunk of await file.createReadStream()) chunks.push(chunk);
+      const bytes = Buffer.concat(chunks);
+      expect(bytes.includes(Buffer.from('comments.jsonl'))).toBe(true);
+      expect(bytes.subarray(-22, -18).toString()).toBe('PK\x05\x06');
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+test('the browser reports a failed workspace export if the API stops between files', async ({ page }) => {
+  const person = await viewer();
+  const id = person.own.id;
+  await installToken(page, await apiSignIn(admin.api, person, id));
+  const client = await fixtureDatabase();
+  try {
+    await client.query("select set_config('app.workspace_id', $1, false)", [String(id)]);
+    // Enough bytes to start the download before an unreadable keyword interrupts the next file.
+    await client.query("insert into sources (workspace_id, name) select $1, md5(n::text) from generate_series(1, 1000) n", [id]);
+    await client.query(`insert into themes (workspace_id, name, status, named_by, keywords)
+      values ($1, 'Delivery', 'active', 'person', '[null]')`, [id]);
+  } finally {
+    await client.end();
+  }
+  await page.goto('/workspaces');
+  const [file] = await Promise.all([
+    page.waitForEvent('download'), page.getByRole('link', { name: 'Download workspace ZIP' }).click(),
+  ]);
+  expect(await file.failure()).toBeTruthy();
+});
 
 test('comment retention previews before saving and switches off without script', async ({ browser }) => {
   const person = await viewer();

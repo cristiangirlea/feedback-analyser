@@ -29,6 +29,10 @@ export default async function EraseWorkspacePage({ searchParams }: { searchParam
         invitations, tokens and audit log. All members lose access to this workspace. Their accounts stay.
         If an upload cannot be deleted straight away, the app tries again every ten minutes.
       </p>
+      <p>
+        To keep a copy, <Link href="/workspaces#export" prefetch={false} className={LINK}>export this workspace</Link> first.
+        Open the ZIP and check its files before you erase anything.
+      </p>
       <p><strong>This cannot be undone.</strong> Copies stay in the nightly backups until those backups are replaced.</p>
       {last ? (
         <p>
