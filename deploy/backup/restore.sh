@@ -120,6 +120,12 @@ if grep -q -E '^[0-9]+; [0-9]+ [0-9]+ TABLE public migrations ' "${TMPDIR:-/tmp}
   fi
 fi
 
+# Every table has as many rows as in the archive, the vectors and the agent's checkpoints included.
+if ! sh "$(dirname "$0")/verify.sh" "$src" "$fresh" >&2; then
+  echo "restore: the row counts do not match the archive; $PGDATABASE is unchanged" >&2
+  exit 1
+fi
+
 # Nothing may have connected since the first look, or the rename would fail half-way.
 others="$(connected)"
 if [ "$others" != "0" ]; then
