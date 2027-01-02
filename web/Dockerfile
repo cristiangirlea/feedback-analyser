@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
 # Targets: `check` (lint, type check, unit tests and the production build run in it with no
 # network), `e2e` (the Playwright runner) and the default, the production image: the Next.js
@@ -24,7 +24,7 @@ RUN npm run build \
     && if [ -n "$found" ]; then echo "environment files in what the image is built from: $found" >&2; exit 1; fi
 
 # The Playwright version here and in package.json must match.
-FROM mcr.microsoft.com/playwright@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27 AS e2e
+FROM mcr.microsoft.com/playwright:v1.63.0-noble@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27 AS e2e
 ENV NEXT_TELEMETRY_DISABLED=1
 WORKDIR /e2e
 COPY package.json package-lock.json ./

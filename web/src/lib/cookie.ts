@@ -37,6 +37,7 @@ export async function setSessionCookie(response: NextResponse, token: string, wo
 }
 
 // Called from two places only: sign-out, and the response that saw the API answer 401 for this token.
+// Asking is the exception: after its long wait the cookie can hold a newer session.
 export function clearSessionCookie(response: NextResponse): void {
   response.cookies.set(SESSION_COOKIE, '', {
     httpOnly: true,

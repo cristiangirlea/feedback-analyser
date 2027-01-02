@@ -2,7 +2,7 @@
 
 The Next.js front end of the feedback analyser. What exists: sign-in, sign-out, a workspace
 switch, an empty home page for the workspace, the first stage of the pipeline (sources, uploads
-with a column chooser, and the import report), the comment browser, theme board, theme editing and the approval queue. There is no
+with a column chooser, and the import report), the comment browser, theme board, theme editing, Ask and the approval queue. There is no
 registration screen, no invitation screen and no member management yet.
 
 Next.js 16 and React 19, TypeScript in strict mode, ESLint, Tailwind CSS. Every dependency is pinned
@@ -35,6 +35,8 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   | `/themes/{id}/archive` | The question before closing a theme to new members |
   | `/themes/{id}/merge` | The choice of destination, then both names and counts before confirmation |
   | `/themes/{id}/split` | A choice of two to five groups or a suggested split, with examples and boxes to tick before confirmation |
+  | `/ask` | A question and the comment filters, then earlier questions in reverse order |
+  | `/ask/{id}` | The masked question, filters, answer with numbered citations or refusal, figures and shared rating |
   | `/investigations` | The queue, newest first, with status filters, the number awaiting approval and links to later pages |
   | `/investigations/{id}` | One investigation, its figures and evidence, the draft when available and downloads after approval |
 
@@ -55,12 +57,15 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   | `/actions/imports/{id}/skip`, `/actions/imports/{id}/resume` | a form post from the report of a held import | a redirect to the report with a notice, or with `?error=not-held` when the hold had already ended, `changed` when another hold holds the import now, `expired` when the hold ran out and the import failed, `forbidden` or `unreachable`. The form carries the id of the hold the page showed |
   | `/actions/themes/{id}/{action}` | A form for `accept`, `archive`, `rename`, `merge`, `move` or `split` with the version shown | A successful acceptance returns to the list. Other edits return to the theme. A stale choice changes nothing and needs a fresh choice |
   | `/actions/themes/{id}/investigations` | A form with an optional alert id or week | A redirect to the investigation or a message on the theme |
+  | `/actions/ask` | A form with a question and filters | The stored id or a problem code for the open form, or a redirect for a plain post |
+  | `/actions/ask/{id}/feedback` | Up, down or remove | A redirect to the question with the new rating or a problem code |
   | `/actions/investigations/{id}/{action}` | JSON for `draft`, `approve` or `reject` | The checked investigation or a refusal for the open form |
 
   Each one refuses a request whose `Origin` header is not exactly `SITE_ORIGIN` (403), a content
   type it does not take (415), a body over 8 KB (413) and a body that cannot be read (400), which
   includes a form whose percent-encoding does not decode to UTF-8. The draft handler accepts up to
-  24 KB for the three text fields and six quotes in UTF-8. The upload handler has its own
+  24 KB for the three text fields and six quotes in UTF-8. Ask allows 32 KB for a question
+  and five labels after form encoding. The upload handler has its own
   bounds: a multipart body with a declared length (411 without one) of at most `UPLOAD_MAX_BYTES`
   and 64 KB for the form around the file.
 - **A file passes through as a stream.** The upload handler does not parse the body and does not
@@ -104,15 +109,17 @@ exactly and `package-lock.json` is committed. What only the build needs is a dev
   comment is uploaded with the box unticked, and the columns are then named by position. The
   same file uploaded again with the box the other way is a new upload: the one before it, if it
   was never started, is gone, and its page with the names it showed with it.
-- **The role only hides forms.** A viewer is shown no upload, delete or column form, and an
-  editor no delete form; whether a
-  request is allowed is the API's answer, also when a handler is called directly.
+- **The role only hides forms.** A viewer is shown no upload, delete, column, question
+  or rating form, and an editor no delete form; whether a request is allowed is the API's
+  answer, also when a handler is called directly.
 - **The cookie is cleared in two places only:** at sign-out, and in the response to the request
   for which the API answered 401 for this token (the proxy file does this for pages, the switch
   handler for itself). No address clears it on a plain visit. The API's status is judged before
   its body, so a 401 with an empty or unreadable body counts the same. A 401 that arrives later in
   the same page (the token was revoked in between) sends the person to `/login?expired=1`, and
   that request clears the cookie.
+  A 401 that ends the long wait for an answer clears nothing: another tab can have put
+  a newer session in the cookie.
 - **Forms never put a password in an address.** Forms for changes have `method="post"` and the
   handler as `action`. Editing and deciding on a draft need script to keep refused text in the page.
 - **Refusals use the site’s own words.** Messages are written here and chosen by the API's
@@ -233,6 +240,28 @@ An open theme reads the trend for its alerts. Editing adds up to two calls for d
 A merged theme reads its destination. A post uses one identity check and one write.
 Split also reads the preview.
 
+## Ask
+
+An editor can ask a question and rate the answers. A viewer reads the earlier questions, the
+answers and the current rating, and sees no form, rating buttons or link to ask. The form shares the comment list's source, date,
+rating and language fields. **Ask with these filters** on that list carries the import, labels,
+theme and sentiment too. It leaves out search words. Questions about counts belong on the
+theme board.
+
+The question travels in the post body alone. The server waits up to five minutes for this one
+API call. Keep any intervening proxy's response timeout at least that long. The button and a
+live message show when a request is in progress. A failure keeps the form in the tab. If the
+connection ends, check earlier questions before submitting again. The site never retries.
+Without script the result opens in a new tab so the original form keeps its text without
+the server sending it back. A stored answer or refusal opens by id.
+
+Claim numbers lead to quotes. Deleted sources keep their numbers and lose the comment link.
+The three counts come from the API. Each opens its query in this workspace's comment list,
+except for the unlinked zero when an unmatched language or label was discarded. Those values
+cannot be restored. The cited and read lists keep `question` and `part` through filtering and
+paging. Remove the question to search by words. Rating works without script and a second
+press of the selected button removes it for everyone.
+
 ## Investigations
 
 An editor or owner can start an investigation on an open theme. The board links an alert
@@ -318,7 +347,10 @@ speaks FastCGI, so a front proxy has to give this server an HTTP address for it.
    One test also opens the theme pages with script enabled. The same seed stores synthetic
    investigations and drafts through the app models. `e2e/seed_investigations.ts` sets up
    reviewers for the queue tests. There is no analyst in this stack. The tests check recorded
-   decisions and use completed fixtures for downloads.
+   decisions and use completed fixtures for downloads. The same app process seeds questions
+   with shared and deleted quotes and each refusal. `e2e/seed_questions.ts` adds an unmatched
+   language through the API. The browser exercises a stored refusal and a failure to reach
+   the unconfigured writer, plus the links, lists and ratings of stored answers.
 5. reads the front proxy's log: every call from this server carries the connection's address, and
    an address a test wrote into its own `X-Forwarded-For` appears nowhere;
 6. stops the API and runs the tests that need it stopped.

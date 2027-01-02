@@ -65,6 +65,11 @@ function roleMatrix(): array
         'merge theme' => ['POST api/v1/workspaces/{workspace}/themes/{theme}/merge', [], [200, 200, 403]],
         'split theme' => ['POST api/v1/workspaces/{workspace}/themes/{theme}/split', [], [200, 200, 403]],
         'move theme' => ['POST api/v1/workspaces/{workspace}/themes/{theme}/move', [], [200, 200, 403]],
+        // A blank question reaches validation after the role check, inside this test's transaction.
+        'ask a question' => ['POST api/v1/workspaces/{workspace}/questions', ['question' => ' '], [422, 422, 403]],
+        'list questions' => ['GET api/v1/workspaces/{workspace}/questions', [], [200, 200, 200]],
+        'read question' => ['GET api/v1/workspaces/{workspace}/questions/{question}', [], [200, 200, 200]],
+        'rate question' => ['PUT api/v1/workspaces/{workspace}/questions/{question}/feedback', ['feedback' => 'up'], [200, 200, 403]],
         'list comments' => ['GET api/v1/workspaces/{workspace}/comments', [], [200, 200, 200]],
         'show a comment' => ['GET api/v1/workspaces/{workspace}/comments/{comment}', [], [200, 200, 200]],
     ];
@@ -106,7 +111,11 @@ it('gives each role exactly what it may do', function (Role $role, string $route
             }
         }
     }
+    if (str_contains($template, '{question}')) {
+        $question = questionIn($workspace);
+    }
     $uri = strtr($template, [
+        '{question}' => (string) ($question ?? ''),
         '{investigation}' => (string) ($run ?? ''),
         '{theme}' => $theme ?? '',
         '{workspace}' => (string) $workspace->id,

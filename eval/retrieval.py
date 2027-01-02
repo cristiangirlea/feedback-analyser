@@ -3,6 +3,8 @@ import io
 import json
 import math
 import tarfile
+from bisect import bisect_left
+from fractions import Fraction
 
 import questions
 from experiments import check_split, reviews
@@ -179,6 +181,36 @@ def threshold(rows, reference):
     raise ExperimentError("no finite threshold")
 
 
+def bands(rows, reference, threshold):
+    """The edges of medium and high confidence, none unless the bands hold, and how often each was right."""
+    returned = sorted((row["score"], bool(set(row["ranked"]) & set(ref["relevant"])))
+                      for row, ref in zip(rows, reference, strict=True)
+                      if row["score"] is not None and row["score"] >= threshold)
+    scores = [score for score, _ in returned]
+    edges = [next((s for s in scores if 3 * bisect_left(scores, s) >= part * len(scores)), None) for part in (1, 2)]
+    if None in edges or edges[0] == edges[1]:
+        return dict(edges=[None, None], questions=[], right=[], holds=False)
+    cuts = [0, *(bisect_left(scores, edge) for edge in edges), len(scores)]
+    groups = [[right for _, right in returned[a:b]] for a, b in zip(cuts, cuts[1:])]
+    shares = [Fraction(sum(group), len(group)) for group in groups]
+    holds = shares[0] <= shares[1] <= shares[2] and shares[0] < shares[2]
+    return dict(edges=edges if holds else [None, None], questions=[len(group) for group in groups],
+                right=[sum(group) for group in groups], holds=holds)
+
+
+def band_page(found):
+    page = ["## Confidence bands", "", "Questions each system returned something for, in thirds by its deciding score. "
+            "Right means that a returned comment is a relevant one. Bands hold when a higher one was right at least "
+            "as often, and high more often than low.", "",
+            "| System | Medium from | High from | Low right | Medium right | High right | Holds |",
+            "| --- | --- | --- | --- | --- | --- | --- |"]
+    for name, row in found.items():
+        shares = [f"{right} of {count}" for right, count in zip(row["right"], row["questions"])] or ["none"] * 3
+        page.append("| " + " | ".join([name, *("none" if edge is None else str(edge) for edge in row["edges"]), *shares,
+                                       "yes" if row["holds"] else "no"]) + " |")
+    return "\n".join([*page, ""])
+
+
 def tune(args):
     if args.part != "development":
         raise ExperimentError("only development questions can tune")
@@ -291,6 +323,10 @@ def score(args, result):
                                       or tuning["corpus"] != run["inputs"]["corpus"]):
                 raise ExperimentError("tuning inputs changed")
             record["tuning_sha256"] = questions.sha(raw)
+            if not args.held_out:
+                record["bands"] = {name: bands(answers[name], reference, row["threshold"])
+                                   for name, row in tuning["systems"].items()}
+                pages.append(band_page(record["bands"]))
             (result / "tuning.json").write_bytes(raw)
         if first["models"] != tuning["models"] or first["settings"] != tuning["settings"]:
             raise ExperimentError("search settings changed")

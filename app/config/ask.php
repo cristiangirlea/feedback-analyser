@@ -11,6 +11,14 @@ return [
         'fused_rerank' => -3.347517967224121,
     ],
 
+    // The lower edges of medium and high confidence, once measured.
+    'bands' => [
+        'keyword' => null,
+        'vector' => null,
+        'fused' => null,
+        'fused_rerank' => null,
+    ],
+
     // vector: the comments nearest the question; fused: keywords and vectors merged. Held-out results chose vector.
     'search' => env('ASK_SEARCH', 'vector'),
 

@@ -294,6 +294,20 @@ text = "\n".join("echo \"LLM_BASE_URL=$LLM_BASE_URL\"" if line.startswith("exec 
 sys.stdout.buffer.write(text.encode())' "$1")"
   compose --profile llm run --rm --no-deps -T --entrypoint sh "$1" -c "$script" 2>/dev/null | tr -d '\r' | tail -n 1
 }
+# Waits until app and worker run on settings that hold this model server: the framework caches them
+# as it starts, and a service that is still starting has an older cache or none.
+await_cached_llm_url() {
+  local service found deadline=$((SECONDS + WAIT_SECONDS))
+  for service in app worker; do
+    while :; do
+      # shellcheck disable=SC2016 # for PHP
+      found="$(exec_in "$service" php -r '$config = @include "bootstrap/cache/config.php"; echo $config["ai"]["providers"]["openai-compatible"]["url"] ?? "";' 2>/dev/null | tr -d '\r' || true)"
+      if [ "$found" = "$1" ]; then break; fi
+      if [ "$SECONDS" -ge "$deadline" ]; then fail "$service runs on settings with the model server '$found', not '$1'"; fi
+      sleep 1
+    done
+  done
+}
 # The ids of the containers of the services given.
 ids_of() {
   local service
@@ -445,6 +459,7 @@ llm_step() {
   for service in $callers; do
     [ "$(llm_url_of "$service")" = "LLM_BASE_URL=http://llm:8080/v1" ] || fail "$service did not take the profile's server: $(llm_url_of "$service")"
   done
+  await_cached_llm_url http://llm:8080/v1
   # shellcheck disable=SC2086
   LLM_BASE_URL=http://models.example.invalid/v1 cap=$((WAIT_SECONDS + 120)) compose --profile llm up -d --no-deps --force-recreate $callers >"$log" 2>&1 \
     || fail "the calling services did not restart with a value set"
@@ -455,6 +470,7 @@ llm_step() {
     bounded 30 docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(compose --profile llm ps -q "$service")" \
       | tr -d '\r' | grep -q -x 'LLM_BASE_URL=http://models.example.invalid/v1' || fail "the recreated $service does not hold the value set"
   done
+  await_cached_llm_url http://models.example.invalid/v1
 
   # One chat request with a JSON Schema, thinking off, a token cap and a timeout, from a container on the
   # calling network: refused without the key, answered with it, and the answer must be what the schema asks.

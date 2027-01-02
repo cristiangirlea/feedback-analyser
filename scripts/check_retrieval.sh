@@ -18,7 +18,7 @@ if ! docker info >/dev/null 2>&1; then
   exit 0
 fi
 
-POSTGRES_IMAGE="pgvector/pgvector:0.8.7-pg16"
+POSTGRES_IMAGE="pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f" # 0.8.7-pg16
 # Time and process id repeat across machines that share a daemon; the random part does not.
 suffix="$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
 if [ "${#suffix}" -ne 12 ]; then

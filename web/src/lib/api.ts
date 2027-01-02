@@ -10,6 +10,8 @@ export type ApiResult =
   | { kind: 'unreachable' };
 
 const TIMEOUT_MS = 10_000;
+// Asking can use the full masking, search and writing budgets in succession.
+const ASK_TIMEOUT_MS = 300_000;
 // The API gives the bridge 30 seconds to mask a name.
 const RENAME_TIMEOUT_MS = 40_000;
 // A file takes longer than a form: it is read and hashed whole before the API answers.
@@ -24,13 +26,13 @@ function headersFor(options: { token?: string; address?: string }): Record<strin
   return headers;
 }
 
-async function interpret(response: Response, withToken: boolean, rename = false): Promise<ApiResult> {
+async function interpret(response: Response, withToken: boolean, readServiceCode = false): Promise<ApiResult> {
   if (response.status === 429) {
     const header = response.headers.get('retry-after')?.trim() ?? '';
     const wait = /^[0-9]{1,9}$/.test(header) ? Number(header) : 0;
     return { kind: 'rate_limited', retryAfter: wait > 0 ? Math.min(wait, LONGEST_WAIT_SECONDS) : null };
   }
-  if ((response.status >= 500 && !(rename && response.status === 503)) || (response.status >= 300 && response.status < 400)) {
+  if ((response.status >= 500 && !(readServiceCode && response.status === 503)) || (response.status >= 300 && response.status < 400)) {
     return { kind: 'unreachable' };
   }
 
@@ -56,6 +58,7 @@ export async function callApi(
   path: string,
   options: { token?: string; json?: unknown; address?: string; rename?: boolean } = {},
 ): Promise<ApiResult> {
+  const asking = method === 'POST' && /^\/workspaces\/[1-9]\d*\/questions$/.test(path);
   const headers = headersFor(options);
   if (options.json !== undefined) headers['Content-Type'] = 'application/json';
 
@@ -67,14 +70,14 @@ export async function callApi(
       body: options.json === undefined ? undefined : JSON.stringify(options.json),
       cache: 'no-store',
       redirect: 'manual',
-      signal: AbortSignal.timeout(options.rename ? RENAME_TIMEOUT_MS : TIMEOUT_MS),
+      signal: AbortSignal.timeout(asking ? ASK_TIMEOUT_MS : options.rename ? RENAME_TIMEOUT_MS : TIMEOUT_MS),
     });
   } catch {
     return { kind: 'unreachable' };
   }
 
-  const result = await interpret(response, Boolean(options.token), options.rename);
-  if (result.kind === 'rejected' && result.status === 503 && result.body.code !== 'masking_failed') return { kind: 'unreachable' };
+  const result = await interpret(response, Boolean(options.token), asking || options.rename);
+  if (result.kind === 'rejected' && result.status === 503 && !asking && result.body.code !== 'masking_failed') return { kind: 'unreachable' };
   return result;
 }
 

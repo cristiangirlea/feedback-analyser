@@ -4,6 +4,7 @@ use App\Enums\Role;
 use App\Models\Alert;
 use App\Models\AnalysisRun;
 use App\Models\Comment;
+use App\Models\Question;
 use App\Models\Segment;
 use App\Models\Theme;
 use App\Models\ThemeAssignment;
@@ -32,6 +33,11 @@ function plantWorkspace(string $tag): object
     $masked = "Masked words of {$tag} for [PERSON]";
     $comment = commentIn($owner->workspace, $source, $masked, [[strlen($masked) - 8, strlen($masked), 'PERSON']], ['labels' => ['channel' => "channel_{$tag}"]]);
 
+    $question = inWorkspace($owner->workspace, fn () => Question::query()->create([
+        'masked_question' => "Question of {$tag}", 'retrieval_mode' => 'fused', 'outcome' => 'answered',
+        'answer' => "Answer for {$tag}", 'citations' => [['claim' => 0, 'comment_id' => $comment->id, 'quote' => $masked]],
+        'writer' => 'fixture', 'retrieved_ids' => [$comment->id],
+    ]));
     $segment = segmentIn($owner->workspace, $masked, axis(0));
     $theme = themeIn($owner->workspace, axis(0));
     $other = themeIn($owner->workspace, axis(1));
@@ -60,7 +66,7 @@ function plantWorkspace(string $tag): object
             "Theme Of {$tag}", "Other Theme {$tag}", "Second {$tag}", "Workspace {$tag} Holdings", "Owner Of {$tag}", "owner.{$tag}@example.test", "Member Of {$tag}", "member.{$tag}@example.test",
             "owner-token-{$tag}", "member-token-{$tag}", $owner->prefix, $member->prefix,
             "invited.{$tag}@example.test", $invitation['invitation']->prefix,
-            "Source Of {$tag}", "comment_{$tag}", "Masked words of {$tag}", "channel_{$tag}",
+            "Question of {$tag}", "Answer for {$tag}", "Source Of {$tag}", "comment_{$tag}", "Masked words of {$tag}", "channel_{$tag}",
         ],
         'ids' => [
             '{workspace}' => $owner->workspace->id,
@@ -69,6 +75,7 @@ function plantWorkspace(string $tag): object
             '{invitation}' => $invitation['invitation']->id,
             '{source}' => $source->id,
             '{import}' => $import,
+            '{question}' => $question->id,
             '{comment}' => $comment->id,
             '{theme}' => $theme,
             '{investigation}' => reviewFixture($owner, $theme, 'approved'),
@@ -95,6 +102,7 @@ function sweepSnapshot(int $workspaceId): array
         'sources' => $rows('sources', ['id', 'name', 'column_mapping']),
         'imports' => $rows('imports', ['id', 'source_id', 'status', 'rows_read', 'stored_name']),
         'import rows' => $rows('import_rows', ['id', 'import_id', 'line_number', 'status']),
+        'questions' => $rows('questions', ['id', 'masked_question', 'answer', 'feedback']),
         'themes' => $rows('themes', ['id', 'name', 'status', 'version']),
         'investigations' => $rows('agent_runs', ['id', 'status', 'decision']),
         'drafts' => $rows('drafts', ['id', 'text', 'status', 'revision', 'brief']),
@@ -178,6 +186,10 @@ it('refuses every route to a request without a token and to another workspace', 
         'POST api/v1/workspaces/{workspace}/themes/{theme}/split' => [[$theirs, [], [404]], [$mixed, [], [404]]],
         'POST api/v1/workspaces/{workspace}/themes/{theme}/merge' => [[$theirs, [], [404]], [$mixed, [], [404]]],
         'POST api/v1/workspaces/{workspace}/themes/{theme}/move' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'POST api/v1/workspaces/{workspace}/questions' => [[$theirs, ['question' => 'Why?'], [404]]],
+        'GET api/v1/workspaces/{workspace}/questions' => [[$theirs, [], [404]]],
+        'GET api/v1/workspaces/{workspace}/questions/{question}' => [[$theirs, [], [404]], [$mixed, [], [404]]],
+        'PUT api/v1/workspaces/{workspace}/questions/{question}/feedback' => [[$theirs, ['feedback' => 'up'], [404]], [$mixed, ['feedback' => 'up'], [404]]],
         'GET api/v1/workspaces/{workspace}/comments' => [[$theirs, [], [404]]],
         'GET api/v1/workspaces/{workspace}/comments/{comment}' => [[$theirs, [], [404]], [$mixed, [], [404]]],
     ];
@@ -279,6 +291,8 @@ it('returns only the caller\'s workspace from every list and show route', functi
         'GET api/v1/workspaces/{workspace}/themes/{theme}' => ['Theme Of Alpha', 'Masked words of Alpha', '"suggestions"', 'Other Theme Alpha', '"label":"PERSON"'],
         'GET api/v1/workspaces/{workspace}/themes/{theme}/segments' => ['Masked words of Alpha', '"label":"PERSON"'],
         'GET api/v1/workspaces/{workspace}/themes/{theme}/split' => ['"part_count":2', '"groups"', '"label":"PERSON"', 'Second Alpha'],
+        'GET api/v1/workspaces/{workspace}/questions' => ['Question of Alpha'],
+        'GET api/v1/workspaces/{workspace}/questions/{question}' => ['Question of Alpha', 'Answer for Alpha', 'Masked words of Alpha'],
         'GET api/v1/workspaces/{workspace}/comments' => ['Masked words of Alpha', 'channel_Alpha', '"label":"PERSON"'],
         'GET api/v1/workspaces/{workspace}/comments/{comment}' => ['Masked words of Alpha', 'channel_Alpha', '"label":"PERSON"'],
     ];

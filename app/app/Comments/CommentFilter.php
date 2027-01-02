@@ -5,6 +5,7 @@ namespace App\Comments;
 use App\Enums\RowStatus;
 use App\Imports\Reading\Text;
 use App\Models\Comment;
+use App\Models\Question;
 use App\Search\CommentCorpus;
 use App\Themes\Mentions;
 use Carbon\CarbonImmutable;
@@ -47,6 +48,8 @@ final readonly class CommentFilter
         public ?string $words,
         public int|string|null $theme,
         public ?string $themeSentiment,
+        public ?int $question,
+        public ?string $part,
     ) {}
 
     public static function fromQuery(ListQuery $query, bool $board = false): self
@@ -61,6 +64,8 @@ final readonly class CommentFilter
     public static function fromValues(array $values, array $pairs = [], bool $board = false, bool $searchTheme = false): self
     {
         $given = Validator::make($values, [
+            'question' => ['required_with:part', self::ID],
+            'part' => ['required_with:question', 'in:cited,read'],
             'theme' => ['sometimes', 'regex:/^(none|[1-9][0-9]{0,17})$/D'],
             'theme_sentiment' => ['sometimes', 'in:negative,mixed'],
             'source' => ['sometimes', 'string', self::ID],
@@ -76,11 +81,14 @@ final readonly class CommentFilter
         }
 
         if ($board) {
-            foreach (['q', 'theme', 'theme_sentiment'] as $field) {
+            foreach (['q', 'theme', 'theme_sentiment', 'question', 'part'] as $field) {
                 if (isset($values[$field]) && $values[$field] !== '') {
                     throw ValidationException::withMessages([$field => ['This filter is only available in the comment list.']]);
                 }
             }
+        }
+        if (isset($given['question']) && trim($values['q'] ?? '') !== '') {
+            throw ValidationException::withMessages(['question' => ['Choose a question or search words, one at a time.']]);
         }
         $theme = $given['theme'] ?? null;
         if (! $searchTheme && $theme !== null && trim($values['q'] ?? '') !== '') {
@@ -106,17 +114,20 @@ final readonly class CommentFilter
             $words === '' ? null : $words,
             $theme === 'none' || $theme === null ? $theme : (int) $theme,
             $given['theme_sentiment'] ?? null,
+            isset($given['question']) ? (int) $given['question'] : null,
+            $given['part'] ?? null,
         );
     }
 
     /**
      * The filter as it was applied, for the answer: the page renders its form and links from it.
      *
-     * @return array{theme: int|string|null, theme_sentiment: string|null, q: string|null, source: int|null, import: int|null, from: string|null, to: string|null, rating: int|null, language: string|null, label: list<array{name: string, value: string}>}
+     * @return array{question?: int, part?: string|null, theme: int|string|null, theme_sentiment: string|null, q: string|null, source: int|null, import: int|null, from: string|null, to: string|null, rating: int|null, language: string|null, label: list<array{name: string, value: string}>}
      */
     public function applied(): array
     {
         return [
+            ...($this->question === null ? [] : ['question' => $this->question, 'part' => $this->part]),
             'q' => $this->words,
             'theme' => $this->theme,
             'theme_sentiment' => $this->themeSentiment,
@@ -154,6 +165,11 @@ final readonly class CommentFilter
 
         if ($this->theme !== null) {
             $comments->whereIn('comments.id', Mentions::matching($this->theme, $this->themeSentiment));
+        }
+
+        if ($this->question !== null) {
+            $question = Question::query()->find($this->question, ['writer', 'check_results', 'retrieved_ids', 'citations']);
+            $comments->whereKey($question?->commentIds($this->part === 'read') ?? []);
         }
 
         return $comments;
