@@ -53,7 +53,7 @@ const ALLOWED_WAYS_ROUND = [
     // Reads the retrieval package's search records, which have no model: by the workspace in the query and under their policy.
     'Comments/CommentSearch.php' => ['DB::table('],
     // Reads the queue's own jobs table, which has no model and holds no workspace rows, to see whether a job already waits.
-    'Embedding/EmbeddingQueue.php' => ['DB::connection('],
+    'Queue/WaitingJobs.php' => ['DB::connection('],
     // The same table, for the same reason.
     'Jobs/GroupWorkspaceJob.php' => ['DB::table('],
     'Jobs/NameWorkspaceJob.php' => ['DB::table('],
