@@ -1,0 +1,288 @@
+{
+  "commit": "0366beee71b3283528591f7314b4e3b4fcf49c77",
+  "modified": false,
+  "images": {
+    "app": "sha256:476b3e6009cedf7b53dfebf05518e75d279a51adb621f9e1aa01d84f11dae138",
+    "tool": "sha256:472ca9b3a69fbcf7b39c9a9662085d1c6bdac96c9828d268339b09ac9ee1caee",
+    "model": "ghcr.io/ggml-org/llama.cpp@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a",
+    "bridge": "ghcr.io/cristiangirlea/php-python-ai-bridge-worker-onnx@sha256:782f5f1ae287a61a85aa5a61a1d9562c25ebcead250f35c73b9c1ee6976eecd5"
+  },
+  "part": "development",
+  "fixture": false,
+  "hardware": {
+    "processors": 24,
+    "bridge_memory": 2147483648,
+    "model_memory": 4294967296,
+    "model_threads": 4
+  },
+  "bootstrap": {
+    "seed": 402,
+    "repeats": 1000
+  },
+  "sample_seed": "feedback-answers-402",
+  "run": {
+    "stage": "answer",
+    "date": "2027-01-02T08:56:31Z",
+    "texts": 2000,
+    "items": 106,
+    "references": 86,
+    "seconds": {
+      "load": 228.727387011,
+      "rounds": [
+        1872.764667993,
+        1830.755740041,
+        1862.286825886
+      ]
+    },
+    "models": {
+      "mask": {
+        "name": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
+        "revision": "Xenova/bert-base-NER@8e892123e8b7c2c0c2bd1dcb598b7d244c4e53aa,Xenova/bert-base-NER-uncased@5e99d439d48710336764eea7b6f8ff87f2f40ae4",
+        "file_hash": "redact/model.onnx:7de0a4606c65b60da275a72f37b76a102c41e2b79c6463096a9d0cb800bf3f2c,redact/tokenizer.json:343989712a36cd8b253efeaf8baf6a08b9d2583f78e395e83832e8ee9f8d8ee1,redact-uncased/model.onnx:37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7,redact-uncased/tokenizer.json:d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+      },
+      "embed": {
+        "name": "sentence-transformers/all-MiniLM-L6-v2",
+        "revision": "sentence-transformers/all-MiniLM-L6-v2@1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+        "file_hash": "embed/model.onnx:6fd5d72fe4589f189f8ebc006442dbb529bb7ce38f8082112682524616046452,embed/tokenizer.json:be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037"
+      },
+      "writer": {
+        "name": "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+        "revision": "a06e946bb6b655725eafa393f4a9745d460374c9",
+        "file_hash": "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597"
+      }
+    },
+    "settings": {
+      "search": "vector",
+      "threshold": 0.5441663484278704,
+      "limit": 10,
+      "answer_timeout_ms": 120000,
+      "prompt": "ask-v1"
+    },
+    "sha256": {
+      "texts": "469c3c832bdc63c9aa0993c87f41534b491b027aa12ce67be8d9ce2f16420e52",
+      "questions": "01791cbbe33c8fd9252baac824b77e9aecf87ecc70defd3a22cc25b4789abc89",
+      "references": "1d08d2fb7b1a7d59b8a82a01c5acf50d1425b94ffaa6c9ce23c00b812466e5c4",
+      "corpus": "b40ada97b88bcc5102a78ca8e109bd7915c47bceac82691ae27bb3c88e30c82b",
+      "masked": "c3ee3c2430a5363df3512e593e391ae18f0927196b85e1a82dc386a71e42f1a2",
+      "answers": "3c85418eca130ee22aaf17078861877d4102ffbcd609a29ea2113bcfdc3ca6f0"
+    }
+  },
+  "rounds": [
+    {
+      "systems": {
+        "shown": {
+          "citation_validity": {
+            "value": 1.0,
+            "numerator": 84,
+            "denominator": 84,
+            "interval": {
+              "low": 1.0,
+              "high": 1.0
+            }
+          },
+          "refusal_precision": {
+            "value": 0.39705882352941174,
+            "numerator": 27,
+            "denominator": 68,
+            "interval": {
+              "low": 0.27941176470588236,
+              "high": 0.5147058823529411
+            }
+          },
+          "refusal_recall": {
+            "value": 0.9,
+            "numerator": 27,
+            "denominator": 30,
+            "interval": {
+              "low": 0.8,
+              "high": 1.0
+            }
+          }
+        },
+        "written": {
+          "citation_validity": {
+            "value": 0.6268656716417911,
+            "numerator": 84,
+            "denominator": 134,
+            "interval": {
+              "low": 0.5407114308553157,
+              "high": 0.7094086021505377
+            }
+          },
+          "refusal_precision": {
+            "value": 0.47368421052631576,
+            "numerator": 27,
+            "denominator": 57,
+            "interval": {
+              "low": 0.3508771929824561,
+              "high": 0.5964912280701754
+            }
+          },
+          "refusal_recall": {
+            "value": 0.9,
+            "numerator": 27,
+            "denominator": 30,
+            "interval": {
+              "low": 0.8,
+              "high": 1.0
+            }
+          }
+        }
+      },
+      "answered": 37,
+      "refusals": {
+        "nothing_found": 0,
+        "below_threshold": 35,
+        "no_claims": 33
+      },
+      "failures": {
+        "model_slow": 0,
+        "model_refused": 0,
+        "model_invalid_answer": 1
+      },
+      "written": 134,
+      "dropped": {
+        "invalid_quote": 50,
+        "blank_claim": 0,
+        "no_citation": 0,
+        "unknown_key": 0
+      },
+      "affected": 32,
+      "median_ms": 11697.5,
+      "largest_ms": 57601
+    },
+    {
+      "systems": {
+        "shown": {
+          "citation_validity": {
+            "value": 1.0,
+            "numerator": 84,
+            "denominator": 84
+          },
+          "refusal_precision": {
+            "value": 0.39705882352941174,
+            "numerator": 27,
+            "denominator": 68
+          },
+          "refusal_recall": {
+            "value": 0.9,
+            "numerator": 27,
+            "denominator": 30
+          }
+        },
+        "written": {
+          "citation_validity": {
+            "value": 0.6268656716417911,
+            "numerator": 84,
+            "denominator": 134
+          },
+          "refusal_precision": {
+            "value": 0.47368421052631576,
+            "numerator": 27,
+            "denominator": 57
+          },
+          "refusal_recall": {
+            "value": 0.9,
+            "numerator": 27,
+            "denominator": 30
+          }
+        }
+      },
+      "answered": 37,
+      "refusals": {
+        "nothing_found": 0,
+        "below_threshold": 35,
+        "no_claims": 33
+      },
+      "failures": {
+        "model_slow": 0,
+        "model_refused": 0,
+        "model_invalid_answer": 1
+      },
+      "written": 134,
+      "dropped": {
+        "invalid_quote": 50,
+        "blank_claim": 0,
+        "no_citation": 0,
+        "unknown_key": 0
+      },
+      "affected": 32,
+      "median_ms": 11531.0,
+      "largest_ms": 57183
+    },
+    {
+      "systems": {
+        "shown": {
+          "citation_validity": {
+            "value": 1.0,
+            "numerator": 84,
+            "denominator": 84
+          },
+          "refusal_precision": {
+            "value": 0.39705882352941174,
+            "numerator": 27,
+            "denominator": 68
+          },
+          "refusal_recall": {
+            "value": 0.9,
+            "numerator": 27,
+            "denominator": 30
+          }
+        },
+        "written": {
+          "citation_validity": {
+            "value": 0.6268656716417911,
+            "numerator": 84,
+            "denominator": 134
+          },
+          "refusal_precision": {
+            "value": 0.47368421052631576,
+            "numerator": 27,
+            "denominator": 57
+          },
+          "refusal_recall": {
+            "value": 0.9,
+            "numerator": 27,
+            "denominator": 30
+          }
+        }
+      },
+      "answered": 37,
+      "refusals": {
+        "nothing_found": 0,
+        "below_threshold": 35,
+        "no_claims": 33
+      },
+      "failures": {
+        "model_slow": 0,
+        "model_refused": 0,
+        "model_invalid_answer": 1
+      },
+      "written": 134,
+      "dropped": {
+        "invalid_quote": 50,
+        "blank_claim": 0,
+        "no_citation": 0,
+        "unknown_key": 0
+      },
+      "affected": 32,
+      "median_ms": 11622.5,
+      "largest_ms": 63129
+    }
+  ],
+  "changes": {
+    "1 to 2": {
+      "outcome": 0,
+      "text": 0
+    },
+    "2 to 3": {
+      "outcome": 0,
+      "text": 0
+    },
+    "1 to 3": {
+      "outcome": 0,
+      "text": 0
+    }
+  },
+  "sample": 37
+}

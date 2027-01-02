@@ -28,6 +28,15 @@ through Ask with its usual settings. No model judges the answers.
   The other rounds give point estimates. Changes count questions whose outcome or
   shown claim text changed between two rounds. Times include masking and search.
 
+## Results
+
+The [published results](../results/answers/page.md) are for prompt `ask-v1` and the
+bundled model. Each round answered 34 of the 76 questions that have an answer. It refused
+41 and one failed. It refused 27 of the 30 questions without an answer.
+
+Of the 41 refusals, 15 came from the search threshold. The model wrote no claim for
+another 15. For the last 11, it wrote claims and Ask dropped them all for their quotes.
+
 The questions were generated or written about product reviews. Masking can hide names
 in both answers and references. A reference is the supplied answer, split into
 sentences for questions about several reviews. The timings cover one processor
