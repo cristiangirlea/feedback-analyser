@@ -180,15 +180,16 @@ may only read it. Key `id`, text `masked_text`, vector `search_vector`, the requ
   go to the package as its scope, and label filters as an `in` filter on the ids of the comments
   that carry the labels, read with the search in one repeatable-read transaction so both see one
   moment. The package takes at most 100 such ids; when the label filters leave
-  more, the search answers 422 on `label` naming that limit, and when they leave none, no search
-  runs and none is recorded (`outcome` `no_match`, `id` null). The ranking version is
+  more, the search answers 422 on `label` naming that limit. When they leave none, or when no
+  comment of the workspace has the language asked for, no search runs and none is recorded
+  (`outcome` `no_match`, `id` null), so a typed language is kept only when it is stored already. The ranking version is
   `keyword-en-v1`. The page and `meta.total` come from one statement. `meta.search` gives the
   record's `id`, the `outcome` (`hits`, `empty_query`
   for words that are all stop words or too common, `no_match`, `below_floor`), the
   `ranking_version`, the `limit` and `limited` (true when the package returned as many as its
   limit, so more may exist);
-- writes the package's search record (`retrieval_searches`) in the same call, also when nothing
-  is found. The record keeps the scope and the ids found, never the words: a person's words are
+- writes the package's search record (`retrieval_searches`) in the same call whenever a search
+  runs, also when it finds nothing. The record keeps the scope and the ids found, never the words: a person's words are
   stored only once masked, and queries are not masked yet, so `store_query_text` is off and not
   a setting;
 - answers 422 for words that are not text (a NUL character inside them), and 503 when the
