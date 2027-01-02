@@ -1,0 +1,3877 @@
+{
+  "format": 2,
+  "package": {
+    "name": "scorefiles",
+    "version": "0.1.0"
+  },
+  "design": {
+    "name": "Ask answers",
+    "path": "design.json",
+    "sha256": "feb6a5156e5ac279439a7e62dc4f957990a10ada573067b7aa7ceed82a6d80c2",
+    "task": "answers",
+    "measures": [
+      "citation_validity",
+      "refusal_precision",
+      "refusal_recall"
+    ],
+    "options": {}
+  },
+  "bootstrap": {
+    "method": "percentile",
+    "level": 0.95,
+    "seed": 402,
+    "repeats": 1000,
+    "bit_generator": "PCG64"
+  },
+  "judge": null,
+  "inputs": [
+    {
+      "role": "reference",
+      "path": "reference.jsonl",
+      "sha256": "33fa50162a38bae64b2219a9d106eb7706a6ff116c59e45ff755fc6d743f521e",
+      "records": 106
+    },
+    {
+      "role": "corpus",
+      "path": "corpus.jsonl",
+      "sha256": "864c2ed462590a09f61dcfebaaff106812ca2e94d7142fa4aab9502f75ab32f9",
+      "records": 2000
+    },
+    {
+      "role": "predictions",
+      "system": "shown",
+      "path": "shown.jsonl",
+      "sha256": "a335b87d37b5f8da9a9d0c3454171238a6834b82cbc36e50dada939f47f36e8a",
+      "records": 106
+    },
+    {
+      "role": "predictions",
+      "system": "written",
+      "path": "written.jsonl",
+      "sha256": "c1beef7c5e65d8d6a3f18d11bea6b6a36464daa25e08ea290b9ba9b3b99562ba",
+      "records": 106
+    }
+  ],
+  "counts": {
+    "items": 106,
+    "systems": 2
+  },
+  "systems": [
+    {
+      "name": "shown",
+      "scorer": {
+        "name": "scorefiles"
+      },
+      "measures": [
+        {
+          "name": "citation_validity",
+          "value": 1.0,
+          "interval": {
+            "low": 1.0,
+            "high": 1.0
+          },
+          "n": 37,
+          "status": "measured"
+        },
+        {
+          "name": "refusal_precision",
+          "value": 0.39705882352941174,
+          "interval": {
+            "low": 0.27941176470588236,
+            "high": 0.5147058823529411
+          },
+          "n": 68,
+          "status": "measured"
+        },
+        {
+          "name": "refusal_recall",
+          "value": 0.9,
+          "interval": {
+            "low": 0.8,
+            "high": 1.0
+          },
+          "n": 30,
+          "status": "measured"
+        }
+      ],
+      "counts": {
+        "answers": 106,
+        "refused": 68,
+        "answerable": 76,
+        "claims": 84,
+        "passing_claims": 84,
+        "no_citation": 0,
+        "invented_citation": 0,
+        "not_retrieved": 0,
+        "quote_not_found": 0,
+        "answers_with_failing_claim": 0
+      },
+      "items": [
+        {
+          "id": "answered-ec89bb79349b",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-e7c86075dcfb",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-d49292d98e0e",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-4cab8fb3fece",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-7a3428205775",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-e9d6be0f3e23",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-ccaca48ac30b",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-cafe2b808d36",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-892ca0dd6b6d",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-6b55e96cd073",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-78f13d5661cf",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-d92b0d3b1f85",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-d554668d929a",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-ee23811058ba",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-b25990bb35db",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-923cb08d3514",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-e45037c7d0ed",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-480f870e68eb",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-de16273ae357",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-a89e976cca32",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-901f4f22090d",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-1fa9b34c0096",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-67011e5813f9",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-739d31e2831e",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-8d6a55f621d1",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-94cb201e3709",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-d3b0a8d1d2f9",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-d08b9364d801",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-0e7cbf2e73dc",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-12cd4943ed72",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-2f19439a6c85",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-a44049ff43ce",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-87924b437597",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-098a29d50e5f",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-212b844026a2",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-e2f208af3544",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-440dae3d8943",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-6d32727d98ae",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-cd68eb8880ea",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-d2462f2eb5ab",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-0c88e70b21b1",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-49ba7a5955d8",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-889972907ca0",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-d1701375c4e1",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-c8d149d42d7c",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-62fddbfb8997",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-d79bc004187a",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-0a105a451bf5",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-9dd8d0ea0710",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-a155f113b7c7",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-8c49ee5f0f0f",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-a57f42b7369b",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-16cdb2c63f72",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-d78e123deb37",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-7024d64d3c0c",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-a0c1de5be1f2",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-e988639e5eb4",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-b5a8876d697a",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-127801ae3734",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-46173655c5e8",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-98b0b4abe271",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-40b93033c62d",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-e8a1bc04fbc0",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-f503c1f83225",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-bbef9d842e49",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-273b345e792f",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-783e8aead13a",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-4528f8c389c7",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-ec1aee043621",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-b168ace68f50",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-fea2a917ed32",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-df7d968219ac",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-ae1a039ecf93",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-5ee1adff93b7",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-6e4b2ea04ab8",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-b44235352a82",
+          "answerable": false,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-71f27ed485e3",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-4396241cacc1",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-c215b5770021",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-7ce043316475",
+          "answerable": false,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-f420a716ec0c",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-85b38fcced83",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-f41edcecd53f",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-f1633bff08db",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-cfa11de8b0bd",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-6a689a8d96bc",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-e9bdcbc362ab",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-af470b14f3a1",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-4b5c5a32e850",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-5eae4c81f767",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-31d1bfb1e7f3",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-402e4765267c",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-9cb3e2852467",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-4c34232100fd",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-835ebfd3bc41",
+          "answerable": false,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-4e12ff660c9a",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "several-ab9d539a41ab",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "several-f029f6d7a955",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "several-9839f7d602e6",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "several-dc369703ee15",
+          "answerable": true,
+          "refused": false,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "several-151e27fb7d9c",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "several-e21a14ab898b",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "several-818ac5e43e3a",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "several-cf68036e2ea0",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "several-46c361a854c9",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "several-0fb1067dc77f",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        }
+      ]
+    },
+    {
+      "name": "written",
+      "scorer": {
+        "name": "scorefiles"
+      },
+      "measures": [
+        {
+          "name": "citation_validity",
+          "value": 0.6268656716417911,
+          "interval": {
+            "low": 0.5407114308553157,
+            "high": 0.7094086021505377
+          },
+          "n": 48,
+          "status": "measured"
+        },
+        {
+          "name": "refusal_precision",
+          "value": 0.47368421052631576,
+          "interval": {
+            "low": 0.3508771929824561,
+            "high": 0.5964912280701754
+          },
+          "n": 57,
+          "status": "measured"
+        },
+        {
+          "name": "refusal_recall",
+          "value": 0.9,
+          "interval": {
+            "low": 0.8,
+            "high": 1.0
+          },
+          "n": 30,
+          "status": "measured"
+        }
+      ],
+      "counts": {
+        "answers": 106,
+        "refused": 57,
+        "answerable": 76,
+        "claims": 134,
+        "passing_claims": 84,
+        "no_citation": 0,
+        "invented_citation": 0,
+        "not_retrieved": 0,
+        "quote_not_found": 50,
+        "answers_with_failing_claim": 32
+      },
+      "items": [
+        {
+          "id": "answered-ec89bb79349b",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-e7c86075dcfb",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-d49292d98e0e",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-4cab8fb3fece",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-7a3428205775",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-e9d6be0f3e23",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-ccaca48ac30b",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-cafe2b808d36",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-892ca0dd6b6d",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-6b55e96cd073",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-78f13d5661cf",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-d92b0d3b1f85",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-d554668d929a",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-ee23811058ba",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-b25990bb35db",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-923cb08d3514",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-e45037c7d0ed",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-480f870e68eb",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-de16273ae357",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-a89e976cca32",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-901f4f22090d",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-1fa9b34c0096",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-67011e5813f9",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-739d31e2831e",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-8d6a55f621d1",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-94cb201e3709",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-d3b0a8d1d2f9",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-d08b9364d801",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-0e7cbf2e73dc",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-12cd4943ed72",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-2f19439a6c85",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-a44049ff43ce",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-87924b437597",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-098a29d50e5f",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-212b844026a2",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-e2f208af3544",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-440dae3d8943",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-6d32727d98ae",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-cd68eb8880ea",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-d2462f2eb5ab",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-0c88e70b21b1",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-49ba7a5955d8",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-889972907ca0",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-d1701375c4e1",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-c8d149d42d7c",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-62fddbfb8997",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-d79bc004187a",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-0a105a451bf5",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-9dd8d0ea0710",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-a155f113b7c7",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-8c49ee5f0f0f",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-a57f42b7369b",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-16cdb2c63f72",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-d78e123deb37",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-7024d64d3c0c",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-a0c1de5be1f2",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-e988639e5eb4",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-b5a8876d697a",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-127801ae3734",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-46173655c5e8",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-98b0b4abe271",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-40b93033c62d",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-e8a1bc04fbc0",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-f503c1f83225",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-bbef9d842e49",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "answered-273b345e792f",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-783e8aead13a",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-4528f8c389c7",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-ec1aee043621",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-b168ace68f50",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-fea2a917ed32",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-df7d968219ac",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-ae1a039ecf93",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-5ee1adff93b7",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-6e4b2ea04ab8",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-b44235352a82",
+          "answerable": false,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-71f27ed485e3",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-4396241cacc1",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-c215b5770021",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "left-out-7ce043316475",
+          "answerable": false,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-f420a716ec0c",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-85b38fcced83",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-f41edcecd53f",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-f1633bff08db",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-cfa11de8b0bd",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-6a689a8d96bc",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-e9bdcbc362ab",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-af470b14f3a1",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-4b5c5a32e850",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-5eae4c81f767",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-31d1bfb1e7f3",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-402e4765267c",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-9cb3e2852467",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-4c34232100fd",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-835ebfd3bc41",
+          "answerable": false,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "invented-4e12ff660c9a",
+          "answerable": false,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [],
+          "answer_correctness": null
+        },
+        {
+          "id": "several-ab9d539a41ab",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "several-f029f6d7a955",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "several-9839f7d602e6",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "several-dc369703ee15",
+          "answerable": true,
+          "refused": false,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "several-151e27fb7d9c",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "several-e21a14ab898b",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "quote_not_found",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "several-818ac5e43e3a",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "several-cf68036e2ea0",
+          "answerable": true,
+          "refused": true,
+          "claims": [],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "several-46c361a854c9",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        },
+        {
+          "id": "several-0fb1067dc77f",
+          "answerable": true,
+          "refused": false,
+          "claims": [
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "check": "passed",
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "reference_claims": [
+            {
+              "verdict": null,
+              "hand": null
+            },
+            {
+              "verdict": null,
+              "hand": null
+            }
+          ],
+          "answer_correctness": null
+        }
+      ]
+    }
+  ],
+  "comparisons": []
+}
