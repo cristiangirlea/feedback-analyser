@@ -59,6 +59,8 @@ const ALLOWED_WAYS_ROUND = [
     'Jobs/NameWorkspaceJob.php' => ['DB::table('],
     // Set-based updates of vectors the builder cannot write; each names the workspace on every table it reads or writes.
     'Themes/ThemeCentres.php' => ['DB::insert/update/delete('],
+    // Reads the search records too, by the workspace in the query: the score of a question whose answer failed.
+    'Console/Commands/EvaluationAnswerCommand.php' => ['DB::table('],
 ];
 
 /**
