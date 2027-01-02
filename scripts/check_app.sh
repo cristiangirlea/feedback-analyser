@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The app's checks, run in containers so the host needs only bash and docker:
+# The app's checks, run in containers so the host needs only bash, docker and Python 3, which
+# reads an exported archive as a stranger would:
 # composer validate and audit, Pint, static analysis, the Pest suite against PostgreSQL,
 # and one boot of the production image against that PostgreSQL, as the web process and
 # as a queue worker. The database has the two roles of app/database/roles.sql: the tests
@@ -209,6 +210,12 @@ step "tests" \
   --env DB_DEFAULTED_USERNAME="$db_defaulted" \
   "$check_image" vendor/bin/pest --colors=never \
   --fail-on-skipped --fail-on-incomplete --fail-on-risky --fail-on-warning
+
+echo "-- app: read the workspace archive outside the app"
+docker run --rm --label "$label" --network "$network" \
+  --env DB_HOST="$database" --env DB_DATABASE="$db_name" \
+  --env DB_USERNAME="$db_app" --env DB_PASSWORD="$db_password" \
+  "$check_image" php tests/Support/export_fixture.php | "${PY:-python3}" scripts/tests/read_workspace_export.py
 
 echo "-- app: build the production image"
 created_images+=("$production_image")

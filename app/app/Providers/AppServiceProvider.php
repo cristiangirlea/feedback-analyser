@@ -368,6 +368,7 @@ class AppServiceProvider extends ServiceProvider
     {
         RateLimiter::for('auth', $this->authLimits(...));
         RateLimiter::for('api', $this->apiLimits(...));
+        RateLimiter::for('exports', fn (): Limit => Limit::perMinute(Config::integer('limits.exports.per_user'))->by('exports:'.Auth::id()));
         RateLimiter::for('uploads', fn (): Limit => Limit::perMinute(Config::integer('limits.uploads.per_user'))->by('uploads:'.Auth::id()));
     }
 

@@ -37,6 +37,9 @@ case "$1" in
         *"$STUB_FAIL_STEP"*) echo "step failed on purpose" >&2; exit 1 ;;
       esac
     fi
+    case "$*" in
+      *"php tests/Support/export_fixture.php") echo "${STUB_ARCHIVE-fixture}" ;;
+    esac
     exit 0 ;;
   exec)
     case "$*" in
@@ -126,6 +129,12 @@ class CheckAppScriptTest(unittest.TestCase):
         with open(stub, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(STUB)
         os.chmod(stub, os.stat(stub).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        reader = os.path.join(self.folder, "archive-reader")
+        with open(reader, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("""#!/usr/bin/env bash
+[ "$1" = scripts/tests/read_workspace_export.py ] && [ "$(cat)" = fixture ]
+""")
+        os.chmod(reader, 0o700)
         self.log = os.path.join(self.folder, "calls.log")
 
     def run_script(self, **settings):
@@ -133,6 +142,7 @@ class CheckAppScriptTest(unittest.TestCase):
         env = {name: value for name, value in os.environ.items() if not name.startswith(("STUB_", "CHECK_"))}
         env["PATH"] = self.folder + os.pathsep + env.get("PATH", "")
         env["STUB_LOG"] = self.log
+        env["PY"] = "archive-reader"
         env["CHECK_APP_WAIT_SECONDS"] = "1"
         env.update(settings)
         if os.path.exists(self.log):
@@ -217,6 +227,15 @@ class CheckAppScriptTest(unittest.TestCase):
         self.assertFalse(any("production" in c for c in calls if c.startswith("build ")), "went on after the failure")
         self.assertEqual(sorted(self.removed(calls)), sorted(self.created(calls)))
 
+    def test_a_bad_workspace_archive_fails_the_check_and_still_cleans_up(self):
+        done, calls = self.run_script(STUB_ARCHIVE="incomplete")
+        self.assertNotEqual(done.returncode, 0)
+        exports = [call for call in calls if "php tests/Support/export_fixture.php" in call]
+        self.assertEqual(len(exports), 1)
+        self.assertIn("DB_DATABASE=feedback_test ", exports[0])
+        self.assertNotIn("DB_MIGRATION", exports[0])
+        self.assertEqual(sorted(self.removed(calls)), sorted(self.created(calls)))
+
     def test_the_tests_run_with_every_fail_on_flag(self):
         _, calls = self.run_script()
         pest = [c for c in calls if "vendor/bin/pest" in c]
@@ -253,7 +272,7 @@ class CheckAppScriptTest(unittest.TestCase):
         self.assertEqual(len(database), 1)
         self.assertIn("POSTGRES_USER=check_admin", database[0])
         connecting = [c for c in calls if c.startswith("run ") and "DB_USERNAME=" in c]
-        self.assertEqual(len(connecting), 3, connecting)
+        self.assertEqual(len(connecting), 4, connecting)
         for call in connecting:
             self.assertIn("DB_USERNAME=feedback_test ", call)
         roles = [c for c in calls if c.startswith("exec ") and "--file=-" in c]

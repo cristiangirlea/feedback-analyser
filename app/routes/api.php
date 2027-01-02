@@ -13,6 +13,7 @@ use App\Http\Controllers\ThemeController;
 use App\Http\Controllers\TokenController;
 use App\Http\Controllers\TrendController;
 use App\Http\Controllers\WorkspaceController;
+use App\Http\Controllers\WorkspaceExportController;
 use Illuminate\Support\Facades\Route;
 use Laravel\Mcp\Server\Middleware\ValidateOrigin;
 
@@ -32,6 +33,7 @@ Route::prefix('/workspaces/{workspace}')
     ->where(['workspace' => '[0-9]{1,18}', 'user' => '[0-9]{1,18}', 'token' => '[0-9]{1,18}', 'invitation' => '[0-9]{1,18}', 'source' => '[0-9]{1,18}', 'import' => '[0-9]{1,18}', 'comment' => '[0-9]{1,18}', 'theme' => '[0-9]{1,18}', 'investigation' => '[0-9]{1,18}', 'question' => '[0-9]{1,18}'])
     ->group(function (): void {
         Route::get('/', [WorkspaceController::class, 'show'])->name('workspaces.show');
+        Route::get('/export', WorkspaceExportController::class)->middleware('throttle:exports')->name('workspaces.export');
         Route::patch('/', [WorkspaceController::class, 'update'])->name('workspaces.update');
         Route::delete('/', [WorkspaceController::class, 'destroy'])->name('workspaces.destroy');
 

@@ -1097,6 +1097,26 @@ class UploadLimitsTest(unittest.TestCase):
 
 
 @unittest.skipIf(BASH is None, "no shell that can run the guard here")
+class ExportLimitsTest(unittest.TestCase):
+    """Each place that waits for an export outlasts the one behind it, so the app's own limit ends it."""
+
+    def test_the_web_server_and_the_proxy_wait_longer_than_the_app(self):
+        def one(pattern, *path):
+            found = re.findall(pattern, read(*path))
+            self.assertEqual(len(found), 1, path)
+            return int(found[0].replace("_", ""))
+
+        app = one(r"(?m)^        'seconds' => (\d+),$", "app", "config", "limits.php")
+        web = one(r"(?m)^const EXPORT_TIMEOUT_MS = ([\d_]+);$", "web", "src", "lib", "api.ts") / 1000
+        proxy = one(r"(?m)^\t\twrite_timeout (\d+)m$", "deploy", "proxy", "Caddyfile") * 60
+        self.assertLess(app, web)
+        self.assertLess(web, proxy)
+        grace = one(r"GRACE_SECONDS = (\d+);", "app", "app", "Workspaces", "ExportSlot.php")
+        query = one(r"(?m)^        'query_seconds' => (\d+),$", "app", "config", "limits.php")
+        self.assertLess(proxy, app + grace)
+        self.assertLess(query, grace)
+
+
 class SettingsGuardTest(unittest.TestCase):
     GUARD = os.path.join(ROOT, "app", "docker", "settings-guard.sh")
 

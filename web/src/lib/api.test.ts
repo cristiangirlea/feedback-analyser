@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { callApi, forwardUpload } from './api.ts';
+import { callApi, download, forwardUpload } from './api.ts';
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -93,4 +93,23 @@ test('an upload goes on as a stream with the length the browser declared', async
   assert.equal(streamed, true);
   assert.equal(sent.get('content-length'), '3');
   assert.equal(sent.get('content-type'), 'multipart/form-data; boundary=x');
+});
+
+test('a workspace download hands on the live stream and the client can cancel it', async () => {
+  const controller = new AbortController();
+  const request = new Request('https://example.invalid/workspaces/1/export', { signal: controller.signal });
+  let upstream: AbortSignal | null | undefined;
+  const body = new ReadableStream<Uint8Array>();
+  globalThis.fetch = async (_, options) => {
+    upstream = options?.signal;
+    return new Response(body);
+  };
+  const response = await download('/workspaces/1/export', { token: 'fba_a_b' }, request);
+  assert.ok(response instanceof Response);
+  assert.equal(response.body, body);
+  assert.equal(body.locked, false);
+  assert.equal(upstream?.aborted, false);
+  controller.abort();
+  assert.equal(upstream?.aborted, true);
+  await body.cancel();
 });

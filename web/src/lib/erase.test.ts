@@ -18,7 +18,7 @@ test('erase sends only the exact confirmation in the body and refuses a stale wo
 
 test('erase shows each refusal without copying any service text or password', () => {
   const rejected = (status: number, errors: unknown = {}) => afterErase({ kind: 'rejected', status, body: { message: 'private', errors } });
-  for (const [status, code] of [[403, 'forbidden'], [404, 'missing'], [503, 'busy'], [400, 'unreachable']] as const) {
+  for (const [status, code] of [[403, 'forbidden'], [404, 'missing'], [423, 'exporting'], [503, 'busy'], [400, 'unreachable']] as const) {
     assert.deepEqual(rejected(status), { location: '/workspaces/erase?error=' + code, clear: false });
     assert.ok(ERASE_PROBLEMS[code]);
   }

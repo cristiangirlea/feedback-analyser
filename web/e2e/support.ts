@@ -36,7 +36,7 @@ export const STOPPED_STATE_FILE = '/tmp/fa-e2e-stopped-state.json';
 // The person and sources the comment set-up made; the check script stores comments there.
 export const COMMENTS_FILE = '/tmp/fa-e2e-comments.json';
 
-async function fixtureDatabase(): Promise<pg.Client> {
+export async function fixtureDatabase(): Promise<pg.Client> {
   const client = new pg.Client({
     host: required('FIXTURE_DB_HOST'),
     database: required('FIXTURE_DB_NAME'),

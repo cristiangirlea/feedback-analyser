@@ -37,6 +37,7 @@ Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <
 | `POST /workspaces` | member | Creates a workspace; the creator is its owner |
 | `POST /invitations/accept` | member, or email and password | Joins the inviting workspace; works only for the invited address. With a token the answer is the workspace; with an email and password it is a token for it |
 | `GET /workspaces/{workspace}` | viewer | Shows the workspace and its trend settings |
+| `GET /workspaces/{workspace}/export` | owner | Downloads the workspace as a ZIP. Requires both token abilities |
 | `PATCH /workspaces/{workspace}` | owner | Changes one or more of `name`, `trend_factor` and `trend_minimum` |
 | `DELETE /workspaces/{workspace}` | owner | Erases the current workspace. Send its exact `name` and your `password` in the JSON body |
 | `GET /workspaces/{workspace}/members` | viewer | Lists members |
@@ -110,9 +111,9 @@ Any other value gives 422 on `abilities`. The reply shows `abilities` and the se
 `data.token`. Save the secret then. The token list shows the abilities of each token,
 including sign-in tokens, without the secret.
 
-A read-only token can use every GET and HEAD above that the person's role allows.
-That includes exporting an approved investigation. It can also use `POST /mcp` to
-connect, list tools and call those that read. Every other POST, PUT, PATCH and DELETE
+A read-only token can use the GET and HEAD routes the person's role allows, except
+for the whole workspace export. It can still export an approved investigation. It can
+also use `POST /mcp` to connect, list tools and call those that read. Every other POST, PUT, PATCH and DELETE
 is refused. Asking a question, rating an answer, accepting an invitation, creating or
 revoking a token and signing out all write. Use a separate session to revoke a read-only token.
 
@@ -393,10 +394,77 @@ No mail is sent by this slice.
   unverified:** an account proves nothing about who owns its address, and registration tells
   whether an address is taken.
 
+## Exporting a workspace
+
+An owner can use `GET /api/v1/workspaces/{workspace}/export` or the link on the workspace
+switch page. Use a sign-in session or a token with both abilities. Individual sentiment
+scores and the ids of unassigned segments are absent from the paged reads. A read-only
+token therefore gets 403, as do editors and viewers. Another workspace's id gives 404.
+
+The reply is `application/zip`. Its name is `workspace-<id>-<YYYY-MM-DD>.zip`, dated in UTC.
+The web server passes the body through as it arrives. Neither server makes a temporary file.
+`README.txt` explains each field. The other files are UTF-8 JSON Lines. Each line is one
+object. JSON keeps line breaks, numbers, nulls and lists of citations intact. A value
+that looks like a formula stays a string. Open the files as text.
+
+| File | Contents |
+| --- | --- |
+| `workspace.jsonl` | The workspace's id, name and alert settings |
+| `sources.jsonl` | Source id, name and creation time |
+| `comments.jsonl` | Masked comment with its source and first import ids, masked spans, dates, rating, language, labels and current sentiment |
+| `segments.jsonl` | Segment id, comment id, ordinal, offsets, sentiment and theme id, null when unassigned |
+| `themes.jsonl` | Theme id, name, description, status, type of author, version, merge destination and weighted keywords |
+| `questions.jsonl` | Masked question, filters, outcome, retrieval mode, feedback, time, answer as ordered claims and citations by claim and comment id |
+| `investigations.jsonl` | Investigation and theme ids, state, starter id, time, decision and latest draft with its brief, figures, evidence and review |
+
+A deleted quote stays null. People appear only by id. The archive leaves out account
+details, invitations, tokens, secrets, hashes, deduplication keys, file fingerprints,
+stored file names, uploads and import reports. It omits external customer ids, which
+can identify a person. It also omits vectors, failure records, search and processing
+history, checkpoints and the audit log. Masking can miss personal details. Protect
+the copy. An erase cannot recall it.
+
+The usual API limits apply. Each person can request three exports per minute across
+all their tokens. A separate database session holds one advisory lock per workspace and
+one of two places for the whole installation until the download ends. A second export of
+the same workspace gives 409. With both places taken the answer is 429. HEAD checks
+access without starting an export.
+
+Before sending any bytes the app checks the role and bearer under the usual write locks
+and commits `workspace.export_started` with the workspace and person ids. This records
+an attempt. The row locks end there. The stream opens one read-only repeatable-read
+transaction, checks access again in that snapshot and reads in pages of 200. An import,
+a question or an edit can commit meanwhile. The files show only what had committed when
+the snapshot began. An erase gives 423 while an export of the workspace is under way,
+and an export gives 409 while an erase is. The erase never waits for an export, since it
+would hold up everybody in the workspace meanwhile.
+
+**Check that the file is whole.** The status and headers go out before the rows are read, so
+a later failure can only stop the bytes. Only after a successful commit does the app write
+the ZIP's directory, which ends with an end record of 22 bytes that start with `PK\x05\x06`.
+An archive without it is broken and no ZIP program opens it. The web page checks that record
+and the length it gives, and makes the browser report a failed download. A client of the API has to check for itself:
+open the archive, or run `unzip -t`. A retry takes a fresh snapshot.
+
+An export has ten minutes (`exports.seconds` in `config/limits.php`), checked each time it
+sends. A reader that stalls for 30 seconds (`exports.idle_seconds`) loses the snapshot:
+PostgreSQL ends the idle transaction, because PHP stands still behind a full connection.
+The supplied proxy ends the response after 11 minutes, which frees a worker that stands
+still while sending, and the web server gives up after ten and a half. Two minutes after
+its limit a stuck export also loses its place. The writer also stops before an uncompressed
+file or the whole archive reaches the 4 GiB limit of classic ZIP.
+
+Measured on one desktop computer with made-up comments of about 45 words, each with two
+segments, one masked span, two labels and a sentiment: 20,000 comments took 2.6 seconds
+and gave 4 MiB, 200,000 took 27 seconds and gave 40 MiB. PHP's memory stayed at 32 MiB.
+Right after a large import, before PostgreSQL has gathered statistics, 200,000 took six
+and a half minutes. Statistics normally follow within a minute or two.
+
 ## Erasing a workspace
 
 Only a current owner can erase it. Confirmation uses the sign-in password check and the same
 limits per address, account and pair. A wrong name or password gives 422 on that field.
+While an export of the workspace is under way the answer is 423, and nothing is erased.
 Success gives 204. All the workspace's tokens now give 401. Accounts stay. Before erasing
 your only workspace you can create another with `POST /workspaces`. Otherwise you need
 an invitation to sign in again.
@@ -2045,7 +2113,7 @@ A request over a limit answers 429, with `Retry-After` except where a hidden sig
 (see below). Passwords are 12 characters or more and at
 most 72 bytes, the length bcrypt reads.
 
-**How limits are counted.** Every limit (sign-in, per token, per person, uploads, bad tokens per
+**How limits are counted.** Every limit (sign-in, per token, per person, uploads, exports, bad tokens per
 address) is counted in the `rate_limits` table of the application's database, one row per key,
 whatever `CACHE_STORE` says, always on the write connection. A request reserves a slot of its
 limits before its handler runs: in one short transaction the counters are locked in a fixed

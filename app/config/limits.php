@@ -20,6 +20,17 @@ return [
         'per_user' => (int) env('LIMIT_API_PER_USER', 300),
     ],
 
+    'exports' => [
+        // Exports of a workspace per minute for one person.
+        'per_user' => 3,
+        // The longest an export may take. The web server and the proxy each wait a little longer.
+        'seconds' => 600,
+        // A reader that stalls this long loses the snapshot, and the export breaks off.
+        'idle_seconds' => 30,
+        // The longest one query may run on past that limit.
+        'query_seconds' => 60,
+    ],
+
     'uploads' => [
         // File uploads per minute for one person; each one is read and hashed whole.
         'per_user' => (int) env('LIMIT_UPLOADS_PER_USER', 10),

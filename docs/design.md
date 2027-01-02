@@ -911,7 +911,7 @@ decision (decision D8).
   Ask checks the role and bearer again under lock before recording a result. Its
   concurrency limits apply before masking and release when the database session ends.
 - A viewer can read. An editor can also import, edit themes, ask and approve drafts.
-  An owner also manages members, tokens, settings, deletion and erase.
+  An owner also manages members, tokens, settings, deletion, workspace export and erase.
 - Only owners can create named tokens. The default `abilities` list is `["read"]`.
   Asking and rating an answer both write. Requesting `["read", "write"]` in either order
   allows the person's full current role. Named tokens issued before the upgrade and all
@@ -926,13 +926,23 @@ decision (decision D8).
   or paused investigation that read the source or whose theme drew on it ends as `cancelled`,
   even during a resume. Its tokens are revoked, its checkpoints disappear and a late answer
   has no effect. A pending draft is cancelled. A decision already recorded stays on the draft.
-- Downloads require a viewer in the workspace. JSON identifies people by id alone. Markdown
+- Approved draft downloads require a viewer in the workspace. JSON identifies people by id alone. Markdown
   holds the theme's name and the quotes in code blocks, where CommonMark makes no link, and
   escapes the text of the draft, which cannot hold an address.
   The response forbids caching and content type detection.
 - Retention is a workspace setting, off by default: comments older than a set number of months
   are deleted the same way.
-- A workspace export contains its masked comments, themes, answers and drafts as files.
+- An owner can download one ZIP of sources, masked comments, segments, themes, answers
+  and investigations with their drafts and decisions. The JSON Lines files link by id.
+  The export includes individual sentiment scores and unassigned segment ids. It therefore
+  requires a sign-in session or a token with both abilities. Account details, credentials,
+  uploads, vectors, failures and the audit log stay out. Removed quotes stay null.
+  The app records the start and the person before sending any bytes, then reads one
+  read-only snapshot. One export runs at a time for a workspace and two for the
+  installation. An erase is refused during an export and an export during an erase.
+  Other writes can continue. Time limits end an export whose reader stalls.
+  A broken archive has no end record, and the web page reports it as a failed download.
+  Keep downloaded copies private.
 - An owner confirms the exact workspace name and their own password to erase a workspace.
   All its rows go, including audit entries, searches, jobs and checkpoints. Accounts stay.
   The dedup key is derived from `IMPORT_DEDUP_KEY` and the workspace id. It is never stored

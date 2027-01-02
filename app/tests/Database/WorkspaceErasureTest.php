@@ -33,33 +33,6 @@ afterEach(function () {
     asOwner()->statement('truncate users, workspaces, models, jobs, failed_jobs, retrieval_searches, cache, cache_locks restart identity cascade');
 });
 
-function eraseTables(): array
-{
-    return asOwner()->select(<<<'SQL'
-        with recursive scoped as (
-            select attrelid, attnum from pg_attribute where attname = 'workspace_id' and not attisdropped
-        ), cascade_tables(oid) as (
-            select 'workspaces'::regclass::oid
-            union
-            select f.conrelid from pg_constraint f join cascade_tables parent on f.confrelid = parent.oid
-            left join scoped s on s.attrelid = f.conrelid
-            where f.contype = 'f' and f.confdeltype = 'c'
-              and (s.attnum is null or (parent.oid = 'workspaces'::regclass and f.conkey = array[s.attnum]))
-              and not exists (
-                  select from pg_attribute a where a.attrelid = f.conrelid and a.attnum = any(f.conkey) and not a.attnotnull
-              )
-        )
-        select c.oid::regclass::text as name, c.relforcerowsecurity as forced,
-            c.oid in (select oid from cascade_tables) as cascades,
-            exists (select from scoped where attrelid = c.oid) as scoped
-        from pg_class c
-        join pg_namespace n on n.oid = c.relnamespace
-        -- Every schema, and a materialised view too: it keeps what it has read.
-        where c.relkind in ('r', 'p', 'm', 'f') and n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
-        order by name
-        SQL);
-}
-
 function uncoveredTables(): array
 {
     $exceptions = [

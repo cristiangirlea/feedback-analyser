@@ -358,6 +358,10 @@ and reads the proxy's memory while it holds four connections: it rises by less t
 the reading before, where holding the four bodies whole would add 80 MiB. Where the memory cannot
 be read (no cgroup v2), that measurement is skipped and said so.
 
+**Slow readers.** On both listeners the proxy ends the download of a whole workspace 11 minutes
+after the request. Without that bound a reader that stalls in the middle would keep one of the
+API's workers. The API itself gives an export ten minutes. No other route has such a limit.
+
 **What Compose cannot close.** On a native Linux host the host's own processes can reach the
 addresses of an internal bridge network, and so reach `web` and the bridge and analyst ports
 from the host. An internal network keeps containers apart, not the host from them. Anyone with a

@@ -22,6 +22,11 @@ final class WorkspacePolicy
         return $this->isCurrent($workspace) && $user->hasRole(Role::Owner);
     }
 
+    public function export(User $user, Workspace $workspace): bool
+    {
+        return $this->isCurrent($workspace) && $user->hasRole(Role::Owner);
+    }
+
     public function erase(User $user, Workspace $workspace): bool
     {
         return $this->isCurrent($workspace) && $user->hasRole(Role::Owner);

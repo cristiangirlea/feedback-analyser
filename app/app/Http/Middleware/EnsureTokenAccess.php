@@ -25,7 +25,8 @@ final class EnsureTokenAccess
         }
 
         // MCP uses POST for discovery and reads. The server checks each tool before dispatch.
-        if (! in_array($request->method(), ['GET', 'HEAD'], true) && ! $request->routeIs('mcp')) {
+        // Individual sentiment scores and unassigned segment ids are absent from the paged reads.
+        if ($request->routeIs('workspaces.export') || (! in_array($request->method(), ['GET', 'HEAD'], true) && ! $request->routeIs('mcp'))) {
             $token->requireWrite();
         }
 

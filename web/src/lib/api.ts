@@ -10,6 +10,9 @@ export type ApiResult =
   | { kind: 'unreachable' };
 
 const TIMEOUT_MS = 10_000;
+// The deadline covers the whole workspace download, including a slow reader.
+// Longer than the API's own limit for one export (limits.exports.seconds).
+const EXPORT_TIMEOUT_MS = 630_000;
 // Asking can use the full masking, search and writing budgets in succession.
 const ASK_TIMEOUT_MS = 300_000;
 // The API gives the bridge 30 seconds to mask a name.
@@ -110,10 +113,14 @@ export async function forwardUpload(
   return interpret(response, true);
 }
 
-export async function download(path: string, options: { token: string; address?: string }): Promise<Response | Exclude<ApiResult, { kind: 'ok' }>> {
+export async function download(
+  path: string, options: { token: string; address?: string }, request?: Request,
+): Promise<Response | Exclude<ApiResult, { kind: 'ok' }>> {
   try {
     const response = await fetch(`${apiBase()}/api/v1${path}`, {
-      headers: headersFor(options), cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS),
+      method: request?.method ?? 'GET',
+      headers: headersFor(options), cache: 'no-store', redirect: 'manual',
+      signal: request ? AbortSignal.any([request.signal, AbortSignal.timeout(EXPORT_TIMEOUT_MS)]) : AbortSignal.timeout(TIMEOUT_MS),
     });
     if (response.status === 200) return response;
     const failure = await interpret(response, true);
