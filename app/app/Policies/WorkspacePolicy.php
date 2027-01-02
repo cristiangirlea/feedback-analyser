@@ -37,6 +37,12 @@ final class WorkspacePolicy
         return $this->isCurrent($workspace) && $user->hasRole(Role::Editor);
     }
 
+    // Asking and rating: a viewer reads the stored questions.
+    public function ask(User $user, Workspace $workspace): bool
+    {
+        return $this->isCurrent($workspace) && $user->hasRole(Role::Editor);
+    }
+
     // Sources and their imports: an editor's work, which a viewer only reads.
     public function manageSources(User $user, Workspace $workspace): bool
     {

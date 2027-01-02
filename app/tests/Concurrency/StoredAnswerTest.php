@@ -505,6 +505,7 @@ function checkQuestionFigures(object $actor, array $data, array $cited, array $r
 it('serves exact claims and shared citations through deletion', function () {
     askByVector($this);
     $viewer = actor(Role::Viewer, $this->owner->workspace);
+    $editor = actor(Role::Editor, $this->owner->workspace);
     $this->context->set($viewer->workspace->id);
     Comment::query()->whereKey($this->id)->update(['commented_at' => '2026-11-02 09:00:00']);
     $late = new Citation($this->id, 'commentMarker was late');
@@ -514,7 +515,7 @@ it('serves exact claims and shared citations through deletion', function () {
         new Claim("  A second\r\nclaim. ", [$late]),
     ]));
     $this->app->instance(Writer::class, $writer);
-    $post = call($viewer->token, 'POST', $this->questions, ['question' => RAW_ASK])->assertCreated();
+    $post = call($editor->token, 'POST', $this->questions, ['question' => RAW_ASK])->assertCreated();
     $data = $post->json('data');
     $url = $this->questions.'/'.$data['id'];
     $claims = [
@@ -534,7 +535,7 @@ it('serves exact claims and shared citations through deletion', function () {
     call($viewer->token, 'GET', $url)->assertOk()->assertExactJson(['data' => $data]);
     $row = inWorkspace($viewer->workspace, fn () => Question::query()->sole());
     $audit = inWorkspace($viewer->workspace, fn () => AuditEntry::query()->where('action', 'question.asked')->sole());
-    expect([$audit->subject_type, $audit->subject_id, $audit->user_id])->toBe(['question', $row->id, $viewer->user->id]);
+    expect([$audit->subject_type, $audit->subject_id, $audit->user_id])->toBe(['question', $row->id, $editor->user->id]);
     expect($row->id)->toBe($data['id'])->and($row->masked_question)->toBe(MASKED_ASK)
         ->and($row->toJson())->not->toContain('privateMarker');
     checkQuestionFigures($viewer, $data, [$this->id], [$this->id, $this->other], [$this->id, $this->other]);
@@ -839,6 +840,68 @@ it('checks the bearer under the recording locks after the writer returns', funct
     }
 });
 
+it('refuses a viewer before masking and any service call', function () {
+    $this->app->instance(Writer::class, $writer = new ScriptedWriter);
+    $viewer = actor(Role::Viewer, $this->owner->workspace);
+    // With the person's place taken, a check made any later would answer that Ask is busy.
+    app(AskPlaces::class)->run($viewer->user->id, function () use ($viewer) {
+        call($viewer->token, 'POST', $this->questions, ['question' => RAW_ASK])->assertForbidden();
+
+        return new Question;
+    }) ?? $this->fail('The place was not free.');
+    expect($this->transport->bodies)->toBe([])->and($writer->calls())->toBe([])
+        ->and(inWorkspace($this->owner->workspace, fn () => [Question::query()->count(), DB::table('retrieval_searches')->count()]))->toBe([0, 0]);
+});
+
+it('stores nothing for a person whose role is lowered while the model writes', function () {
+    askByVector($this);
+    $editor = actor(Role::Editor, $this->owner->workspace);
+    $writer = new ScriptedWriter(function () use ($editor) {
+        expect(DB::table('memberships')->where('user_id', $editor->user->id)->update(['role' => 'viewer']))->toBe(1);
+
+        return new WrittenAnswer('scripted', []);
+    });
+    $this->app->instance(Writer::class, $writer);
+    call($editor->token, 'POST', $this->questions, ['question' => RAW_ASK])->assertForbidden();
+    expect($writer->calls())->toHaveCount(1)
+        ->and(inWorkspace($this->owner->workspace, fn () => [
+            Question::query()->count(), AuditEntry::query()->where('action', 'question.asked')->count(),
+        ]))->toBe([0, 0]);
+});
+
+it('refuses a viewer\'s rating without waiting for the workspace', function () {
+    $question = questionIn($this->owner->workspace);
+    $viewer = actor(Role::Viewer, $this->owner->workspace);
+    $owner = asOwner();
+    DB::statement("set lock_timeout = '50ms'");
+    try {
+        $owner->beginTransaction();
+        $owner->select("select set_config('app.workspace_id', ?, true)", [(string) $this->owner->workspace->id]);
+        expect($owner->select('select id from workspaces where id = ? for update', [$this->owner->workspace->id]))->toHaveCount(1);
+        call($viewer->token, 'PUT', "{$this->questions}/{$question}/feedback", ['feedback' => 'up'])->assertForbidden();
+    } finally {
+        $owner->rollBack();
+        DB::statement('reset lock_timeout');
+    }
+});
+
+it('keeps the rating when the role is lowered before the locks are held', function () {
+    $question = questionIn($this->owner->workspace);
+    $editor = actor(Role::Editor, $this->owner->workspace);
+    $lowered = 0;
+    DB::listen(function ($query) use ($editor, &$lowered) {
+        if ($lowered === 0 && preg_match('/from "workspaces".* for update$/', $query->sql)) {
+            $lowered = -1;
+            $lowered = DB::table('memberships')->where('user_id', $editor->user->id)->update(['role' => 'viewer']);
+        }
+    });
+    call($editor->token, 'PUT', "{$this->questions}/{$question}/feedback", ['feedback' => 'up'])->assertForbidden();
+    expect($lowered)->toBe(1)
+        ->and(inWorkspace($this->owner->workspace, fn () => [
+            Question::query()->findOrFail($question)->feedback, AuditEntry::query()->where('action', 'question.feedback')->count(),
+        ]))->toBe([null, 0]);
+});
+
 it('shares three places across sessions and releases them on all exits', function () {
     $places = app(AskPlaces::class);
     $user = $this->owner->user->id;
@@ -893,20 +956,21 @@ it('changes feedback and confines the question and its comment lists', function 
     $this->app->instance(Writer::class, new ScriptedWriter);
     $data = call($this->owner->token, 'POST', $this->questions, ['question' => RAW_ASK])->assertCreated()->json('data');
     $viewer = actor(Role::Viewer, $this->owner->workspace);
+    $editor = actor(Role::Editor, $this->owner->workspace);
     $url = $this->questions.'/'.$data['id'];
     foreach (['up', 'down', null] as $rating) {
         $data['feedback'] = $rating;
-        call($viewer->token, 'PUT', $url.'/feedback', ['feedback' => $rating])->assertOk()->assertExactJson(['data' => $data]);
+        call($editor->token, 'PUT', $url.'/feedback', ['feedback' => $rating])->assertOk()->assertExactJson(['data' => $data]);
         call($viewer->token, 'GET', $url)->assertOk()->assertExactJson(['data' => $data]);
         call($viewer->token, 'GET', $this->questions)->assertOk()->assertJsonPath('data.0.feedback', $rating);
     }
     $ratings = inWorkspace($viewer->workspace, fn () => AuditEntry::query()->where('action', 'question.feedback')
         ->where('subject_id', $data['id'])->pluck('user_id')->all());
-    expect($ratings)->toBe(array_fill(0, 3, $viewer->user->id));
+    expect($ratings)->toBe(array_fill(0, 3, $editor->user->id));
     foreach (['', ' up ', 'bad', false, 1, []] as $value) {
-        call($viewer->token, 'PUT', $url.'/feedback', ['feedback' => $value])->assertUnprocessable()->assertExactJson(['code' => 'invalid_feedback']);
+        call($editor->token, 'PUT', $url.'/feedback', ['feedback' => $value])->assertUnprocessable()->assertExactJson(['code' => 'invalid_feedback']);
     }
-    call($viewer->token, 'PUT', $url.'/feedback?feedback=up', ['other' => 1])->assertUnprocessable()->assertExactJson(['code' => 'invalid_feedback']);
+    call($editor->token, 'PUT', $url.'/feedback?feedback=up', ['other' => 1])->assertUnprocessable()->assertExactJson(['code' => 'invalid_feedback']);
     $other = actor();
     $foreign = "api/v1/workspaces/{$other->workspace->id}";
     commentIn($other->workspace, sourceIn($other->workspace), 'A different parcel.');

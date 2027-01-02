@@ -88,7 +88,7 @@ final class QuestionController extends Controller
 
     public function store(Request $request, AskPlaces $places): JsonResponse
     {
-        Gate::authorize('view', $this->currentWorkspace());
+        Gate::authorize('ask', $this->currentWorkspace());
         $body = self::body($request);
         $text = $body['question'] ?? null;
         unset($body['question']);
@@ -103,7 +103,7 @@ final class QuestionController extends Controller
         $filter = self::filter($body);
         $lock = function () use ($request): int {
             $this->lockForWrite($request);
-            Gate::authorize('view', $this->currentWorkspace());
+            Gate::authorize('ask', $this->currentWorkspace());
 
             return $this->user($request)->id;
         };
@@ -172,9 +172,11 @@ final class QuestionController extends Controller
 
     public function feedback(Request $request, string $workspace, string $question): JsonResponse
     {
+        Gate::authorize('ask', $this->currentWorkspace());
+
         return DB::transaction(function () use ($request, $question) {
             $this->lockForWrite($request);
-            Gate::authorize('view', $this->currentWorkspace());
+            Gate::authorize('ask', $this->currentWorkspace());
             $row = Question::query()->findOrFail((int) $question);
             $body = self::body($request);
             if (array_keys($body) !== ['feedback'] || ! in_array($body['feedback'], ['up', 'down', null], true)) {
