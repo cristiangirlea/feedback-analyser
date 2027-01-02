@@ -75,7 +75,7 @@ final class InvestigationController extends Controller
             $brief['evidence'][$index] = [
                 'comment_id' => $citation['comment_id'], 'quote' => $deleted ? null : $citation['quote'],
                 'date' => $comment?->commented_at?->toIso8601ZuluString(), 'rating' => $comment?->rating, 'deleted' => $deleted,
-            ];
+            ] + ($deleted ? ['note' => ($citation['comment_deleted'] ?? false) ? 'comment deleted' : 'source deleted'] : []);
         }
 
         return $row + ['draft' => $draft->only(['revision', 'status', 'type', 'text']) + $brief + [
@@ -241,13 +241,6 @@ final class InvestigationController extends Controller
         $data['started_by'] = $data['started_by']['id'];
         $data['decided_by'] = $data['draft']['reviewer'] = $data['decided_by']['id'];
         $json = $format === 'json';
-        if ($json) {
-            foreach ($data['draft']['evidence'] as $index => $citation) {
-                if ($citation['deleted']) {
-                    $data['draft']['evidence'][$index]['note'] = 'source deleted';
-                }
-            }
-        }
         $name = 'investigation-'.$data['id'].($json ? '.json' : '.md');
         $headers = [
             'Content-Disposition' => 'attachment; filename="'.$name.'"',

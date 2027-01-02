@@ -75,3 +75,33 @@ it('admits one of two simultaneous calls only while the run still authorises the
         asOwner()->statement('truncate table users, workspaces, models restart identity cascade');
     }
 })->with(['unchanged', 'revoked', 'expired', 'removed']);
+
+it('keeps both simultaneous comment reads of the same source', function () {
+    $this->artisan('migrate', ['--database' => 'migration'])->assertSuccessful();
+    try {
+        $case = investigation();
+        invokeTool($case, 'get_comment')->assertOk();
+        $request = fn ($index) => ['POST', '/internal/v1/tools/get_comment', ['comment_id' => $case->ids[$index]]];
+        reviewWorker($case->issued->plainText, $request(1), function ($first, $line, $release) use ($case, $request) {
+            expect($line())->toBe('read');
+            reviewWorker($case->issued->plainText, $request(2), function ($second, $next, $resume) use ($first, $line, $release) {
+                expect($next())->toBe('read');
+                $release();
+                expect($line())->toBe('recorded');
+                $resume();
+                $until = microtime(true) + 5;
+                do {
+                    $blocked = DB::scalar('select ?::int = any(pg_blocking_pids(?))', [$first, $second]);
+                } while (! $blocked && microtime(true) < $until);
+                expect($blocked)->toBeTrue();
+                $release();
+                expect($line())->toBe('200')->and($next())->toBe('recorded');
+                $resume();
+                expect($next())->toBe('200');
+            });
+        });
+        expect(json_decode(everywhere('agent_run_sources')->get()->sole()->comment_ids, true))->toEqualCanonicalizing(array_slice($case->ids, 0, 3));
+    } finally {
+        asOwner()->statement('truncate table users, workspaces, models restart identity cascade');
+    }
+});

@@ -53,7 +53,7 @@ final class InvestigationMarkdown
             $blocks[] = 'All evidence has been lost.';
         }
         foreach ($draft['evidence'] as $row) {
-            $blocks[] = 'Comment '.$row['comment_id'].($row['deleted'] ? ' (source deleted)' :
+            $blocks[] = 'Comment '.$row['comment_id'].($row['deleted'] ? ' ('.$row['note'].')' :
                 ', '.($row['date'] ?? 'undated').', rating '.($row['rating'] ?? 'unknown').'.');
             if (! $row['deleted']) {
                 $blocks[] = self::block($row['quote']);

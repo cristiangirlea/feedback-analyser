@@ -138,3 +138,10 @@ test('only submitting a question waits beyond four minutes and reads Ask service
     assert.equal(timeout.mock.calls.at(-1)?.arguments[0], 10_000);
   }
 });
+
+test('a deleted comment keeps a true note in an answer', () => {
+  const lost = { ...citation, deleted: true, quote: null, source_name: null, rating: null, note: 'comment deleted' };
+  const answer = publicQuestion({ ...detail, citations: [lost], lost_evidence: true,
+    figures: { ...figures, cited: { ...figures.cited, count: 0 } } });
+  assert.equal(answer?.citations[0].note, 'comment deleted');
+});

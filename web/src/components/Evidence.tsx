@@ -4,7 +4,7 @@ import { moment } from '@/lib/import-shapes';
 import type { Evidence } from '@/lib/investigation-shapes';
 
 export function Source({ item }: { item: Evidence }) {
-  if (item.deleted) return <>source deleted</>;
+  if (item.deleted) return <>{item.note ?? 'source deleted'}</>;
   return (
     <p className="text-sm">
       <Link href={`/comments/${item.comment_id}`} prefetch={false} className={LINK} target="_blank" rel="noopener">

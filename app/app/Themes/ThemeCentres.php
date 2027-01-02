@@ -15,12 +15,14 @@ final class ThemeCentres
         self::distances($modelId, $runId);
     }
 
-    public static function removing(int $modelId, int $sourceId): void
+    /** @param int|list<int> $sourceOrComments */
+    public static function removing(int $modelId, int|array $sourceOrComments): void
     {
-        self::change($modelId, $sourceId, true);
+        self::change($modelId, $sourceOrComments, true);
     }
 
-    private static function change(int $modelId, int $id, bool $removing): void
+    /** @param int|list<int> $id */
+    private static function change(int $modelId, int|array $id, bool $removing): void
     {
         $workspace = app(WorkspaceContext::class)->id();
         $joins = $removing
@@ -28,6 +30,10 @@ final class ThemeCentres
                join comments c on c.workspace_id = s.workspace_id and c.id = s.comment_id'
             : '';
         $filter = $removing ? 'c.source_id = ?' : 'a.analysis_run_id = ?';
+        if (is_array($id)) {
+            $filter = 's.comment_id = any(?::bigint[])';
+            $id = '{'.implode(',', $id).'}';
+        }
         // Subtracting from a mean keeps its rounding error while the members shrink, so a removal reads what stays.
         $recalculate = $removing ? 'true' : 't.centre is null';
         $reset = $removing ? 'false' : 'true';
@@ -63,6 +69,7 @@ final class ThemeCentres
                 left join missing m on m.theme_id = t.id
             )
             update themes t set member_count = totals.n,
+                keyword_segment_ids = case when $reset then '[]'::jsonb else t.keyword_segment_ids end,
                 naming_failures = case when t.naming_failures = 3 and not t.model_named and $reset then 0 else t.naming_failures end,
                 centre = case when vector_norm(totals.mean) > 0 then totals.mean end,
                 centre_model_id = case when vector_norm(totals.mean) > 0 then ?::bigint end

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Comments\Retention;
 use App\Enums\Role;
 use App\Http\Present;
 use App\Jobs\TrendWorkspaceJob;
@@ -10,6 +11,7 @@ use App\Models\Workspace;
 use App\Rules\NoSecret;
 use App\Rules\PasswordBytes;
 use App\Support\Audit;
+use App\Support\RequestBody;
 use App\Workspaces\WorkspaceErasure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -73,22 +75,55 @@ final class WorkspaceController extends Controller
         }, 'auth');
     }
 
+    public function previewRetention(Request $request): JsonResponse
+    {
+        Gate::authorize('update', $this->currentWorkspace());
+        $data = $this->validateBody($request, [
+            'months' => ['required', 'string', 'regex:/\A[1-9][0-9]{0,2}\z/', 'integer', 'max:120'],
+        ], $request->query());
+
+        return response()->json(['data' => Retention::preview((int) $data['months'])]);
+    }
+
     public function update(Request $request): JsonResponse
     {
+        $body = RequestBody::of($request);
+        // Only a JSON null can switch retention off, even after empty strings have been normalised.
+        if (array_key_exists('retention_months', $body)) {
+            $raw = $request->isJson() ? json_decode($request->getContent(), true) : [];
+            $value = is_array($raw) && array_key_exists('retention_months', $raw) ? $raw['retention_months'] : false;
+            $body['retention_months'] = is_int($value) || $value === null ? $value : false;
+        }
         $data = $this->validateBody($request, [
-            'name' => ['required_without_all:trend_factor,trend_minimum', 'filled', 'string', 'max:120', new NoSecret],
+            'retention_months' => ['sometimes', 'nullable', 'integer:strict', 'between:1,120'],
+            'retention_preview' => ['sometimes', 'array:months,count,before', 'required_array_keys:months,count,before'],
+            'retention_preview.months' => ['integer:strict', 'same:retention_months'],
+            'retention_preview.count' => ['integer:strict', 'min:0'],
+            'retention_preview.before' => ['date_format:Y-m-d'],
+            'name' => [array_key_exists('retention_months', $body) ? 'sometimes' : 'required_without_all:trend_factor,trend_minimum', 'filled', 'string', 'max:120', new NoSecret],
             'trend_factor' => ['sometimes', 'required', 'numeric', 'between:1.1,100', 'decimal:0,2'],
             'trend_minimum' => ['sometimes', 'required', 'integer', 'between:1,1000000'],
-        ]);
+        ], $body);
 
         $workspace = DB::transaction(function () use ($request, $data): Workspace {
             $this->lockForWrite($request);
             $workspace = $this->currentWorkspace();
             Gate::authorize('update', $workspace);
 
+            if (isset($data['retention_preview'])) {
+                $shown = $data['retention_preview'];
+                $fresh = Retention::preview($data['retention_months']);
+                abort_if($shown['count'] !== $fresh['count'] || $shown['before'] !== $fresh['before'], 409);
+                unset($data['retention_preview']);
+            }
+
+            $oldMonths = $workspace->retention_months;
             $workspace->fill($data);
             $changed = $workspace->isDirty(['trend_factor', 'trend_minimum']);
             $workspace->save();
+            if ($oldMonths !== $workspace->retention_months) {
+                Audit::record('workspace.retention_updated', 'workspace', $workspace->id, $this->user($request)->id);
+            }
             if ($changed) {
                 Audit::record('workspace.trend_updated', 'workspace', $workspace->id, $this->user($request)->id);
                 TrendWorkspaceJob::dispatchAfterCommit($workspace->id);
@@ -102,13 +137,14 @@ final class WorkspaceController extends Controller
     }
 
     /**
-     * @return array{id: int, name: string, role: string, trend_factor: float, trend_minimum: int}
+     * @return array{id: int, name: string, role: string, trend_factor: float, trend_minimum: int, retention_months: int|null}
      */
     private function present(Request $request, Workspace $workspace): array
     {
         return Present::workspace($workspace, $this->user($request)->roleInCurrentWorkspace() ?? Role::Viewer) + [
             'trend_factor' => (float) $workspace->trend_factor,
             'trend_minimum' => $workspace->trend_minimum,
+            'retention_months' => $workspace->retention_months,
         ];
     }
 }

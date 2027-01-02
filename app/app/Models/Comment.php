@@ -33,7 +33,7 @@ class Comment extends Model
     protected $fillable = ['source_id', 'masked_text', 'external_id', 'dedup_key', 'commented_at', 'rating', 'language', 'labels'];
 
     // The vector is the database's to fill, and no answer needs it.
-    protected $hidden = ['search_vector'];
+    protected $hidden = ['search_vector', 'retention_date'];
 
     // A stored comment is embedded next.
     protected static function booted(): void

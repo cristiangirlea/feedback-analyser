@@ -190,3 +190,11 @@ it('answers another workspace\'s source id as missing, for every source route', 
         ->and(everywhere('imports')->count())->toBe(0)
         ->and(Storage::disk('uploads')->allFiles())->toBe([]);
 });
+
+it('lists every comment cascade shared by source deletion and retention', function () {
+    expect(tablesPointingAt(['comments']))->toBe([
+        ['embeddings', 'c'], ['mask_spans', 'c'], ['segments', 'c'], ['sentiments', 'c'],
+    ])->and(tablesPointingAt(['segments']))->toBe([
+        ['embeddings', 'c'], ['sentiments', 'c'], ['theme_assignments', 'c'],
+    ])->and(tablesPointingAt(['theme_assignments']))->toBe([['theme_exemplars', 'c']]);
+});

@@ -5,7 +5,7 @@ namespace App\Support;
 use App\Models\AuditEntry;
 use RuntimeException;
 
-/** The one place that writes the audit log. Every value is an id or one of the codes below. */
+/** The one place that writes the audit log. Only ids, codes and numbers belong here. */
 final class Audit
 {
     public const string SOURCE_CREATED = 'source.created';

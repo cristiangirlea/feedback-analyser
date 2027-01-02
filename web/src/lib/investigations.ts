@@ -32,7 +32,7 @@ export function stateText(row: Run) {
   if (row.status === 'running' && row.decision) return `The draft was ${row.decision} and the investigation is finishing.`;
   if (row.status === 'awaiting_approval') return 'The draft is waiting for approval.';
   if (row.status === 'not_enough_evidence') return 'There was not enough evidence for a draft.';
-  if (row.status === 'cancelled') return 'The investigation was cancelled after a source was deleted.';
+  if (row.status === 'cancelled') return 'The investigation was cancelled because evidence was deleted.';
   if (row.status === 'approved' || row.status === 'rejected') return `The draft was ${row.status}.`;
   if (row.status === 'queued' || row.status === 'running') return `The investigation is ${row.status}.`;
   const why = row.reason && Object.hasOwn(REASONS, row.reason) ? ` because ${REASONS[row.reason]}` : '';

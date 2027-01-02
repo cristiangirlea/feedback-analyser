@@ -32,6 +32,7 @@ Route::prefix('/workspaces/{workspace}')
     ->where(['workspace' => '[0-9]{1,18}', 'user' => '[0-9]{1,18}', 'token' => '[0-9]{1,18}', 'invitation' => '[0-9]{1,18}', 'source' => '[0-9]{1,18}', 'import' => '[0-9]{1,18}', 'comment' => '[0-9]{1,18}', 'theme' => '[0-9]{1,18}', 'investigation' => '[0-9]{1,18}', 'question' => '[0-9]{1,18}'])
     ->group(function (): void {
         Route::get('/', [WorkspaceController::class, 'show'])->name('workspaces.show');
+        Route::get('/retention/preview', [WorkspaceController::class, 'previewRetention'])->name('workspaces.retention.preview');
         Route::patch('/', [WorkspaceController::class, 'update'])->name('workspaces.update');
         Route::delete('/', [WorkspaceController::class, 'destroy'])->name('workspaces.destroy');
 

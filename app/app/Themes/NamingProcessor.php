@@ -122,7 +122,10 @@ final readonly class NamingProcessor
             } elseif (in_array($failure, self::CHARGE, true)) {
                 $current->increment('naming_failures');
             } elseif (is_array($answer)) {
-                $current->update(['name' => $answer['name'], 'description' => $answer['description'], 'model_named' => true, 'naming_failures' => 0]);
+                $current->naming_segment_ids = array_map(intval(...), $ids);
+                if (! $current->update(['name' => $answer['name'], 'description' => $answer['description'], 'model_named' => true, 'naming_failures' => 0])) {
+                    throw new \LogicException('The theme name could not be saved.');
+                }
                 foreach ($answer['exemplars'] as $id) {
                     ThemeExemplar::query()->create(['theme_id' => $theme->id, 'segment_id' => (int) $id]);
                     $stored++;

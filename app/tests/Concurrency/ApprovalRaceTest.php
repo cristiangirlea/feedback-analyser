@@ -2,6 +2,7 @@
 
 use App\Enums\AgentRunStatus as Status;
 use App\Enums\Role;
+use App\Jobs\RetainCommentsJob;
 use App\Models\Source;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
@@ -69,3 +70,36 @@ it('allows exactly one reviewer to commit against a revision on competing connec
         ->and(everywhere('agent_runs')->value('status'))->toBe(($first === 'draft' ? Status::AwaitingApproval : Status::Running)->value)
         ->and(everywhere('audit_log')->where('subject_type', 'agent_run')->count())->toBe(1);
 })->with([['draft', 'draft'], ['draft', 'approve'], ['reject', 'draft'], ['approve', 'reject']]);
+
+it('serialises a retention batch with recording a tool read', function (bool $first) {
+    $case = investigation();
+    $w = $case->workspace;
+    $old = commentIn($w, sourceIn($w), 'Only here', attributes: ['commented_at' => '2000-01-01']);
+    inWorkspace($w, fn () => $w->update(['retention_months' => 120]));
+    $batch = fn () => inWorkspace($w, fn () => (new RetainCommentsJob($w->id))->handle());
+    reviewWorker($case->issued->plainText, ['POST', '/internal/v1/tools/get_comment', ['comment_id' => $old->id]],
+        function ($pid, $line, $release) use ($batch, $first, $old) {
+            expect($line())->toBe('read');
+            if ($first) {
+                $batch();
+                $release();
+                expect($line())->toBe('404')->and(json_decode($line(), true))->toBe(['message' => 'Not found.'])
+                    ->and(everywhere('agent_run_sources')->count())->toBe(0)
+                    ->and(everywhere('agent_runs')->value('status'))->toBe('running');
+            } else {
+                $release();
+                expect($line())->toBe('recorded');
+                DB::listen(function ($query) {
+                    if (str_contains($query->sql, "set_config('lock_timeout'")) {
+                        DB::statement("set local lock_timeout = '400ms'");
+                    }
+                });
+                expect($batch)->toThrow(QueryException::class, '55P03');
+                $release();
+                expect($line())->toBe('200');
+                $batch();
+                expect(everywhere('agent_runs')->value('status'))->toBe('cancelled');
+            }
+            expect(everywhere('comments')->where('id', $old->id)->exists())->toBeFalse();
+        });
+})->with(['batch first' => true, 'record first' => false]);

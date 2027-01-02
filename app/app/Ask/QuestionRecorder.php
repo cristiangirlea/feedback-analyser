@@ -80,6 +80,8 @@ final class QuestionRecorder implements AnswerRecorder
         foreach ($citations as $index => $citation) {
             if (! $live->containsStrict($citation['comment_id'])) {
                 $citations[$index]['quote'] = null;
+                // The comment vanished during writing. We cannot infer that the whole source went.
+                $citations[$index]['comment_deleted'] = true;
             }
         }
         $texts = array_column($record->claims, 'text');

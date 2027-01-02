@@ -36,8 +36,9 @@ Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <
 | `GET /workspaces` | member | The person's own workspaces with roles |
 | `POST /workspaces` | member | Creates a workspace; the creator is its owner |
 | `POST /invitations/accept` | member, or email and password | Joins the inviting workspace; works only for the invited address. With a token the answer is the workspace; with an email and password it is a token for it |
-| `GET /workspaces/{workspace}` | viewer | Shows the workspace and its trend settings |
-| `PATCH /workspaces/{workspace}` | owner | Changes one or more of `name`, `trend_factor` and `trend_minimum` |
+| `GET /workspaces/{workspace}` | viewer | Shows the workspace, trend settings and `retention_months` |
+| `PATCH /workspaces/{workspace}` | owner | Changes one or more of `name`, `trend_factor`, `trend_minimum` and `retention_months` |
+| `GET /workspaces/{workspace}/retention/preview?months=12` | owner | Counts comments due at the next daily check without changing the setting |
 | `DELETE /workspaces/{workspace}` | owner | Erases the current workspace. Send its exact `name` and your `password` in the JSON body |
 | `GET /workspaces/{workspace}/members` | viewer | Lists members |
 | `POST /workspaces/{workspace}/members` | owner | Invites an address with a role; the only answer that shows the invitation's secret. The address of a current member is refused |
@@ -54,7 +55,7 @@ Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <
 | `PATCH /workspaces/{workspace}/sources/{source}` | editor | A new `name`, a new `column_mapping`, or both |
 | `DELETE /workspaces/{workspace}/sources/{source}` | owner | Deletes the source with its imports, their rows, its comments and the uploads still kept |
 | `GET /workspaces/{workspace}/sources/{source}/imports` | viewer | Lists the imports of a source |
-| `POST /workspaces/{workspace}/sources/{source}/imports` | editor | Takes one file as multipart field `file`, and `has_header` (`0` when the first row of a CSV file is not column names). 201 with the import; 200 with the earlier import when this source had the same file before; 422 with a `reason` code for a file that cannot be read |
+| `POST /workspaces/{workspace}/sources/{source}/imports` | editor | Takes one file as multipart field `file`, and `has_header` (`0` when the first row of a CSV file is not column names). 201 with the import; 200 with the earlier import while its fingerprint still matches; 422 with a `reason` code for a file that cannot be read |
 | `GET /workspaces/{workspace}/imports/{import}` | viewer | The report: when the file was uploaded, its format and size, status, a failure code if it failed, the counts read, new, duplicate and rejected, and `held`: the id of the hold, the line and reason code of the row masking holds the import for, since when, and `until`, when the import fails if nobody acts (see "Masking"). For an import that failed as `held_unresolved`, the line, reason and deadline with no id |
 | `GET /workspaces/{workspace}/imports/{import}/preview` | editor | The columns, and for the first records the kind of each cell and a rough length of a text cell. Never a value, and never an exact length |
 | `POST /workspaces/{workspace}/imports/{import}/start` | editor | Starts the import with `column_mapping`, or with the one saved on the source; 202. The mapping is saved on the source |
@@ -91,11 +92,73 @@ Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <
 - A workspace always keeps one owner: removing or demoting the last one answers 409.
 - Lists are paged: `per_page` (default 50, at most 200) and `cursor`; the answer carries
   `meta.next_cursor`. Rows come in the order of a stable key.
-- Passwords, secrets and every other field are read from the request body, never the query string.
+- Writes take their fields from the request body. Keep passwords and secrets out of the query string.
 - Refused theme edits and investigation requests return a `code`. Other errors use `message`,
   whatever `APP_DEBUG` says.
 - Two writes that collide in the database answer 503 with `Retry-After`; the client sends the
   request again.
+
+## Comment retention
+
+Retention starts off for every workspace. Anyone in it can see the setting.
+On `/workspaces/retention` an owner previews a period before confirming it.
+Switching off takes one step. The API accepts a JSON integer from 1 to 120 for
+`retention_months` or `null` to switch off. The preview takes a whole number of months
+in the same range. Its `data` gives `months`, `count` and `before` as a UTC date.
+The preview is for the next 01:15 UTC, today if that time is still ahead and tomorrow
+otherwise. The page signs all three figures for the current session and workspace.
+It sends them back as the optional object `retention_preview` alongside `retention_months`
+on PATCH. The app checks them again under the workspace lock. A different count or
+cut-off gives 409 and saves nothing. The page shows fresh figures for confirmation.
+The count can still change between confirmation and deletion.
+
+Age uses the comment date (`commented_at`), falling back to the time of storage
+(`created_at`), both in UTC. The cut-off is midnight UTC on the day of the check minus the
+chosen months, clamped to the last day of the target month. Only comments strictly
+before it go. Batches and retries of the same check keep that day.
+For example, one month before 31 March is 28 February or 29 February in a leap year.
+A newly imported comment with an older date goes at the next daily check.
+
+Deletion is permanent. Sources, import reports, line numbers and counts stay.
+A stored row loses its deduplication key. A duplicate keeps its key so a parser can
+still count identical rows when resuming. Only an actual expiry releases a finished
+file's fingerprint. A duplicate of a refused or skipped row does not. If the import is
+still in progress, it keeps its fingerprint until it finishes. Its upload still contains
+the original text of every row, including rows whose comments have gone. The usual
+upload clean-up applies on completion or failure. Pending rows and masking holds stay
+as they are. Importing the same file can store a deleted row again. Its new import
+owns it and the same age rule applies.
+
+Answers and drafts keep their text and lose the affected quotes. A batch cancels a
+live investigation, including one waiting for approval, if it read or cited a deleted
+comment or saw theme text supported by it. The app cancels its pending draft, revokes
+its tokens and removes its checkpoints. A read recorded only by source covers the
+whole source. Older tools could also read the investigation's own theme without
+recording it. If that theme loses a member or lists a source in the batch among its
+departed sources, the app cancels an investigation with a source-only read, or one
+past the queue with no reads recorded. A later read cannot fill a gap from before
+the upgrade.
+
+The app checks each keyword against the remaining members, trying the segments
+that proved it last time first. It remembers the newest match. A batch clears the
+model description and examples and replaces a model name with the surviving
+keywords only if a keyword disappears, a segment sent for naming expires, or the
+model text has no record of its inputs. A name typed by a person stays. An example
+also disappears with its segment. Only when clearing the text does the batch remove
+its source ids from the theme's departed sources. A later deletion can therefore
+still find a theme whose words came from a member moved elsewhere.
+
+A search can return a comment just before it goes. An answer checks again under
+the workspace lock before storing a quote. As with source deletion, search records
+(`retrieval_searches`) keep the original ids and scores, never the comments' text.
+A cursor uses those ids for ordering. Each page and its total include only comments
+still present and matching the filter, so a page can be short or empty.
+Nightly backups keep copies until replaced.
+
+The audit action `workspace.retention_updated` identifies the workspace and owner.
+There are no fields for old and new values. Each deletion transaction records
+`comments.expired` with subject type `comment_count` and the count in `subject_id`.
+It has no user. After commit the log gives only the workspace id and count.
 
 ## API token abilities
 
@@ -260,7 +323,8 @@ POST, GET by id and PUT return the same detail under `data`. It adds these field
 - `retrieval_mode` is the recorded mode. `claims` is a list of `text` and `citations` (numbers
   starting at 1). The `citations` list gives `number`, `comment_id`, `quote`, `date` (UTC),
   `rating`, `source_name` and `deleted`. A date or rating can be null. A deleted citation
-  keeps its number and id, with `deleted` true and the other fields null. `lost_evidence`
+  keeps its number and id, with `deleted` true. Its quote, date, rating and source name are null.
+  Its `note` reads “comment deleted” for retention or “source deleted” for a deleted source. `lost_evidence`
   is true when the last quote has gone. A refusal has two empty lists and no lost evidence.
 - `figures` has `cited`, `read` and `in_filters`, each with `count` and `query`. Append the
   query string to the comments address after `?`. An empty string lists all comments.
@@ -505,7 +569,9 @@ An approved draft stays available for download when the run fails after the deci
 Downloads are named `investigation-<id>.json` or `investigation-<id>.md`. JSON contains
 the detail object with ids in place of people. Markdown uses fixed headings, puts the
 theme's name and the quotes in code blocks and escapes the rest. Deleted citations have a
-null quote and `deleted` set to true. Markdown shows “source deleted” in their place and JSON adds the same words as a `note`.
+null quote and `deleted` set to true. The detail and JSON download include a `note`.
+It reads “comment deleted” for retention or “source deleted” for a deleted source.
+Markdown shows the same words in place of the quote.
 With no remaining quote, `lost_evidence` is true.
 
 ## Connecting an MCP client
@@ -571,11 +637,21 @@ and records `tool.refused` once. The audit never holds a tool argument or a comm
 
 Admission and the tool each have a 10,000 ms statement timeout. The tool uses a separate
 repeatable-read transaction. PostgreSQL makes it read-only except for search, which records
-the retrieval. Before answering, a separate short transaction records each source
-behind a full comment, a preview or the name of a related theme. It takes a key share on the
-workspace and the sources in id order, then checks the run under a shared lock. If deletion won, the missing
-comment or source, or a changed theme name, gives 404. Otherwise deletion sees the committed
-record. A timeout answers 503.
+the retrieval. In that snapshot the tool finds the comments behind previews, full
+comments and the theme text it shows. A model name or description draws on every
+segment sent for naming and on all the theme's keywords, shown or not. Each keyword
+shown, including those in a keyword name,
+draws on its newest matching member comment. If a word has no match or a model
+name or description has no recorded inputs, the tool records the theme id too.
+Only then does a batch touching that theme cancel the investigation by theme id.
+
+Before answering, a short transaction takes a key share on the workspace and
+checks the comment ids and theme versions again. It takes a key share on sources in
+id order and locks the investigation for update so simultaneous calls keep each
+other's ids. A missing comment or source or a changed version gives 404. The saved
+comment ids stay with the investigation through grouping, edits and new model names.
+Even if another member now supports a word, deleting the comment that supported
+it at the time cancels the reader. A timeout answers 503.
 Ids are positive JSON integers of at most 18 digits. Dates use `Y-m-d`. A missing, deleted
 or foreign id gives the same 404.
 
@@ -823,6 +899,8 @@ a test does exactly that and reads no row.
 
 The lock order is unchanged: the workspace row, the membership rows by id, the bearer token, any
 other token, any invitation. The lookups take no lock.
+A retention batch starts with the workspace as erasure does, then locks sources by id,
+imports by id and finally the affected investigations and evidence.
 
 ## Data model
 
@@ -832,25 +910,25 @@ policy. Timestamps without a time zone hold UTC.
 
 | Table | Holds | Notes |
 | --- | --- | --- |
-| `users`, `workspaces`, `memberships`, `api_tokens`, `invitations` | As before; a workspace also has its current embedding and sentiment models and each stage's lease, pause, idle count and queue mark, and the trend factor and minimum | The last four now have the policy |
+| `users`, `workspaces`, `memberships`, `api_tokens`, `invitations` | As before; a workspace also has its current embedding and sentiment models and each stage's lease, pause, idle count and queue mark, the trend factor and minimum, and the retention period | The last four now have the policy |
 | `sources` | Name, column mapping (JSON) | |
-| `imports` | Source, file hash, rows read, new, duplicate and rejected, status, report (JSON), its random name on the upload disk (null once the upload is deleted), format, size, whether its first row holds column names, the mapping it started with, when it was started, where the next run goes on, when it ended | Removed with its source. The file hash is a keyed fingerprint (see "Imports"). One import per source and fingerprint, unless the earlier one failed. The name a client gave the file has no column |
-| `import_rows` | Import, line number, dedup key, status (pending, stored, duplicate, quarantined), reason | No content, by constraint and not only by length: the dedup key is 64 hex characters, and the reason is one of `malformed_row`, `invalid_encoding`, `missing_text`, `text_too_long`, `invalid_date`, `invalid_rating`, `line_too_long`, `duplicate_column`, and from masking `mask_failed`, `mask_timed_out`, `mask_refused`, `mask_invalid_answer` |
-| `comments` | Source, masked text, external id, dedup key, date at source, rating, language, labels (JSON), search vector | The dedup key is unique in a workspace. The search vector is a `tsvector` with a GIN index |
+| `imports` | Source, file hash, whether comments expired during import, rows read, new, duplicate and rejected, status, report (JSON), its random name on the upload disk (null once the upload is deleted), format, size, whether its first row holds column names, the mapping it started with, when it was started, where the next run goes on, when it ended | Removed with its source. The file hash is a keyed fingerprint (see "Imports"). A failed import or one with expired comments allows a new upload. The name a client gave the file has no column |
+| `import_rows` | Import, line number, dedup key, status (pending, stored, duplicate, quarantined), reason | No content, by constraint and not only by length: the dedup key is null or 64 hex characters, and the reason is one of `malformed_row`, `invalid_encoding`, `missing_text`, `text_too_long`, `invalid_date`, `invalid_rating`, `line_too_long`, `duplicate_column`, and from masking `mask_failed`, `mask_timed_out`, `mask_refused`, `mask_invalid_answer` |
+| `comments` | Source, masked text, external id, dedup key, date at source, indexed retention date, rating, language, labels (JSON), search vector | The dedup key is unique in a workspace. The search vector is a `tsvector` with a GIN index |
 | `mask_spans` | Comment, two pairs of offsets, label, the rule or the model that found it (one of the two), score | Offsets are characters (Unicode code points), the end excluded, each start not after its end and none negative by constraint. `masked_start` and `masked_end` place the label in the comment's masked text; the comment API reads only these. `original_start` and `original_end` place the value in the original text, which is not stored: they reveal the length of each masked value and nothing more, and only the masking stage and the evaluation of masking read them. The label and the rule are codes by constraint (`EMAIL`, `email`), so no text fits them |
 | `segments` | Comment, ordinal, offsets, masked text, when the grouping stage last offered it to the themes (`theme_checked_at`) | |
 | `embeddings` | A segment or a comment (one of the two), window ordinal, model, `vector(384)` | One per segment and model; one per comment, window and model. Indexed by workspace and model. Read through `Embedding::ofCurrentModel()` (see "Embedding") |
 | `sentiments` | A segment or a comment (one of the two), label (positive, neutral, negative), score, model and whether it was derived from segments | One per target and model. Indexed by workspace and model. Read through `Sentiment::ofCurrentModel()` |
 | `analysis_runs` | Kind, settings and model versions (JSON), counts (JSON), status, the code a run paused with, started and finished | No text, by constraint: the counts are an object of numbers under keys shaped like codes, and the code is one (`bridge_busy`) |
-| `themes` | Name, keywords (JSON), description, status (proposed, active, merged, archived), centre `vector(384)` with its model and the count of vectors in its mean, named by (model, person), the grouping run that made it, version, naming state, the id merged into and the source ids of members taken away by edits | Each source id appears once and leaves the list when the source is deleted |
+| `themes` | Name, keywords (JSON), description, status (proposed, active, merged, archived), centre `vector(384)` with its model and the count of vectors in its mean, named by (model, person), the grouping run that made it, version, naming state, the id merged into, the source ids of members taken away by edits, segment ids supporting its keywords and those sent for naming | A departed source leaves the list on source deletion or when a batch from that source clears the text |
 | `theme_assignments` | Segment, theme, distance to the centre at placement, analysis run | One per segment. A model switch resets distances to the rebuilt centres |
 | `theme_exemplars` | Selected segment ids | A foreign key to the workspace, theme and segment of the assignment removes the exemplar when the assignment moves or goes |
 | `theme_rules` | A person's edit as a rule of the themes package: kind (`must_link`, `cannot_link`, `items_in_theme`), the theme for `items_in_theme`, the segment ids in groups (JSON) | Ids only, by constraint: a list of non-empty lists of whole numbers, two or more lists for `cannot_link` and one otherwise. Removed with its theme |
 | `theme_suggestions` | A merge (two themes, their distance) or a split (a theme, its parts as lists of segment ids) a grouping run suggested, and the run | Never applied by the stage. Ids and a number only, by constraint |
 | `alerts` | Theme, Monday of the week and the figures at the time of the alert (JSON) | One per workspace, theme and week. Removed with the theme |
 | `questions` | Masked question, filters, retrieval mode, ranking version, scores, retrieved ids, outcome, writer, answer, citations, check results, feedback (up, down) | |
-| `agent_runs` | Theme, alert, starter, status, reason code, tool calls, analyst job, deadline, next check, start, continuations and decision | Queued, running, awaiting approval, approved, rejected, not enough evidence, stopped, failed or cancelled |
-| `agent_run_sources` | Run and source | Unique together in a workspace. Removed with the run or source |
+| `agent_runs` | Theme, alert, starter, status, reason code, whether tools tracked theme reads from the start, tool calls, analyst job, deadline, next check, start, continuations and decision | Queued, running, awaiting approval, approved, rejected, not enough evidence, stopped, failed or cancelled |
+| `agent_run_sources` | Run, source, comment ids and the ids of themes with words of unknown origin | Run and source are unique together in a workspace. Removed with the run or source |
 | `agent_run_tokens` | Run, prefix, hash, expiry and revocation | Removed with the run |
 | `drafts` | Agent run, type, text, evidence ids and the rest of the brief (JSON), status, revision, reviewer and review time | One per run |
 | `models` | Task, name, revision, file hash | Above a workspace, unique as a whole |
@@ -935,8 +1013,8 @@ or one object per line).
   other way are another file. The same file in two sources, or two workspaces, gives
   fingerprints that share nothing.
 - The same file sent to the same source again, with the same word about its first row, is
-  answered with the earlier import and adds nothing, unless that import failed. Sent with the
-  other word, it is a new import. If the earlier one was never started it was a mistake being
+  answered with the earlier import and adds nothing, unless that import failed or finished
+  with a stored or duplicate row whose comment expired. Sent with the other word, it is a new import. If the earlier one was never started it was a mistake being
   corrected: it is deleted in the same transaction, with its file, so nothing of the column
   names its preview showed is kept (`import.replaced` in the audit log). One that was started
   stays beside the new one.
@@ -1021,7 +1099,9 @@ import id) reads the file as a stream and writes one `import_rows` row per row o
 - Status: `uploaded`, `queued`, `running`, `parsed` (every row written, some pending),
   `finished`, `failed`. `report` is `{"reason": <code>}` for a failed import.
 
-**Locks.** The worker, the clean-up and the deletion of a source take their locks in the order
+**Locks.** A retention batch takes the workspace lock first, then sources by id and
+imports by id before changing investigations, drafts, answers or themes.
+The worker, the clean-up and the deletion of a source take their locks in the order
 the requests do: the workspace row, then the source, then the import (`ImportLifecycle::lock`).
 A worker that locked the source first would hold a row a deletion needs while its own insert
 waits for the workspace row the deletion holds. `tests/Concurrency/ImportLockOrderTest.php`
@@ -1085,9 +1165,9 @@ than the hours say: run `php artisan schedule:run` every minute, or `php artisan
 in one container that has the upload volume. Without the scheduler nothing is swept.
 
 **Deleting a source** is for an owner. It goes through `App\Imports\SourceDeletion`, which names
-every table that points at a source. `tests/Feature/SourceTest.php` reads the catalogue, so a
-table added later with such a reference fails until it is named there, and what hangs from those
-tables must go with them by a cascading foreign key. In the same transaction the app computes the
+every table that points at a source. It shares `App\Comments\CommentDeletion` with retention.
+`tests/Feature/SourceTest.php` checks both paths against the catalogue. It fails on an
+unlisted reference to a source or comment and checks the cascades below them. In the same transaction the app computes the
 affected centres again from the vectors that stay and removes their suggestions. It deletes
 themes that lose their last member and have a model name, unless a rule, a merge or an
 investigation points to them. An empty theme named by a person keeps its name and loses its
@@ -1683,7 +1763,9 @@ naming job per workspace. Each request sends the keywords and up to eight masked
 of an open theme awaiting a model name. The closest vectors of the current model come first,
 with ties by segment id. Without a direction the order is by id. Text is cut at 500 characters.
 The call runs outside the lock. The store checks the version, status, author and membership
-again under the workspace lock before saving the name, description and exemplars together.
+again under the workspace lock before saving the name, description, ids of all the
+segments sent and the chosen exemplars together. The input ids stay on the original
+theme after a merge, move or split. A rename keeps them because the description stays.
 
 Each attempt records a `themes_name` run with counts, a failure code if any and a short
 model identifier when safe. The job takes the fewest failures first, then the lowest id.
@@ -1795,6 +1877,18 @@ and no offer under that model, or without a current vector if the text fits the 
 and contains more than white space. An offer that finds no match counts.
 
 ## Queue and console
+
+- At 01:15 UTC each day `php artisan retention:queue` queues one `RetainCommentsJob`
+  for each workspace with retention on, unless one is waiting or working.
+  Each job locks the workspace, reads its current setting and deletes at most
+  `retention.batch_size` comments (500 by default), oldest first with ties by id.
+  Sources and imports are locked in id order after the workspace.
+  If more are due, the transaction also queues the next job. A backlog can therefore
+  finish in one day while other work takes turns between batches. Switching off
+  or erasing the workspace stops the next batch. A longer period protects any comments
+  now within it. A failed job waits 60 seconds between attempts. A delayed job still
+  occupies the workspace's place in the queue. A third failure goes to `failed_jobs`.
+  The next daily check picks up what remains.
 
 - `TrendWorkspaceJob` checks the four latest finished weeks up to the latest dated
   comment at or before now. It checks active and proposed themes in one transaction
@@ -1913,7 +2007,7 @@ and contains more than white space. An offer that finds no match counts.
     found by `sources.demo`, the same kind of marker, inside that workspace under its lock, so a
     source a person renamed is still the demo's. No request sets or clears either marker. The
     import is found by the upload's own rule: the same file to the same source is answered with the
-    earlier import. So a second run with the same `--rows` adds nothing and queues nothing; another
+    earlier import while its fingerprint still matches. So a second run with the same `--rows` adds nothing and queues nothing; another
     `--rows` is a second import. An import that failed is left out of that rule on purpose, as for
     any upload, so a run after a failed import starts a new one: that is how a failure is retried.
   - **Who may seed.** Every write (the source, the upload, the start) checks, in its own

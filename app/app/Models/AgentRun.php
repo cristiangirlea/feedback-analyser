@@ -21,6 +21,7 @@ use Illuminate\Support\Facades\Config;
  * @property int|null $reviewer_id
  * @property string|null $reviewer_name
  * @property AgentRunStatus $status
+ * @property bool $tracks_theme_reads
  * @property int $tool_calls
  * @property string|null $reason
  * @property string|null $analyst_job
