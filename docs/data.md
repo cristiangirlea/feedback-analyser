@@ -155,8 +155,8 @@ not accept different bytes.
 - **What it is:** 2,965 source passages and 17,790 model answers grounded in them, with 14,289
   spans that human annotators marked as unsupported. Two JSON Lines files: the responses with their
   labelled spans (`start`, `end`, `label_type`), and the source information.
-- **Use:** E6, human faithfulness labels: a faithfulness metric is compared with the human span
-  labels.
+- **Use:** E6, human faithfulness labels: the judge and its instructions are chosen on the training
+  part, and its agreement with the human labels is reported on the test part.
 - **Licence:** MIT License, "Copyright (c) 2023 Particle Media": the LICENSE file of the authors'
   repository (<https://github.com/ParticleMedia/RAGTruth>).
 - **Attribution:** keep the MIT notice. Credit Niu et al., "RAGTruth: A Hallucination Corpus for
