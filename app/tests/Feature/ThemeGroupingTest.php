@@ -911,7 +911,7 @@ it('joins whole themes and sources without nested loops and leaves the setting a
                 preg_match('/^\s*with .*\bupdate theme/s', $query->sql) => 'update',
                 preg_match('/^select distinct "theme_id" from "theme_assignments"/', $query->sql) => 'themes of a source',
                 preg_match('/^select distinct "source_id" from "comments"/', $query->sql) => 'sources of a theme',
-                preg_match('/^select \* from "segments" where "id" in \(select "segment_id" from "theme_assignments"/', $query->sql) => 'words of a theme',
+                preg_match('/^select .* from "segments" inner join "comments".*order by "comments"."retention_date" desc/', $query->sql) => 'words of a theme',
                 default => null,
             };
             if ($kind !== null) {
@@ -933,7 +933,7 @@ it('joins whole themes and sources without nested loops and leaves the setting a
         expect($current())->toBe($setting)
             // Two updates each to place, edit, rebuild and merge, and one to delete.
             ->and($ran)->toBe(['update' => array_fill(0, 9, 'off'), 'sources of a theme' => ['off'], 'themes of a source' => ['off'], 'words of a theme' => ['off']])
-            ->and([...$plans['update'], ...$plans['themes of a source']])->each->toContain('Join')->not->toContain('Nested Loop');
+            ->and([...$plans['update'], ...$plans['themes of a source'], ...$plans['words of a theme']])->each->toContain('Join')->not->toContain('Nested Loop');
         expect(fn () => NestedLoops::without(fn () => DB::select('select 1/0')))->toThrow(QueryException::class, 'division by zero')
             ->and($current())->toBe($setting);
     });

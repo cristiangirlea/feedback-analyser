@@ -44,7 +44,7 @@ final class WorkspaceExport
     /** @return Generator<int, string> */
     private static function workspace(): Generator
     {
-        $fields = ['id', 'name', 'trend_factor', 'trend_minimum'];
+        $fields = ['id', 'name', 'trend_factor', 'trend_minimum', 'retention_months'];
         $workspace = Workspace::query()->select($fields)->findOrFail(app(WorkspaceContext::class)->id());
         yield self::line(array_replace($workspace->only($fields), ['trend_factor' => (float) $workspace->trend_factor]));
     }
@@ -205,7 +205,8 @@ final class WorkspaceExport
         workspace.jsonl
         name is the workspace's own. trend_factor and trend_minimum are its
         settings for alerts: how far a theme's share has to rise above its last
-        four weeks, and how many mentions it needs.
+        four weeks, and how many mentions it needs. retention_months is the age at
+        which its comments are deleted. Null means never.
 
         sources.jsonl
         name identifies the source. created_at is when it was added.

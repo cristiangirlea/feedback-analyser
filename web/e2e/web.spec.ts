@@ -8,6 +8,7 @@ import {
   TOKEN_TTL_MINUTES,
   UNREACHABLE_WEB_ORIGIN,
   WEB_ORIGIN,
+  addOldComment,
   apiSignIn,
   apiStatus,
   apiTokens,
@@ -951,4 +952,72 @@ test('the browser reports a failed workspace export if the API stops between fil
     page.waitForEvent('download'), page.getByRole('link', { name: 'Download workspace ZIP' }).click(),
   ]);
   expect(await file.failure()).toBeTruthy();
+});
+
+test('comment retention previews before saving and switches off without script', async ({ browser }) => {
+  const person = await viewer();
+  const context = await browser.newContext({ baseURL: WEB_ORIGIN, javaScriptEnabled: false });
+  try {
+    const page = await context.newPage();
+    await installToken(page, await apiSignIn(admin.api, person, person.own.id));
+    await page.goto('/workspaces');
+    await page.getByRole('link', { name: 'Comment retention' }).click();
+    await expect(page.getByText('Automatic deletion is off.')).toBeVisible();
+    await expect(page.getByText(/nightly backups/)).toBeVisible();
+    await expect(page.getByText(/cancelled, even if it is waiting for approval/)).toBeVisible();
+    const field = page.getByLabel(/Months to keep comments/);
+    await field.fill('1.5');
+    await page.getByRole('button', { name: 'Preview deletion' }).click();
+    await expect(field).toHaveAttribute('aria-invalid', 'true');
+    await expect(field).toHaveAccessibleDescription('Enter a whole number from 1 to 120.');
+    await field.fill('12');
+    await page.getByRole('button', { name: 'Preview deletion' }).click();
+    await expect(page.getByText('Automatic deletion is off.')).toBeVisible();
+    const form = page.getByRole('form', { name: 'Confirm retention' });
+    await expect(form).toContainText(/0 comments dated before \d{4}-\d\d-\d\d at 00:00 UTC/);
+    await expect(field).toHaveCount(0);
+    const shown = {
+      workspace_id: String(person.own.id), action: 'confirm', months: '12', count: '0',
+      before: await form.locator('input[name=before]').inputValue(),
+      proof: await form.locator('input[name=proof]').inputValue(),
+    };
+    for (const change of [{ months: '1' }, { count: '1' }, { before: '2000-01-01' }, { proof: 'a'.repeat(64) }]) {
+      const changed = await page.request.post('/actions/workspaces/retention', {
+        headers: { Origin: WEB_ORIGIN }, maxRedirects: 0, form: { ...shown, ...change },
+      });
+      expect(changed.headers().location).toBe('/workspaces/retention?error=changed');
+    }
+    await addOldComment(person.own.id);
+    await form.getByRole('button', { name: 'Confirm 12 months' }).click();
+    await expect(page.getByText('Automatic deletion is off.')).toBeVisible();
+    await expect(page.getByText(/Check the new figures/)).toBeVisible();
+    await expect(form).toContainText('1 comment dated before');
+    await form.getByRole('button', { name: 'Confirm 12 months' }).click();
+    await expect(page.getByText('Comments are kept for 12 months.')).toBeVisible();
+    await page.getByRole('button', { name: 'Switch off automatic deletion' }).click();
+    await expect(page.getByText('Automatic deletion is off.')).toBeVisible();
+    await expect(page.getByTestId('page-notice')).toHaveText('Setting saved.');
+  } finally {
+    await context.close();
+  }
+});
+
+test('comment retention is read only for editors and viewers without script', async ({ browser }) => {
+  const context = await browser.newContext({ baseURL: WEB_ORIGIN, javaScriptEnabled: false });
+  try {
+    const page = await context.newPage();
+    for (const role of ['editor', 'viewer'] as const) {
+      const person = await createPerson(admin, role);
+      await installToken(page, person.sharedToken);
+      await page.goto('/workspaces');
+      await page.getByRole('link', { name: 'Comment retention' }).click();
+      await expect(page.getByText('Automatic deletion is off.')).toBeVisible();
+      await expect(page.getByText('Only an owner can change this setting.')).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Preview deletion' })).toHaveCount(0);
+      await page.goto('/workspaces/retention?months=3');
+      await expect(page.getByRole('form', { name: 'Confirm retention' })).toHaveCount(0);
+    }
+  } finally {
+    await context.close();
+  }
 });

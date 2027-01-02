@@ -34,6 +34,7 @@ Route::prefix('/workspaces/{workspace}')
     ->group(function (): void {
         Route::get('/', [WorkspaceController::class, 'show'])->name('workspaces.show');
         Route::get('/export', WorkspaceExportController::class)->middleware('throttle:exports')->name('workspaces.export');
+        Route::get('/retention/preview', [WorkspaceController::class, 'previewRetention'])->name('workspaces.retention.preview');
         Route::patch('/', [WorkspaceController::class, 'update'])->name('workspaces.update');
         Route::delete('/', [WorkspaceController::class, 'destroy'])->name('workspaces.destroy');
 

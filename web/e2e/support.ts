@@ -94,6 +94,22 @@ export async function setAddressHits(hits: number, seconds: number): Promise<voi
   }
 }
 
+export async function addOldComment(workspace: number): Promise<void> {
+  const client = await fixtureDatabase();
+  try {
+    await client.query('begin');
+    await client.query("select set_config('app.workspace_id', $1, true)", [String(workspace)]);
+    const source = await client.query("insert into sources (workspace_id, name) values ($1, 'Reviews') returning id", [workspace]);
+    await client.query(
+      "insert into comments (workspace_id, source_id, masked_text, commented_at, dedup_key) values ($1, $2, 'Parcel', '2000-01-01', 'old')",
+      [workspace, source.rows[0].id],
+    );
+    await client.query('commit');
+  } finally {
+    await client.end();
+  }
+}
+
 export type Person = {
   name: string;
   email: string;

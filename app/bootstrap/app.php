@@ -1,7 +1,9 @@
 <?php
 
+use App\Comments\Retention;
 use App\Console\Commands\CleanUploadsCommand;
 use App\Console\Commands\GroupThemesCommand;
+use App\Console\Commands\QueueRetentionCommand;
 use App\Console\Commands\QueueTrendsCommand;
 use App\Console\Commands\ResumeEmbeddingCommand;
 use App\Console\Commands\ResumeMaskingCommand;
@@ -80,6 +82,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // New segments offered to the existing themes, and the scheduled grouping of the unassigned ones (THEMES_GROUP_CRON).
         $schedule->command(GroupThemesCommand::class, ['assign'])->cron('*/'.ThemesSchedule::ASSIGN_MINUTES.' * * * *')->withoutOverlapping();
         $schedule->command(GroupThemesCommand::class, ['name'])->cron('*/'.ThemesSchedule::ASSIGN_MINUTES.' * * * *')->withoutOverlapping();
+        $schedule->command(QueueRetentionCommand::class)->dailyAt(Retention::DAILY_AT)->timezone('UTC')->withoutOverlapping();
         $schedule->command(QueueTrendsCommand::class)->daily()->withoutOverlapping();
         $schedule->command(GroupThemesCommand::class, ['group'])->cron(Config::string('themes.schedule'))->withoutOverlapping();
     })

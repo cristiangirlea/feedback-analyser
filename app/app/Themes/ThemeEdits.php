@@ -71,8 +71,11 @@ final class ThemeEdits
         $leaving = ThemeAssignment::query()->where('theme_id', $source->id)->whereIntegerInRaw('segment_id', $ids)->select('segment_id');
         $comments = Segment::query()->whereIn('id', $leaving)->select('comment_id');
         $departing = NestedLoops::without(fn () => Comment::query()->whereIn('id', $comments)->distinct()->pluck('source_id')->all());
+        $source->keyword_segment_ids = [];
         $source->departed_source_ids = array_values(array_unique([...$source->departed_source_ids, ...$departing]));
-        $source->save();
+        if (! $source->save()) {
+            throw new \LogicException('The departed sources could not be saved.');
+        }
 
         $changed = [$source->id];
         $keywords = $target === null ? ThemeSplit::keywords($parts) : [];
@@ -91,13 +94,13 @@ final class ThemeEdits
 
         self::reviseRules($ids, $action === 'merge' ? $target : null);
         if ($action === 'merge' && $target !== null) {
-            Theme::query()->whereKey($target->id)->increment('version');
+            Theme::query()->whereKey($target->id)->increment('version', 1, ['keyword_segment_ids' => '[]']);
             $source->update(['status' => Theme::MERGED, 'merged_into_id' => $target->id]);
             if (count($ids) > 1) {
                 ThemeRule::query()->create(['kind' => ThemeRule::MUST_LINK, 'groups' => [$ids]]);
             }
         } else {
-            Theme::query()->whereIn('id', $changed)->increment('version');
+            Theme::query()->whereIn('id', $changed)->increment('version', 1, ['keyword_segment_ids' => '[]']);
             foreach ($parts as $index => $part) {
                 ThemeRule::query()->create(['kind' => ThemeRule::ITEMS_IN_THEME, 'theme_id' => $changed[$index + 1], 'groups' => [$part]]);
             }

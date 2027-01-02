@@ -22,6 +22,8 @@ function roleMatrix(): array
         'show the workspace' => ['GET api/v1/workspaces/{workspace}', [], [200, 200, 200]],
         'export the workspace' => ['GET api/v1/workspaces/{workspace}/export', [], [200, 403, 403]],
         'erase the workspace' => ['DELETE api/v1/workspaces/{workspace}', [], [422, 403, 403]],
+        'preview retention' => ['GET api/v1/workspaces/{workspace}/retention/preview', [], [200, 403, 403]],
+        'change retention' => ['PATCH api/v1/workspaces/{workspace}', ['retention_months' => 1], [200, 403, 403]],
         'rename the workspace' => ['PATCH api/v1/workspaces/{workspace}', ['name' => 'Renamed'], [200, 403, 403]],
         'list members' => ['GET api/v1/workspaces/{workspace}/members', [], [200, 200, 200]],
         'invite a member' => ['POST api/v1/workspaces/{workspace}/members', ['email' => 'outsider@example.test', 'role' => 'viewer'], [201, 403, 403]],
@@ -134,6 +136,9 @@ it('gives each role exactly what it may do', function (Role $role, string $route
         default => $value,
     }, $body);
 
+    if (str_ends_with($uri, '/retention/preview')) {
+        $uri .= '?months=1';
+    }
     $reader = tokenFor($workspace, $actor->user);
     $read = ($method === 'GET' && $template !== 'api/v1/workspaces/{workspace}/export') || $route === 'POST api/v1/mcp';
     $restricted = call($reader->plainText, $method, $uri, $body)->assertStatus($read ? $expected : 403);

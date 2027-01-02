@@ -27,6 +27,7 @@ def check(data: bytes) -> None:
         rows.append(json.loads(line))
     workspace, source, comment, segment, theme, question, run = rows
     assert workspace["name"] == "Private workspace" and workspace["trend_minimum"] == 20
+    assert workspace["retention_months"] is None
     odd = '=1+2,"line"\n+3\r\t@-4 🙂\u200f'
     assert source["name"] == question["masked_question"] == odd
     assert comment["source_id"] == source["id"] and comment["import_id"] > 0

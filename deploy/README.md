@@ -118,6 +118,11 @@ run it on a stack that matters.
 
 ### Update a bundle
 
+Allow for a pause on a large installation when upgrading to comment retention.
+The migration rewrites the `comments` table and the app waits for it to finish.
+Stop the old `tools` container before starting the new one. The old version records
+only some of the evidence an investigation reads.
+
 The folder's name does not matter: `compose.yaml` names the project `feedback-analyser`, so the
 new containers find the same volumes. If you chose another name with `-p` or
 `COMPOSE_PROJECT_NAME`, use it in both folders. If you run the model server, add
@@ -204,6 +209,9 @@ A nightly dump can still contain an erased workspace until `BACKUP_KEEP` nights 
 successful backups have passed. Copies taken elsewhere have their own retention, and a
 database that a restore replaced stays until you drop it.
 After restoring an older dump, repeat each later erase before reopening access.
+A dump can also contain comments deleted since the backup. Check each workspace’s
+retention setting against later changes. Queue deletion with `php artisan retention:queue`
+and let the worker finish before restoring access. The batch log records counts only.
 The `workspace.erased` log line gives the workspace id, the person who erased it and
 the time. Keep that log available separately from the dump.
 

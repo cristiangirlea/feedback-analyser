@@ -16,7 +16,7 @@ it('downloads a private empty archive by workspace id and UTC date and only audi
     $this->freezeTime();
     $owner = actor();
     inWorkspace($owner->workspace, fn () => $owner->workspace->update([
-        'name' => 'Never in a file name', 'trend_factor' => 3.25, 'trend_minimum' => 19,
+        'name' => 'Never in a file name', 'trend_factor' => 3.25, 'trend_minimum' => 19, 'retention_months' => 24,
     ]));
     $id = $owner->workspace->id;
     $uri = "api/v1/workspaces/{$id}/export";
@@ -33,7 +33,7 @@ it('downloads a private empty archive by workspace id and UTC date and only audi
     expect($files['README.txt'])->toContain('UTF-8');
     expect(json_decode($files['workspace.jsonl'], true))->toBe([
         'id' => $id, 'name' => 'Never in a file name', 'trend_factor' => (float) $owner->workspace->trend_factor,
-        'trend_minimum' => $owner->workspace->trend_minimum,
+        'trend_minimum' => $owner->workspace->trend_minimum, 'retention_months' => 24,
     ]);
     unset($files['README.txt'], $files['workspace.jsonl']);
     expect(implode('', $files))->toBe('');

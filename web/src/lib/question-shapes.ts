@@ -53,7 +53,7 @@ function citation(value: unknown) {
   if (source_name !== null && typeof source_name !== 'string') return null;
   if (deleted ? quote !== null || date !== null || rating !== null || source_name !== null
     : typeof quote !== 'string' || !quote.trim() || !source_name) return null;
-  return { number, comment_id, date, rating, source_name, quote: deleted ? null : String(quote), deleted };
+  return { ...(deleted && raw.note === 'comment deleted' ? { note: 'comment deleted' } : {}), number, comment_id, date, rating, source_name, quote: deleted ? null : String(quote), deleted };
 }
 
 function claim(value: unknown) {

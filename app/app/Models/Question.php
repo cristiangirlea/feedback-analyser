@@ -21,7 +21,7 @@ use Illuminate\Support\Facades\Config;
  * @property array<string, mixed> $filters
  * @property array<string, mixed> $check_results
  * @property list<int> $retrieved_ids
- * @property list<array{claim: int, comment_id: int, quote: string|null}> $citations
+ * @property list<array{claim: int, comment_id: int, quote: string|null, comment_deleted?: bool}> $citations
  */
 class Question extends Model
 {

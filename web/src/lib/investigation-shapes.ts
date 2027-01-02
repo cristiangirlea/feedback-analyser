@@ -17,7 +17,7 @@ export type Run = {
   decision: 'approved' | 'rejected' | null; decided_by: Person | null;
 };
 export type Period = Counts & { from: string; to: string; comments: number; share: number | null };
-export type Evidence = { comment_id: number; deleted: boolean; quote: string | null; date: string | null; rating: number | null };
+export type Evidence = { note?: string; comment_id: number; deleted: boolean; quote: string | null; date: string | null; rating: number | null };
 export type Draft = {
   revision: number; status: 'pending' | 'approved' | 'rejected' | 'cancelled';
   type: keyof typeof KINDS; changed: string; cause_guess: string; text: string; doubt: boolean;
@@ -99,7 +99,7 @@ function citation(value: unknown): Evidence | null {
   if (deleted ? quote !== null : typeof quote !== 'string' || !quote.trim() || Array.from(quote).length > 200) return null;
   if (date !== null && !utc(date)) return null;
   if (rating !== null && (typeof rating !== 'number' || count(rating) === null || rating > 100)) return null;
-  return { comment_id: id, date, rating, deleted, quote: deleted ? null : String(quote) };
+  return { ...(deleted && raw.note === 'comment deleted' ? { note: 'comment deleted' } : {}), comment_id: id, date, rating, deleted, quote: deleted ? null : String(quote) };
 }
 
 function draft(value: unknown): Draft | null {
