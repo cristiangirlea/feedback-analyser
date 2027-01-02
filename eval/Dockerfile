@@ -25,3 +25,4 @@ COPY sentiment sentiment
 COPY gold gold
 COPY thresholds thresholds
 COPY retrieval/questions.json retrieval/
+COPY answers/design.json answers/

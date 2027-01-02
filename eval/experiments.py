@@ -328,6 +328,9 @@ def language_answers(args, folder, rows):
 
 
 def score_group(args, result):
+    if args.experiment == "answers":
+        import answers
+        return answers.score(args, result)
     if args.experiment == "investigations":
         import investigations
         return investigations.score(args, result)
@@ -429,9 +432,13 @@ def fixture_check(result, reference):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["prepare", "score", "segments", "tune", "sample", "check-language"])
-    parser.add_argument("experiment", choices=["masking", "sentiment", "aspects", "themes", "retrieval", "investigations"])
+    parser.add_argument("experiment", choices=["masking", "sentiment", "aspects", "themes", "retrieval", "answers", "investigations"])
     parser.add_argument("--group")
     parser.add_argument("--private", type=Path)
+    parser.add_argument("--keep", type=Path)
+    parser.add_argument("--writer")
+    parser.add_argument("--model-memory", type=int)
+    parser.add_argument("--model-threads", type=int)
     parser.add_argument("--held-out", action="store_true")
     parser.add_argument("--system")
     parser.add_argument("--number", type=int)
@@ -462,6 +469,19 @@ def main():
             raise ExperimentError("fixture cannot use held-out data")
         if args.private and not (args.experiment == "retrieval" and args.action == "prepare" and args.held_out):
             raise ExperimentError("private inputs require held-out retrieval preparation")
+        if args.experiment == "answers":
+            import answers
+            if (args.part != "development" or args.language or args.language_record or args.system
+                    or args.number is not None or args.bounds or args.reuse or args.comparison_record or args.extra):
+                raise ExperimentError("invalid answer options")
+            if args.action == "prepare" and not args.group:
+                answers.prepare(args)
+                return 0
+            if args.action != "score" or args.group != "answers":
+                raise ExperimentError("invalid answer action or group")
+            return score(args)
+        if args.keep or args.writer or args.model_memory is not None or args.model_threads is not None:
+            raise ExperimentError("answer options require answers")
         if args.experiment == "investigations":
             if (args.action != "score" or args.part != "development" or args.group != "investigations"
                     or args.language or args.language_record or args.system or args.number is not None

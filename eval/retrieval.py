@@ -54,10 +54,11 @@ def question_rows(rows, key=None):
                  text=row["question"], relevant=row["relevant"]) for row in rows]
 
 
-def review_set(args):
+def review_set(args, *, for_answers=False):
     if args.fixture:
-        rows = lines(FIXTURES / "questions.jsonl")
-        return lines(FIXTURES / "texts.jsonl"), rows, rows
+        fixture = ROOT / "fixtures/answers" if for_answers else FIXTURES
+        rows = lines(fixture / "questions.jsonl")
+        return lines(fixture / "texts.jsonl"), rows, rows
     try:
         private = questions.private_folder(args.private) if args.private else None
         if private and any((private / name).is_symlink() for name in (questions.HELD, SPLIT_FILE)):
@@ -71,6 +72,8 @@ def review_set(args):
     texts = select(reviews(args.data))[:2000]
     if review_hash(texts) != manifest["corpus"]:
         raise ExperimentError("review corpus hash differs")
+    if for_answers:
+        return texts, development, development
     dev = question_rows(development)
     return texts, question_rows(held, key) if private else dev, dev
 

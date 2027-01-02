@@ -9,6 +9,9 @@ start_database() {
     database="$run-investigationdb"
     storage="$run-investigationdata"
     role=(-e ANALYST_TOKEN)
+  elif [ "${1:-}" = answers ]; then
+    database="$run-answerdb"
+    storage="$run-answerdata"
   fi
   search_host="$database"
   search_admin="$admin"
@@ -51,4 +54,41 @@ search() {
     --entrypoint sh "$app" -c 'date -u +%FT%TZ > "$1.date" && shift && exec php artisan evaluation:search "$@"' sh \
     "$output" --texts="$folder/texts.jsonl" --questions="$folder/input.jsonl" --output="$output.jsonl" \
     --scratch --first-window ${demo[@]+"${demo[@]}"}
+}
+
+answers() {
+  local folder=/work/answers result=/work/results manifests=/bridge-models/models
+  local options=() mounts=(${mounts[@]+"${mounts[@]}"})
+  offline python experiments.py prepare answers ${fixture[@]+"${fixture[@]}"}
+  offline chown 82:82 "$folder"
+  experiment_model
+  start_database answers
+  local -x LLM_API_KEY="$chat_key" LLM_MODEL="$LLM_MODEL"
+  if [ "$mode" = demo ]; then manifests="$folder/models"; fi
+  docker run --rm --name "$run-answer" --label "$label" --network "$network" \
+    "${search_db[@]}" -v "$work:/work" ${app_mounts[@]+"${app_mounts[@]}"} \
+    -e "BRIDGE_URL=http://$bridge:8090" -e "BRIDGE_TOKEN=$bridge_token" -e "MASK_MODEL_MANIFEST_DIR=$manifests" \
+    -e BRIDGE_REQUEST_TIMEOUT_MS=10000 -e "LLM_BASE_URL=http://$run-model:8080/v1" -e LLM_MODEL -e LLM_API_KEY \
+    -e "LLM_MODEL_REVISION=$model_revision" -e "LLM_MODEL_SHA256=$model_hash" \
+    --entrypoint php "$app" artisan evaluation:answer --scratch ${demo[@]+"${demo[@]}"} --model="$LLM_MODEL" \
+    --texts="$folder/texts.jsonl" --questions="$folder/questions.jsonl" --references="$folder/references.jsonl" \
+    --output="$folder/answers.jsonl"
+  mounts=()
+  if [ "$mode" = real ]; then
+    check_private "$keep"
+    mkdir -p eval/results
+    result=/results
+    mounts=(-v "$(cd eval/results && pwd -W 2>/dev/null || pwd):/results" -v "$(cd "$keep" && pwd -W 2>/dev/null || pwd):/keep")
+    options=(--keep /keep)
+    # Hours of answers must outlive a scoring fault, which ends the run and its volume.
+    offline sh -ec 'umask 077 && mkdir /keep/rounds && cp "$1"/answers.jsonl* /keep/rounds/ &&
+      chown -R "$(stat -c %u:%g /keep)" /keep/rounds' sh "$folder"
+  fi
+  offline python experiments.py score answers --group answers --results "$result" ${options[@]+"${options[@]}"} \
+    ${fixture[@]+"${fixture[@]}"} --commit "$commit" ${modified[@]+"${modified[@]}"} \
+    --model "$model_image" --writer "$LLM_MODEL@$model_revision:$model_hash" "${hardware[@]}" \
+    --model-threads "$model_threads" --model-memory "$(docker inspect --format '{{.HostConfig.Memory}}' "$run-model")" \
+    --app "$(docker image inspect "$app" --format '{{.Id}}')" --bridge "$bridge_image" \
+    --tool "$(docker image inspect "$tool" --format '{{.Id}}')"
+  if [ "$mode" = real ]; then echo "wrote eval/results/answers"; fi
 }

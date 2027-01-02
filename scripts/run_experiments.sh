@@ -9,9 +9,10 @@ language=
 bounds=
 sample=
 private=
+keep=
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    masking|sentiment|aspects|themes|retrieval|investigations|both|all) choice="$1" ;;
+    masking|sentiment|aspects|themes|retrieval|answers|investigations|both|all) choice="$1" ;;
     --sample)
       shift
       sample="${1:?missing configuration}"
@@ -22,6 +23,13 @@ while [ "$#" -gt 0 ]; do
     --bounds)
       shift
       bounds="${1:?missing tuning file}" ;;
+    --keep)
+      if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ "$2" == --* ]] || [ -n "$keep" ]; then
+        echo "--keep requires one directory" >&2
+        exit 2
+      fi
+      shift
+      keep="$1" ;;
     --private)
       shift
       private="${1:?missing private folder}" ;;
@@ -35,7 +43,7 @@ while [ "$#" -gt 0 ]; do
       shift
       language="$1"
       ;;
-    *) echo "usage: run_experiments.sh [masking|sentiment|aspects|themes|retrieval|investigations|both|all] [--held-out] [--private DIR] [--language DIR] [--bounds FILE] [--sample NAME]" >&2; exit 2 ;;
+    *) echo "usage: run_experiments.sh [masking|sentiment|aspects|themes|retrieval|answers|investigations|both|all] [--held-out] [--private DIR] [--keep DIR] [--language DIR] [--bounds FILE] [--sample NAME]" >&2; exit 2 ;;
   esac
   shift
 done
@@ -43,14 +51,18 @@ if [ "$choice" = investigations ] && { [ "$part" != development ] || [ -n "$lang
   echo "investigations takes only --fixture" >&2
   exit 2
 fi
-if [[ "$choice" =~ ^(investigations|all)$ ]] && [ "$mode" = real ]; then
+if [[ "$choice" =~ ^(investigations|answers|all)$ ]] && [ "$mode" = real ]; then
   case "${CHECK_LLM_MODELS:-}" in
     ""|/*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
     *) echo "CHECK_LLM_MODELS must be an absolute path" >&2; exit 2 ;;
   esac
   # Refused before the other experiments spend their hours.
-  if [ "$part" = development ] && { [ -L eval ] || [ -L eval/results ] || [ -L eval/results/investigations ] || [ -e eval/results/investigations ]; }; then
+  if [ "$choice" != answers ] && [ "$part" = development ] && { [ -L eval ] || [ -L eval/results ] || [ -L eval/results/investigations ] || [ -e eval/results/investigations ]; }; then
     echo "refused linked or existing investigation results" >&2
+    exit 2
+  fi
+  if [ "$choice" != investigations ] && { [ -L eval ] || [ -L eval/results ] || [ -L eval/results/answers ] || [ -e eval/results/answers ]; }; then
+    echo "refused linked or existing answer results" >&2
     exit 2
   fi
 fi
@@ -58,22 +70,17 @@ if [ "$mode" = demo ] && { [ "$part" != development ] || [ -n "$language" ]; }; 
   echo "--fixture cannot use --held-out or --language" >&2
   exit 2
 fi
-if [[ "$choice" =~ ^(masking|both|all)$ ]] && [ "$part" = held-out ]; then
+if [[ "$choice" =~ ^(masking|answers|both|all)$ ]] && [ "$part" = held-out ]; then
   echo "--held-out requires sentiment, aspects, themes or retrieval" >&2
   exit 2
 fi
-if [ "$choice" = retrieval ] && [ "$part" = held-out ]; then
-  if [ ! -d "$private" ] || [ -L "$private" ]; then
-    echo "held-out retrieval requires --private with the folder of the held-out questions" >&2
-    exit 2
-  fi
-  private="$(cd "$private" && pwd -P)"
+check_private() {
   # The container cannot see what lies above the folder it is given.
-  parent="$private"
+  local parent="$1" given above
   while :; do
-    if [ -e "$parent/.git" ]; then echo "refused a private folder inside a checkout" >&2; exit 2; fi
+    if [ -e "$parent/.git" ] || [ -L "$parent/.git" ]; then echo "refused a private folder inside a checkout" >&2; exit 2; fi
     # Other containers of the run are given these whole.
-    for given in "${CHECK_BRIDGE_MODELS:-}" "${FEEDBACK_DATA_DIR:-}"; do
+    for given in "${CHECK_BRIDGE_MODELS:-}" "${FEEDBACK_DATA_DIR:-}" "${CHECK_LLM_MODELS:-}"; do
       if [ -n "$given" ] && [ "$parent" -ef "$given" ]; then
         echo "refused a private folder inside the model or data folder" >&2
         exit 2
@@ -83,6 +90,38 @@ if [ "$choice" = retrieval ] && [ "$part" = held-out ]; then
     if [ "$above" = "$parent" ]; then break; fi
     parent="$above"
   done
+}
+
+if [[ "$choice" =~ ^(answers|all)$ ]] && [ "$mode" = real ]; then
+  case "$keep" in
+    /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+    *) echo "answers requires --keep with an absolute path" >&2; exit 2 ;;
+  esac
+  if [ ! -d "$keep" ] || [ -L "$keep" ] || [ ! -w "$keep" ]; then
+    echo "--keep requires an existing writable directory" >&2
+    exit 2
+  fi
+  keep="$(cd "$keep" && pwd -P)"
+  check_private "$keep"
+  if ! contents="$(ls -A "$keep")" || [ -n "$contents" ]; then
+    echo "--keep requires an empty directory" >&2
+    exit 2
+  fi
+elif [ -n "$keep" ]; then
+  echo "--keep requires answers or all without --fixture" >&2
+  exit 2
+fi
+if [ "$choice" = answers ] && [ -n "$language$sample$bounds" ]; then
+  echo "answers takes only --keep or --fixture" >&2
+  exit 2
+fi
+if [ "$choice" = retrieval ] && [ "$part" = held-out ]; then
+  if [ ! -d "$private" ] || [ -L "$private" ]; then
+    echo "held-out retrieval requires --private with the folder of the held-out questions" >&2
+    exit 2
+  fi
+  private="$(cd "$private" && pwd -P)"
+  check_private "$private"
 elif [ -n "$private" ]; then
   echo "--private requires held-out retrieval" >&2
   exit 2
@@ -184,7 +223,7 @@ trap 'exit 143' TERM
 
 experiments=("$choice")
 if [ "$choice" = both ]; then experiments=(masking sentiment); fi
-if [ "$choice" = all ]; then experiments=(masking sentiment aspects themes retrieval investigations); fi
+if [ "$choice" = all ]; then experiments=(masking sentiment aspects themes retrieval answers investigations); fi
 if [ -n "$sample" ] && { [ "$choice" != themes ] || [ "$part" != development ] || [ "$mode" != real ]; }; then
   echo "--sample requires themes comparison" >&2
   exit 2
@@ -231,6 +270,7 @@ else
     case "$experiment" in
       masking) datasets+=(--only bridge-ner-fixtures) ;;
       sentiment) datasets+=(--only uci-sentiment-sentences --only amazon-polarity) ;;
+      answers) datasets+=(--only amazon-polarity) ;;
       retrieval) datasets+=(--only amazon-polarity --only scifact) ;;
       aspects|themes)
         dataset=mams-atsa
@@ -266,7 +306,7 @@ offline() {
     -v "$work:/work" ${mounts[@]+"${mounts[@]}"} "$tool" "$@"
 }
 if [ "$mode" = demo ]; then
-  offline python -m unittest -q test_experiments test_public test_review test_questions test_investigations
+  offline python -m unittest -q test_experiments test_public test_review test_questions test_investigations test_answers
   # Verification passes when neither file exists, so an image without them has to fail here.
   offline test -f gold/questions/held-out.json
   offline python -m questions verify
@@ -279,7 +319,7 @@ fi
 limit="$(docker run --rm --name "$run-limit" --label "$label" --network none --entrypoint php "$app" -r 'require "vendor/autoload.php"; echo (require "config/sentiment.php")["text_chars"];')"
 start_bridge "$mode"
 hardware=()
-if [[ "$choice" =~ ^(aspects|all)$ ]]; then
+if [[ "$choice" =~ ^(aspects|answers|all)$ ]]; then
   processors="$(docker exec "$bridge" python -c 'import os; print(len(os.sched_getaffinity(0)))')"
   memory="$(docker inspect --format '{{.HostConfig.Memory}}' "$bridge")"
   hardware=(--processors "$processors" --memory "$memory")
@@ -309,6 +349,10 @@ language_options() {
 
 status=0
 for experiment in "${experiments[@]}"; do
+  if [ "$experiment" = answers ]; then
+    answers
+    continue
+  fi
   if [ "$experiment" = investigations ]; then
     investigations
     continue
