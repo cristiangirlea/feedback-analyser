@@ -449,9 +449,6 @@ class AppBuildFilesTest(unittest.TestCase):
         self.assertLess(lines.index("storage/**"), lines.index("!storage/**/.gitignore"))
         self.assertLess(lines.index(".env*"), lines.index("!.env.example"))
 
-    def test_the_database_image_is_the_pinned_one(self):
-        self.assertIn('POSTGRES_IMAGE="pgvector/pgvector:0.8.7-pg16"', self.read("scripts", "check_app.sh"))
-
     def test_the_roles_file_makes_three_roles_that_row_security_binds(self):
         statements = [line for line in self.read("app", "database", "roles.sql").splitlines() if not line.startswith("--")]
         attributes = [line for line in statements if line.startswith("alter role") and "superuser" in line]

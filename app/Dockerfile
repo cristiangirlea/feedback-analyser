@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
 # Two targets. `check` is a CLI image with the development dependencies; the
 # repository check runs the linters and the tests in it. The default target is
@@ -6,12 +6,12 @@
 # FastCGI. Started with `php artisan queue:work` instead, the same image is the
 # queue worker. Configuration comes from the environment; see .env.example.
 
-FROM composer:2.11.3 AS composer
+FROM composer:2.11.3@sha256:7300b1d7254fa3d1db0d6b30f006f7898fc768f28db6720607cb66e59566032f AS composer
 
 # The CLI base, shared by the check image and the dependency build.
 # intl: the ICU sentence rules that split a long comment for masking.
 # pcntl: as in the production image, so a test worker ends a job that overruns the way a real one does.
-FROM php:8.4.28-cli-alpine3.24 AS cli
+FROM php:8.4.28-cli-alpine3.24@sha256:d64c04fbee7a93c48226fe40380b5e121856d90739dadb7c74574f9995338700 AS cli
 RUN apk add --no-cache libpq icu-libs \
     && apk add --no-cache --virtual .build-deps $PHPIZE_DEPS postgresql-dev icu-dev \
     && docker-php-ext-install pdo_pgsql intl pcntl \
@@ -44,7 +44,7 @@ RUN rm -rf tests phpunit.xml phpstan.neon pint.json \
     && composer dump-autoload --no-dev --optimize --classmap-authoritative --no-interaction \
     && composer check-platform-reqs --no-dev
 
-FROM php:8.4.28-fpm-alpine3.24
+FROM php:8.4.28-fpm-alpine3.24@sha256:c0e41e0c856bf97b2e749f40a804031ce938d0d496c4c7d91ad416d993172826
 # fcgi: cgi-fcgi, which the health check uses to ping php-fpm directly.
 # pcntl: lets the queue worker finish its job when told to stop, and end a job that overruns.
 # intl: the ICU sentence rules that split a long comment for masking.

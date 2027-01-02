@@ -8,11 +8,11 @@ const { person, owner, bulk } = JSON.parse(readFileSync(COMMENTS_FILE, 'utf8')) 
 
 type Row = { id: number; status: string; theme: { id: number; name: string }; alert_week: string | null; decision: string | null };
 
-export async function reviewer(page: Page, role = 'editor') {
+export async function reviewer(page: Page, role = 'editor', invitedBy = bulk.owner) {
   const api = await apiContext();
   const path = `/api/v1/workspaces/${bulk.workspace}`;
   const invited = await api.post(`${path}/members`, {
-    headers: { Authorization: `Bearer ${bulk.owner}` }, data: { email: `${unique(role)}@example.test`, role },
+    headers: { Authorization: `Bearer ${invitedBy}` }, data: { email: `${unique(role)}@example.test`, role },
   });
   expect(invited.status()).toBe(201);
   const registered = await api.post('/api/v1/register', {

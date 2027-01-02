@@ -87,6 +87,12 @@ return Application::configure(basePath: dirname(__DIR__))
                 return;
             }
 
+            if (app()->bound('request') && request()->routeIs('questions.*')) {
+                Log::error('A question request failed.', ['exception' => $e::class]);
+
+                return;
+            }
+
             if (app()->bound('request') && request()->routeIs('investigations.*')) {
                 Log::error('An investigation request failed.', ['exception' => $e::class]);
 

@@ -1,0 +1,203 @@
+# Publishes the product's images and the release bundle for a version tag, and for nothing else.
+# The full check passes first; each processor type builds its images, pushes them without a tag and
+# starts the stack from them. What is joined from both is attested before it gets the version tag, the
+# release is a draft until its files are in place, and `latest` moves last. So a run that stops half
+# way leaves nothing that looks released, and its failed jobs can be run again.
+name: Publish
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  # One release at a time, whatever its version: they share `latest`.
+  group: publish
+  cancel-in-progress: false
+jobs:
+  check:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Refuse a tag that is no version, and a version that is public already
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: bash scripts/publish_release.sh unpublished
+      - name: Check
+        env:
+          CHECK_REQUIRE_DOCKER: '1'
+        run: bash scripts/check.sh
+
+  build-amd64:
+    if: ${{ !github.event.repository.private }}
+    needs: [check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digests: ${{ steps.build.outputs.digests }}
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps: &build
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build the images and push them without a tag
+        id: build
+        env:
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+          REVISION: ${{ github.sha }}
+          PLATFORM: linux/${{ runner.arch == 'ARM64' && 'arm64' || 'amd64' }}
+        run: |
+          digests="$(VERSION="${GITHUB_REF_NAME#v}" bash scripts/build_release.sh "$IMAGE" "$PLATFORM")"
+          echo "digests=${digests//$'\n'/ }" >> "$GITHUB_OUTPUT"
+      - name: Start the stack from the pushed images
+        env:
+          CHECK_REQUIRE_DOCKER: '1'
+          DIGESTS: ${{ steps.build.outputs.digests }}
+        run: |
+          read -ra digests <<< "$DIGESTS"
+          bash scripts/check_release.sh "$IMAGE" "${GITHUB_REF_NAME#v}" "${digests[@]}"
+
+  build-arm64:
+    if: ${{ !github.event.repository.private }}
+    needs: [check]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digests: ${{ steps.build.outputs.digests }}
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps: *build
+
+  publish:
+    if: ${{ !github.event.repository.private }}
+    needs: [build-amd64, build-arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      digests: ${{ steps.images.outputs.all }}
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Join the tested images under a tag of this run
+        id: images
+        env:
+          AMD64: ${{ needs.build-amd64.outputs.digests }}
+          ARM64: ${{ needs.build-arm64.outputs.digests }}
+        run: |
+          digests="$(bash scripts/publish_release.sh index "$AMD64" "$ARM64")"
+          echo "$digests" >> "$GITHUB_OUTPUT"
+          echo "all=${digests//$'\n'/ }" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}/app
+          subject-digest: ${{ steps.images.outputs.app }}
+          push-to-registry: true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}/web
+          subject-digest: ${{ steps.images.outputs.web }}
+          push-to-registry: true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}/analyst
+          subject-digest: ${{ steps.images.outputs.analyst }}
+          push-to-registry: true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}/proxy
+          subject-digest: ${{ steps.images.outputs.proxy }}
+          push-to-registry: true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}/backup
+          subject-digest: ${{ steps.images.outputs.backup }}
+          push-to-registry: true
+      - name: Make the release bundle
+        id: bundle
+        env:
+          DIGESTS: ${{ steps.images.outputs.all }}
+        run: |
+          read -ra digests <<< "$DIGESTS"
+          archive="$(python3 deploy/release_bundle.py --version "${GITHUB_REF_NAME#v}" --registry "$IMAGE" --out . "${digests[@]}")"
+          echo "path=$archive" >> "$GITHUB_OUTPUT"
+      - name: Attest the bundle
+        id: attestation
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.bundle.outputs.path }}
+      - name: Give the attested images the version tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          DIGESTS: ${{ steps.images.outputs.all }}
+        run: |
+          read -ra digests <<< "$DIGESTS"
+          bash scripts/publish_release.sh tag "${digests[@]}"
+      - name: Make the release public with the bundle and its attestation
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          ARCHIVE: ${{ steps.bundle.outputs.path }}
+          ATTESTATION: ${{ steps.attestation.outputs.bundle-path }}
+        run: bash scripts/publish_release.sh release "$ARCHIVE" "$ATTESTATION"
+
+  # A job of its own, so it can run again after a failure without touching the release.
+  latest:
+    if: ${{ !github.event.repository.private }}
+    needs: [publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Move latest to the newest full release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          DIGESTS: ${{ needs.publish.outputs.digests }}
+        run: |
+          read -ra digests <<< "$DIGESTS"
+          bash scripts/publish_release.sh latest "${digests[@]}"

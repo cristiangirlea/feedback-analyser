@@ -9,6 +9,7 @@ use App\Models\Import;
 use App\Models\Invitation;
 use App\Models\MaskSpan;
 use App\Models\Membership;
+use App\Models\Question;
 use App\Models\Source;
 use App\Models\User;
 use App\Models\Workspace;
@@ -241,6 +242,13 @@ function call(?string $token, string $method, string $uri, array $body = []): Te
     $test = $token === null ? $test->withoutToken() : $test->withToken($token);
 
     return $test->json($method, '/'.ltrim($uri, '/'), $body);
+}
+
+function questionIn(Workspace $workspace): int
+{
+    return app(WorkspaceContext::class)->run($workspace->id, fn () => Question::query()->create([
+        'masked_question' => 'Why?', 'retrieval_mode' => 'fused', 'outcome' => 'nothing_found',
+    ])->id);
 }
 
 function sourceIn(Workspace $workspace, string $name = 'Reviews'): Source

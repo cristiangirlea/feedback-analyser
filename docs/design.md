@@ -269,7 +269,9 @@ run the product.
 | analyst | Theme grouping, theme naming, the agent | Python 3.12, the themes package for grouping, LangGraph for the agent only | New |
 | model server | Text generation | Any server with an OpenAI-compatible chat API, for example llama.cpp | Supplied by the deployment |
 
-The app also calls the model server directly, through the Laravel AI SDK, to write Ask answers.
+The app answers Ask requests synchronously through the Laravel AI SDK. Three of the ten
+request workers can answer at once, with one answer per user. PostgreSQL session locks
+enforce both limits across processes. Each service call and early read has its own time limit.
 The internal `tools` proxy on `analyst_net` takes the five investigation calls back to the app
 through its FastCGI socket. It publishes no port. The public proxy and its private listener for
 the web server serve only the public API from that socket. The public investigation routes
@@ -488,7 +490,9 @@ the corpus, the workspace scope, the reranker and the model:
 
 1. **Filter** within the workspace by source, import, period, rating and language. Labels, theme
    and theme sentiment restrict the search to matching comment ids, up to 100. The masked
-   question's first window is embedded, and a fused search also takes its words.
+   question's first window is embedded, and a fused search also takes its words. Before masking,
+   the app limits the question to one masking input, one embedding window and the search
+   limit, whichever is shortest (512 code points by default).
 2. **Retrieve** the 10 comments nearest the question by vector search (pgvector through Laravel's
    vector columns, cosine). This is the default because neither fused mode met the rule in section
    11 on held-out data. A setting adds keyword search (PostgreSQL full-text ranking) and merges the
@@ -524,13 +528,41 @@ the corpus, the workspace scope, the reranker and the model:
    is null when the decision skipped the model. The recorder and source deletion lock the same
    workspace row. A deleted comment leaves its id and a null quote, even if it disappeared
    while the model wrote. The answer keeps its own words and loses its evidence when all its
-   quotes are gone.
+   quotes are gone. The record keeps claim boundaries and citation numbers. Two claims
+   quoting the same words of the same comment share a number, even after deletion.
 
-The figures under an answer are exact, and each is a filter: how many comments the answer cites,
-how many were read (the 10 that reached the model), and how many are in the filters the user
-picked. "Retrieval confidence" is the deciding score from step 4 in three bands (low, medium,
-high); the band edges are set from E5 before release 0.2, and the lowest edge is the refusal
-threshold: a score under it is a refusal, a score at or above it is at least low.
+Anyone in the workspace can read previous questions newest first, with the shared feedback on
+each answer. An editor can ask, and set, change or remove the feedback. Refusals appear in the
+same list. Each detail shows the masked question and applied filters, outcome, retrieval mode,
+time, feedback and ordered claims. Each citation shows its comment, quote, date, rating and
+source name while available.
+
+Each figure links to its comment list. Cited counts distinct surviving comments with quotes.
+Read counts surviving comments in the successful prompt, including when the model declined,
+and is zero when the model was skipped. In filters counts comments matching now. An unmatched
+typed language or label is discarded. In that case the count stays zero and has no link.
+
+Retrieval confidence uses the recorded deciding score and threshold. The threshold starts
+low confidence. Two mode-specific edges start medium and high, inclusive. Confidence is absent
+for refusals and until the edges have been measured for that mode.
+
+The edges come from E5's development questions, by a rule written before their scores were read.
+Take every question a mode returns something for at its threshold, including those the corpus cannot
+answer. Medium starts at the lowest of their scores that at least a third of them are below, and
+high at the lowest that at least two thirds are below. For each band, count the share of questions
+whose returned comments include a relevant one. A mode gets its bands only when that share never
+falls from one band to the next and is higher in high than in low. Otherwise, or when equal scores
+make the two edges the same, its edges stay empty and no confidence is shown. Fixed thirds keep
+the edges from being fitted to a few dozen questions, and the results page gives the share for
+each band.
+
+Broad questions are often refused. In a trial of the whole stack with 32 invented comments and 13
+invented questions, six were answered, two were rightly refused, and five were refused although
+comments on their subject were stored. "Why are people unhappy with delivery?" scored 0.249 and
+"How good is customer support?" 0.413, under a threshold of 0.544. So did a question in German
+about English comments (0.449), one about paying on the website (0.470) and one holding a masked
+name (0.498). The threshold is the one chosen on the development questions, and a trial this
+small does not change it.
 
 Questions about counts ("how many mention delivery?") are not retrieval questions. In 0.2 the page
 points the user to the theme board. In 0.3 the agent answers them with its statistics tools.
@@ -628,7 +660,7 @@ counts. `theme_stats` gives the same counts, trend and alerts for one id over up
 (10 by default). Dates are inclusive UTC days. Both lists give a total. Search marks a
 candidate limit with `limited` and a preview cut at 500 characters with `truncated`.
 These tools use the same database snapshots and statement timeout as the investigation.
-`ask_feedback` comes with Ask.
+`ask_feedback` is planned and not there yet. Asking through the API needs an editor.
 
 **Comments are untrusted input.** A comment can contain text written to steer a model. Prompts
 present comments as data, tools cannot write, outputs are drafts, and the citation checks do not
@@ -852,6 +884,8 @@ decision (decision D8).
   run authentication share a budget per address. The two token types cannot substitute for one
   another. Before reading, the app audits the action against the investigation run or, for MCP,
   the person and API token. A failed insert stops the call. Arguments and evidence ids stay out.
+  Ask checks the role and bearer again under lock before recording a result. Its
+  concurrency limits apply before masking and release when the database session ends.
 - A viewer can read. An editor can also import, edit themes, ask and approve drafts.
   An owner also manages members, tokens, settings, deletion and erase.
 - MCP tools are read-only. An API token given to an assistant also works on the rest of the
@@ -893,6 +927,20 @@ a CPU model server with a small pinned model for people with nothing else; a rea
 points `LLM_BASE_URL` at its own server. A model server that runs on the host, outside Docker,
 has to be reachable from the containers; that path is checked before release 0.1.
 
+A release bundle carries the production Compose file with each build replaced by a registry
+image pinned to the digest of its multi-platform index. It includes the files mounted from the
+host, the settings template and generator, the operator's guide and the licence. It needs no
+checkout. The settings file and data volumes stay with the installation across updates.
+
+A version tag push must pass the full check first. The amd64 and arm64 runners each build the
+five product images with provenance and a software bill of materials, push by digest and start
+the stack from those digests. Once both stacks are healthy, the images of the two are joined,
+and each joined image and the reproducible archive get a provenance attestation. Only then do the
+images get the version tag. The release stays a draft until the archive and its attestation are
+attached; once it is public, that version is never published again. `latest` moves last, in a job
+of its own, and only to the newest full release. A failed job can be run again at any point.
+Nothing but the push of a version tag starts that workflow.
+
 Estimates from the bridge's published measurements (one CPU core of a Ryzen 9 9950X, one ONNX
 child). They are estimates until E8 measures the product itself:
 
@@ -908,8 +956,7 @@ child). They are estimates until E8 measures the product itself:
 Also by 1.0: a `/metrics` endpoint on the app and the analyst, OpenTelemetry traces of each Ask
 and each agent run (attribute names pinned to one version of the generative-AI conventions, with
 no comment text in them), alert rules and a dashboard modelled on the bridge's `deploy/` folder,
-nightly database dump with a restore drill, an operations guide, and images published with build
-provenance as the bridge's release workflow does.
+nightly database dump with a restore drill and an operations guide.
 
 ### Deployment with OpenTofu
 

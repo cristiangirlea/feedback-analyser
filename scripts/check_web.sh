@@ -22,9 +22,9 @@ fi
 # Git Bash would rewrite the container paths below into Windows paths.
 export MSYS_NO_PATHCONV=1
 
-POSTGRES_IMAGE="pgvector/pgvector:0.8.7-pg16"
+POSTGRES_IMAGE="pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f" # 0.8.7-pg16
 # The front proxy that turns the app's FastCGI into HTTP, pinned by digest.
-NGINX_IMAGE="nginx@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de"
+NGINX_IMAGE="nginx@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de" # 1.29.8-alpine
 WAIT_SECONDS="${CHECK_WEB_WAIT_SECONDS:-90}"
 SEED_SECONDS="${CHECK_WEB_SEED_SECONDS:-120}"
 started="$SECONDS"
@@ -78,6 +78,7 @@ bridge_token="stub-bridge-token-not-a-secret-0123456789"
 hold_marker="stub-hold-marker"
 resume_marker="stub-resume-marker"
 stored_marker="stub-stored-marker"
+matched_question="$stored_marker private-ask-example Why did umbrella 53 leak?"
 # Visibly fake; a browser test also keys its rate-limit fixture with it, as the API does.
 app_key="base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 # The address's sign-in limit: the API is given it, and the fixture that sets the counter just below it.
@@ -389,6 +390,7 @@ docker run --detach --name "$runner" --label "$label" --network "container:$web"
   --env HOLD_MARKER="$hold_marker" \
   --env RESUME_MARKER="$resume_marker" \
   --env STORED_MARKER="$stored_marker" \
+  --env MATCHED_QUESTION="$matched_question" \
   --env ADDRESS_SIGN_IN_LIMIT="$auth_per_address" \
   --env SITE_ADDRESS_AT_API="$web_address" \
   --env RATE_LIMIT_SECRET="$app_key" \
@@ -430,8 +432,11 @@ seed() {
 }
 
 echo "-- web: themes for the stored comments"
+# One comment gets the vector the stub bridge gives this question, so the search finds it.
+# shellcheck disable=SC2016 # for PHP
+matched_vector="$(docker exec "$bridge" php -r 'require "vendor/autoload.php"; echo "[", implode(",", Tests\Support\StubBridge::vectorOf($argv[1])), "]";' "$matched_question")"
 for ids in "$seed_args" "$bulk_args"; do
-  timeout --kill-after=5 "$SEED_SECONDS" docker exec --interactive "$app" php -- "${ids%% *}" < web/e2e/seed_themes.php || {
+  timeout --kill-after=5 "$SEED_SECONDS" docker exec --interactive "$app" php -- "${ids%% *}" "$matched_vector" < web/e2e/seed_themes.php || {
     echo "the themes for workspace ${ids%% *} could not be stored" >&2
     dump_logs
     exit 1

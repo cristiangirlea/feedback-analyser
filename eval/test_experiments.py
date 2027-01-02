@@ -625,6 +625,61 @@ class Retrieval(unittest.TestCase):
                 self.assertAlmostEqual(found["claims"][name]["hit_rate@10"], (6 - misses) / 6)
                 self.assertNotIn(r.SHARE, found["claims"][name])
 
+    def test_bands_are_thirds_that_must_hold(self):
+        def found(rows, threshold=0.5):
+            return r.bands([dict(score=s, ranked=["a"] if s is not None else []) for s, _ in rows],
+                           [dict(relevant=["a"] if right else ["b"]) for _, right in rows], threshold)
+
+        scores = [0.9, 0.5, 0.7, 0.6, 0.8, 1.0]
+        # What the threshold refuses, or an empty list, counts in no band.
+        rows = [(0.4, True), (None, False), *((s, s >= 0.7) for s in scores)]
+        self.assertEqual(found(rows), dict(edges=[0.7, 0.9], questions=[2, 2, 2], right=[0, 2, 2], holds=True))
+        # Seven questions: the lowest score with a third of them below it has three below.
+        self.assertEqual(found([(s / 10, s > 6) for s in range(5, 12)])["edges"], [0.8, 1.0])
+        # Equal scores stay in one band.
+        self.assertEqual(found([(s, True) for s in (0.5, 0.5, 0.5, 0.8, 0.9, 1.0)])["questions"], [3, 1, 2])
+        # So many equal scores leave no medium band.
+        none = dict(edges=[None, None], questions=[], right=[], holds=False)
+        self.assertEqual(found([(s, s > 0.5) for s in (0.5, 0.5, 0.5, 0.5, 0.8, 0.9)]), none)
+        # A question the corpus cannot answer counts, and is never right.
+        answers = [dict(score=s, ranked=["a"]) for s in (0.6, 0.7, 0.8)]
+        self.assertEqual(r.bands(answers, [dict(relevant=ids) for ids in ([], ["a"], ["a"])], 0.5),
+                         dict(edges=[0.7, 0.8], questions=[1, 1, 1], right=[0, 1, 1], holds=True))
+        for right, holds in (((0, 1, 1), True), ((0, 0, 1), True), ((1, 1, 1), False), ((0, 1, 0), False),
+                             ((1, 0, 1), False), ((0, 0, 0), False)):
+            with self.subTest(right=right):
+                self.assertEqual(found([(0.6, right[0]), (0.7, right[1]), (0.8, right[2])]),
+                                 dict(edges=[0.7, 0.8] if holds else [None, None], questions=[1, 1, 1],
+                                      right=list(right), holds=holds))
+        # High beats low in both, but one band is right less often than the band below it.
+        for right in ((1, 0, 0, 0, 1, 1), (0, 0, 1, 1, 0, 1)):
+            with self.subTest(right=right):
+                result = found([(s, bool(x)) for s, x in zip(sorted(scores), right)])
+                self.assertEqual((result["edges"], result["holds"]), ([None, None], False))
+        for rows in ([], [(0.6, True)], [(0.6, False), (0.6, True), (0.6, True)]):
+            with self.subTest(rows=rows):
+                self.assertEqual(found(rows), none)
+
+    def test_bands_are_published_for_development_only(self):
+        r.prepare(self.args)
+        self.predict(distinct=True)
+        r.tune(self.args)
+        exp.score(self.args)
+        folder = self.args.results / "comparison"
+        record = read(folder / "record.json")
+        self.assertEqual(record["bands"].keys(), set(r.SYSTEMS) - {"keyword"})
+        self.assertNotIn("bands", read(folder / "tuning.json"))
+        page = (folder / "page.md").read_text(encoding="utf-8")
+        self.assertIn("## Confidence bands", page)
+        self.assertIn(r.band_page(record["bands"]), page)
+        self.assertEqual(r.band_page(dict(one=dict(edges=[0.5, 0.7], questions=[3, 2, 1], right=[0, 1, 1], holds=True),
+                                          two=dict(edges=[None, None], questions=[1, 1, 1], right=[0, 1, 0], holds=False),
+                                          three=dict(edges=[None, None], questions=[], right=[], holds=False)))
+                         .splitlines()[-3:],
+                         ["| one | 0.5 | 0.7 | 0 of 3 | 1 of 2 | 1 of 1 | yes |",
+                          "| two | none | none | 0 of 1 | 1 of 1 | 0 of 1 | no |",
+                          "| three | none | none | none | none | none | no |"])
+
     def test_wrong_answers(self):
         cases = [("fused", dict(score=0.5), "fusion decision differs"),
                  ("fused-rerank", dict(score=None), "missing deciding score"),
@@ -760,6 +815,8 @@ class Retrieval(unittest.TestCase):
             self.assertNotIn(secret, output)
         self.assertIn("did not establish a difference", output)
         self.assertIn("ranking alone", output)
+        self.assertNotIn("bands", read(published / "record.json"))
+        self.assertNotIn("Confidence bands", (published / "page.md").read_text(encoding="utf-8"))
         self.assertIn("| fused-rerank | 3 | 3 |", output)
         record = read(published / "record.json")
         self.assertEqual([rule["qualifies"] for rule in record["defaults"].values()], [False, False])

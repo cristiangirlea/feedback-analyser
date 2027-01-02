@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
+import { FilterFields } from '@/components/FilterFields';
 import { MaskedText } from '@/components/MaskedText';
 import { Alert, BUTTON, FIELD, LINK } from '@/components/Notice';
 import { NO_FILTER, commentsAddress, isFiltered, type CommentFilter } from '@/lib/comment-shapes';
@@ -70,6 +71,7 @@ export default async function CommentsPage() {
   const theme = typeof filter.theme === 'number' ? await readTheme(page.caller, filter.theme) : null;
   const themeError = theme && theme.kind !== 'ok' ? unavailableText(theme, 'This theme is unavailable.') : null;
   const base = changed(filter, { theme: null, themeSentiment: null });
+  const forAsk = changed(filter, { q: null, question: undefined, part: undefined });
   const sourceNames = new Map(sources.kind === 'ok' ? sources.value.items.map((source) => [source.id, source.name]) : []);
   const sourceName = (id: number) => sourceNames.get(id) ?? `Source ${id}`;
 
@@ -81,6 +83,18 @@ export default async function CommentsPage() {
       </p>
 
       <form method="get" action="/comments" role="search" aria-label="Filter comments" className="mt-4 grid max-w-3xl gap-3 sm:grid-cols-3">
+        {form.question ? (
+          <div className="sm:col-span-3">
+            <p className="font-semibold">Comments the answer {form.part === 'cited' ? 'cites' : 'read'}</p>
+            <p className="text-sm">Remove the question to search by words.</p>
+            <input type="hidden" name="question" value={form.question} />
+            <input type="hidden" name="part" value={form.part} />
+            <p className="flex flex-wrap gap-4">
+              <Link href={`/ask/${form.question}`} prefetch={false} className={LINK}>Back to the question</Link>
+              <Link href={commentsAddress(active, forAsk)} prefetch={false} className={LINK}>Remove question</Link>
+            </p>
+          </div>
+        ) : null}
         {form.theme ? (
           <div className="sm:col-span-3">
             <p className="font-semibold">
@@ -93,49 +107,11 @@ export default async function CommentsPage() {
             {themeError ? <Alert>{themeError}</Alert> : null}
             {filter.theme ? <Link href={commentsAddress(active, base)} prefetch={false} className={LINK}>Remove theme</Link> : null}
           </div>
-        ) : <label className="sm:col-span-3">
+        ) : form.question ? null : <label className="sm:col-span-3">
           Search words
           <input name="q" type="search" defaultValue={form.q} maxLength={1000} aria-invalid={refused.has('q') || undefined} className={FIELD} />
         </label>}
-        <label>
-          Source
-          <select name="source" defaultValue={form.source} aria-invalid={refused.has('source') || undefined} className={FIELD}>
-            <option value="">Every source</option>
-            {sources.kind === 'ok'
-              ? sources.value.items.map((source) => (
-                  <option key={source.id} value={source.id}>
-                    {source.name}
-                  </option>
-                ))
-              : null}
-            {form.source !== '' && !sourceNames.has(Number(form.source)) ? <option value={form.source}>{sourceName(Number(form.source))}</option> : null}
-          </select>
-        </label>
-        <label>
-          From
-          <input name="from" type="date" defaultValue={form.from} aria-invalid={refused.has('from') || undefined} className={FIELD} />
-        </label>
-        <label>
-          To
-          <input name="to" type="date" defaultValue={form.to} aria-invalid={refused.has('to') || undefined} className={FIELD} />
-        </label>
-        <label>
-          Rating
-          <input name="rating" type="number" step={1} defaultValue={form.rating} aria-invalid={refused.has('rating') || undefined} className={FIELD} />
-        </label>
-        <label>
-          Language
-          <input name="language" defaultValue={form.language} maxLength={35} aria-invalid={refused.has('language') || undefined} className={FIELD} />
-        </label>
-        {/* The workspace, and the parts of the filter the form has no field for, stay in it. */}
-        <input type="hidden" name="workspace" value={active} />
-        {form.import !== '' ? <input type="hidden" name="import" value={form.import} /> : null}
-        {form.labels.map(([column, value], n) => (
-          <span key={column} hidden>
-            <input type="hidden" name={`label[${n}][name]`} value={column} />
-            <input type="hidden" name={`label[${n}][value]`} value={value} />
-          </span>
-        ))}
+        <FilterFields form={form} sources={sources.kind === 'ok' ? sources.value.items : []} workspace={active} refused={refused} />
         <p className="flex items-end gap-4">
           <button type="submit" className={BUTTON}>
             Show
@@ -148,8 +124,11 @@ export default async function CommentsPage() {
         </p>
       </form>
 
-      {applied && !searching ? (
-        <Link href={commentsAddress(active, base).replace('/comments?', '/themes?')} prefetch={false} className={LINK}>Back to theme board</Link>
+      {applied && !filter.question && (page.canEdit || !searching) ? (
+        <p className="mt-3 flex flex-wrap gap-4">
+          {page.canEdit ? <Link href={commentsAddress(active, forAsk).replace('/comments?', '/ask?')} prefetch={false} className={LINK}>Ask with these filters</Link> : null}
+          {!searching ? <Link href={commentsAddress(active, base).replace('/comments?', '/themes?')} prefetch={false} className={LINK}>Back to theme board</Link> : null}
+        </p>
       ) : null}
       {filter.import !== null || filter.labels.length > 0 ? (
         <ul data-testid="active-filters" className="mt-3 flex flex-wrap gap-3 text-sm">
@@ -216,7 +195,7 @@ export default async function CommentsPage() {
                   : 'No comments are stored in this workspace yet. They are stored once an import has been read and masked.'}
             </p>
           ) : (
-            <ol data-testid="comments" className="mt-4 space-y-4">
+            <ol data-testid="comments" className="mt-4 space-y-4 [overflow-wrap:anywhere]">
               {list.value.comments.map((comment) => (
                 <li key={comment.id} data-comment={comment.id} className="rounded border border-slate-300 bg-white p-4">
                   <p>
