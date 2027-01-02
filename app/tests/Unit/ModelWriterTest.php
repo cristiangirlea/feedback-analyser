@@ -241,3 +241,19 @@ it('checks every field before handing an answer to the package', function (strin
         $server->stop();
     }
 })->with(['boolean', 'extra', 'object', 'many', 'text type', 'long text', 'empty text', 'no citations', 'many citations', 'numeric id', 'long quote', 'empty quote', 'extra citation', 'extra claim']);
+
+it('exposes just the last written answer and clears it on failure', function () {
+    $server = new StubModel;
+    try {
+        $server->script(StubModel::reply(['answered' => false, 'claims' => []]), ['status' => 500]);
+        $writer = app(ModelWriter::class);
+        $write = fn () => $writer->write('Question?', [new Passage(3, 'Text')], 5000);
+        expect($writer->written)->toBeNull();
+        $answer = $write();
+        expect($writer->written)->toBe($answer)
+            ->and($write)->toThrow(ModelFailure::class)
+            ->and($writer->written)->toBeNull();
+    } finally {
+        $server->stop();
+    }
+});

@@ -4,21 +4,13 @@ namespace App\Console\Commands;
 
 use App\Bridge\BridgeCalls;
 use App\Embedding\BatchOutcome;
-use App\Embedding\EmbeddingProcessor;
-use App\Embedding\PendingTexts;
 use App\Embedding\TextBatchClient;
 use App\Embedding\Windows;
 use App\Imports\DedupKeys;
-use App\Imports\MappedRow;
 use App\Masking\Masker;
 use App\Masking\MaskingClock;
-use App\Masking\MaskingProcessor;
 use App\Masking\MaskOutcome;
-use App\Masking\ModelProvenance;
 use App\Models\Embedding;
-use App\Models\RegisteredModel;
-use App\Models\Segment;
-use App\Models\Source;
 use App\Models\Workspace;
 use App\Search\AskCorpus;
 use App\Search\AskSearch;
@@ -45,11 +37,6 @@ final class EvaluationSearchCommand extends Command
     protected $signature = 'evaluation:search {--texts=} {--questions=} {--output=} {--scratch} {--first-window} {--demo}';
 
     protected $description = 'Compare Ask searches in an empty scratch database';
-
-    private string $failure;
-
-    /** @var array<string, array{revision: string, file_hash: string}> */
-    private array $files = [];
 
     public function handle(WorkspaceContext $context): int
     {
@@ -99,94 +86,10 @@ final class EvaluationSearchCommand extends Command
         }
     }
 
-    /** @param  Closure(array{id: string, text: string}, MaskOutcome): void  $consume */
-    private function masked(string $path, Closure $consume): void
-    {
-        $this->stage = 'mask';
-        $this->failure = 'input_failed';
-        $source = is_file($path) ? @fopen($path, 'rb') : false;
-        if ($source === false) {
-            throw new RuntimeException;
-        }
-        try {
-            $masker = app(Masker::class);
-            $clock = app(MaskingClock::class);
-            foreach ($this->batches($source, Config::integer('masking.batch_rows')) as $items) {
-                $this->item = $items[0]['id'];
-                $this->failure = 'mask_failed';
-                $files = $this->files['mask'] ??= $this->files('mask');
-                $this->mask($masker, $clock, $items, $files['revision'].' '.$files['file_hash'], $consume);
-                if ($this->files('mask') !== $files) {
-                    throw new RuntimeException;
-                }
-                $this->failure = 'input_failed';
-            }
-        } finally {
-            fclose($source);
-        }
-    }
-
-    /** @return array{revision: string, file_hash: string} */
-    private function files(string $task): array
-    {
-        return match ($task) {
-            'mask' => ModelProvenance::redact(),
-            'embed' => ModelProvenance::embed(),
-            'rerank' => ModelProvenance::rerank(),
-            default => throw new RuntimeException,
-        } ?? throw new RuntimeException;
-    }
-
-    /**
-     * @param  array<int, string>  $ids
-     */
-    private function embed(Workspace $workspace, array $ids): RegisteredModel
-    {
-        $this->failure = 'embed_failed';
-        $processor = app(EmbeddingProcessor::class);
-        $clock = app(MaskingClock::class);
-        do {
-            $start = $clock->now();
-            [$status, , , $stored] = $processor->run($workspace->id, $start + Config::integer('embedding.job_seconds'), $start + Config::integer('embedding.job_timeout'));
-        } while ($status === EmbeddingProcessor::MORE && $stored > 0);
-
-        $modelId = $workspace->refresh()->embedding_model_id;
-        $pending = app(PendingTexts::class)->next($modelId, 1)[0] ?? null;
-        if ($pending !== null) {
-            $this->item = $ids[$pending['id']];
-            throw new RuntimeException;
-        }
-        if ($status !== EmbeddingProcessor::DONE || $modelId === null
-            || Embedding::query()->ofCurrentModel()->whereNotNull('comment_id')->where('window_ordinal', 0)->count() !== count($ids)) {
-            throw new RuntimeException;
-        }
-
-        return RegisteredModel::query()->findOrFail($modelId);
-    }
-
     /** @return array{string, array<string, mixed>} */
     private function compare(Workspace $workspace, string $texts, string $questions): array
     {
-        $source = Source::query()->create(['name' => 'Evaluation']);
-        $keys = new DedupKeys($workspace->id, $source->id);
-        $writer = app(MaskingProcessor::class);
-        $ids = [];
-        $this->masked($texts, function (array $item, MaskOutcome $answer) use ($source, $keys, $writer, &$ids): void {
-            if (BridgeCalls::blank($answer->maskedText)) {
-                throw new RuntimeException;
-            }
-            $mapped = new MappedRow(++$this->count, null, $item['text']);
-            $comment = $writer->storeComment($source->id, $keys->for($mapped), $mapped, $answer, $this->files['mask']);
-            $ids[$comment->id] = $item['id'];
-        });
-        // Ask reads no segment, and there are many times more of them than comments.
-        Segment::query()->delete();
-        $this->failure = 'embed_failed';
-        $this->files['embed'] = $this->files('embed');
-        $model = $this->embed($workspace, $ids);
-        if ($model->revision !== $this->files['embed']['revision'] || $model->file_hash !== $this->files['embed']['file_hash']) {
-            throw new RuntimeException;
-        }
+        [$ids, $model] = $this->loadCorpus($workspace, $texts);
         $queries = [];
         $this->masked($questions, function (array $item, MaskOutcome $answer) use (&$queries): void {
             $queries[] = [$item['id'], $answer->maskedText];

@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "name": "Ask answers",
+  "task": "answers",
+  "reference": "reference.jsonl",
+  "corpus": "corpus.jsonl",
+  "systems": [
+    {"name": "shown", "predictions": "shown.jsonl"},
+    {"name": "written", "predictions": "written.jsonl"}
+  ],
+  "measures": ["citation_validity", "refusal_precision", "refusal_recall"],
+  "bootstrap": {"seed": 402, "repeats": 1000}
+}

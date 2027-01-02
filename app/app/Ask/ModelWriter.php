@@ -19,8 +19,10 @@ use Throwable;
 
 final class ModelWriter implements Writer
 {
-    // The package replaces writer exceptions, so keep only the reason for this call.
+    // The package replaces exceptions and drops claims before the recorder sees them.
     public private(set) ?string $failure = null;
+
+    public private(set) ?WrittenAnswer $written = null;
 
     /** @var list<int> */
     public private(set) array $readIds = [];
@@ -30,12 +32,13 @@ final class ModelWriter implements Writer
     public function write(#[\SensitiveParameter] string $question, #[\SensitiveParameter] array $passages, int $budgetMilliseconds): WrittenAnswer
     {
         $this->failure = null;
+        $this->written = null;
         $this->readIds = [];
         $deadline = hrtime(true) + $budgetMilliseconds * 1_000_000;
         try {
             $answer = $this->request($question, $passages, $deadline);
             if (hrtime(true) <= $deadline) {
-                return $answer;
+                return $this->written = $answer;
             }
             $reason = ModelFailure::SLOW;
         } catch (ModelFailure $failure) {

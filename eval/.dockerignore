@@ -21,3 +21,4 @@
 !requirements.txt
 !gold/investigations/tasks.jsonl
 !gold/investigations/comments.jsonl
+!answers/design.json

@@ -4,11 +4,18 @@ model_command() {
     sed -n '/^      - |$/,/^    environment:/{s/^        //p;}' | sed 's/\$\$/\$/g'
 }
 
-investigation_model() {
+model_image=
+experiment_model() {
+  if [ -n "$model_image" ]; then return; fi
+  chat_key="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+  local -x LLM_API_KEY="$chat_key"
   local pin file checksum url bytes models fetch serve
   local flags=(--label "$label" --network "$network" --read-only --cap-drop ALL --security-opt no-new-privileges:true)
   if [ "$mode" = demo ]; then
-    model_image="$tool"
+    model_image="$(docker image inspect "$tool" --format '{{.Id}}')"
+    model_revision="$(printf '%040d' 0)"
+    model_threads=1
+    model_hash="$(sha256sum eval/fixtures/answers/chat.json | cut -d ' ' -f 1)"
     LLM_MODEL=scripted
     docker run --detach --name "$run-model" "${flags[@]}" --memory 128m --pids-limit 32 \
       "$tool" python scripted_model.py >/dev/null
@@ -27,6 +34,10 @@ investigation_model() {
     return 1
   fi
   LLM_MODEL="$file"
+  model_revision="$(printf '%s' "$url" | sed -n 's|.*/resolve/\([0-9a-f]\{40\}\)/.*|\1|p')"
+  if [ -z "$model_revision" ]; then echo "missing llm revision" >&2; return 1; fi
+  model_hash="$checksum"
+  model_threads=4
   model_image="$pin"
   models="${CHECK_LLM_MODELS:-}"
   if [ -z "$models" ]; then
@@ -42,7 +53,7 @@ investigation_model() {
     -e "LLM_MODEL_URL=$url" -e "LLM_MODEL_BYTES=$bytes" --entrypoint sh "$run:llm" -c "$fetch"
   docker run --detach --name "$run-model" "${flags[@]}" --memory 4g --pids-limit 128 \
     --user 65532:65532 --tmpfs /tmp:rw,noexec,nosuid,size=64m,uid=65532,gid=65532 \
-    -v "$models:/models:ro" -e LLM_API_KEY -e "LLM_MODEL_FILE=$file" -e LLM_THREADS=4 -e LLM_CONTEXT=4096 \
+    -v "$models:/models:ro" -e LLM_API_KEY -e "LLM_MODEL_FILE=$file" -e "LLM_THREADS=$model_threads" -e LLM_CONTEXT=4096 \
     --entrypoint sh "$run:llm" -c "$serve" >/dev/null
   local deadline=$((SECONDS + 300))
   until docker exec "$run-model" curl --fail --silent --max-time 4 --output /dev/null http://127.0.0.1:8080/health; do
@@ -77,8 +88,8 @@ saved_counters() {
 }
 
 investigations() {
-  local root socket="$run-fpm" analyst="$run:analyst" proxy="$run:proxy" model_image
-  local -x ANALYST_TOKEN LLM_API_KEY LLM_MODEL APP_KEY
+  local root socket="$run-fpm" analyst="$run:analyst" proxy="$run:proxy"
+  local -x ANALYST_TOKEN APP_KEY
   local flags=(--label "$label" --network "$network" --cap-drop ALL --security-opt no-new-privileges:true)
   local scripted=() result=/work/results
   root="$(pwd -W 2>/dev/null || pwd)"
@@ -90,13 +101,13 @@ investigations() {
     result=/results
   fi
   ANALYST_TOKEN="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
-  LLM_API_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
   APP_KEY="base64:$(head -c 32 /dev/urandom | base64)"
   docker build --quiet --label "$label" --build-context themes=packages/themes --tag "$analyst" analyst >/dev/null
   created_images+=("$analyst")
   docker build --quiet --label "$label" --tag "$proxy" deploy/proxy >/dev/null
   created_images+=("$proxy")
-  investigation_model
+  experiment_model
+  local -x LLM_API_KEY="$chat_key" LLM_MODEL="$LLM_MODEL"
   start_database investigations
   keep_counters
   owned_volume "$socket"
@@ -131,8 +142,6 @@ investigations() {
   saved_counters | docker exec -i "$run-app" sh -c 'cat > /work/counters.jsonl'
   if [ "$mode" = real ]; then
     mounts=(-v "$root/eval/results:/results")
-  else
-    model_image="$(docker image inspect "$tool" --format '{{.Id}}')"
   fi
   offline python experiments.py score investigations --group investigations --results "$result" \
     ${fixture[@]+"${fixture[@]}"} --commit "$commit" ${modified[@]+"${modified[@]}"} --model "$model_image" \
