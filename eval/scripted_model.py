@@ -1,14 +1,29 @@
-"""Chat fixture for the analyst. Evidence ids come from the request."""
+"""Chat fixture for the analyst and Ask. Evidence ids come from the request."""
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 ANSWERS = json.loads(Path("fixtures/investigations/answers.json").read_text(encoding="utf-8"))
+ASK = json.loads(Path("fixtures/answers/chat.json").read_text(encoding="utf-8"))
+
+
+def ask_reply(data):
+    claims = ASK[data["question"]]
+    if claims is None:
+        return dict(answered=True, claims=[])
+    comments = data["comments"]
+    answer = []
+    for marker, quote, text in claims:
+        key, = [key for key, comment in comments.items() if marker in comment]
+        answer.append(dict(text=text, citations=[dict(id=key, quote=quote)]))
+    return dict(answered=bool(answer), claims=answer)
 
 
 def reply(request):
     payload = request["messages"][1]["content"]
     data = json.loads(payload.removeprefix("<data>\n").removesuffix("\n</data>"))
+    if "question" in data:
+        return completion(request, ask_reply(data), 100)
     script = ANSWERS[data.get("name") or data["theme"]]
     if script.get("refuse") and "comments" in data:
         raise ValueError
@@ -23,7 +38,11 @@ def reply(request):
         answer = dict(evidence=evidence, cause_guess=script.get("cause_guess", "The cause is unclear."),
                       type=script.get("type", "internal_ticket"),
                       action=script.get("action", "Review the reports."), further=None)
-    return dict(model=request["model"], usage=dict(total_tokens=script.get("tokens", 100)),
+    return completion(request, answer, script.get("tokens", 100))
+
+
+def completion(request, answer, tokens):
+    return dict(model=request["model"], usage=dict(total_tokens=tokens),
                 choices=[dict(finish_reason="stop", message=dict(role="assistant", content=json.dumps(answer)))])
 
 

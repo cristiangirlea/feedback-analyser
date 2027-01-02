@@ -8,9 +8,9 @@ use RuntimeException;
 
 trait EvaluationScratch
 {
-    private function scratchError(mixed $first, mixed $second, mixed $output): ?string
+    private function scratchError(mixed $first, mixed $second, mixed $output, mixed ...$inputs): ?string
     {
-        foreach ([$first, $second, $output] as $path) {
+        foreach ([$first, $second, $output, ...$inputs] as $path) {
             if (! is_string($path) || $path === '' || $path === '-' || str_contains($path, '://')) {
                 return 'invalid_options';
             }
@@ -42,19 +42,32 @@ trait EvaluationScratch
         }
     }
 
-    /** @param  array<string, mixed> $record */
-    private function publish(string $folder, string $output, string $rows, array $record): string
+    /**
+     * @param  array<string, mixed>  $record
+     * @param  array<string, string>  $extra
+     */
+    private function publish(string $folder, string $output, string $rows, array $record, array $extra = []): string
     {
-        $metadata = $output.'.json';
         $json = json_encode($record, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)."\n";
-        if (@file_put_contents($folder.'/rows', $rows) !== strlen($rows)
-            || @file_put_contents($folder.'/record', $json) !== strlen($json)
-            || ! @link($folder.'/record', $metadata)) {
-            throw new RuntimeException;
-        }
-        if (! @link($folder.'/rows', $output)) {
-            @unlink($metadata);
-            throw new RuntimeException;
+        $published = [];
+        try {
+            // Claim the predictions last, once all their companion files exist.
+            foreach ($extra + ['.json' => $json, '' => $rows] as $suffix => $bytes) {
+                $path = $output.$suffix;
+                $temporary = $folder.'/rows';
+                if (@file_put_contents($temporary, $bytes) !== strlen($bytes) || ! @link($temporary, $path)) {
+                    throw new RuntimeException;
+                }
+                $published[] = $path;
+                if (! @unlink($temporary)) {
+                    throw new RuntimeException;
+                }
+            }
+        } catch (\Throwable $error) {
+            foreach ($published as $path) {
+                @unlink($path);
+            }
+            throw $error;
         }
 
         return rtrim($json);

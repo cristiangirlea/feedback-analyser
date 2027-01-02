@@ -109,6 +109,8 @@ exit "${STUB_FETCH:-1}"
             checkout = folder / "checkout"
             (checkout / "scripts").mkdir(parents=True)
             (checkout / "eval/data").mkdir(parents=True)
+            (checkout / "eval/fixtures/answers").mkdir(parents=True)
+            shutil.copy(Path(ROOT, "eval/fixtures/answers/chat.json"), checkout / "eval/fixtures/answers")
             for name in ("bridge.sh", "search.sh", "investigations.sh", "run_experiments.sh", "check_experiments.sh"):
                 shutil.copy(Path(ROOT, "scripts", name), checkout / "scripts")
             shutil.copy(Path(ROOT, "compose.yaml"), checkout)
@@ -120,6 +122,16 @@ exit "${STUB_FETCH:-1}"
                     env[settings["STUB_MOUNTED"]] = (folder / "private").as_posix()
                 (checkout / "inside").mkdir()
                 (checkout / ".git").touch()
+            if settings.get("STUB_KEEP"):
+                keep = folder / "keep folder"
+                keep.mkdir()
+                if settings["STUB_KEEP"] == "full":
+                    (keep / ".hidden").touch()
+                elif settings["STUB_KEEP"] == "checkout":
+                    (folder / ".git").touch()
+                elif settings["STUB_KEEP"] == "mounted":
+                    env["CHECK_LLM_MODELS"] = folder.as_posix()
+                args = (*args, "--keep", keep.as_posix())
             if real:
                 (folder / "git").write_text("""#!/usr/bin/env bash
 echo "git $*" >> "$STUB_LOG"
@@ -136,8 +148,8 @@ fi
                 env.setdefault("STUB_FETCH", "0")
             if existing:
                 (checkout / "eval/results/sentiment/robustness").mkdir(parents=True)
-                if existing == "investigations":
-                    (checkout / "eval/results/investigations").mkdir()
+                if existing in ("investigations", "answers"):
+                    (checkout / "eval/results" / existing).mkdir()
             if settings.get("STUB_BOUNDS"):
                 for name in ("themes", "retrieval"):
                     published = checkout / "eval/results" / name / "comparison"
@@ -182,17 +194,70 @@ fi
         self.assertEqual(sum("evaluation:predict" in call for call in calls), 27)
         self.assertEqual(sum("evaluation:search" in call for call in calls), 6)
         scores = [call for call in calls if "experiments.py score" in call]
-        self.assertEqual(len(scores), 6)
+        self.assertEqual(len(scores), 7)
+        self.assertEqual(sum("evaluation:answer" in call for call in calls), 1)
+        self.assertEqual(sum("python scripted_model.py" in call for call in calls), 1)
         # One volume serves every experiment, so none may meet another's results.
         for call in scores:
             name = re.search("score ([a-z]+)", call)[1]
-            target = "/work/results" if name == "investigations" else f"/work/results/{name}"
+            target = "/work/results" if name in ("investigations", "answers") else f"/work/results/{name}"
             self.assertIn(f"--results {target} ", call)
         self.assertFalse(any(" fetch" in call or "scripts/fetch_data.py" in call or
                              call.startswith("host-python ") for call in calls))
         self.assertTrue(any("volume rm" in call for call in calls))
         self.assertTrue(any("network rm" in call for call in calls))
         self.assertEqual(sum("image rm" in call for call in calls), 5)
+
+    def test_answers(self):
+        for real in (False, True):
+            with self.subTest(real=real):
+                args = ("answers",) if real else ("answers", "--fixture")
+                result, calls = self.run_check(real=real, args=args, STUB_KEEP="empty" if real else "")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                stages = [c for c in calls if "experiments.py" in c or "artisan" in c]
+                self.assertEqual(len(stages), 4)
+                copied = next((i for i, c in enumerate(calls) if "/keep/rounds" in c), None)
+                self.assertEqual(copied is not None, real)
+                if real:
+                    self.assertIn("umask 077 && mkdir", calls[copied])
+                    self.assertIn('cp "$1"/answers.jsonl* /keep/rounds/', calls[copied])
+                    self.assertLess(calls.index(stages[2]), copied)
+                    self.assertLess(copied, calls.index(stages[3]))
+                self.assertIn("prepare answers", stages[0])
+                self.assertIn("artisan migrate", stages[1])
+                for flag in ("evaluation:answer --scratch", "-e LLM_MODEL -e LLM_API_KEY", "-e LLM_BASE_URL=",
+                             "MASK_MODEL_MANIFEST_DIR=", "DB_HOST=", "--references=/work/answers/references.jsonl"):
+                    self.assertIn(flag, stages[2])
+                self.assertNotIn("RETRIEVAL_", stages[2])
+                self.assertIn("score answers --group answers", stages[3])
+                self.assertEqual([c for c in calls if ":/keep" in c], [calls[copied], stages[3]] if real else [])
+                self.assertIn(f"--model-threads {4 if real else 1} ", stages[3])
+                self.assertEqual("--keep /keep" in stages[3], real)
+                self.assertEqual(any("python scripted_model.py" in c for c in calls), not real)
+                self.assertEqual(any("LLM_MODEL_FILE=" in c for c in calls), real)
+                self.assertEqual(any("--only amazon-polarity" in c for c in calls), real)
+                self.assertFalse(any("scifact" in c for c in calls))
+
+    def test_answer_options(self):
+        for args in (("answers",), ("all",), ("answers", "--keep"), ("answers", "--keep", "../private"),
+                     ("retrieval", "--keep", "empty"), ("answers", "--fixture", "--keep", "empty")):
+            with self.subTest(args=args):
+                result, calls = self.run_check(real=True, args=args, STUB_PRIVATE="1")
+                self.assertEqual((result.returncode, calls), (2, []))
+                self.assertIn("--keep", result.stderr)
+        for option in (("--held-out",), ("--language", "labels"), ("--bounds", "file"),
+                       ("--sample", "standard"), ("--private", "file")):
+            result, calls = self.run_check(real=True, args=("answers", *option), STUB_KEEP="empty")
+            self.assertEqual((result.returncode, calls), (2, []))
+        for choice in ("answers", "all"):
+            for keep, settings, message in (("full", {}, "empty"), ("checkout", {}, "checkout"),
+                                            ("mounted", {}, "model or data"),
+                                            ("empty", {"existing": "answers"}, "existing answer results"),
+                                            ("empty", {"CHECK_LLM_MODELS": "relative"}, "absolute path")):
+                with self.subTest(choice=choice, keep=keep, message=message):
+                    result, calls = self.run_check(real=True, args=(choice,), STUB_KEEP=keep, **settings)
+                    self.assertEqual((result.returncode, calls), (2, []))
+                    self.assertIn(message, result.stderr)
 
     def test_investigations(self):
         for failure in ("", "evaluation:investigate"):
