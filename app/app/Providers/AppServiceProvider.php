@@ -11,6 +11,7 @@ use App\Jobs\DispatchGuard;
 use App\Jobs\GroupWorkspaceJob;
 use App\Jobs\GuardedDispatcher;
 use App\Jobs\JobFailures;
+use App\Jobs\MaskImportJob;
 use App\Jobs\WorkspaceJob;
 use App\Logging\RedactSecrets;
 use App\Masking\MaskingSettings;
@@ -249,6 +250,9 @@ class AppServiceProvider extends ServiceProvider
             $metadata = [WorkspaceJob::PAYLOAD_KEY => $job->workspaceId];
             if ($job instanceof GroupWorkspaceJob) {
                 $metadata['groupingMode'] = $job->mode;
+            }
+            if ($job instanceof MaskImportJob) {
+                $metadata[MaskImportJob::IMPORT_KEY] = $job->importId;
             }
 
             return $metadata;

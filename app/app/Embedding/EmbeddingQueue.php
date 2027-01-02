@@ -5,6 +5,7 @@ namespace App\Embedding;
 use App\Jobs\EmbedWorkspaceJob;
 use App\Jobs\WorkspaceJob;
 use App\Models\Workspace;
+use App\Queue\WaitingJobs;
 use App\Support\WorkspaceContext;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Config;
@@ -45,7 +46,7 @@ class EmbeddingQueue
     {
         $mark = Workspace::query()->whereKey($workspaceId)->value(static::MARK);
 
-        if (is_string($mark) && (Carbon::parse($mark, 'UTC')->gt(now()->utc()) || self::waiting($workspaceId))) {
+        if (is_string($mark) && (Carbon::parse($mark, 'UTC')->gt(now()->utc()) || WaitingJobs::has(static::JOB, WorkspaceJob::PAYLOAD_KEY, $workspaceId))) {
             return false;
         }
 
@@ -81,22 +82,5 @@ class EmbeddingQueue
     public static function started(int $workspaceId): void
     {
         Workspace::withoutTimestamps(fn (): int => Workspace::query()->whereKey($workspaceId)->whereNotNull(static::MARK)->update([static::MARK => null]));
-    }
-
-    // Whether the database queue holds an embedding job of the workspace; the synchronous queue holds none.
-    private static function waiting(int $workspaceId): bool
-    {
-        $connection = Config::string('queue.default');
-
-        if (Config::get("queue.connections.{$connection}.driver") !== 'database') {
-            return false;
-        }
-
-        return DB::connection(Config::get("queue.connections.{$connection}.connection"))
-            ->table(Config::string("queue.connections.{$connection}.table"))
-            ->where('queue', Config::string("queue.connections.{$connection}.queue"))
-            ->whereRaw("payload::jsonb ->> 'displayName' = ?", [static::JOB])
-            ->whereRaw('payload::jsonb ->> ? = ?', [WorkspaceJob::PAYLOAD_KEY, (string) $workspaceId])
-            ->exists();
     }
 }

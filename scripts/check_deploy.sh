@@ -8,7 +8,8 @@
 # body; a burst at one token gets exactly its limit through; the database logs no row; no log holds
 # a searched word; and a backup restores into a new
 # database volume (a truncated dump is refused and changes nothing), where the catalogue is the
-# source's and the account signs in again. The bridge and its model fetch are not started: they
+# source's, every table has as many rows as in the dump, a paused investigation finishes from its restored
+# checkpoints and the account signs in again. The bridge and its model fetch are not started: they
 # download the model files, which is too much for every run. The `llm` profile's configuration is
 # validated every run; its model server is started only with CHECK_LLM=1 (after the steps above) or
 # CHECK_LLM=only (that step alone), because it downloads the model: it fetches and verifies the file,
@@ -1269,6 +1270,71 @@ check_workspaces() {
 }
 check_workspaces "source"
 
+echo "-- deploy: a vector and an investigation waiting for approval, to find again after the restore"
+# The bridge is not started, so the vector is written here; its width is the column's own.
+dbsql >/dev/null <<SQL || fail "the vector could not be stored"
+with model as (insert into models (task, name, revision, file_hash) values ('embed', 'deploy-check', '1', repeat('0', 64)) returning id),
+  source as (insert into sources (workspace_id, name, column_mapping) values ($workspace, 'Restore check', '{}') returning id),
+  comment as (insert into comments (workspace_id, source_id, masked_text, dedup_key)
+    select $workspace, id, 'The parcel was late.', repeat('1', 64) from source returning id)
+insert into embeddings (workspace_id, comment_id, model_id, embedding)
+  select $workspace, comment.id, model.id, (select array_agg(n::real / 384) from generate_series(1, 384) n)::vector from comment, model;
+SQL
+paused="$(exec_in app php -r '
+require "vendor/autoload.php";
+$app = require "bootstrap/app.php";
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+$app->make(App\Support\WorkspaceContext::class)->set((int) $argv[1]);
+$theme = App\Models\Theme::query()->create(["name" => "Restore", "status" => "active", "named_by" => "person"]);
+$run = App\Models\AgentRun::query()->create(["theme_id" => $theme->id, "started_by" => App\Models\Membership::query()->firstOrFail()->user_id, "status" => "running"]);
+echo "$run->id $theme->id";
+' "$workspace")" || fail "the investigation to pause was not made"
+[[ "$paused" =~ ^([0-9]+)\ ([0-9]+)$ ]] || fail "missing ids of the investigation to pause and its theme"
+paused="${BASH_REMATCH[1]}"
+about="${BASH_REMATCH[2]}"
+# The analyst's own graph writes the checkpoints; only the steps that need a model server are stood in for.
+bounded 60 docker exec -i "$(compose ps -q analyst)" python - "$paused" "$about" <<'PY' || fail "the investigation did not pause"
+import os
+import sys
+import time
+
+from analyst import graph
+from analyst.investigation import CEILINGS
+from analyst.settings import load_settings
+
+
+def gather(state, tools):
+    state.update(next="verify", pending=[])
+
+
+def verify(state):
+    state.update(next="approval", brief={"text": "Check the depot."})
+
+
+graph.gather, graph.verify = gather, verify
+settings = load_settings(os.environ)
+data = {"run_id": int(sys.argv[1]), "theme_id": int(sys.argv[2]), "token": "", "limits": CEILINGS, "alert_week": None}
+answer = graph.run("agent.investigate", data, settings.investigation, settings.model_server, time.monotonic() + 30)
+assert answer == {"outcome": "awaiting_approval", "brief": {"text": "Check the depot."}}, answer.get("outcome")
+PY
+dbsql >/dev/null <<SQL || fail "the draft to decide was not stored"
+update agent_runs set status = 'awaiting_approval' where id = $paused;
+insert into drafts (workspace_id, agent_run_id, type, text, brief, status) values ($workspace, $paused, 'internal_ticket', 'Check the depot.', '{"evidence": []}', 'pending');
+SQL
+# The vectors and everything the paused run keeps, as counts and one digest of whole rows.
+kept() {
+  dbsql <<SQL
+select 'vectors', count(*), md5(string_agg(md5(t::text), ',' order by md5(t::text))) from embeddings t;
+select 'checkpoints', count(*), md5(string_agg(md5(t::text), ',' order by md5(t::text))) from public_checkpoints.checkpoints t where run_id = $paused;
+select 'values', count(*), md5(string_agg(md5(t::text), ',' order by md5(t::text))) from public_checkpoints.checkpoint_blobs t where run_id = $paused;
+select 'writes', count(*), md5(string_agg(md5(t::text), ',' order by md5(t::text))) from public_checkpoints.checkpoint_writes t where run_id = $paused;
+SQL
+}
+kept > "$scratch/kept.before"
+if [ "$(grep -c -E '^(vectors|checkpoints|values|writes)\|[1-9][0-9]*\|[0-9a-f]{32}$' "$scratch/kept.before")" != "4" ]; then
+  fail "the dump would hold no vector or no checkpoint: $(cut -d '|' -f 1,2 "$scratch/kept.before" | tr '\n' ' ')"
+fi
+
 echo "-- deploy: backup"
 count_users() {
   dbsql <<'SQL' | tr -d '[:space:]'
@@ -1334,6 +1400,19 @@ listed="$(cap=60 compose run --rm --no-deps -T backup restore.sh | tr -d '\r' | 
 cap=120 compose run --rm --no-deps -T backup restore.sh "$dump" "--replace=feedback" 2>&1 || fail "the restore failed"
 # Before anything migrates: what the restore made is what was dumped.
 [ "$(echo 'select count(*) from public_checkpoints.checkpoint_migrations' | dbsql)" = 10 ] || fail "checkpoint schema was not restored"
+kept > "$scratch/kept.after"
+cmp -s "$scratch/kept.before" "$scratch/kept.after" || fail "the restored vectors or checkpoints differ from the source's"
+# The documented count, by hand.
+counted="$(cap=60 compose run --rm --no-deps -T backup verify.sh "$dump" feedback 2>&1)" || fail "the restored rows differ from the dump's: $counted"
+[[ "$counted" =~ with\ [1-9][0-9]*\ vectors\ and\ [1-9][0-9]*\ checkpoints ]] || fail "the count found no vector or no checkpoint: $counted"
+# One vector short: the count says which table, and no row. Nothing after this reads the vector.
+vectors="$(dbsql <<< 'select count(*) from embeddings')"
+dbsql >/dev/null <<< 'delete from embeddings where id = (select min(id) from embeddings)'
+short="$(cap=60 compose run --rm --no-deps -T backup verify.sh "$dump" feedback 2>&1)" && fail "the count passed with a vector missing"
+case "$short" in
+  *"verify: public.embeddings has $((vectors - 1)) rows, the dump has $vectors"*) ;;
+  *) fail "the count failed for another reason than the missing vector: $short" ;;
+esac
 catalogue > "$scratch/catalogue.after"
 if ! cmp -s "$scratch/catalogue.before" "$scratch/catalogue.after"; then
   diff "$scratch/catalogue.before" "$scratch/catalogue.after" >&2 || true
@@ -1346,7 +1425,24 @@ if ! cap=$((WAIT_SECONDS + 120)) compose up --detach --wait --wait-timeout "$WAI
   fail "the stack did not become healthy on the restored database"
 fi
 sign_in
-echo "deploy: restored on a new machine; the catalogue matches, workspaces stay apart, the account signs in again"
+# The restored checkpoints carry the investigation to its end: a decision is taken, and they are gone.
+(umask 077; printf 'Authorization: Bearer %s\n' "$token" > "$scratch/auth.hdr")
+[ "$(api --request POST "$v1/investigations/$paused/reject" --header 'Content-Type: application/json' --data '{"revision":1}')" = "200" ] \
+  || fail "the restored investigation took no decision: $(cat "$scratch/answer.json")"
+rm -f "$scratch/auth.hdr"
+cap=60 dbsql <<SQL || fail "the restored investigation did not finish from its checkpoints"
+do \$\$
+begin
+  for i in 1..400 loop
+    if exists (select from agent_runs where id = $paused and status = 'rejected')
+      and not exists (select from public_checkpoints.checkpoints where run_id = $paused) then return; end if;
+    perform pg_sleep(0.1);
+  end loop;
+  raise exception 'The restored investigation is still open';
+end
+\$\$;
+SQL
+echo "deploy: restored on a new machine; the catalogue, the vectors and the checkpoints match, a paused investigation finishes, workspaces stay apart, the account signs in again"
 
 if [ "${CHECK_LLM:-0}" = "1" ]; then
   llm_step

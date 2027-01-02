@@ -20,6 +20,9 @@ use Illuminate\Support\Facades\Config;
  */
 final class MaskImportJob extends WorkspaceJob implements ShouldBeUniqueUntilProcessing
 {
+    // The payload key the import's id travels under, for the resume to find a waiting run by.
+    public const string IMPORT_KEY = 'importId';
+
     public int $tries = 3;
 
     // Seconds after which the worker ends a run that hangs; the retry takes it up again.

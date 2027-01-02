@@ -244,12 +244,20 @@ docker compose exec backup restore.sh "$dump" --replace=feedback
 `--replace=<database>` must name the database (`POSTGRES_DB`): the dump name alone does nothing.
 The script refuses while a backup runs (it shares the backup service's lock, which is why it
 runs inside that service) or while anything is connected to the database. It restores into a new
-database, checks that it has the tables the archive lists and a migration record, and only then
-renames it in place of the old one. A dump that fails to restore or to verify leaves the original
-untouched and removes the new database. The replaced database is kept under a new name and the
-script prints how to drop it (`RESTORE_DROP_OLD=1` drops it at once). The restore drill in
+database, checks that it has the tables the archive lists, a migration record and, table by table,
+as many rows as the archive, and only then renames it in place of the old one. A dump that fails
+to restore or to verify leaves the original untouched and removes the new database. The replaced
+database is kept under a new name and the script prints how to drop it (`RESTORE_DROP_OLD=1` drops it at once). The restore drill in
 `scripts/check_deploy.sh` restores a truncated dump, whose catalogue still reads, and shows that
 nothing changed.
+
+The row count is a script of its own. It names each table that differs, and prints how many vectors
+and agent checkpoints there are. Run it before the services start: from then on the counts move.
+It compares counts, not contents.
+
+```sh
+docker compose run --rm --no-deps backup verify.sh "$dump" feedback
+```
 
 To restore on a new machine, with the same `.env`:
 
@@ -281,10 +289,10 @@ the stack starts, the worker discards those and `workspaces:sweep` removes its u
 docker compose up -d
 ```
 
-With no erase to repeat, the migrations run only at the last step, on the restored database. The drill does these steps
-and compares roles, extensions, row-level policies, grants and functions of the restored database
-with the source's before that step, and shows that a row of a second workspace stays invisible to
-the first.
+With no erase to repeat, the migrations run only at the last step, on the restored database. The
+drill does these steps with a vector and a paused investigation in the dump. It compares roles,
+extensions, row-level policies, grants and functions of the restored database with the source's
+before that step, and shows that a row of a second workspace stays invisible to the first.
 
 ## What is exposed
 
@@ -629,7 +637,8 @@ second signal arrives during clean-up. The whole script has a deadline
   access lines were written;
 - takes a backup, tries restores that must refuse (a connected client, no acknowledgement, a
   truncated dump), destroys the database and dump volumes, restores on the new volume and signs
-  in again.
+  in again; finds the same vector and the same checkpoints of an investigation that waited for
+  approval, shows that the row count notices a missing vector, and lets the investigation finish.
 
 **It does not start the bridge or its model fetch**: that is a download of 742 MiB on every run.
 So the model fetch, the bridge's health check and the `bridge_models` volume are not covered by

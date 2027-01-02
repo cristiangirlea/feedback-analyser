@@ -1110,7 +1110,9 @@ the names in hard social-media text. It is not anonymisation and not a complianc
   import id, until it starts. Its lock is taken only once the transaction that parsed the import
   commits, and lasts a little over a run and the longest pause (`MASK_JOB_TIMEOUT`, plus
   `MASK_PAUSE_SECONDS` or the 300 seconds a `Retry-After` may ask, plus 5 seconds), since the
-  lease, not the lock, keeps a second run off the import.
+  lease, not the lock, keeps a second run off the import. Before it queues a run, the
+  resume also looks in the database queue for one of that import, so workers that stay stopped
+  for longer than the lock lives leave one run waiting, not one more at each resume.
 - **One run at a time.** A run takes the import's lease (`imports.mask_lease`, until
   `mask_lease_until`: `MASK_JOB_TIMEOUT` plus 5 seconds) for its whole length and gives it back at
   the end. A run that finds the lease held ends at once without touching a row or a count, and
