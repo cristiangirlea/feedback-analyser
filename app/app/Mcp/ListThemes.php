@@ -4,7 +4,9 @@ namespace App\Mcp;
 
 use App\Tools\Tool;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
+use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
+#[IsReadOnly]
 final class ListThemes extends FeedbackTool
 {
     protected string $name = 'list_themes';

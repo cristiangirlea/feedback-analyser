@@ -384,7 +384,7 @@ it('cannot be pointed at a workspace or a source by a request: no request sets o
     ($this->seed)(['--rows' => '5']);
     [$demo] = ($this->demoIds)();
     $source = everywhere('sources')->where('workspace_id', $demo)->value('id');
-    $token = tokenFor(app(WorkspaceContext::class)->run($demo, fn (): Workspace => Workspace::query()->findOrFail($demo)), $this->owner)->plainText;
+    $token = tokenFor(app(WorkspaceContext::class)->run($demo, fn (): Workspace => Workspace::query()->findOrFail($demo)), $this->owner, canWrite: true)->plainText;
 
     call($token, 'PATCH', "api/v1/workspaces/{$demo}", ['name' => 'Renamed', 'demo' => false])->assertOk();
     call($token, 'PATCH', "api/v1/workspaces/{$demo}/sources/{$source}", ['name' => 'Renamed', 'demo' => false])->assertOk();
@@ -397,7 +397,7 @@ it('finds its source again by the marker after a person renamed it, and adds not
     ($this->seed)(['--rows' => '5']);
     [$demo] = ($this->demoIds)();
     $source = everywhere('sources')->where('workspace_id', $demo)->value('id');
-    $token = tokenFor(app(WorkspaceContext::class)->run($demo, fn (): Workspace => Workspace::query()->findOrFail($demo)), $this->owner)->plainText;
+    $token = tokenFor(app(WorkspaceContext::class)->run($demo, fn (): Workspace => Workspace::query()->findOrFail($demo)), $this->owner, canWrite: true)->plainText;
     call($token, 'PATCH', "api/v1/workspaces/{$demo}/sources/{$source}", ['name' => 'Our sample'])->assertOk();
     $before = ($this->made)();
 

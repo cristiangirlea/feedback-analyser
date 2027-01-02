@@ -36,9 +36,12 @@ final class WorkspaceLocks
 
     public function bearer(ApiToken $token): void
     {
-        if (! ApiToken::lockBearer($token)?->isUsable()) {
+        $locked = ApiToken::lockBearer($token);
+        if (! $locked?->isUsable()) {
             throw new AuthenticationException;
         }
+
+        $locked->requireWrite();
     }
 
     /**

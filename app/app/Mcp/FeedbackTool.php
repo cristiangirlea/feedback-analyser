@@ -27,7 +27,7 @@ abstract class FeedbackTool extends McpTool
 
     public function annotations(): array
     {
-        return ['readOnlyHint' => true, 'openWorldHint' => false, 'destructiveHint' => false];
+        return parent::annotations() + ['openWorldHint' => false, 'destructiveHint' => false];
     }
 
     public function toArray(): array

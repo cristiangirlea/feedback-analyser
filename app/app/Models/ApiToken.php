@@ -5,14 +5,18 @@ namespace App\Models;
 use App\Models\Concerns\BelongsToWorkspace;
 use App\Models\Scopes\WorkspaceScope;
 use App\Support\WorkspaceContext;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
+use LogicException;
 use SensitiveParameter;
 
 /**
  * @property int $id
  * @property int $workspace_id
  * @property int $user_id
+ * @property bool $can_write
  * @property string $name
  * @property string $prefix
  * @property string $token_hash
@@ -24,9 +28,13 @@ use SensitiveParameter;
  */
 class ApiToken extends Model
 {
-    use BelongsToWorkspace;
+    use BelongsToWorkspace {
+        performInsert as private insertInWorkspace;
+    }
 
-    protected $fillable = ['user_id', 'name', 'prefix', 'token_hash', 'expires_at'];
+    public const string READ_ONLY_MESSAGE = 'This token can only read.';
+
+    protected $fillable = ['user_id', 'name', 'can_write', 'prefix', 'token_hash', 'expires_at'];
 
     protected $hidden = ['token_hash'];
 
@@ -36,10 +44,25 @@ class ApiToken extends Model
     protected function casts(): array
     {
         return [
+            'can_write' => 'boolean',
             'last_used_at' => 'datetime',
             'revoked_at' => 'datetime',
             'expires_at' => 'datetime',
         ];
+    }
+
+    /**
+     * The column's default is the full role, for an older release that still inserts; this one always chooses.
+     *
+     * @param  Builder<static>  $query
+     */
+    protected function performInsert(Builder $query): bool
+    {
+        if (! array_key_exists('can_write', $this->getAttributes())) {
+            throw new LogicException('A token is issued with its abilities.');
+        }
+
+        return $this->insertInWorkspace($query);
     }
 
     /**
@@ -65,6 +88,13 @@ class ApiToken extends Model
             $bearer->workspace_id,
             fn (): ?self => self::query()->lockForUpdate()->find($bearer->id),
         );
+    }
+
+    public function requireWrite(): void
+    {
+        if (! $this->can_write) {
+            throw new AuthorizationException(self::READ_ONLY_MESSAGE);
+        }
     }
 
     public function isUsable(): bool

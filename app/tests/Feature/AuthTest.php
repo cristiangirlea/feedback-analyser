@@ -158,7 +158,7 @@ it('signs in a person with one workspace without asking which', function () {
         ->assertJsonStructure(['data' => ['token', 'user' => ['id', 'name', 'email']]]);
 });
 
-it('signs in and registers beside any bearer that is not a run token, as it does without one', function () {
+it('ignores a full API token or an unknown bearer on password routes and rejects a run token', function () {
     $actor = actor();
     $run = Secret::generate(Secret::RUN)['plainText'];
     foreach ([$actor->token, 'nonsense', substr($run, 0, -1), 'fba'.substr($run, 3)] as $bearer) {

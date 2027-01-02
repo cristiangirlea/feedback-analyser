@@ -133,6 +133,13 @@ it('gives each role exactly what it may do', function (Role $role, string $route
         default => $value,
     }, $body);
 
+    $reader = tokenFor($workspace, $actor->user);
+    $read = $method === 'GET' || $route === 'POST api/v1/mcp';
+    $restricted = call($reader->plainText, $method, $uri, $body)->assertStatus($read ? $expected : 403);
+    if (! $read) {
+        $restricted->assertExactJson(['message' => 'This token can only read.']);
+    }
+
     $response = call($actor->token, $method, $uri, $body)->assertStatus($expected);
     if ($method === 'GET' && str_ends_with($template, '/split')) {
         $response->assertJsonPath('data.part_count', 2);

@@ -10,7 +10,7 @@ use App\Console\Commands\SweepWorkspacesCommand;
 use App\Embedding\EmbeddingResume;
 use App\Http\Controllers\HealthController;
 use App\Http\Middleware\AuthenticateApiToken;
-use App\Http\Middleware\EnsureWorkspaceMatchesToken;
+use App\Http\Middleware\EnsureTokenAccess;
 use App\Http\Middleware\KeepToolPost;
 use App\Http\Middleware\ThrottleByTokenOrCredentials;
 use App\Imports\UploadCleanup;
@@ -54,13 +54,16 @@ return Application::configure(basePath: dirname(__DIR__))
         // An address reaches its one normaliser as it was sent, so a control character at either end is refused, not dropped.
         $middleware->trimStrings(except: [
             'email',
+            // A form must name each ability exactly, just like JSON.
+            'abilities.*',
             // The confirmation must match even at the ends of the name.
             fn (Request $request): bool => $request->isMethod('DELETE') && preg_match('~^api/v1/workspaces/[0-9]+$~', $request->decodedPath()) === 1,
         ]);
-        $middleware->alias([
-            'auth.token' => AuthenticateApiToken::class,
-            'throttle.either' => ThrottleByTokenOrCredentials::class,
-            'workspace.match' => EnsureWorkspaceMatchesToken::class,
+        // Every API route charges its limit before checking what the bearer may do.
+        $middleware->api(prepend: [
+            AuthenticateApiToken::class,
+            ThrottleByTokenOrCredentials::class,
+            EnsureTokenAccess::class,
         ]);
     })
     ->withSchedule(function (Schedule $schedule): void {

@@ -54,7 +54,7 @@ afterEach(function () {
 });
 
 it('serialises two erases at the workspace and lets only the first commit', function () {
-    $second = tokenFor($this->owner->workspace, $this->owner->user);
+    $second = tokenFor($this->owner->workspace, $this->owner->user, canWrite: true);
     DB::beginTransaction();
     app(WorkspaceContext::class)->run($this->id, fn () => app(WorkspaceLocks::class)->workspace());
     reviewWorker($second->plainText, $this->request, function ($pid, $line) {

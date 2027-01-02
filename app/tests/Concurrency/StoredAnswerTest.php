@@ -828,7 +828,7 @@ it('checks the bearer under the recording locks after the writer returns', funct
         }
     });
     foreach (['revoked_at' => now(), 'expires_at' => now()->subMinute()] as $field => $time) {
-        $token = tokenFor($this->owner->workspace, $this->owner->user);
+        $token = tokenFor($this->owner->workspace, $this->owner->user, canWrite: true);
         $this->app->instance(Writer::class, new ScriptedWriter(function () use ($token, $field, $time, &$locks) {
             $locks = [];
             DB::table('api_tokens')->where('id', $token->token->id)->update([$field => $time]);
@@ -906,7 +906,7 @@ it('keeps the rating when the role is lowered before the locks are held', functi
 it('shares three places across sessions and releases them on all exits', function () {
     $places = app(AskPlaces::class);
     $user = $this->owner->user->id;
-    $second = tokenFor($this->owner->workspace, $this->owner->user);
+    $second = tokenFor($this->owner->workspace, $this->owner->user, canWrite: true);
     $busy = function () use ($second) {
         call($second->plainText, 'POST', $this->questions, ['question' => RAW_ASK])->assertStatus(503)
             ->assertHeader('Retry-After', '5')->assertExactJson(['code' => 'ask_busy']);

@@ -50,6 +50,16 @@ it('limits register and sign-in per address whatever the email', function () {
     call(null, 'POST', 'api/v1/login', ['email' => 'person1@example.test', 'password' => 'a-long-enough-password'])->assertStatus(429);
 });
 
+it('counts a wrong password against the sign-in limit, also beside a valid token', function () {
+    config(['limits.auth.per_email_and_address' => 2]);
+    $actor = actor();
+    $attempt = fn () => call($actor->token, 'POST', 'api/v1/login', ['email' => $actor->user->email, 'password' => 'wrong-password']);
+
+    $attempt()->assertUnauthorized();
+    $attempt()->assertUnauthorized();
+    $attempt()->assertStatus(429);
+});
+
 it('ignores a forwarded address unless the proxy is trusted', function () {
     config(['limits.auth.per_email_and_address' => 2]);
     $attempt = fn (string $forwardedFor) => $this->withHeader('X-Forwarded-For', $forwardedFor)
