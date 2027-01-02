@@ -240,7 +240,8 @@ POST, GET by id and PUT return the same detail under `data`. It adds these field
   The third applies the original filters to today's comments.
 - `confidence` is null for a refusal or missing bands. For an answer the recorded threshold
   starts `low`. The two scores in `ask.bands` for that mode start `medium` and `high`,
-  inclusive. All four entries are null pending measurement.
+  inclusive. Vector search and fused search with the rerank step have them. Fused search without
+  it shows no confidence, because its measured bands did not hold.
 
 A failure returns `code` alone. Usual authentication, pagination and server errors still apply.
 

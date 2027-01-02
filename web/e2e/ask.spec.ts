@@ -80,6 +80,7 @@ test('a viewer reads answers and ratings, and can neither ask nor rate', async (
   await nothingToSend();
   await page.goto(`/ask/${r.main.id}`);
   await expect(page.locator('main')).toContainText('Not rated');
+  await expect(page.locator('main')).toContainText('Retrieval confidence is medium.');
   await expect(page.locator('#citation-1 a')).toBeVisible();
   await nothingToSend();
   await page.goto(`/comments?workspace=${r.workspace}&rating=3`);
