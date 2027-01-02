@@ -8,15 +8,17 @@ use App\Imports\Uploads;
 use App\Jobs\MaskImportJob;
 use App\Models\Import;
 use App\Models\ImportRow;
+use App\Queue\WaitingJobs;
 use App\Support\WorkspaceContext;
 use Throwable;
 
 /**
  * Queues the masking of every parsed import with pending rows that no run works on and that is
  * neither paused nor held for a person, unless that hold has run out. The job is unique per
- * import while it waits, so one already queued is not queued twice. This picks up an import
- * whose run was never queued: one parsed before an upgrade, a dispatch that was lost, a run that
- * stopped on the synchronous queue. A parsed import keeps its upload, so the disk names every one.
+ * import only while its lock lives, so the queue itself is asked first: one already queued is
+ * not queued twice. This picks up an import whose run was never queued: one parsed before an
+ * upgrade, a dispatch that was lost, a run that stopped on the synchronous queue. A parsed
+ * import keeps its upload, so the disk names every one.
  */
 final class MaskingResume
 {
@@ -64,7 +66,10 @@ final class MaskingResume
             return false;
         }
 
-        MaskImportJob::dispatch($workspaceId, $import->id);
+        // Workers stopped for longer than the unique lock lives leave the one run waiting, and it is enough.
+        if (! WaitingJobs::has(MaskImportJob::class, MaskImportJob::IMPORT_KEY, $import->id)) {
+            MaskImportJob::dispatch($workspaceId, $import->id);
+        }
 
         return true;
     }
