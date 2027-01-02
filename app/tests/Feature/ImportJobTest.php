@@ -7,7 +7,6 @@ use App\Imports\MappedRow;
 use App\Jobs\ImportFileJob;
 use App\Support\WorkspaceContext;
 use Illuminate\Database\Events\QueryExecuted;
-use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -24,7 +23,7 @@ beforeEach(function () {
     $this->base = "api/v1/workspaces/{$this->editor->workspace->id}";
     $this->counts = fn (int $import): array => call($this->editor->token, 'GET', "{$this->base}/imports/{$import}")->assertOk()->json('data.rows');
     $this->status = fn (int $import): string => importOf($this->editor, $import)->status->value;
-    $this->work = fn (array $options = []): int => Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0] + $options);
+    $this->work = workUntilEmpty(...);
 });
 
 /**

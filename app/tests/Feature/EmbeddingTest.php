@@ -240,7 +240,7 @@ it('sends only masked text: a planted original never reaches the bridge\'s embed
 
     importFile($this->editor, $this->source, "comment\n\"Ada Lovelace wrote from planted.value@example.test. The parcel was late.\"\n");
     // Capped, so a run that keeps queuing itself ends the worker; the empty queue asserted below then fails.
-    Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0, '--max-jobs' => 50, '--max-time' => 120]);
+    workUntilEmpty(['--max-jobs' => 50, '--max-time' => 120]);
 
     $sent = embedTextsSent($this->transport);
     $everything = [json_encode($sent), implode("\n", $payloads), implode("\n", $this->logged)];
@@ -518,7 +518,7 @@ it('queues the embedding of a workspace when a comment is stored, with the works
         ->and(unserialize($payloads[0]['data']['command'])->workspaceId)->toBe($this->workspace);
 
     // Capped, so a run that keeps queuing itself ends the worker; the empty queue asserted below then fails.
-    Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0, '--max-jobs' => 50, '--max-time' => 120]);
+    workUntilEmpty(['--max-jobs' => 50, '--max-time' => 120]);
 
     expect(($this->vectors)())->toHaveCount(2)
         ->and(DB::table('jobs')->count())->toBe(0)
