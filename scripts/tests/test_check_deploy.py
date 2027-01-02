@@ -1053,9 +1053,13 @@ class DocumentedStepsTest(unittest.TestCase):
         self.assertIn("backup import.sh", script)
         self.assertNotIn('compose cp "$(native "$scratch")/$dump" "backup:', script)
         self.assertIn("backup import.sh", read("deploy", "README.md"))
+        self.assertIn("backup verify.sh", script)
+        # No backup service runs yet on a new machine, so the documented form starts a container of its own.
+        self.assertIn("run --rm --no-deps backup verify.sh", read("deploy", "README.md"))
 
     def test_the_backup_image_carries_the_import_command(self):
         self.assertIn("import.sh", read("deploy", "backup", "Dockerfile"))
+        self.assertIn("verify.sh", read("deploy", "backup", "Dockerfile"))
 
 
 class UploadLimitsTest(unittest.TestCase):
@@ -1346,6 +1350,15 @@ case "$(basename "$0")" in
         [ -n "${STUB_BAD_DUMP:-}" ] && exit 1
         printf '%s\n' '1; 1259 1 TABLE public users owner' '2; 1259 2 TABLE public migrations owner' '3; 0 0 TABLE DATA public users owner'
         exit 0 ;;
+      *" --data-only "*)
+        # Rows like any other: one that looks like a header, a null, an empty one, an escaped end mark and an escaped newline.
+        printf 'SET lock_timeout = 0;\n\nCOPY public.users (name, id) FROM stdin;\nSECRETROW-4711\t1\nCOPY public.fake (id) FROM stdin;\t2\n\\\\.\t3\na\\nb\t4\n\n\\.\n\n\n'
+        printf 'COPY public.sources (id) FROM stdin;\n\\.\n\n\nCOPY public.embeddings (id) FROM stdin;\n1\n\\N\n3\n'
+        [ -n "${STUB_CUT:-}" ] && exit 0
+        printf '\\.\n\n\nCOPY public_checkpoints.checkpoints (id) FROM stdin;\n1\n\\.\n'
+        [ -n "${STUB_QUOTED:-}" ] && printf 'COPY public."a|b" (id) FROM stdin;\n1\n\\.\n'
+        [ -n "${STUB_UNREAD:-}" ] && exit 1
+        exit 0 ;;
     esac
     if [ -n "${STUB_RESTORE_FAILS:-}" ]; then
       echo 'pg_restore: error: could not execute query: ERROR:  duplicate key' >&2
@@ -1367,6 +1380,10 @@ case "$(basename "$0")" in
         input="$(cat)"
         printf 'SQL: %s\n' "$input" >> "$STUB_SQL"
         case "$input" in *pg_stat_activity*) echo "${STUB_OTHERS:-0}" ;; esac
+        case "$input" in *gexec*)
+          [ -n "${STUB_COUNT_FAILS:-}" ] && { echo 'DETAIL: SECRETROW-4711' >&2; exit 3; }
+          printf '%s\n' ${STUB_COUNTS:-'public.users|5' 'public.sources|0' 'public.embeddings|3' 'public_checkpoints.checkpoints|1'} ;;
+        esac
         case "$input" in *"create database"*) if [ -n "${STUB_CREATE_FAILS:-}" ]; then exit 1; fi ;; esac ;;
     esac ;;
 esac
@@ -1574,6 +1591,44 @@ class BackupScriptsTest(unittest.TestCase):
         done = self.run_script("restore.sh", name, "--replace=feedback", STUB_ROWS="0")
         self.assertEqual(done.returncode, 1)
         self.assertIn("migration record is empty", done.stderr)
+
+    def test_a_restored_database_that_lost_rows_is_not_swapped_in(self):
+        name = self.make_dumps(1)[0]
+        done = self.run_script("restore.sh", name, "--replace=feedback", STUB_COUNTS="public.users|5 public.sources|0 public.embeddings|2 public_checkpoints.checkpoints|1")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("verify: public.embeddings has 2 rows, the dump has 3", done.stderr)
+        self.assertIn("feedback is unchanged", done.stderr)
+        log = self.sql_log()
+        self.assertNotIn("rename to", log)
+        self.assertRegex(log, r'drop database if exists "feedback_restore_\d+" with \(force\)')
+        self.assertFalse(os.path.exists(self.lock))
+
+    def test_the_count_passes_when_every_table_holds_the_rows_of_the_dump(self):
+        name = self.make_dumps(1)[0]
+        done = self.run_script("verify.sh", name, "feedback")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(done.stdout, "verify: 4 tables have as many rows as in the dump, with 3 vectors and 1 checkpoints\n")
+
+    def test_the_count_names_each_table_that_differs_and_no_row(self):
+        name = self.make_dumps(1)[0]
+        done = self.run_script("verify.sh", name, "feedback", STUB_COUNTS="public.users|6 public.sources|0 public.embeddings|3 public.extra|1")
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(sorted(done.stdout.splitlines()), [
+            "verify: public.extra is not in the dump",
+            "verify: public.users has 6 rows, the dump has 5",
+            "verify: public_checkpoints.checkpoints is missing, the dump has 1 rows",
+        ])
+        self.assertNotIn("SECRETROW", done.stdout + done.stderr)
+
+    def test_a_dump_or_a_database_that_cannot_be_counted_fails_the_count(self):
+        name = self.make_dumps(1)[0]
+        for stub in ("STUB_UNREAD", "STUB_CUT", "STUB_QUOTED", "STUB_COUNT_FAILS"):
+            done = self.run_script("verify.sh", name, "feedback", **{stub: "1"})
+            self.assertEqual(done.returncode, 1, stub)
+            self.assertIn("cannot be", done.stderr, stub)
+            self.assertNotIn("SECRETROW", done.stdout + done.stderr)
+        self.assertEqual(self.run_script("verify.sh", "feedback-missing.dump", "feedback").returncode, 1)
+        self.assertEqual(self.run_script("verify.sh", name).returncode, 2)
 
     def test_a_database_name_too_long_for_its_staging_names_is_refused_before_anything_is_made(self):
         name = self.make_dumps(1)[0]
