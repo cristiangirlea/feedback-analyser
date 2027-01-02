@@ -43,9 +43,7 @@ final readonly class ImportLifecycle
             return null;
         }
 
-        $this->locks->workspace();
-
-        if (Source::query()->lockForUpdate()->find($sourceId) === null) {
+        if ($this->locks->ifPresent() === null || Source::query()->lockForUpdate()->find($sourceId) === null) {
             return null;
         }
 

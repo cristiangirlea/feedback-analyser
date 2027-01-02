@@ -17,7 +17,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   return (
     <main className="mx-auto max-w-sm p-6 pt-16">
       <LoginForm
-        notice={expired ? EXPIRED_TEXT : undefined}
+        notice={expired ? EXPIRED_TEXT : params.notice === 'erased' ? 'The workspace has been erased. You are signed out.' : undefined}
         warning={params.notice === 'unrevoked' ? UNREVOKED_TEXT : undefined}
         initial={problem ? [problem] : []}
       />

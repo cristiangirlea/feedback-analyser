@@ -16,6 +16,7 @@ use App\Services\Invitations;
 use App\Services\IssuedToken;
 use App\Support\EmailAddress;
 use App\Support\RequestBody;
+use App\Support\WorkspaceLocks;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
@@ -82,23 +83,34 @@ final class AuthController extends Controller
 
         $memberships = $this->membershipsOf($user);
 
-        if ($memberships->isEmpty()) {
-            return response()->json(['message' => 'This account belongs to no workspace.'], 403);
-        }
-
         $membership = array_key_exists('workspace_id', $data)
             ? Membership::acrossWorkspacesFor($user->id)->where('workspace_id', (int) $data['workspace_id'])->first()
             : ($memberships->count() === 1 ? $memberships->first() : null);
 
-        if ($membership === null) {
+        $issued = $membership === null ? null : $this->context()->run($membership->workspace_id, fn () => DB::transaction(function () use ($user): ?IssuedToken {
+            if (app(WorkspaceLocks::class)->ifPresent() === null) {
+                return null;
+            }
+            $this->lockMemberships([$user->id]);
+
+            return $this->tokens->signIn($user, membershipLocked: true);
+        }));
+
+        if ($membership === null || $issued === null) {
+            // An erase can commit between the membership list and the token lock.
+            if ($membership !== null || array_key_exists('workspace_id', $data)) {
+                $memberships = $this->membershipsOf($user);
+            }
+            if ($memberships->isEmpty()) {
+                return response()->json(['message' => 'This account belongs to no workspace.'], 403);
+            }
+
             return response()->json([
                 'message' => 'Choose one of your workspaces.',
                 'errors' => ['workspace_id' => ['Choose one of your workspaces.']],
                 'workspaces' => $memberships->map(fn (Membership $m): array => Present::workspace($m->workspace, $m->role))->all(),
             ], 422);
         }
-
-        $issued = $this->context()->run($membership->workspace_id, fn (): IssuedToken => $this->tokens->signIn($user));
 
         return response()->json(['data' => [
             'token' => $issued->plainText,
@@ -190,7 +202,9 @@ final class AuthController extends Controller
 
             return $this->context()->run($found->workspace_id, function () use ($data, $found): array {
                 // The same order as every write: the workspace, its memberships, then the invitation.
-                $this->lockWorkspace();
+                if (app(WorkspaceLocks::class)->ifPresent() === null) {
+                    throw ValidationException::withMessages(['invitation' => [self::UNUSABLE_INVITATION]]);
+                }
                 $this->lockMemberships([]);
                 $invitation = $this->invitations->lockPending($found);
 

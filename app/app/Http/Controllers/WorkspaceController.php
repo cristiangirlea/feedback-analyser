@@ -8,11 +8,15 @@ use App\Jobs\TrendWorkspaceJob;
 use App\Models\Membership;
 use App\Models\Workspace;
 use App\Rules\NoSecret;
+use App\Rules\PasswordBytes;
 use App\Support\Audit;
+use App\Workspaces\WorkspaceErasure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Symfony\Component\HttpFoundation\Response;
 
 final class WorkspaceController extends Controller
 {
@@ -50,6 +54,23 @@ final class WorkspaceController extends Controller
         Gate::authorize('view', $workspace);
 
         return response()->json(['data' => $this->present($request, $workspace)]);
+    }
+
+    public function destroy(Request $request, WorkspaceErasure $erasure, ThrottleRequests $throttle): Response
+    {
+        Gate::authorize('erase', $this->currentWorkspace());
+
+        // Reserve outside the transaction so a refused confirmation still counts.
+        return $throttle->handle($request, function () use ($request, $erasure): Response {
+            $data = $this->validateBody($request, [
+                'name' => ['required', 'string', 'max:120'],
+                'password' => ['required', 'string', new PasswordBytes],
+            ]);
+
+            $erasure->erase($this->user($request), $this->token($request), $data['name'], $data['password']);
+
+            return response()->noContent();
+        }, 'auth');
     }
 
     public function update(Request $request): JsonResponse

@@ -59,6 +59,7 @@ export async function callApi(
   options: { token?: string; json?: unknown; address?: string; rename?: boolean } = {},
 ): Promise<ApiResult> {
   const asking = method === 'POST' && /^\/workspaces\/[1-9]\d*\/questions$/.test(path);
+  const erasing = method === 'DELETE' && /^\/workspaces\/[1-9]\d*$/.test(path);
   const headers = headersFor(options);
   if (options.json !== undefined) headers['Content-Type'] = 'application/json';
 
@@ -70,14 +71,14 @@ export async function callApi(
       body: options.json === undefined ? undefined : JSON.stringify(options.json),
       cache: 'no-store',
       redirect: 'manual',
-      signal: AbortSignal.timeout(asking ? ASK_TIMEOUT_MS : options.rename ? RENAME_TIMEOUT_MS : TIMEOUT_MS),
+      signal: AbortSignal.timeout(asking ? ASK_TIMEOUT_MS : erasing ? UPLOAD_TIMEOUT_MS : options.rename ? RENAME_TIMEOUT_MS : TIMEOUT_MS),
     });
   } catch {
     return { kind: 'unreachable' };
   }
 
-  const result = await interpret(response, Boolean(options.token), asking || options.rename);
-  if (result.kind === 'rejected' && result.status === 503 && !asking && result.body.code !== 'masking_failed') return { kind: 'unreachable' };
+  const result = await interpret(response, Boolean(options.token), asking || erasing || options.rename);
+  if (result.kind === 'rejected' && result.status === 503 && !asking && !erasing && result.body.code !== 'masking_failed') return { kind: 'unreachable' };
   return result;
 }
 

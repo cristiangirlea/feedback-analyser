@@ -57,6 +57,8 @@ const ALLOWED_WAYS_ROUND = [
     // The same table, for the same reason.
     'Jobs/GroupWorkspaceJob.php' => ['DB::table('],
     'Jobs/NameWorkspaceJob.php' => ['DB::table('],
+    // Pending and reserved queue rows are identified by their workspace payload.
+    'Workspaces/WorkspaceErasure.php' => ['DB::table('],
     // Set-based updates of vectors the builder cannot write; each names the workspace on every table it reads or writes.
     'Themes/ThemeCentres.php' => ['DB::insert/update/delete('],
     // Reads the search records too, by the workspace in the query: the score of a question whose answer failed.

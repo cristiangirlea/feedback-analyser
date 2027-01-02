@@ -1,5 +1,7 @@
 import { headers } from 'next/headers';
+import Link from 'next/link';
 import { redirect } from 'next/navigation';
+import { LINK } from '@/components/Notice';
 import { clientAddress } from '@/lib/address';
 import { SIGN_IN_AGAIN, failureText } from '@/lib/failure';
 import { CREDENTIALS_TEXT, UNREACHABLE_TEXT, rateLimitText, switchFailure, waitFrom } from '@/lib/messages';
@@ -142,6 +144,11 @@ export default async function WorkspacesPage({ searchParams }: { searchParams: P
           Switch
         </button>
       </form>
+      {workspace.role === 'owner' ? (
+        <p className="mt-8 border-t pt-4 text-red-800">
+          <Link href="/workspaces/erase" prefetch={false} className={LINK}>Erase this workspace</Link>
+        </p>
+      ) : null}
     </>
   );
 }

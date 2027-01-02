@@ -38,6 +38,7 @@ Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <
 | `POST /invitations/accept` | member, or email and password | Joins the inviting workspace; works only for the invited address. With a token the answer is the workspace; with an email and password it is a token for it |
 | `GET /workspaces/{workspace}` | viewer | Shows the workspace and its trend settings |
 | `PATCH /workspaces/{workspace}` | owner | Changes one or more of `name`, `trend_factor` and `trend_minimum` |
+| `DELETE /workspaces/{workspace}` | owner | Erases the current workspace. Send its exact `name` and your `password` in the JSON body |
 | `GET /workspaces/{workspace}/members` | viewer | Lists members |
 | `POST /workspaces/{workspace}/members` | owner | Invites an address with a role; the only answer that shows the invitation's secret. The address of a current member is refused |
 | `PATCH /workspaces/{workspace}/members/{user}` | owner | Changes a role |
@@ -365,6 +366,47 @@ No mail is sent by this slice.
   unverified:** an account proves nothing about who owns its address, and registration tells
   whether an address is taken.
 
+## Erasing a workspace
+
+Only a current owner can erase it. Confirmation uses the sign-in password check and the same
+limits per address, account and pair. A wrong name or password gives 422 on that field.
+Success gives 204. All the workspace's tokens now give 401. Accounts stay. Before erasing
+your only workspace you can create another with `POST /workspaces`. Otherwise you need
+an invitation to sign in again.
+
+`WorkspaceErasure` locks the workspace exclusively, then the memberships in id order,
+then the bearer. It rechecks the role and compares the name under lock. It waits for writes in
+progress, including jobs saving a result. Calls to other services hold no workspace lock.
+The worker discards late results. The transaction removes memberships, invitations,
+tokens, sources, imports, comments, analyses, themes, answers, investigations, drafts,
+checkpoints and the audit log. A trigger removes the search records and job failures,
+which have no foreign key to the workspace. Waiting and reserved jobs and their unique
+locks go too. A job pushed or released afterwards ends quietly when a worker takes it,
+including after a delay.
+
+A search or a failing job could still write such a record once the erase has passed.
+So whoever writes one holds `ErasureLock`, a shared advisory lock per workspace, and
+writes only while the workspace is there. The erase takes the same lock alone, last,
+just before the deletion. Searches never wait for each other, for an import or for
+grouping: only for the deletion of their own workspace, within their time limit. A search
+that reads one snapshot takes the lock before its transaction, since the snapshot would
+still show the erased workspace. Ask takes it only while it stores the record, never while
+a model works.
+
+The cache holds a shared password placeholder. Rate limits keep keyed hashes of account,
+address or token identifiers and counts until expiry. There is no session table. The web
+cookie contains a token that no longer works. The dedup key is derived from
+`IMPORT_DEDUP_KEY` and the workspace id. No workspace key is stored. The sequence
+can reuse an id after a restore of an older dump. Repeat later erases before anyone
+creates a workspace.
+
+After commit, `workspace.erased` records only `workspace_id` and `user_id` with the log time.
+The app removes the private upload directory. A failure logs the workspace id and
+exception class. Every ten minutes `php artisan workspaces:sweep` removes uploads left
+by a race or a failed deletion. In a missing workspace's directory it deletes only files
+with the 40-digit hexadecimal names the app gives them, then the directory if empty. Erasure cannot recall downloads, copies
+sent to a service or earlier backups. See the deployment guide before restoring a dump.
+
 ## Investigations
 
 An editor starts an investigation from an open theme.
@@ -674,8 +716,10 @@ corpus = 'comments' and scope_column = 'workspace_id'
   and scope_value = (nullif(current_setting('app.workspace_id', true), '')::bigint)::text
 ```
 
-The application may read and add records, never change or delete them, and `ReachTest` holds it
-to that. Records are not removed with their workspace: that comes with erasing a workspace.
+The application role can read and add records. `ReachTest` checks that it has no update
+or delete grant. A trigger on `workspaces`, `forget_workspace_records()`, removes them with
+their workspace. The forced policy binds the trigger too, so it sets the workspace for its
+own statements and puts the earlier setting back.
 
 A row can also only point at rows of its own workspace: every reference between workspace tables
 is a foreign key on `(workspace_id, id)`, which the database checks whatever the session says.
@@ -810,9 +854,7 @@ source record, token and draft models.
 Each of these is decided by the work that first uses it.
 
 - **Workspace settings and secrets**: retention, the opt-in
-  encrypted copy of original text and its column (decision D6). The dedup key of a workspace is
-  derived from one installation setting for now (see "Imports"); a stored key per workspace, which
-  erasing the workspace destroys, comes with workspace settings.
+  encrypted copy of original text and its column (decision D6). The dedup key is derived on demand (see "Imports").
 - **Value lists** of `analysis_runs.kind` and `status`,
   `drafts.type` and `status`, and `questions.retrieval_mode`: the design names the columns, not
   all their values. They are bounded strings without a check constraint for now.
@@ -1004,7 +1046,7 @@ the audit log, a cache or the failure record. The text is in the uploaded file o
   next of its source, and its hours are counted from the moment it became that. So a stalled
   import is dealt with before the ones that wait for it, whatever the order the sweep meets
   them in, and the one it wakes starts its hours afresh.
-- A file on the disk that no import names is deleted once it is an hour old.
+- In a live workspace, a file that no import names is deleted once it is an hour old.
 
 `php artisan imports:clean-uploads` does this. Each file is dealt with on its own: one that is
 gone by the time it is read is passed over, and one that cannot be dealt with is reported and
@@ -1778,7 +1820,7 @@ and contains more than white space. An offer that finds no match counts.
   transaction is taken off the queue and recorded, not left for its reservation to expire. A job
   that deletes or releases itself inside its own `handle()` is left alone: the queue's statement
   joins the job's transaction, as the framework has it.
-- A job that fails for good leaves a row in `failed_jobs`: its class, its workspace id, the
+- A final failure leaves a row in `failed_jobs` unless the workspace is gone. It records its class, its workspace id, the
   attempt count, the class of the exception and the time. The row is written in a transaction of
   its own, so a row that cannot be written does not cost the caller its transaction. A record
   written inside a transaction of the caller goes with that transaction: rolled back, it is gone.

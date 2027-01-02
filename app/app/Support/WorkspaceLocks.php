@@ -22,13 +22,16 @@ final class WorkspaceLocks
      * turns on it, so a membership or invitation another request is still creating cannot be
      * missed: every read a decision rests on comes after this, never before.
      */
-    public function workspace(): void
+    public function workspace(): Workspace
+    {
+        return $this->ifPresent() ?? throw new NotFoundHttpException;
+    }
+
+    public function ifPresent(): ?Workspace
     {
         $id = app(WorkspaceContext::class)->id();
 
-        if ($id === null || Workspace::query()->lockForUpdate()->find($id) === null) {
-            throw new NotFoundHttpException;
-        }
+        return $id === null ? null : Workspace::query()->lockForUpdate()->find($id);
     }
 
     public function bearer(ApiToken $token): void

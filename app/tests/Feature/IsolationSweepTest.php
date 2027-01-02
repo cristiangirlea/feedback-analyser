@@ -143,6 +143,7 @@ it('refuses every route to a request without a token and to another workspace', 
         // A real secret of the other workspace, held by someone it was not addressed to.
         'POST api/v1/invitations/accept' => [[[], ['secret' => $theirSecret], [422], 422]],
         'GET api/v1/workspaces/{workspace}' => [[$theirs, [], [404]]],
+        'DELETE api/v1/workspaces/{workspace}' => [[$theirs, [], [404]]],
         'PATCH api/v1/workspaces/{workspace}' => [[$theirs, ['name' => 'Taken Over'], [404]]],
         'GET api/v1/workspaces/{workspace}/members' => [[$theirs, [], [404]]],
         'POST api/v1/workspaces/{workspace}/members' => [[$theirs, ['email' => 'ingrid@example.test', 'role' => 'owner'], [404]]],

@@ -362,7 +362,7 @@ need to re-mask later with a better model; it is off by default (decision D6).
   whole mapped row plus the row's count among identical rows in the file, so "Great" from three
   customers stays three comments and importing the same file twice still adds nothing. Identical
   rows in two different files, with no id and no date, cannot be told from a second import and are
-  reported as duplicates. The key is destroyed when the workspace is erased.
+  reported as duplicates. The workspace key is derived in memory (section 13).
 
 **A number is a filter.** Every count on a screen is the result of a filter (workspace, period,
 source, theme, sentiment, analysis run) that is part of the page address. Opening the number runs
@@ -928,9 +928,16 @@ decision (decision D8).
   The response forbids caching and content type detection.
 - Retention is a workspace setting, off by default: comments older than a set number of months
   are deleted the same way.
-- A workspace can be exported (its masked comments, themes, answers and drafts as files) and
-  erased. Erase removes every row of the workspace, its audit rows, its checkpoints and its dedup
-  key, and leaves one line in a system log: which workspace, when, by whom.
+- A workspace export contains its masked comments, themes, answers and drafts as files.
+- An owner confirms the exact workspace name and their own password to erase a workspace.
+  All its rows go, including audit entries, searches, jobs and checkpoints. Accounts stay.
+  The dedup key is derived from `IMPORT_DEDUP_KEY` and the workspace id. It is never stored
+  separately. After commit the app logs `workspace.erased` with the workspace and user
+  ids and removes the private upload directory. Workers discard late jobs. A lock shared by
+  searches keeps one from leaving a record after the erase. A sweep removes leftover uploads.
+  Earlier backups keep copies until replaced.
+  Restoring an older dump can allow id reuse. Repeat later erases before anyone creates
+  a workspace.
 - The audit log is append-only. Deleting a source keeps the audit rows that say so.
 - The bridge and analyst containers run read-only, as a non-root user, with all capabilities
   dropped and memory and process limits, as the bridge's README shows.

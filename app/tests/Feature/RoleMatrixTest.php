@@ -20,6 +20,7 @@ function roleMatrix(): array
         'create a workspace' => ['POST api/v1/workspaces', ['name' => 'Another One'], [201, 201, 201]],
         'accept an invitation' => ['POST api/v1/invitations/accept', ['secret' => '{secret}'], [200, 200, 200]],
         'show the workspace' => ['GET api/v1/workspaces/{workspace}', [], [200, 200, 200]],
+        'erase the workspace' => ['DELETE api/v1/workspaces/{workspace}', [], [422, 403, 403]],
         'rename the workspace' => ['PATCH api/v1/workspaces/{workspace}', ['name' => 'Renamed'], [200, 403, 403]],
         'list members' => ['GET api/v1/workspaces/{workspace}/members', [], [200, 200, 200]],
         'invite a member' => ['POST api/v1/workspaces/{workspace}/members', ['email' => 'outsider@example.test', 'role' => 'viewer'], [201, 403, 403]],

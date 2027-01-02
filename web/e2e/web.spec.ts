@@ -844,3 +844,51 @@ test('when the API cannot be reached, sign-in and the shell say so', async ({ pa
   // An unreachable API is not an expired session: the token stays.
   expect(await apiStatus(admin.api, token)).toBe(200);
 });
+
+for (const javaScriptEnabled of [true, false]) {
+  test(`erase a private workspace with script ${javaScriptEnabled ? 'on' : 'off'}`, async ({ browser }) => {
+    const person = await viewer();
+    const context = await browser.newContext({ baseURL: WEB_ORIGIN, javaScriptEnabled });
+    try {
+      const page = await context.newPage();
+      await installToken(page, person.sharedToken);
+      await page.goto('/workspaces');
+      await expect(page.getByRole('link', { name: 'Erase this workspace' })).toHaveCount(0);
+      await page.goto('/workspaces/erase');
+      await expect(page.getByTestId('not-allowed')).toContainText('Your role');
+      await expect(page.getByRole('button', { name: 'Erase workspace' })).toHaveCount(0);
+
+      if (!javaScriptEnabled) {
+        const me = await admin.api.get('/api/v1/me', { headers: { Authorization: 'Bearer ' + person.sharedToken } });
+        const id = (await me.json()).data.user.id;
+        const removed = await admin.api.delete('/api/v1/workspaces/' + admin.workspace.id + '/members/' + id, {
+          headers: { Authorization: 'Bearer ' + admin.token },
+        });
+        expect(removed.status()).toBe(204);
+      }
+      const token = await apiSignIn(admin.api, person, person.own.id);
+      await installToken(page, token);
+      await page.goto('/workspaces');
+      await page.getByRole('link', { name: 'Erase this workspace' }).click();
+      await expect(page.getByRole('heading', { name: `Erase ${person.own.name}?` })).toBeVisible();
+      await expect(page.getByText(/nightly backups/)).toBeVisible();
+      await expect(page.getByText(/only workspace/)).toHaveCount(javaScriptEnabled ? 0 : 1);
+      const form = page.getByRole('form', { name: 'Erase workspace' });
+      await form.getByLabel('Workspace name').fill(person.own.name + ' ');
+      await form.getByLabel('Password').fill('incorrect');
+      await form.getByRole('button').click();
+      await expect(form.getByRole('alert')).toHaveCount(2);
+      await expect(form.getByLabel('Password')).toHaveValue('');
+      await form.getByLabel('Workspace name').fill(person.own.name);
+      await form.getByLabel('Password').fill(person.password);
+      await form.getByRole('button').click();
+      await expect(page).toHaveURL(/\/login\?notice=erased$/);
+      await expect(page.getByText('The workspace has been erased. You are signed out.')).toBeVisible();
+      expect((await context.cookies()).some((cookie) => cookie.name === SESSION_COOKIE)).toBe(false);
+      expect(await apiStatus(admin.api, token)).toBe(401);
+      expect(await apiStatus(admin.api, person.sharedToken)).toBe(javaScriptEnabled ? 200 : 401);
+    } finally {
+      await context.close();
+    }
+  });
+}

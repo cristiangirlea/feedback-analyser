@@ -12,6 +12,7 @@ use App\Rules\UsableEmail;
 use App\Services\ApiTokens;
 use App\Services\Credentials;
 use App\Services\Invitations;
+use App\Support\WorkspaceLocks;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -85,11 +86,13 @@ final class InvitationController extends Controller
 
             return $this->context()->run($workspaceId, function () use ($request, $user, $data, $signedIn): JsonResponse {
                 // The locks a removal takes, in the same order, so the two cannot interleave.
+                $locks = app(WorkspaceLocks::class);
+                if ($locks->ifPresent() === null) {
+                    throw $this->unusable();
+                }
+                $locks->memberships([$user->id]);
                 if ($signedIn) {
-                    $this->lockForWrite($request);
-                } else {
-                    $this->lockWorkspace();
-                    $this->lockMemberships([$user->id]);
+                    $locks->bearer($this->token($request));
                 }
 
                 // Read again under the locks: still pending, in this workspace, for this person.

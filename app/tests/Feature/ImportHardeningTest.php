@@ -29,7 +29,7 @@ beforeEach(function () {
     $this->base = "api/v1/workspaces/{$this->editor->workspace->id}";
     $this->inWorkspace = fn (Closure $work): mixed => app(WorkspaceContext::class)->run($this->editor->workspace->id, $work);
     $this->report = fn (int $import) => call($this->editor->token, 'GET', "{$this->base}/imports/{$import}")->assertOk();
-    $this->work = fn (array $options = []): int => Artisan::call('queue:work', ['--stop-when-empty' => true, '--sleep' => 0] + $options);
+    $this->work = workUntilEmpty(...);
     $this->uploads = fn (): array => Storage::disk('uploads')->allFiles();
 });
 

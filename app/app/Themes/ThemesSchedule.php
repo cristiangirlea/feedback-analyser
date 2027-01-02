@@ -73,7 +73,7 @@ final class ThemesSchedule
             ->when($mode === GroupingProcessor::ASSIGN, fn ($query) => $query->whereRaw('theme_checked_model_id is distinct from (select embedding_model_id from workspaces where id = ?)', [$workspaceId]))
             ->exists();
 
-        if (! $waiting && ($mode !== GroupingProcessor::GROUP || ! isset(Workspace::query()->findOrFail($workspaceId)->theme_passes[$mode]))) {
+        if (! $waiting && ($mode !== GroupingProcessor::GROUP || ! isset(Workspace::query()->find($workspaceId)?->theme_passes[$mode]))) {
             return false;
         }
 

@@ -19,6 +19,7 @@ use App\Models\ApiToken;
 use App\Models\FailedJob;
 use App\Queue\SettlingDatabaseConnector;
 use App\Search\BridgeReranker;
+use App\Search\LivingWorkspaceRecorder;
 use App\Segmentation\Segmenter;
 use App\Support\BootChecks;
 use App\Support\ConnectionName;
@@ -30,7 +31,9 @@ use App\Support\RequestBody;
 use App\Support\WorkspaceContext;
 use App\Support\WorkspaceSession;
 use App\Themes\ThemesSettings;
+use App\Workspaces\ErasureLock;
 use Citable\Retrieval\Answer\Writer;
+use Citable\Retrieval\Record\SearchRecorder;
 use Citable\Retrieval\Rerank\Reranker;
 use Illuminate\Bus\Dispatcher;
 use Illuminate\Cache\RateLimiter as FrameworkRateLimiter;
@@ -91,6 +94,7 @@ class AppServiceProvider extends ServiceProvider
         // The retrieval package's fused mode with rerank scores its candidates through the bridge.
         $this->app->bind(Reranker::class, BridgeReranker::class);
         $this->app->bind(Writer::class, ModelWriter::class);
+        $this->app->extend(SearchRecorder::class, fn (SearchRecorder $records, Application $app): LivingWorkspaceRecorder => new LivingWorkspaceRecorder($records, $app->make(ErasureLock::class)));
 
         $this->app->singleton(MigrationConnection::class);
         $this->app->singleton(DispatchGuard::class);
@@ -295,13 +299,23 @@ class AppServiceProvider extends ServiceProvider
     {
         try {
             // In a transaction of its own: if the row cannot be written, the caller's transaction is not lost with it.
-            DB::transaction(fn () => FailedJob::query()->create([
-                'job_class' => JobFailures::className($event->job->resolveName()),
-                'job_workspace_id' => $workspaceId,
-                'attempts' => $event->job->attempts(),
-                'exception_class' => $event->exception::class,
-                'failed_at' => now()->utc(),
-            ]));
+            DB::transaction(function () use ($event, $workspaceId): void {
+                // A timeout can arrive before the worker enters the job's workspace.
+                if ($workspaceId !== null && ! app(WorkspaceContext::class)->run(
+                    $workspaceId,
+                    fn () => app(ErasureLock::class)->share($workspaceId),
+                )) {
+                    return;
+                }
+
+                FailedJob::query()->create([
+                    'job_class' => JobFailures::className($event->job->resolveName()),
+                    'job_workspace_id' => $workspaceId,
+                    'attempts' => $event->job->attempts(),
+                    'exception_class' => $event->exception::class,
+                    'failed_at' => now()->utc(),
+                ]);
+            });
         } catch (Throwable $e) {
             // The record is a convenience; losing it must not hide the failure it is about.
             report($e);
@@ -363,7 +377,9 @@ class AppServiceProvider extends ServiceProvider
     private function authLimits(Request $request): array
     {
         // The same value the lookup uses; an address that cannot be one is refused before any key exists.
-        $email = EmailAddress::fromBody(RequestBody::of($request));
+        $email = EmailAddress::fromBody($request->routeIs('workspaces.destroy')
+            ? ['email' => $request->user()->email]
+            : RequestBody::of($request));
 
         $limits = [
             // First and on its own: an address at its limit reaches no email's counter, and the answer shows only this one.

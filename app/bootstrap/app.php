@@ -6,6 +6,7 @@ use App\Console\Commands\QueueTrendsCommand;
 use App\Console\Commands\ResumeEmbeddingCommand;
 use App\Console\Commands\ResumeMaskingCommand;
 use App\Console\Commands\ResumeSentimentCommand;
+use App\Console\Commands\SweepWorkspacesCommand;
 use App\Embedding\EmbeddingResume;
 use App\Http\Controllers\HealthController;
 use App\Http\Middleware\AuthenticateApiToken;
@@ -26,6 +27,7 @@ use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Exceptions\HttpResponseException;
+use Illuminate\Http\Request;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Log;
@@ -50,7 +52,11 @@ return Application::configure(basePath: dirname(__DIR__))
         // The token is read before the limiter, which counts per token and per person.
         $middleware->prependToPriorityList(before: ThrottleRequests::class, prepend: AuthenticateApiToken::class);
         // An address reaches its one normaliser as it was sent, so a control character at either end is refused, not dropped.
-        $middleware->trimStrings(except: ['email']);
+        $middleware->trimStrings(except: [
+            'email',
+            // The confirmation must match even at the ends of the name.
+            fn (Request $request): bool => $request->isMethod('DELETE') && preg_match('~^api/v1/workspaces/[0-9]+$~', $request->decodedPath()) === 1,
+        ]);
         $middleware->alias([
             'auth.token' => AuthenticateApiToken::class,
             'throttle.either' => ThrottleByTokenOrCredentials::class,
@@ -62,6 +68,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $schedule->call(fn () => app(DatabaseRateLimiter::class)->prune())->name('rate-limits:prune')->everyTenMinutes()->withoutOverlapping();
         // Uploads that are due; run by `php artisan schedule:run` every minute. The interval is the one the sweep allows for.
         $schedule->command(CleanUploadsCommand::class)->cron('*/'.UploadCleanup::SWEEP_MINUTES.' * * * *')->withoutOverlapping();
+        $schedule->command(SweepWorkspacesCommand::class)->everyTenMinutes()->withoutOverlapping();
         // Masking that no queued run carries on: after an upgrade, a lost dispatch, or the synchronous queue.
         $schedule->command(ResumeMaskingCommand::class)->cron('*/'.MaskingResume::MINUTES.' * * * *')->withoutOverlapping();
         // Embedding that no queued run carries on: comments stored before an upgrade, segments, the synchronous queue, a pause's end.

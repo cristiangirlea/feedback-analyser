@@ -116,8 +116,8 @@ it('migrates up, down to empty and up again to the same schema', function () {
     // The run really happened here, and not in the schema the other tests use.
     expect(count($first['row security']))->toBeGreaterThanOrEqual(20)
         ->and($first['policies'])->not->toBe([])
-        // Five restricted lookups and four trigger or check functions.
-        ->and($first['functions'])->toHaveCount(9)
+        // Five restricted lookups and five trigger or check functions.
+        ->and($first['functions'])->toHaveCount(10)
         ->and(implode("\n", $first['functions']))->toContain('"'.ROUND_TRIP_SCHEMA.'".api_tokens', '"'.ROUND_TRIP_SCHEMA.'".agent_run_tokens')->not->toContain('public');
 
     $this->artisan('migrate:reset', ['--database' => 'round_trip'])->assertSuccessful();

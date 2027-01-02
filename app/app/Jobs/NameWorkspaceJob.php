@@ -32,7 +32,9 @@ final class NameWorkspaceJob extends WorkspaceJob
         }
 
         return DB::transaction(function () use ($queue, $job) {
-            app(WorkspaceLocks::class)->workspace();
+            if (app(WorkspaceLocks::class)->ifPresent() === null) {
+                return false;
+            }
             if (NamingProcessor::held() || DB::table('jobs')
                 ->whereRaw("payload::jsonb ->> 'displayName' = ?", [self::class])
                 ->whereRaw("payload::jsonb ->> 'workspaceId' = ?", [(string) $job->workspaceId])

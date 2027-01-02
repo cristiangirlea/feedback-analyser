@@ -2,6 +2,9 @@
 
 namespace App\Tools;
 
+use App\Support\WorkspaceContext;
+use App\Workspaces\ErasureLock;
+use Citable\Retrieval\Exceptions\InvalidScope;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
@@ -20,6 +23,21 @@ enum Tool: string
      * @return array<array-key, mixed>
      */
     public function call(array $arguments): array
+    {
+        if ($this !== self::SearchComments) {
+            return $this->read($arguments);
+        }
+
+        $workspace = app(WorkspaceContext::class)->id() ?? throw new InvalidScope('A search needs a workspace.');
+
+        return app(ErasureLock::class)->during($workspace, Config::integer('agent.statement_timeout_ms'), fn (): array => $this->read($arguments));
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $arguments
+     * @return array<array-key, mixed>
+     */
+    private function read(array $arguments): array
     {
         return DB::transaction(function () use ($arguments): array {
             DB::statement('set transaction isolation level repeatable read'.($this === self::SearchComments ? '' : ', read only'));
