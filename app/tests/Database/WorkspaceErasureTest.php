@@ -53,7 +53,9 @@ function eraseTables(): array
             c.oid in (select oid from cascade_tables) as cascades,
             exists (select from scoped where attrelid = c.oid) as scoped
         from pg_class c
-        where c.relkind in ('r', 'p') and c.relnamespace in (current_schema()::regnamespace, 'public_checkpoints'::regnamespace)
+        join pg_namespace n on n.oid = c.relnamespace
+        -- Every schema, and a materialised view too: it keeps what it has read.
+        where c.relkind in ('r', 'p', 'm', 'f') and n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
         order by name
         SQL);
 }
@@ -69,8 +71,8 @@ function uncoveredTables(): array
         'cache_locks' => 'The queue releases its unique locks explicitly.',
         'rate_limits' => 'Only keyed hashes, counts and expiry times.',
         'jobs' => 'The workspace id is in the payload.',
-        'failed_jobs' => 'The workspace id is job_workspace_id.',
-        'retrieval_searches' => 'The trigger and sweep delete by text scope.',
+        'failed_jobs' => 'The trigger deletes by job_workspace_id.',
+        'retrieval_searches' => 'The trigger deletes by text scope.',
     ];
     $tables = eraseTables();
     expect(count($tables))->toBeGreaterThan(30);
@@ -79,22 +81,24 @@ function uncoveredTables(): array
         && ($table->scoped || ! isset($exceptions[$table->name]))), 'name');
 }
 
-it('refuses a table whose rows can survive the workspace', function (string $name, string $columns) {
+it('refuses a table whose rows can survive the workspace', function (string $name, string $statement) {
     $owner = asOwner();
     $owner->beginTransaction();
     try {
-        $owner->statement("create table {$name} ({$columns})");
+        $owner->statement("create {$statement}");
         expect(uncoveredTables())->toBe([$name]);
     } finally {
         $owner->rollBack();
     }
 })->with([
-    'plain workspace' => ['uncovered', 'workspace_id bigint not null'],
-    'optional theme' => ['uncovered', 'workspace_id bigint not null, theme_id bigint references themes(id) on delete cascade'],
-    'required theme' => ['uncovered', 'workspace_id bigint not null, theme_id bigint not null references themes(id) on delete cascade'],
-    'unknown table' => ['uncovered', 'id bigint'],
-    'unknown checkpoint' => ['public_checkpoints.uncovered', 'run_id bigint not null'],
-    'optional path' => ['uncovered', 'theme_id bigint references themes(id) on delete cascade'],
+    'plain workspace' => ['uncovered', 'table uncovered (workspace_id bigint not null)'],
+    'optional theme' => ['uncovered', 'table uncovered (workspace_id bigint not null, theme_id bigint references themes(id) on delete cascade)'],
+    'required theme' => ['uncovered', 'table uncovered (workspace_id bigint not null, theme_id bigint not null references themes(id) on delete cascade)'],
+    'unknown table' => ['uncovered', 'table uncovered (id bigint)'],
+    'unknown checkpoint' => ['public_checkpoints.uncovered', 'table public_checkpoints.uncovered (run_id bigint not null)'],
+    'optional path' => ['uncovered', 'table uncovered (theme_id bigint references themes(id) on delete cascade)'],
+    'unknown schema' => ['elsewhere.uncovered', 'schema elsewhere create table uncovered (id bigint)'],
+    'materialised view' => ['uncovered', 'materialized view uncovered as select id from themes'],
 ]);
 
 it('classifies every table and indexes the referencing columns of each cascade', function () {
@@ -185,7 +189,7 @@ it('erases only the selected rows across both schemas as the application role', 
         }
     }
     expect(DB::scalar('select current_user'))->toBe(config('database.connections.pgsql.username'));
-    expect(DB::scalar("select has_function_privilege('forget_workspace_searches()', 'execute')"))->toBeFalse();
+    expect(DB::scalar("select has_function_privilege('forget_workspace_records()', 'execute')"))->toBeFalse();
     foreach (['audit_log', 'retrieval_searches'] as $table) {
         expect(fn () => DB::table($table)->delete())->toThrow(QueryException::class, '42501');
     }
@@ -240,46 +244,45 @@ it('removes the whole upload folder and records only ids once the transaction co
         ->and($disk->exists("{$otherId}/{$upload}"))->toBeTrue();
 });
 
-it('sweeps only orphaned comment searches under forced policies', function (string $scope) {
-    $live = $scope === 'empty' ? [] : [actor()->workspace->id, actor()->workspace->id];
-    $gone = actor();
-    $id = $gone->workspace->id;
-    call($gone->token, 'DELETE', "api/v1/workspaces/{$id}", [
-        'name' => $gone->workspace->name, 'password' => UserFactory::PASSWORD,
-    ])->assertNoContent();
-
-    $record = fn ($connection, $corpus, $column, $value) => $connection->insert(<<<'SQL'
-        insert into retrieval_searches (id, searched_at, corpus, mode, ranking_version, scope_column, scope_value,
-            scope, result_limit, results, result_count, floor_refused, duration_us)
-        values (gen_random_uuid(), now(), ?, 'keyword', 'keyword-en-v1', ?, ?, '{}', 10, '[]', 0, false, 1)
-        SQL, [$corpus, $column, (string) $value]);
+it('forgets only the search and failure records of the deleted workspaces, whatever workspace is set', function (bool $set) {
+    $other = actor()->workspace->id;
+    $id = actor()->workspace->id;
+    $also = actor()->workspace->id;
     $owner = asOwner();
-    $owner->transaction(function () use ($owner, $id, $live, $record) {
+    $owner->beginTransaction();
+    try {
+        $owner->statement('alter table workspaces no force row level security');
         $owner->statement('alter table retrieval_searches no force row level security');
-        foreach ($live as $workspace) {
-            $record($owner, 'comments', 'workspace_id', $workspace);
+        foreach ([['comments', 'workspace_id', $id], ['comments', 'workspace_id', $also], ['comments', 'workspace_id', $other], ['articles', 'workspace_id', $id], ['comments', 'source_id', $id]] as $record) {
+            $owner->insert(<<<'SQL'
+                insert into retrieval_searches (id, searched_at, corpus, mode, ranking_version, scope_column, scope_value,
+                    scope, result_limit, results, result_count, floor_refused, duration_us)
+                values (gen_random_uuid(), now(), ?, 'keyword', 'keyword-en-v1', ?, ?, '{}', 10, '[]', 0, false, 1)
+                SQL, $record);
         }
-        $record($owner, 'articles', 'workspace_id', $id);
-        $record($owner, 'comments', 'source_id', $id);
+        foreach ([$id, $also, $other, null] as $workspace) {
+            $owner->insert('insert into failed_jobs (job_class, job_workspace_id, attempts, exception_class, failed_at) values (?, ?, 3, ?, now())',
+                [EmbedWorkspaceJob::class, $workspace, RuntimeException::class]);
+        }
         $owner->statement('alter table retrieval_searches force row level security');
-    });
-    $kept = eraseSnapshot()['retrieval_searches'];
-    expect($kept)->toHaveCount(count($live) + 2);
-    // A search that began before the erase can still write its record.
-    app(WorkspaceContext::class)->run($id, fn () => $record(DB::connection(), 'comments', 'workspace_id', $id));
-
-    expect(DB::scalar('select current_user'))->toBe(config('database.connections.pgsql.username'))
-        ->and(DB::scalar(<<<'SQL'
-            select prosecdef and 'search_path=pg_catalog, pg_temp' = any(proconfig)
-                and not exists (select from aclexplode(proacl) where grantee = 0)
-            from pg_proc where oid = 'sweep_workspace_searches()'::regprocedure
-            SQL))->toBeTrue();
-    app(WorkspaceContext::class)->runIn($scope === 'set' ? $live[0] : null, function () {
-        expect(DB::scalar('select sweep_workspace_searches()'))->toBe(1)
-            ->and(DB::scalar("select current_setting('app.sweep_searches', true)"))->not->toBe('on');
-    });
-    expect(eraseSnapshot()['retrieval_searches'])->toBe($kept);
-})->with(['unset', 'set', 'empty']);
+        $owner->select("select set_config('app.workspace_id', ?, true)", [$set ? (string) $other : '']);
+        expect($owner->delete('delete from workspaces where id in (?, ?)', [$id, $also]))->toBe(2)
+            ->and($owner->scalar("select current_setting('app.workspace_id', true)"))->toBe($set ? (string) $other : '');
+        $owner->statement('alter table retrieval_searches no force row level security');
+        expect($owner->select('select corpus, scope_column, scope_value from retrieval_searches order by 1, 2, 3'))->toEqual([
+            (object) ['corpus' => 'articles', 'scope_column' => 'workspace_id', 'scope_value' => (string) $id],
+            (object) ['corpus' => 'comments', 'scope_column' => 'source_id', 'scope_value' => (string) $id],
+            (object) ['corpus' => 'comments', 'scope_column' => 'workspace_id', 'scope_value' => (string) $other],
+        ])->and(array_column($owner->select('select job_workspace_id from failed_jobs order by id'), 'job_workspace_id'))->toBe([$other, null])
+            ->and($owner->scalar(<<<'SQL'
+                select prosecdef and 'search_path=pg_catalog, pg_temp' = any(proconfig)
+                    and not exists (select from aclexplode(proacl) where grantee = 0)
+                from pg_proc where oid = 'forget_workspace_records()'::regprocedure
+                SQL))->toBeTrue();
+    } finally {
+        $owner->rollBack();
+    }
+})->with(['none' => [false], 'another' => [true]]);
 
 it('repeats an erase as the administrator after restoring a dump', function () {
     config(['cache.default' => 'database', 'queue.default' => 'database']);
@@ -344,13 +347,8 @@ it('reports a failed folder removal once and retries on the schedule', function 
     expect($disk->directories())->toBe([]);
 })->with([true, false]);
 
-it('sweeps late failures without touching unscoped jobs and counts a disk failure', function () {
-    $id = actor()->workspace->id;
-    $gone = $id + 1;
-    foreach ([$id, $gone, null] as $workspace) {
-        DB::table('failed_jobs')->insert(['job_class' => EmbedWorkspaceJob::class, 'job_workspace_id' => $workspace,
-            'attempts' => 3, 'exception_class' => RuntimeException::class, 'failed_at' => now()]);
-    }
+it('counts an upload the sweep could not delete', function () {
+    $gone = actor()->workspace->id + 1;
     $disk = $this->createMock(Filesystem::class);
     $file = $gone.'/'.str_repeat('c', 40);
     $disk->expects($this->once())->method('directories')->willReturn([(string) $gone]);
@@ -358,7 +356,6 @@ it('sweeps late failures without touching unscoped jobs and counts a disk failur
     $disk->expects($this->once())->method('delete')->with($file)->willReturn(false);
     Storage::set('uploads', $disk);
     $this->artisan('workspaces:sweep')
-        ->expectsOutput('search records deleted: 0, job failures deleted: 1, uploads deleted: 0')
+        ->expectsOutput('uploads deleted: 0')
         ->expectsOutput('could not be dealt with: 1')->assertFailed();
-    expect(DB::table('failed_jobs')->orderBy('id')->pluck('job_workspace_id')->all())->toBe([$id, null]);
 });

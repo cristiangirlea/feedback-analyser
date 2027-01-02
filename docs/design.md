@@ -911,8 +911,9 @@ decision (decision D8).
   All its rows go, including audit entries, searches, jobs and checkpoints. Accounts stay.
   The dedup key is derived from `IMPORT_DEDUP_KEY` and the workspace id. It is never stored
   separately. After commit the app logs `workspace.erased` with the workspace and user
-  ids and removes the private upload directory. Workers discard late jobs. A sweep removes
-  leftover uploads, failure rows and searches. Earlier backups keep copies until replaced.
+  ids and removes the private upload directory. Workers discard late jobs. A lock shared by
+  searches keeps one from leaving a record after the erase. A sweep removes leftover uploads.
+  Earlier backups keep copies until replaced.
   Restoring an older dump can allow id reuse. Repeat later erases before anyone creates
   a workspace.
 - The audit log is append-only. Deleting a source keeps the audit rows that say so.

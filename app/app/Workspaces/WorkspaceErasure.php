@@ -8,7 +8,6 @@ use App\Jobs\MaskImportJob;
 use App\Jobs\SentimentWorkspaceJob;
 use App\Models\ApiToken;
 use App\Models\AuditEntry;
-use App\Models\FailedJob;
 use App\Models\Import;
 use App\Models\User;
 use App\Services\Credentials;
@@ -25,6 +24,7 @@ final readonly class WorkspaceErasure
 {
     public function __construct(
         private WorkspaceLocks $locks,
+        private ErasureLock $erasure,
         private Credentials $credentials,
         private UniqueLock $unique,
         private Uploads $uploads,
@@ -61,7 +61,8 @@ final readonly class WorkspaceErasure
                 $this->unique->release(new MaskImportJob($id, $import->id));
             }
             DB::table('jobs')->whereRaw("payload::jsonb ->> 'workspaceId' = ?", [(string) $id])->delete();
-            FailedJob::query()->where('job_workspace_id', $id)->delete();
+            // Last, so a search waits only for the deletion itself.
+            $this->erasure->own($id);
             $workspace->delete();
 
             DB::afterCommit(function () use ($id, $person): void {

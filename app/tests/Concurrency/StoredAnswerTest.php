@@ -37,6 +37,7 @@ use Illuminate\Http\Client\Events\RequestSending;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Storage;
 use Laravel\Ai\Events\AgentPrompted;
 use Tests\Support\StubBridge;
 use Tests\Support\StubModel;
@@ -1022,3 +1023,34 @@ it('bands confidence at the recorded threshold and both mode edges', function ()
     $row->outcome = AnswerOutcome::NoClaims;
     expect($row->confidence())->toBeNull();
 });
+
+it('holds no erasure lock while a model works', function () {
+    $held = [];
+    $count = fn () => DB::scalar("select count(*) from pg_locks where locktype = 'advisory' and pid = pg_backend_pid()");
+    $this->transport->beforeSend(function () use (&$held, $count) {
+        $held['bridge'][] = $count();
+    });
+    $this->app->instance(Writer::class, new ScriptedWriter(function () use (&$held, $count) {
+        $held['writer'][] = $count();
+
+        return new WrittenAnswer('scripted-writer@1', []);
+    }));
+    call($this->owner->token, 'POST', $this->questions, ['question' => RAW_ASK])->assertCreated();
+    // Masking, the question's vector and the reranker.
+    expect(count($held['bridge']))->toBeGreaterThanOrEqual(3)
+        ->and(array_unique($held['bridge']))->toBe([0])
+        ->and($held['writer'])->toBe([0]);
+});
+
+it('leaves no search record when an erase and a question meet', function (string $first) {
+    Storage::fake('uploads');
+    $this->app->instance(Writer::class, new ScriptedWriter);
+    $answer = eraseAround($this->owner, $first, 'insert into "retrieval_searches"', fn () => call($this->owner->token, 'POST', $this->questions, ['question' => RAW_ASK]));
+    // The erase goes on once the search is recorded, so the answer finds no workspace to be stored in.
+    $answer->assertNotFound();
+    inWorkspace($this->owner->workspace, function () {
+        foreach (['workspaces', 'retrieval_searches', 'questions'] as $table) {
+            expect(DB::table($table)->count())->toBe(0, $table);
+        }
+    });
+})->with(['erase', 'search']);

@@ -40,42 +40,24 @@ return new class extends Migration
         }
 
         $schema = RowSecurity::schema();
-        $role = RowSecurity::applicationRole();
         $this->checkpointKeys('set not null');
         DB::unprepared(<<<SQL
-            create or replace function {$schema}.forget_workspace_searches() returns trigger
+            create or replace function {$schema}.forget_workspace_records() returns trigger
             language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+            declare previous text := current_setting('app.workspace_id', true);
             begin
+                -- The forced policy binds this function too, and an administrator sets no workspace.
+                perform set_config('app.workspace_id', old.id::text, true);
                 delete from {$schema}.retrieval_searches
                 where corpus = 'comments' and scope_column = 'workspace_id' and scope_value = old.id::text;
+                delete from {$schema}.failed_jobs where job_workspace_id = old.id;
+                perform set_config('app.workspace_id', coalesce(previous, ''), true);
                 return old;
             end
             $$;
-            revoke all on function {$schema}.forget_workspace_searches() from public;
-            create trigger forget_workspace_searches after delete on workspaces
-                for each row execute function {$schema}.forget_workspace_searches();
-
-            create policy sweep_select on retrieval_searches for select to current_user
-                using (current_setting('app.sweep_searches', true) = 'on');
-            create policy sweep_delete on retrieval_searches for delete to current_user
-                using (current_setting('app.sweep_searches', true) = 'on');
-
-            create or replace function {$schema}.sweep_workspace_searches() returns bigint
-            language plpgsql security definer set search_path = pg_catalog, pg_temp
-            as $$
-            declare removed bigint;
-            begin
-                perform set_config('app.sweep_searches', 'on', true);
-                delete from {$schema}.retrieval_searches s
-                where s.corpus = 'comments' and s.scope_column = 'workspace_id'
-                  and not exists (select from {$schema}.app_workspace_ids() as live(id) where live.id::text = s.scope_value);
-                get diagnostics removed = row_count;
-                perform set_config('app.sweep_searches', 'off', true);
-                return removed;
-            end
-            $$;
-            revoke all on function {$schema}.sweep_workspace_searches() from public;
-            grant execute on function {$schema}.sweep_workspace_searches() to {$role};
+            revoke all on function {$schema}.forget_workspace_records() from public;
+            create trigger forget_workspace_records after delete on workspaces
+                for each row execute function {$schema}.forget_workspace_records();
             SQL);
     }
 
@@ -83,11 +65,8 @@ return new class extends Migration
     {
         $this->checkpointKeys('drop not null');
         DB::unprepared(<<<'SQL'
-            drop function sweep_workspace_searches();
-            drop policy sweep_delete on retrieval_searches;
-            drop policy sweep_select on retrieval_searches;
-            drop trigger forget_workspace_searches on workspaces;
-            drop function forget_workspace_searches();
+            drop trigger forget_workspace_records on workspaces;
+            drop function forget_workspace_records();
             SQL);
 
         foreach ($this->indexes() as $index => $columns) {

@@ -4,6 +4,7 @@ namespace App\Mcp;
 
 use App\Http\Middleware\AuthenticateApiToken;
 use App\Models\ApiToken;
+use App\Models\Workspace;
 use App\Support\Audit;
 use App\Tools\Tool;
 use Citable\Retrieval\Exceptions\InvalidConfiguration;
@@ -44,6 +45,8 @@ abstract class FeedbackTool extends McpTool
             assert($token instanceof ApiToken);
             DB::transaction(function () use ($token): void {
                 Tool::limitStatements();
+                // The audit row refers to a workspace that an erase may be deleting.
+                Workspace::query()->lock('for key share')->findOrFail($token->workspace_id);
                 Audit::record('mcp.'.$this->name(), 'api_token', $token->id, $token->user_id);
             });
 

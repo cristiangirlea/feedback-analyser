@@ -28,7 +28,7 @@ use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 require_once __DIR__.'/server.php';
-require_once __DIR__.'/../Support/themes.php';
+require_once __DIR__.'/../Support/tools.php';
 
 beforeEach(function () {
     $this->artisan('migrate', ['--database' => 'migration'])->assertSuccessful();
@@ -242,6 +242,85 @@ it('records a search before its deadline while a writer holds the workspace', fu
     });
 });
 
+it('leaves no search record when an erase and a search meet', function (string $path, string $first) {
+    $case = investigation();
+    $id = $case->workspace->id;
+    $search = match ($path) {
+        'comments' => fn () => call($case->owner->token, 'GET', "api/v1/workspaces/{$id}/comments?q=parcel"),
+        'investigation' => fn () => invokeTool($case, 'search_comments', ['words' => 'parcel']),
+        'assistant' => fn () => call($case->owner->token, 'POST', 'api/v1/mcp', [
+            'jsonrpc' => '2.0', 'id' => 7, 'method' => 'tools/call',
+            'params' => ['name' => 'search_feedback', 'arguments' => ['words' => 'parcel']],
+        ]),
+    };
+    $answer = eraseAround($case->owner, $first, 'insert into "retrieval_searches"', $search);
+    if ($path === 'assistant') {
+        $answer->assertOk()->assertJsonPath('result.isError', $first === 'erase');
+        if ($first === 'erase') {
+            $answer->assertJsonPath('result.content.0.text', 'Not found.');
+        }
+    } elseif ($first === 'erase') {
+        $answer->assertNotFound();
+    } else {
+        // The erase goes on once the search ends, so a tool may no longer find the comments it read.
+        expect($answer->status())->toBeIn($path === 'comments' ? [200] : [200, 404]);
+    }
+    inWorkspace($case->workspace, function () {
+        expect(DB::table('workspaces')->count())->toBe(0)
+            ->and(DB::table('retrieval_searches')->count())->toBe(0);
+    });
+    expect($this->errors)->toBe([])
+        ->and(DB::scalar("select count(*) from pg_locks where locktype = 'advisory' and pid = pg_backend_pid()"))->toBe(0);
+})->with(['comments', 'investigation', 'assistant'])->with(['erase', 'search']);
+
+it('finds no workspace for an assistant whose call is logged after an erase', function (string $tool, array $arguments) {
+    $case = investigation();
+    competingErase($case->owner, function () use ($case, $tool, $arguments) {
+        call($case->owner->token, 'POST', 'api/v1/mcp', [
+            'jsonrpc' => '2.0', 'id' => 7, 'method' => 'tools/call',
+            'params' => ['name' => $tool, 'arguments' => (object) $arguments],
+        ])->assertOk()->assertJsonPath('result.isError', true)->assertJsonPath('result.content.0.text', 'Not found.');
+    });
+    expect($this->errors)->toBe([]);
+})->with([['search_feedback', ['words' => 'parcel']], ['list_themes', []]]);
+
+it('ends its session when the lock cannot be released', function () {
+    $url = "api/v1/workspaces/{$this->id}/comments?q=late";
+    $failed = false;
+    DB::connection()->beforeExecuting(function (string $sql) use (&$failed) {
+        if (! $failed && str_contains($sql, 'unlock_shared(')) {
+            $failed = true;
+            throw new RuntimeException;
+        }
+    });
+    $session = DB::scalar('select pg_backend_pid()');
+    call($this->owner->token, 'GET', $url)->assertOk();
+    expect($failed)->toBeTrue()
+        ->and(DB::scalar('select pg_backend_pid()'))->not->toBe($session);
+    call($this->owner->token, 'GET', $url)->assertOk();
+    expect(DB::scalar("select count(*) from pg_locks where locktype = 'advisory' and pid = pg_backend_pid()"))->toBe(0);
+});
+
+it('gives up a search that waits too long for an erase, and lets the lock go after a failed search', function () {
+    config(['retrieval.timeout_ms' => 300]);
+    $url = "api/v1/workspaces/{$this->id}/comments?q=late";
+    $other = eraseConnection($this->id);
+    $other->transaction(function () use ($other, $url) {
+        $other->select("select pg_advisory_xact_lock(hashtextextended('workspace-erasure', ?))", [$this->id]);
+        call($this->owner->token, 'GET', $url)->assertStatus(503);
+    });
+    DB::connection()->beforeExecuting(function (string $sql) use (&$failed) {
+        if (! $failed && str_contains($sql, 'insert into "retrieval_searches"')) {
+            $failed = true;
+            DB::select('select 1/0');
+        }
+    });
+    call($this->owner->token, 'GET', $url)->assertStatus(503);
+    expect($failed)->toBeTrue()
+        ->and(DB::scalar("select count(*) from pg_locks where locktype = 'advisory'"))->toBe(0);
+    call($this->owner->token, 'GET', $url)->assertOk();
+});
+
 it('records a repeatable read search after a concurrent workspace update', function () {
     $id = $this->id;
     $other = eraseConnection($id);
@@ -308,28 +387,6 @@ it('gives the usual refusal when erasure wins after the account lookup', functio
     $answer->assertStatus($route === 'login' ? 403 : 422)
         ->assertExactJson(call($token, 'POST', $url, $body)->json());
 })->with(['signed in', 'with password', 'register', 'login', 'login with choice']);
-
-function competingErase(object $owner, ?Closure $worker = null): void
-{
-    $process = proc_open([PHP_BINARY, __DIR__.'/erase_worker.php'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
-        $pipes, null, array_merge(getenv(), concurrencyEnvironment()));
-    expect($process)->toBeResource();
-    try {
-        $body = ['name' => $owner->workspace->name, 'password' => UserFactory::PASSWORD];
-        $pid = $worker === null ? null : DB::scalar('select pg_backend_pid()');
-        fwrite($pipes[0], json_encode([$owner->workspace->id, $owner->token, $body, Storage::disk('uploads')->path(''), $pid], JSON_THROW_ON_ERROR)."\n");
-        if ($worker !== null) {
-            expect(concurrencyLine($pipes[1], 15))->toBe("held\n");
-            $worker();
-        }
-        expect(concurrencyLine($pipes[1], 15))->toBe("204\n");
-    } finally {
-        foreach ($pipes as $pipe) {
-            fclose($pipe);
-        }
-        proc_close($process);
-    }
-}
 
 it('answers a competing import request after erasure and sweeps the folder', function (string $stage) {
     $id = $this->id;
@@ -481,3 +538,13 @@ it('records a job failure without waiting for a workspace writer', function () {
             ->and($this->errors)->toBe([]);
     });
 });
+
+it('records no failure of a job whose workspace is being erased', function (string $first) {
+    config(['queue.default' => 'database']);
+    app(WorkspaceContext::class)->run($this->id, function () {
+        ProbeWorkspace::dispatch($this->id);
+    });
+    $job = Queue::connection('database')->pop();
+    eraseAround($this->owner, $first, 'insert into "failed_jobs"', fn () => $job->fail(new RuntimeException));
+    expect(DB::table('failed_jobs')->count())->toBe(0)->and($this->errors)->toBe([]);
+})->with(['erase', 'search']);

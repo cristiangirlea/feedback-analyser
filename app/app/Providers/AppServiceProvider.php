@@ -16,9 +16,9 @@ use App\Logging\RedactSecrets;
 use App\Masking\MaskingSettings;
 use App\Models\ApiToken;
 use App\Models\FailedJob;
-use App\Models\Workspace;
 use App\Queue\SettlingDatabaseConnector;
 use App\Search\BridgeReranker;
+use App\Search\LivingWorkspaceRecorder;
 use App\Segmentation\Segmenter;
 use App\Support\BootChecks;
 use App\Support\ConnectionName;
@@ -30,7 +30,9 @@ use App\Support\RequestBody;
 use App\Support\WorkspaceContext;
 use App\Support\WorkspaceSession;
 use App\Themes\ThemesSettings;
+use App\Workspaces\ErasureLock;
 use Citable\Retrieval\Answer\Writer;
+use Citable\Retrieval\Record\SearchRecorder;
 use Citable\Retrieval\Rerank\Reranker;
 use Illuminate\Bus\Dispatcher;
 use Illuminate\Cache\RateLimiter as FrameworkRateLimiter;
@@ -91,6 +93,7 @@ class AppServiceProvider extends ServiceProvider
         // The retrieval package's fused mode with rerank scores its candidates through the bridge.
         $this->app->bind(Reranker::class, BridgeReranker::class);
         $this->app->bind(Writer::class, ModelWriter::class);
+        $this->app->extend(SearchRecorder::class, fn (SearchRecorder $records, Application $app): LivingWorkspaceRecorder => new LivingWorkspaceRecorder($records, $app->make(ErasureLock::class)));
 
         $this->app->singleton(MigrationConnection::class);
         $this->app->singleton(DispatchGuard::class);
@@ -296,7 +299,7 @@ class AppServiceProvider extends ServiceProvider
                 // A timeout can arrive before the worker enters the job's workspace.
                 if ($workspaceId !== null && ! app(WorkspaceContext::class)->run(
                     $workspaceId,
-                    fn () => Workspace::query()->whereKey($workspaceId)->exists(),
+                    fn () => app(ErasureLock::class)->share($workspaceId),
                 )) {
                     return;
                 }

@@ -207,21 +207,14 @@ it('keeps the search records of a workspace to it, by corpus, scope column and v
     );
     $match = "((corpus)::text = 'comments'::text) AND ((scope_column)::text = 'workspace_id'::text) AND ((scope_value)::text = ((NULLIF(current_setting('app.workspace_id'::text, true), ''::text))::bigint)::text)";
     $flags = DB::selectOne("select relrowsecurity, relforcerowsecurity from pg_class where oid = 'retrieval_searches'::regclass");
-    $policies = DB::select("select policyname, cmd, roles::text as roles, qual, with_check from pg_policies where schemaname = current_schema() and tablename = 'retrieval_searches' order by policyname");
+    $policies = DB::select("select policyname, cmd, qual, with_check from pg_policies where schemaname = current_schema() and tablename = 'retrieval_searches'");
 
-    $owner = '{'.config('database.connections.migration.username').'}';
-    $sweeping = "(current_setting('app.sweep_searches'::text, true) = 'on'::text)";
     expect([$flags->relrowsecurity, $flags->relforcerowsecurity])->toBe([true, true])
         ->and(array_map(fn (object $policy): array => (array) $policy, $policies))->toBe([[
-            'policyname' => 'sweep_delete', 'cmd' => 'DELETE', 'roles' => $owner, 'qual' => $sweeping, 'with_check' => null,
-        ], [
-            'policyname' => 'sweep_select', 'cmd' => 'SELECT', 'roles' => $owner, 'qual' => $sweeping, 'with_check' => null,
-        ], [
-            'policyname' => 'workspace_isolation', 'cmd' => 'ALL', 'roles' => '{public}', 'qual' => "({$match})", 'with_check' => "({$match})",
+            'policyname' => 'workspace_isolation', 'cmd' => 'ALL', 'qual' => "({$match})", 'with_check' => "({$match})",
         ]]);
 
-    // The sweep policies are of no use to the application, even with the setting.
-    DB::select("select set_config('app.sweep_searches', 'on', true)");
+    // No workspace set: nothing to see and nothing to add.
     expect($record('comments', 'workspace_id', $this->idA))->toStartWith('42501');
 
     $this->context->set($this->idB);

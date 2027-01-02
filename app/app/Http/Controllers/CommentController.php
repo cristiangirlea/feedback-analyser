@@ -10,10 +10,12 @@ use App\Http\Present;
 use App\Models\Comment;
 use App\Models\ImportRow;
 use App\Themes\Mentions;
+use App\Workspaces\ErasureLock;
 use Citable\Retrieval\Exceptions\InvalidConfiguration;
 use Citable\Retrieval\Exceptions\InvalidQuery;
 use Citable\Retrieval\Exceptions\SearchFailed;
 use Citable\Retrieval\Outcome;
+use Citable\Retrieval\Settings;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Exceptions\HttpResponseException;
@@ -145,13 +147,13 @@ final class CommentController extends Controller
 
         // The labelled ids and the search read one snapshot, so the ids are all the search could rank.
         try {
-            return $connection->transaction(function () use ($connection, $outermost, $filter, $workspaceId): array {
+            return app(ErasureLock::class)->during($workspaceId, app(Settings::class)->timeoutMilliseconds, fn (): array => $connection->transaction(function () use ($connection, $outermost, $filter, $workspaceId): array {
                 if ($outermost) {
                     $connection->statement('set transaction isolation level repeatable read');
                 }
 
                 return CommentSearch::run($filter, $workspaceId);
-            });
+            }));
         } catch (InvalidQuery) {
             throw ValidationException::withMessages(['q' => ['The search words must be text without control characters.']]);
         } catch (InvalidConfiguration $e) {

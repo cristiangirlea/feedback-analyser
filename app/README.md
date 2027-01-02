@@ -379,9 +379,19 @@ then the bearer. It rechecks the role and compares the name under lock. It waits
 progress, including jobs saving a result. Calls to other services hold no workspace lock.
 The worker discards late results. The transaction removes memberships, invitations,
 tokens, sources, imports, comments, analyses, themes, answers, investigations, drafts,
-checkpoints and the audit log. A trigger removes search records by scope. Waiting and
-reserved jobs, their unique locks and failure records go too. A job pushed or released
-afterwards ends quietly when a worker takes it, including after a delay.
+checkpoints and the audit log. A trigger removes the search records and job failures,
+which have no foreign key to the workspace. Waiting and reserved jobs and their unique
+locks go too. A job pushed or released afterwards ends quietly when a worker takes it,
+including after a delay.
+
+A search or a failing job could still write such a record once the erase has passed.
+So whoever writes one holds `ErasureLock`, a shared advisory lock per workspace, and
+writes only while the workspace is there. The erase takes the same lock alone, last,
+just before the deletion. Searches never wait for each other, for an import or for
+grouping: only for the deletion of their own workspace, within their time limit. A search
+that reads one snapshot takes the lock before its transaction, since the snapshot would
+still show the erased workspace. Ask takes it only while it stores the record, never while
+a model works.
 
 The cache holds a shared password placeholder. Rate limits keep keyed hashes of account,
 address or token identifiers and counts until expiry. There is no session table. The web
@@ -392,10 +402,9 @@ creates a workspace.
 
 After commit, `workspace.erased` records only `workspace_id` and `user_id` with the log time.
 The app removes the private upload directory. A failure logs the workspace id and
-exception class. Every ten minutes `php artisan workspaces:sweep` removes search
-records, failure rows and uploads left by a race or a failed deletion. In a missing
-workspace's directory it deletes only files with the 40-digit hexadecimal names the
-app gives them, then the directory if empty. Erasure cannot recall downloads, copies
+exception class. Every ten minutes `php artisan workspaces:sweep` removes uploads left
+by a race or a failed deletion. In a missing workspace's directory it deletes only files
+with the 40-digit hexadecimal names the app gives them, then the directory if empty. Erasure cannot recall downloads, copies
 sent to a service or earlier backups. See the deployment guide before restoring a dump.
 
 ## Investigations
@@ -708,10 +717,9 @@ corpus = 'comments' and scope_column = 'workspace_id'
 ```
 
 The application role can read and add records. `ReachTest` checks that it has no update
-or delete grant. A trigger removes the workspace's searches on erasure. The scheduled
-sweep calls `sweep_workspace_searches()`, which takes no arguments and returns a count.
-Only the owning role can use its select and delete policies, enabled for that call alone.
-The same statement checks `app_workspace_ids()` before deleting orphaned comment searches.
+or delete grant. A trigger on `workspaces`, `forget_workspace_records()`, removes them with
+their workspace. The forced policy binds the trigger too, so it sets the workspace for its
+own statements and puts the earlier setting back.
 
 A row can also only point at rows of its own workspace: every reference between workspace tables
 is a foreign key on `(workspace_id, id)`, which the database checks whatever the session says.
@@ -763,7 +771,7 @@ that statement.
 
 ### What works before a workspace is known
 
-Five lookups and one sweep need an opening in the database. Each is a
+Seven paths start without a workspace. Five need an opening in the database; each is a
 `SECURITY DEFINER` function owned by the owning role, with `search_path` fixed to
 `pg_catalog, pg_temp`, callable by the application role only. No policy opens a table to the application.
 
@@ -774,11 +782,10 @@ Five lookups and one sweep need an opening in the database. Each is a
 | Accepting an invitation, registering with one | `app_invitation_by_secret(prefix, hash)` | The one `invitations` row whose prefix and hash both match. The row is then read again inside its workspace, under the lock |
 | `/me`, `/workspaces`, sign-in | `app_memberships_of(user_id)` | For that person only: workspace id, their role and the workspace name. No other member and no other column |
 | The scheduled resumes of embedding and sentiment, `themes:queue assign` and `themes:queue group` | `app_workspace_ids()` | The id of every workspace and nothing else; each is then read inside itself |
-| Erasure sweep | `sweep_workspace_searches()` | Number of orphaned comment searches deleted |
 | Registration, creating a workspace | None | The id comes from the sequence, the context is set to it, and the workspace row and the first membership are inserted through the ordinary policy |
 | Re-reading the bearer token under a lock | None | The read runs inside the token's own workspace, through the ordinary policy |
 
-Because the policy is forced, the five lookups would read nothing either. So the tables they
+Because the policy is forced, these functions would read nothing either. So the five tables they
 read (`workspaces`, `memberships`, `api_tokens`, `agent_run_tokens`, `invitations`) have a second policy,
 `lookup_by_function`: for select only, for the owning role only, and only while the setting
 `app.definer_lookup` is `on`, which each function switches on for its one query and off before it
