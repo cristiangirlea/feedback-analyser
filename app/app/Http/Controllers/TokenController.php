@@ -7,12 +7,14 @@ use App\Models\ApiToken;
 use App\Rules\NoSecret;
 use App\Services\ApiTokens;
 use App\Services\IssuedToken;
+use App\Support\RequestBody;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 final class TokenController extends Controller
@@ -36,19 +38,27 @@ final class TokenController extends Controller
     // Owners only. The only response that carries the token itself.
     public function store(Request $request): JsonResponse
     {
+        // Preserve spaces and distinguish a JSON object with numeric keys from a list.
+        $body = $request->isJson() ? (array) json_decode($request->getContent()) : RequestBody::of($request);
+        $abilities = array_key_exists('abilities', $body) ? $body['abilities'] : ['read'];
+        if (! in_array($abilities, [['read'], ['read', 'write'], ['write', 'read']], true)) {
+            throw ValidationException::withMessages(['abilities' => 'Choose read alone or read and write.']);
+        }
+        $canWrite = in_array('write', $abilities, true);
+
         $data = $this->validateBody($request, [
             'name' => ['required', 'string', 'max:100', new NoSecret],
             'expires_at' => ['sometimes', 'nullable', 'date', 'after:now'],
         ]);
 
-        $issued = DB::transaction(function () use ($request, $data): IssuedToken {
+        $issued = DB::transaction(function () use ($request, $data, $canWrite): IssuedToken {
             $this->lockForWrite($request);
             Gate::authorize('create', ApiToken::class);
 
             // Parsed with its offset; the service stores the instant as UTC.
             $expiresAt = isset($data['expires_at']) ? Carbon::parse($data['expires_at']) : null;
 
-            return $this->tokens->issue($this->user($request), $data['name'], $expiresAt, membershipLocked: true);
+            return $this->tokens->issue($this->user($request), $data['name'], $canWrite, $expiresAt, membershipLocked: true);
         });
 
         return response()->json([

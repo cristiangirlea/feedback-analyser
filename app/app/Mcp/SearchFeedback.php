@@ -4,7 +4,9 @@ namespace App\Mcp;
 
 use App\Tools\Tool;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
+use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
+#[IsReadOnly]
 final class SearchFeedback extends FeedbackTool
 {
     protected string $name = 'search_feedback';

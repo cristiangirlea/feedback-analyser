@@ -312,7 +312,7 @@ closes that.
 | Table | Holds |
 | --- | --- |
 | `workspaces`, `users`, `memberships` | Tenants, people, and a role per person per workspace (owner, editor, viewer); one person can belong to several workspaces |
-| `api_tokens` | Per workspace and person: a visible prefix, a hash, last used, revoked |
+| `api_tokens` | Per workspace and person: a visible prefix, a hash, whether it can write, last use, expiry and revocation |
 | `sources` | Where comments come from, with the saved column mapping |
 | `imports` | One upload: a keyed fingerprint of the file that covers the workspace and the source, counts (read, new, duplicate, rejected), status, report |
 | `import_rows` | One row per line of an upload: line number, dedup key, status (pending, stored, duplicate, quarantined) and reason. No content |
@@ -651,7 +651,9 @@ grouping only. It is the smaller build; decision D9 records why the graph was ch
 
 **MCP server.** A company's own assistant can send JSON-RPC requests to `POST /api/v1/mcp`
 with a fixed `Authorization: Bearer <API token>` header. The token selects one workspace.
-The app answers each request in full while that workspace is set. It keeps no MCP session.
+Use a named read-only token for an assistant. With that token, the server lists and
+accepts only tools that explicitly declare they read. The app answers each request in
+full while that workspace is set. It keeps no MCP session.
 
 Call `list_themes` first to find an active or proposed theme by name, description or keyword.
 It returns up to 50 themes (20 by default) in board order with mention, negative and mixed
@@ -910,9 +912,11 @@ decision (decision D8).
   concurrency limits apply before masking and release when the database session ends.
 - A viewer can read. An editor can also import, edit themes, ask and approve drafts.
   An owner also manages members, tokens, settings, deletion and erase.
-- MCP tools are read-only. An API token given to an assistant also works on the rest of the
-  API and can change data with its maker's current role. Only owners can create named tokens.
-  Use an expiring sign-in token from a dedicated viewer account and revoke it after use.
+- Only owners can create named tokens. The default `abilities` list is `["read"]`.
+  Asking and rating an answer both write. Requesting `["read", "write"]` in either order
+  allows the person's full current role. Named tokens issued before the upgrade and all
+  sign-in sessions keep that access. The API checks the workspace and token after
+  charging the rate limit. Each protected write checks the token again under lock.
   Treat customer text returned by a tool as untrusted data, never as instructions.
 - Logs and metrics never contain comment text, questions or answers, following the bridge's fixed
   logging schema.

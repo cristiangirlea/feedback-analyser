@@ -32,7 +32,7 @@ final class AuthenticateApiToken
     /**
      * @param  Closure(Request): Response  $next
      */
-    public function handle(Request $request, Closure $next, string $mode = 'required'): Response
+    public function handle(Request $request, Closure $next): Response
     {
         $guard = Auth::guard('api');
         assert($guard instanceof RequestGuard);
@@ -41,22 +41,18 @@ final class AuthenticateApiToken
         $this->context->clear();
         $guard->forgetUser();
 
-        // Password routes have no use for a run token, even alongside valid credentials.
-        if ($mode === 'credentials') {
-            if (Secret::prefixOf(Secret::RUN, $request->bearerToken()) !== null) {
-                $this->failures->refuse($request);
-            }
-
-            return $next($request);
+        $credentials = $request->routeIs('auth.login', 'auth.register');
+        $bearer = $request->bearerToken();
+        if ($credentials && Secret::prefixOf(Secret::RUN, $bearer) !== null) {
+            $this->failures->refuse($request);
         }
 
-        // One route takes a password instead of a token; a token that is sent is still checked in full.
-        if ($mode === 'optional' && $request->bearerToken() === null) {
+        $token = $this->tokens->resolve($bearer);
+
+        // A read-only bearer still has to pass the API limit and write check on a password route.
+        if (($credentials && $token?->can_write !== false) || ($request->routeIs('invitations.accept') && $bearer === null)) {
             return $next($request);
         }
-
-        // Resolved first: a valid token is never counted or blocked by what others at its address do.
-        $token = $this->tokens->resolve($request->bearerToken());
 
         if ($token === null) {
             $this->failures->refuse($request);

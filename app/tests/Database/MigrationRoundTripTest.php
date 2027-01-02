@@ -1,6 +1,12 @@
 <?php
 
+use App\Enums\Role;
+use App\Models\User;
+use App\Models\Workspace;
 use App\Search\CommentCorpus;
+use App\Services\ApiTokens;
+use App\Support\Secret;
+use App\Support\WorkspaceContext;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
@@ -623,4 +629,59 @@ it('restores question outcomes across workspaces when migrated again', function 
         $database->select("select set_config('app.workspace_id', ?, false)", [(string) $id]);
         expect($database->scalar('select outcome from questions'))->toBe($outcome);
     }
+});
+
+it('upgrades a live named token and session through the existing secret lookup', function () {
+    $options = ['--database' => 'round_trip'];
+    $path = 'database/migrations/2027_01_08_000000_add_api_token_abilities.php';
+    $this->artisan('migrate', $options)->assertSuccessful();
+    $this->artisan('migrate:rollback', $options + ['--path' => $path])->assertSuccessful();
+    $database = DB::connection('round_trip');
+    expect($database->getSchemaBuilder()->hasColumn('api_tokens', 'can_write'))->toBeFalse();
+
+    DB::statement('set search_path to '.ROUND_TRIP_SCHEMA.', public');
+    expect(DB::scalar('select current_schema()'))->toBe(ROUND_TRIP_SCHEMA);
+    $workspace = Workspace::factory()->create();
+    $user = User::factory()->create();
+    joinWorkspace($workspace, $user, Role::Owner);
+    $issue = function (string $name) use ($workspace, $user): string {
+        $secret = Secret::generate(Secret::TOKEN);
+        app(WorkspaceContext::class)->run($workspace->id, fn () => DB::table('api_tokens')->insert([
+            'workspace_id' => $workspace->id, 'user_id' => $user->id, 'name' => $name,
+            'prefix' => $secret['prefix'], 'token_hash' => $secret['hash'],
+            'expires_at' => $name === 'sign-in' ? now()->addDay() : null,
+        ]));
+
+        return $secret['plainText'];
+    };
+    $existing = [$issue('Importer'), $issue('sign-in')];
+    $tokens = app(ApiTokens::class);
+    foreach ($existing as $plain) {
+        expect($tokens->resolve($plain)?->getAttributes())->not->toHaveKey('can_write');
+    }
+
+    $this->artisan('migrate', $options)->assertSuccessful();
+    expect($database->scalar("select attnotnull from pg_attribute where attrelid = 'api_tokens'::regclass and attname = 'can_write'"))->toBeTrue();
+    $uri = "api/v1/workspaces/{$workspace->id}/sources";
+    foreach ($existing as $index => $plain) {
+        expect($tokens->resolve($plain)?->can_write)->toBeTrue();
+        call($plain, 'POST', $uri, ['name' => 'Feed '.$index])->assertCreated();
+    }
+
+    // The release before this one can still sign somebody in while, or after, the schema moves on.
+    $beside = $issue('sign-in');
+    call($beside, 'POST', $uri, ['name' => 'Beside'])->assertCreated();
+    call($beside, 'POST', 'api/v1/logout')->assertNoContent();
+
+    // That release knows no abilities, so going back to it ends the tokens it would let write.
+    $reader = tokenFor($workspace, $user)->plainText;
+    call($reader, 'GET', $uri)->assertOk();
+    $this->artisan('migrate:rollback', $options + ['--path' => $path])->assertSuccessful();
+    expect($tokens->resolve($reader))->toBeNull()
+        ->and($database->scalar("select relforcerowsecurity from pg_class where oid = 'api_tokens'::regclass"))->toBeTrue();
+    call($existing[0], 'GET', $uri)->assertOk();
+
+    $this->artisan('migrate', $options)->assertSuccessful();
+    call($reader, 'GET', $uri)->assertUnauthorized();
+    call($existing[0], 'POST', $uri, ['name' => 'Later'])->assertCreated();
 });

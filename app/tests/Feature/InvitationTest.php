@@ -129,7 +129,7 @@ it('refuses an expired invitation and one for a person who is already a member',
 
     $this->travel(7)->days();
     $this->travel(1)->minutes();
-    $fresh = tokenFor($lateComer->workspace, $lateComer->user)->plainText;
+    $fresh = tokenFor($lateComer->workspace, $lateComer->user, canWrite: true)->plainText;
     call($fresh, 'POST', 'api/v1/invitations/accept', ['secret' => $late])->assertUnprocessable();
 });
 

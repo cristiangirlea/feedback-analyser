@@ -97,6 +97,33 @@ Under `/api/v1`. Every route except the first two needs `Authorization: Bearer <
 - Two writes that collide in the database answer 503 with `Retry-After`; the client sends the
   request again.
 
+## API token abilities
+
+Only an owner can create a named token. Send a `name` and, if needed, a future
+`expires_at` to `POST /api/v1/workspaces/{workspace}/tokens`. The optional `abilities` list
+accepts exactly these choices.
+
+- `["read"]` is the default.
+- `["read", "write"]` allows everything the person's current role permits. Either order works.
+
+Any other value gives 422 on `abilities`. The reply shows `abilities` and the secret in
+`data.token`. Save the secret then. The token list shows the abilities of each token,
+including sign-in tokens, without the secret.
+
+A read-only token can use every GET and HEAD above that the person's role allows.
+That includes exporting an approved investigation. It can also use `POST /mcp` to
+connect, list tools and call those that read. Every other POST, PUT, PATCH and DELETE
+is refused. Asking a question, rating an answer, accepting an invitation, creating or
+revoking a token and signing out all write. Use a separate session to revoke a read-only token.
+
+A request counts towards the API limits even when refused. The app checks the workspace id
+first. Any id other than the token's gives 404 without looking it up. A refused write then
+gives 403 with `This token can only read.` before the app checks the body.
+
+Named tokens issued before the upgrade keep the person's full role. So do sessions issued
+at sign-in, registration, joining by password and switching workspace. A change of role
+takes effect on the next request. It cannot turn a read-only token into one that writes.
+
 ## Comments
 
 A comment is stored masked; its original text has no column, so no answer can hold it. Comments
@@ -490,12 +517,13 @@ store and out of the URL. The client sends one JSON-RPC message per POST with
 `Content-Type: application/json`. It can initialise, list tools and call them without a session id.
 The token selects the workspace. No OAuth or local server is needed.
 
-**An assistant with this token can also change data through the ordinary API with the current
-role of the person who made it.** Only an owner can create a named token. For the least access,
-use a dedicated viewer account. Sign in with `POST /api/v1/login` for the chosen `workspace_id`
-and use the expiring `data.token` (30 days by default). Revoke it with `POST /api/v1/logout`
-when finished. A viewer can also list and revoke their own tokens. The token also shows the names
-of the person's other workspaces and their role in each, so the account should belong to this one alone.
+Give an assistant a named read-only token with an expiry. Leave out `abilities` when
+creating it. The token also shows the names of the person's other workspaces and their
+role in each. Use an account that belongs to this workspace alone.
+
+Each tool declares whether it only reads. A read-only token sees only tools that say
+they read. Calling any other registered tool by name gives a tool error. All three tools
+below read.
 
 A client that runs in a web page of another origin cannot connect: the address answers no
 preflight request and refuses a foreign `Origin`.
@@ -588,8 +616,9 @@ or foreign id gives the same 404.
   membership is meant, how many owners are there, is this invitation still pending) comes after
   the workspace row is locked, and nothing looked up earlier is reused. A request that names an
   invitation by its secret reads it once without a lock, only to learn which workspace to lock,
-  and reads it again under the lock. The role and the bearer token are re-read the same way, so a
-  caller demoted, or a token revoked, since the request began stops the write.
+  and reads it again under the lock. The role and the bearer token are re-read the same way, so
+  a demotion or revocation since the request began can stop the write. The locked
+  token must still allow writes.
 - Code under `app/app` writes to workspace tables through the models only.
   `tests/Unit/ArchitectureTest.php` fails on `DB::table`, a raw statement, the bare query behind
   a model or relation, or a query with the scope taken off, outside a short list of named
@@ -862,7 +891,6 @@ Each of these is decided by the work that first uses it.
   `filters`, `scores`, `citations`, `check_results`). `column_mapping` and `report` are described
   under "Imports".
 - **A vector index** on `embeddings` and `themes`: its kind and parameters wait for measurement.
-- **Separate permissions for an API token**. It carries the current role of the person who made it.
 - **Retrying a failed job from its record**: the record keeps no payload, so the code that owns
   the work dispatches it again.
 
